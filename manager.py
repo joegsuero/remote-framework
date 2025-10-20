@@ -1,30 +1,34 @@
+from django.db import models
 from .query import RemoteQuerySet
-from .exceptions import RemoteModelException
 
 
-class RemoteManager:
-    def __init__(self, model=None):
-        self.model = model
-        self._queryset = RemoteQuerySet(model)
+class RemoteManager(models.Manager):
+    """
+    Manager que utiliza RemoteQuerySet en lugar del QuerySet estándar.
+    """
 
-    def __getattr__(self, name):
-        # Delega al queryset
-        return getattr(self._queryset, name)
+    def get_queryset(self):
+        """
+        Este es el "gancho" principal. Django llama a esto
+        para obtener la instancia base del QuerySet.
 
-    def all(self):
-        return self._queryset.all()
+        self.model es inyectado automáticamente por Django 
+        porque heredamos de models.Manager.
+        """
+        return RemoteQuerySet(self.model)
 
-    def filter(self, **kwargs):
-        return self._queryset.filter(**kwargs)
-
-    def get(self, **kwargs):
-        return self._queryset.get(**kwargs)
+    # -----------------------------------------------------------------
+    # MÉTODOS DE QUERYSET (OPCIONAL, PERO RECOMENDADO)
+    # -----------------------------------------------------------------
+    #
+    # Por defecto, Django proxificará TODOS los métodos
+    # de RemoteQuerySet (filter, all, get, order_by...).
 
     def create(self, **kwargs):
-        return self._queryset.create(**kwargs)
+        """
+        Método de conveniencia para 'objects.create()'.
+        """
+        return self.get_queryset().create(**kwargs)
 
-    def update(self, **kwargs):
-        return self._queryset.update(**kwargs)
-
-    def delete(self):
-        return self._queryset.delete()
+    # ¡YA NO NECESITAS!
+    # - contribute_to_class

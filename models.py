@@ -1,4 +1,3 @@
-# django_remote_model/models.py (versión simplificada)
 from django.db import models
 from .manager import RemoteManager
 
@@ -8,8 +7,8 @@ class RemoteModel(models.Model):
     Clase base para modelos remotos (versión simplificada)
     """
     remote_id = models.BigIntegerField(primary_key=True)
+    id = models.BigIntegerField()
 
-    # Configuración remota como atributos de clase
     remote_endpoint = None
     remote_auth_method = None
     remote_auth_config = {}

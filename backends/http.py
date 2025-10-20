@@ -12,8 +12,20 @@ class HttpBackend(BaseBackend):
     Backend HTTP/REST para RemoteModel
     """
 
-    def __init__(self, base_url=None, auth_method=None, auth_config=None, **kwargs):
+    def __init__(self, base_url=None, auth_method=None, auth_config=None,
+                 timeout=None, max_retries=None, **kwargs):
+
+        # Asumimos que BaseBackend existe y toma kwargs
         super().__init__(**kwargs)
+
+        # --- AÑADIR ESTO ---
+        # Guardar config de reintentos y timeout
+        self.timeout = timeout or getattr(
+            settings, 'REMOTE_MODEL_TIMEOUT', 10)
+        self.max_retries = max_retries or getattr(
+            settings, 'REMOTE_MODEL_MAX_RETRIES', 1)
+        # --- FIN DE AÑADIDO ---
+
         self.base_url = base_url or getattr(
             settings, 'REMOTE_MODEL_BASE_URL', '')
 
@@ -129,15 +141,37 @@ class HttpBackend(BaseBackend):
         response = self._request_with_retry('GET', url, params=params)
         data = self._handle_response(response, f"LIST {model.__name__}")
 
-        if isinstance(data, dict):
-            if 'results' in data:
-                data = data['results']  # Formato paginado
-            elif 'data' in data:
-                data = data['data']     # Formato GraphQL-like
-            elif 'items' in data:
-                data = data['items']    # Otro formato común
+        count = None
+        results_data = data
 
-        return [model(**item) for item in data]
+        if isinstance(data, dict):
+            # ¡Capturamos el count total de la API!
+            if 'count' in data:
+                count = data['count']
+
+            if 'results' in data:
+                results_data = data['results']  # Formato paginado
+            elif 'data' in data:
+                results_data = data['data']
+            elif 'items' in data:
+                results_data = data['items']
+            else:
+                # No es un formato de lista esperado, probablemente no es una lista
+                results_data = []
+
+        # Asegurarnos de que results_data sea una lista
+        if not isinstance(results_data, list):
+            results_data = []
+
+        # Si la API no dio un count, lo calculamos (solo para esta página)
+        if count is None:
+            count = len(results_data)
+
+        # ¡Devolvemos un dict con los resultados Y el count!
+        return {
+            'results': [model(**item) for item in results_data],
+            'count': count
+        }
 
     def get(self, model, remote_id):
         url = self._build_url(model, remote_id)
