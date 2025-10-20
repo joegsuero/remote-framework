@@ -1,6 +1,6 @@
 from django.utils.functional import cached_property
-from .backends import get_backend
-from .exceptions import RemoteModelException, ObjectDoesNotExist
+from remote_framework.backends import get_backend
+from remote_framework.exceptions import MultipleObjectsReturned, RemoteModelException, ObjectDoesNotExist
 
 class RemoteQuerySet:
     def __init__(self, model, backend=None):

@@ -1,14 +1,20 @@
+# django_remote_model/models.py (versión simplificada)
 from django.db import models
 from .manager import RemoteManager
-from .exceptions import RemoteModelException
 
 
 class RemoteModel(models.Model):
     """
-    Clase base para modelos remotos
+    Clase base para modelos remotos (versión simplificada)
     """
     remote_id = models.BigIntegerField(primary_key=True)
-    _remote_meta = None
+
+    # Configuración remota como atributos de clase
+    remote_endpoint = None
+    remote_auth_method = None
+    remote_auth_config = {}
+    remote_timeout = None
+    remote_max_retries = None
 
     class Meta:
         abstract = True
@@ -19,9 +25,8 @@ class RemoteModel(models.Model):
 
     @classmethod
     def get_remote_endpoint(cls):
-        if hasattr(cls._meta, 'remote_endpoint'):
-            return cls._meta.remote_endpoint
-        # Por defecto, usa el nombre del modelo en plural
+        if cls.remote_endpoint:
+            return cls.remote_endpoint
         return f"{cls._meta.model_name}s/"
 
     objects = RemoteManager()

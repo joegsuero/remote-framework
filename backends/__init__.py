@@ -1,11 +1,13 @@
 from django.conf import settings
 from django.utils.module_loading import import_string
-from backends.exceptions import BackendError
+from .exceptions import BackendError
+from .http import HttpBackend
+from .protobuf import ProtobufBackend
 
 # Registro de backends disponibles
 _BACKENDS = {
-    'http': '.http.HttpBackend',
-    'protobuf': '.protobuf.ProtobufBackend',
+    'http': HttpBackend,
+    'protobuf': ProtobufBackend,
     'graphql': '.graphql.GraphQLBackend',  # Opcional futuro
 }
 
@@ -21,11 +23,12 @@ def get_backend(backend_name=None, **kwargs):
         raise BackendError(f"Backend '{backend_name}' no está disponible. "
                            f"Backends disponibles: {list(_BACKENDS.keys())}")
 
-    backend_path = _BACKENDS[backend_name]
-
+    backend_class = _BACKENDS[backend_name]
+    # print(__package__)
+    # print(backend_path)
     try:
-        backend_class = import_string(f"{__package__}{backend_path}")
-        return backend_class(**kwargs)
+        # backend_class = import_string(f"{__package__}{backend_path}")
+        return backend_class
     except ImportError as e:
         raise BackendError(
             f"No se pudo importar el backend '{backend_name}': {e}")

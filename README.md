@@ -49,16 +49,6 @@ REMOTE_MODEL_CONFIG = {
             'secret_key': 'clave-productos',
         }
     },
-    'mi_app.UsuarioRemoto': {
-        'backend': 'http',
-        'base_url': 'https://api.usuarios.com/v1',
-        'auth_method': 'oauth2',
-        'auth_config': {
-            'client_id': 'client-usuarios',
-            'client_secret': 'secret-usuarios',
-            'token_url': 'https://api.usuarios.com/oauth/token',
-        }
-    }
 }
 ```
 
@@ -190,14 +180,5 @@ class ProductoRemoto(RemoteModel):
         remote_auth_config = {
             'token': 'token-especifico-productos'
         }
-
-class UsuarioRemoto(RemoteModel):
-    username = models.CharField(max_length=150)
-    email = models.EmailField()
-
-    class Meta:
-        remote_endpoint = 'usuarios/'
-        remote_auth_method = 'oauth2'
-
 
 ```

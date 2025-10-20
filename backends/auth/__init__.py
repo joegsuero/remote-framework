@@ -1,7 +1,7 @@
 from django.conf import settings
 from django.utils.module_loading import import_string
 
-from backends.auth.exceptions import AuthError
+from .exceptions import AuthError
 from .base import BaseAuth
 from .session import SessionAuth
 from .token import TokenAuth

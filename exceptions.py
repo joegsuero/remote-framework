@@ -13,5 +13,6 @@ class MultipleObjectsReturned(RemoteModelException):
 class RemoteConnectionError(RemoteModelException):
     pass
 
+
 class RemoteAPIError(RemoteModelException):
     pass

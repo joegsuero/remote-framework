@@ -1,8 +1,7 @@
-import time
 import jwt
+import time
 from django.conf import settings
-
-from backends.auth.exceptions import AuthError
+from .exceptions import AuthError
 from .base import BaseAuth
 
 
