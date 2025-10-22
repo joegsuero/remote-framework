@@ -17,18 +17,8 @@ class RemoteManager(models.Manager):
         """
         return RemoteQuerySet(self.model)
 
-    # -----------------------------------------------------------------
-    # MÉTODOS DE QUERYSET (OPCIONAL, PERO RECOMENDADO)
-    # -----------------------------------------------------------------
-    #
-    # Por defecto, Django proxificará TODOS los métodos
-    # de RemoteQuerySet (filter, all, get, order_by...).
-
     def create(self, **kwargs):
         """
         Método de conveniencia para 'objects.create()'.
         """
         return self.get_queryset().create(**kwargs)
-
-    # ¡YA NO NECESITAS!
-    # - contribute_to_class

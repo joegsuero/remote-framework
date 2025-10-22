@@ -1,14 +1,12 @@
 from django.conf import settings
-from django.utils.module_loading import import_string
 from .exceptions import BackendError
 from .http import HttpBackend
 from .protobuf import ProtobufBackend
 
-# Registro de backends disponibles
 _BACKENDS = {
     'http': HttpBackend,
     'protobuf': ProtobufBackend,
-    'graphql': '.graphql.GraphQLBackend',  # Opcional futuro
+    'graphql': '.graphql.GraphQLBackend',
 }
 
 
@@ -24,10 +22,7 @@ def get_backend(backend_name=None, **kwargs):
                            f"Backends disponibles: {list(_BACKENDS.keys())}")
 
     backend_class = _BACKENDS[backend_name]
-    # print(__package__)
-    # print(backend_path)
     try:
-        # backend_class = import_string(f"{__package__}{backend_path}")
         return backend_class
     except ImportError as e:
         raise BackendError(
