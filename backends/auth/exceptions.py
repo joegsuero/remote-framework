@@ -1,13 +1,10 @@
 class AuthError(Exception):
-    """Error general de autenticación"""
-    pass
+    """Authentication error for remote API connections."""
 
 
 class TokenExpiredError(AuthError):
-    """Error cuando el token ha expirado"""
-    pass
+    """API authentication token has expired."""
 
 
 class InvalidCredentialsError(AuthError):
-    """Error cuando las credenciales son inválidas"""
-    pass
+    """Invalid credentials provided for API authentication."""

@@ -1,5 +1,11 @@
+from remote_framework.backends.auth.exceptions import AuthError
 from .backends import get_backend
-from .exceptions import MultipleObjectsReturned, ObjectDoesNotExist
+from .exceptions import (
+    MultipleObjectsReturned,
+    ObjectDoesNotExist,
+    RemoteConnectionError,
+    RemoteAPIError,
+)
 
 REPR_OUTPUT_SIZE = 20
 
@@ -22,18 +28,21 @@ class RemoteQuerySet:
         if backend:
             return backend
 
-        auth_method = getattr(self.model, 'remote_auth_method', None)
-        auth_config = getattr(self.model, 'remote_auth_config', {})
-        timeout = getattr(self.model, 'remote_timeout', None)
-        max_retries = getattr(self.model, 'remote_max_retries', None)
+        try:
+            auth_method = getattr(self.model, 'remote_auth_method', None)
+            auth_config = getattr(self.model, 'remote_auth_config', {})
+            timeout = getattr(self.model, 'remote_timeout', None)
+            max_retries = getattr(self.model, 'remote_max_retries', None)
 
-        backend_class = get_backend('http')
-        return backend_class(
-            auth_method=auth_method,
-            auth_config=auth_config,
-            timeout=timeout,
-            max_retries=max_retries
-        )
+            backend_class = get_backend('http')
+            return backend_class(
+                auth_method=auth_method,
+                auth_config=auth_config,
+                timeout=timeout,
+                max_retries=max_retries
+            )
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to initialize backend: {e}")
 
     # === QUERY METHODS (CHAINABLE) ===
 
@@ -66,45 +75,75 @@ class RemoteQuerySet:
 
     def get(self, **kwargs):
         """Get exactly one matching object."""
-        queryset = self.filter(**kwargs) if kwargs else self
-        results = list(queryset[:2])
+        try:
+            queryset = self.filter(**kwargs) if kwargs else self
+            results = list(queryset[:2])
 
-        if not results:
-            raise ObjectDoesNotExist(
-                f"{self.model._meta.object_name} matching query does not exist.")
-        if len(results) > 1:
-            raise MultipleObjectsReturned(
-                f"get() returned more than one {self.model._meta.object_name}")
+            if not results:
+                raise ObjectDoesNotExist(
+                    f"{self.model._meta.object_name} matching query does not exist.")
+            if len(results) > 1:
+                raise MultipleObjectsReturned(
+                    f"get() returned more than one {self.model._meta.object_name}")
 
-        return results[0]
+            return results[0]
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise  # Re-raise specific remote exceptions
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to retrieve object: {e}")
 
     def first(self):
         """Return first object or None."""
-        results = list(self[:1])
-        return results[0] if results else None
+        try:
+            results = list(self[:1])
+            return results[0] if results else None
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to get first object: {e}")
 
     def last(self):
         """Return last object or None."""
-        results = list(self)
-        return results[-1] if results else None
+        try:
+            results = list(self)
+            return results[-1] if results else None
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to get last object: {e}")
 
     def count(self):
         """Return total number of objects."""
-        if self._cached_count is not None:
+        try:
+            if self._cached_count is not None:
+                return self._cached_count
+            if self._cached_result is None:
+                self._execute()
             return self._cached_count
-        if self._cached_result is None:
-            self._execute()
-        return self._cached_count
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to count objects: {e}")
 
     def exists(self):
         """Return True if QuerySet contains any results."""
-        return self.count() > 0
+        try:
+            return self.count() > 0
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to check existence: {e}")
 
     # === WRITE OPERATIONS ===
 
     def create(self, **kwargs):
         """Create new object with given parameters."""
-        return self._backend.create(self.model, data=kwargs)
+        try:
+            return self._backend.create(self.model, data=kwargs)
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to create object: {e}")
 
     def update(self, **kwargs):
         """Update all objects in QuerySet.
@@ -114,35 +153,45 @@ class RemoteQuerySet:
         if not kwargs:
             return 0
 
-        rows_updated = 0
-        for obj in self:
-            pk_name = self.model._meta.pk.name
-            remote_id = getattr(obj, pk_name)
+        try:
+            rows_updated = 0
+            for obj in self:
+                pk_name = self.model._meta.pk.name
+                remote_id = getattr(obj, pk_name)
 
-            if hasattr(self._backend, 'patch'):
-                self._backend.patch(self.model, remote_id, data=kwargs)
-            else:
-                self._backend.update(self.model, remote_id, data=kwargs)
+                if hasattr(self._backend, 'patch'):
+                    self._backend.patch(self.model, remote_id, data=kwargs)
+                else:
+                    self._backend.update(self.model, remote_id, data=kwargs)
 
-            rows_updated += 1
+                rows_updated += 1
 
-        return rows_updated
+            return rows_updated
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to update objects: {e}")
 
     def delete(self):
         """Delete all objects in QuerySet.
 
         WARNING: Executes 1 GET + N DELETE requests. Avoid on large querysets.
         """
-        rows_deleted = 0
-        objects_to_delete = list(self)
-        pk_name = self.model._meta.pk.name
+        try:
+            rows_deleted = 0
+            objects_to_delete = list(self)
+            pk_name = self.model._meta.pk.name
 
-        for obj in objects_to_delete:
-            remote_id = getattr(obj, pk_name)
-            self._backend.delete(self.model, remote_id)
-            rows_deleted += 1
+            for obj in objects_to_delete:
+                remote_id = getattr(obj, pk_name)
+                self._backend.delete(self.model, remote_id)
+                rows_deleted += 1
 
-        return rows_deleted
+            return rows_deleted
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to delete objects: {e}")
 
     # === CONVENIENCE METHODS ===
 
@@ -151,66 +200,81 @@ class RemoteQuerySet:
 
         WARNING: Not atomic for remote APIs.
         """
-        defaults = defaults or {}
         try:
-            obj = self.get(**kwargs)
-            return obj, False
-        except ObjectDoesNotExist:
-            params = {**kwargs, **defaults}
-            obj = self.create(**params)
-            return obj, True
-        except MultipleObjectsReturned:
-            obj = self.filter(**kwargs).first()
-            return obj, False
+            defaults = defaults or {}
+            try:
+                obj = self.get(**kwargs)
+                return obj, False
+            except ObjectDoesNotExist:
+                params = {**kwargs, **defaults}
+                obj = self.create(**params)
+                return obj, True
+            except MultipleObjectsReturned:
+                obj = self.filter(**kwargs).first()
+                return obj, False
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed in get_or_create: {e}")
 
     def update_or_create(self, defaults=None, **kwargs):
         """Update object with defaults, or create it if doesn't exist.
 
         WARNING: Not atomic for remote APIs.
         """
-        defaults = defaults or {}
         try:
-            obj = self.get(**kwargs)
-            if defaults:
-                pk_name = self.model._meta.pk.name
-                pk_value = getattr(obj, pk_name)
-                self.model.objects.filter(
-                    **{pk_name: pk_value}).update(**defaults)
-                obj = self.get(**{pk_name: pk_value})
-            return obj, False
-        except ObjectDoesNotExist:
-            params = {**kwargs, **defaults}
-            obj = self.create(**params)
-            return obj, True
-        except MultipleObjectsReturned:
-            obj = self.filter(**kwargs).first()
-            if obj and defaults:
-                pk_name = self.model._meta.pk.name
-                pk_value = getattr(obj, pk_name)
-                self.model.objects.filter(
-                    **{pk_name: pk_value}).update(**defaults)
-                obj = self.get(**{pk_name: pk_value})
-            return obj, False
+            defaults = defaults or {}
+            try:
+                obj = self.get(**kwargs)
+                if defaults:
+                    pk_name = self.model._meta.pk.name
+                    pk_value = getattr(obj, pk_name)
+                    self.model.objects.filter(
+                        **{pk_name: pk_value}).update(**defaults)
+                    obj = self.get(**{pk_name: pk_value})
+                return obj, False
+            except ObjectDoesNotExist:
+                params = {**kwargs, **defaults}
+                obj = self.create(**params)
+                return obj, True
+            except MultipleObjectsReturned:
+                obj = self.filter(**kwargs).first()
+                if obj and defaults:
+                    pk_name = self.model._meta.pk.name
+                    pk_value = getattr(obj, pk_name)
+                    self.model.objects.filter(
+                        **{pk_name: pk_value}).update(**defaults)
+                    obj = self.get(**{pk_name: pk_value})
+                return obj, False
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed in update_or_create: {e}")
 
     def bulk_create(self, objs, batch_size=None):
         """Create multiple objects in single operation."""
-        if not objs:
-            return []
+        try:
+            if not objs:
+                return []
 
-        objects_data = []
-        for obj in objs:
-            data = {}
-            for field in self.model._meta.fields:
-                if hasattr(obj, field.name):
-                    value = getattr(obj, field.name)
-                    if value is not None:
-                        data[field.name] = value
-            objects_data.append(data)
+            objects_data = []
+            for obj in objs:
+                data = {}
+                for field in self.model._meta.fields:
+                    if hasattr(obj, field.name):
+                        value = getattr(obj, field.name)
+                        if value is not None:
+                            data[field.name] = value
+                objects_data.append(data)
 
-        if hasattr(self._backend, 'bulk_create'):
-            return self._backend.bulk_create(self.model, objects_data)
-        else:
-            return [self.create(**data) for data in objects_data]
+            if hasattr(self._backend, 'bulk_create'):
+                return self._backend.bulk_create(self.model, objects_data)
+            else:
+                return [self.create(**data) for data in objects_data]
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed in bulk_create: {e}")
 
     # === PAGINATION METHODS ===
 
@@ -232,23 +296,38 @@ class RemoteQuerySet:
 
     def earliest(self, field_name=None):
         """Return earliest object by given field."""
-        if field_name is None:
-            field_name = self.model._meta.pk.name
-        return self.order_by(field_name).first()
+        try:
+            if field_name is None:
+                field_name = self.model._meta.pk.name
+            return self.order_by(field_name).first()
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to get earliest object: {e}")
 
     def latest(self, field_name=None):
         """Return latest object by given field."""
-        if field_name is None:
-            field_name = self.model._meta.pk.name
-        return self.order_by(f'-{field_name}').first()
+        try:
+            if field_name is None:
+                field_name = self.model._meta.pk.name
+            return self.order_by(f'-{field_name}').first()
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to get latest object: {e}")
 
     def in_bulk(self, id_list=None, field_name='remote_id'):
         """Return dictionary mapping IDs to objects."""
-        if id_list is None:
-            queryset = self.all()
-        else:
-            queryset = self.filter(**{f'{field_name}__in': id_list})
-        return {getattr(obj, field_name): obj for obj in queryset}
+        try:
+            if id_list is None:
+                queryset = self.all()
+            else:
+                queryset = self.filter(**{f'{field_name}__in': id_list})
+            return {getattr(obj, field_name): obj for obj in queryset}
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to get objects in bulk: {e}")
 
     def none(self):
         """Return empty QuerySet."""
@@ -275,44 +354,63 @@ class RemoteQuerySet:
         if self._cached_result is not None:
             return self._cached_result
 
-        data = self._backend.list(
-            self.model,
-            filters=self._filters,
-            limit=self._limit,
-            offset=self._offset,
-            ordering=self._ordering
-        )
+        try:
+            data = self._backend.list(
+                self.model,
+                filters=self._filters,
+                limit=self._limit,
+                offset=self._offset,
+                ordering=self._ordering
+            )
 
-        self._cached_count = data.get('count', len(data.get('results', [])))
-        self._cached_result = data.get('results', [])
-        return self._cached_result
+            self._cached_count = data.get(
+                'count', len(data.get('results', [])))
+            self._cached_result = data.get('results', [])
+            return self._cached_result
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to execute query: {e}")
 
     # === PYTHON PROTOCOLS ===
 
     def __iter__(self):
         """Make QuerySet iterable."""
-        return iter(self._execute())
+        try:
+            return iter(self._execute())
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(
+                f"Failed to iterate over queryset: {e}")
 
     def __getitem__(self, key):
         """Support slicing and index access."""
-        if isinstance(key, slice):
-            clone = self._clone()
-            if key.start is not None:
-                clone._offset = key.start
-            if key.stop is not None:
-                clone._limit = key.stop - (key.start or 0)
-            return clone._execute()
-        else:
-            if key < 0:
-                total_count = self.count()
-                if abs(key) > total_count:
-                    raise IndexError("Index out of range")
-                key = total_count + key
+        try:
+            if isinstance(key, slice):
+                clone = self._clone()
+                if key.start is not None:
+                    clone._offset = key.start
+                if key.stop is not None:
+                    clone._limit = key.stop - (key.start or 0)
+                return clone._execute()
+            else:
+                if key < 0:
+                    total_count = self.count()
+                    if abs(key) > total_count:
+                        raise IndexError("Index out of range")
+                    key = total_count + key
 
-            results = list(self[key:key + 1])
-            if not results:
-                raise IndexError("Index out of range")
-            return results[0]
+                results = list(self[key:key + 1])
+                if not results:
+                    raise IndexError("Index out of range")
+                return results[0]
+        except (RemoteConnectionError, RemoteAPIError, AuthError):
+            raise
+        except Exception as e:
+            if isinstance(e, (IndexError, ValueError)):
+                raise
+            raise RemoteConnectionError(f"Failed to access element: {e}")
 
     def __len__(self):
         """Return number of elements in QuerySet."""
@@ -328,6 +426,8 @@ class RemoteQuerySet:
             if len(data) > REPR_OUTPUT_SIZE:
                 data[-1] = "...(remaining elements truncated)..."
             return "<%s %r>" % (self.__class__.__name__, data)
+        except (RemoteConnectionError, RemoteAPIError, AuthError) as e:
+            return f"<RemoteQuerySet: {self.model.__name__} [Error: {e}]>"
         except Exception as e:
             return (f"<RemoteQuerySet: {self.model.__name__} "
                     f"[filters: {self._filters}, limit: {self._limit}, "

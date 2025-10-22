@@ -1,13 +1,10 @@
 class BackendError(Exception):
-    """Error general del backend"""
-    pass
+    """General backend error for remote operations."""
 
 
 class ConfigurationError(BackendError):
-    """Error de configuración del backend"""
-    pass
+    """Backend configuration error."""
 
 
 class SerializationError(BackendError):
-    """Error en serialización/deserialización"""
-    pass
+    """Data serialization/deserialization error."""

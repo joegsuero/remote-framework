@@ -10,8 +10,8 @@ from ..utils.serializers import json_serializer
 
 class HttpBackend(BaseBackend):
     """
-    Backend HTTP/REST para RemoteModel
-    Soporta autenticación configurable y formatos de respuesta estándar
+    HTTP/REST backend for RemoteModel
+    Supports configurable authentication and standard response formats
     """
 
     def __init__(self, base_url=None, auth_method=None, auth_config=None,
@@ -27,100 +27,135 @@ class HttpBackend(BaseBackend):
         super().__init__(timeout=timeout, max_retries=max_retries, **kwargs)
 
     def _setup_backend(self, **kwargs):
-        """Configurar sesión HTTP y autenticación"""
+        """Configure HTTP session and authentication"""
         from .auth import get_auth_method
 
-        # Configurar autenticación
+        # Configure authentication
         self.auth = get_auth_method(self.auth_method, **self.auth_config)
-        # Configurar sesión
+        # Configure session
         self.session = self.auth.get_session() or requests.Session()
         self._setup_session_headers()
 
     def _setup_session_headers(self):
-        """Configurar headers por defecto de la sesión"""
+        """Configure default session headers"""
         default_headers = {
             'Content-Type': 'application/json',
             'User-Agent': f'Django-RemoteModel/{getattr(settings, "REMOTE_MODEL_VERSION", "1.0")}'
         }
-        # Agregar headers de autenticación
+        # Add authentication headers
         auth_headers = self.auth.get_headers()
         default_headers.update(auth_headers)
 
         self.session.headers.update(default_headers)
 
     def list(self, model, filters=None, limit=None, offset=None, ordering=None):
-        """Listar recursos con soporte para filtrado, paginación y ordenamiento"""
-        url = self._build_url(model)
-        params = self._build_query_params(filters, limit, offset, ordering)
+        """List resources with filtering, pagination and ordering support"""
+        try:
+            url = self._build_url(model)
+            params = self._build_query_params(filters, limit, offset, ordering)
 
-        response = self._request_with_retry('GET', url, params=params)
-        data = self._handle_response(response, f"LIST {model.__name__}")
+            response = self._request_with_retry('GET', url, params=params)
+            data = self._handle_response(response, f"LIST {model.__name__}")
 
-        # Extraer datos de lista del formato de respuesta
-        items, total_count = self._extract_list_data(data)
+            # Extract list data from response format
+            items, total_count = self._extract_list_data(data)
 
-        return {
-            'results': [model(**item) for item in items],
-            'count': total_count
-        }
+            return {
+                'results': [model(**item) for item in items],
+                'count': total_count
+            }
+        except (RemoteConnectionError, RemoteAPIError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(
+                f"Unexpected error during list operation: {str(e)}")
 
     def get(self, model, remote_id):
-        url = self._build_url(model, remote_id)
-        response = self._request_with_retry('GET', url)
-        data = self._handle_response(
-            response, f"GET {model.__name__} {remote_id}")
-        return model(**data)
+        """Retrieve specific resource by ID"""
+        try:
+            url = self._build_url(model, remote_id)
+            response = self._request_with_retry('GET', url)
+            data = self._handle_response(
+                response, f"GET {model.__name__} {remote_id}")
+            return model(**data)
+        except (RemoteConnectionError, RemoteAPIError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(
+                f"Unexpected error during get operation: {str(e)}")
 
     def create(self, model, data):
-        url = self._build_url(model)
-        serialized_data = json_serializer(data)
-        response = self._request_with_retry('POST', url, json=serialized_data)
-        result = self._handle_response(response, f"CREATE {model.__name__}")
-        return model(**result)
+        """Create new resource"""
+        try:
+            url = self._build_url(model)
+            serialized_data = json_serializer(data)
+            response = self._request_with_retry(
+                'POST', url, json=serialized_data)
+            result = self._handle_response(
+                response, f"CREATE {model.__name__}")
+            return model(**result)
+        except (RemoteConnectionError, RemoteAPIError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(
+                f"Unexpected error during create operation: {str(e)}")
 
     def update(self, model, remote_id, data):
-        url = self._build_url(model, remote_id)
-        serialized_data = json_serializer(data)
-        response = self._request_with_retry('PUT', url, json=serialized_data)
-        result = self._handle_response(
-            response, f"UPDATE {model.__name__} {remote_id}")
-        return model(**result)
-
-    def delete(self, model, remote_id):
-        url = self._build_url(model, remote_id)
-        response = self._request_with_retry('DELETE', url)
-        self._handle_response(response, f"DELETE {model.__name__} {remote_id}")
-        return True
-
-    def update(self, model, remote_id, data):
-        """Actualización completa de un recurso (PUT)"""
-        url = self._build_url(model, remote_id)
-        serialized_data = json_serializer(data)
-
-        response = self._request_with_retry('PUT', url, json=serialized_data)
-        result = self._handle_response(
-            response, f"UPDATE {model.__name__} {remote_id}")
-        return model(**result)
+        """Full resource update (PUT)"""
+        try:
+            url = self._build_url(model, remote_id)
+            serialized_data = json_serializer(data)
+            response = self._request_with_retry(
+                'PUT', url, json=serialized_data)
+            result = self._handle_response(
+                response, f"UPDATE {model.__name__} {remote_id}")
+            return model(**result)
+        except (RemoteConnectionError, RemoteAPIError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(
+                f"Unexpected error during update operation: {str(e)}")
 
     def patch(self, model, remote_id, data):
-        """Actualización parcial de un recurso (PATCH)"""
-        url = self._build_url(model, remote_id)
-        serialized_data = json_serializer(data)
+        """Partial resource update (PATCH)"""
+        try:
+            url = self._build_url(model, remote_id)
+            serialized_data = json_serializer(data)
+            response = self._request_with_retry(
+                'PATCH', url, json=serialized_data)
+            result = self._handle_response(
+                response, f"PATCH {model.__name__} {remote_id}")
+            return model(**result)
+        except (RemoteConnectionError, RemoteAPIError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(
+                f"Unexpected error during patch operation: {str(e)}")
 
-        response = self._request_with_retry('PATCH', url, json=serialized_data)
-        result = self._handle_response(
-            response, f"PATCH {model.__name__} {remote_id}")
-        return model(**result)
+    def delete(self, model, remote_id):
+        """Delete resource"""
+        try:
+            url = self._build_url(model, remote_id)
+            response = self._request_with_retry('DELETE', url)
+            self._handle_response(
+                response, f"DELETE {model.__name__} {remote_id}")
+            return True
+        except (RemoteConnectionError, RemoteAPIError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(
+                f"Unexpected error during delete operation: {str(e)}")
 
     def validate_model_config(self, model):
+        """Validate model has required configuration"""
         endpoint = model.get_remote_endpoint()
         if not endpoint:
             raise ConfigurationError(
-                f"El modelo {model.__name__} debe tener configurado un remote_endpoint"
+                f"Model {model.__name__} must have remote_endpoint configured"
             )
 
     def _build_url(self, model, resource_id=None):
-        """Construir URL completa para el endpoint"""
+        """Build complete URL for endpoint"""
         self.validate_model_config(model)
         endpoint = model.get_remote_endpoint()
         base_url = self.base_url.rstrip('/')
@@ -128,13 +163,12 @@ class HttpBackend(BaseBackend):
         url = urljoin(f"{base_url}/", endpoint_path)
         if resource_id is not None:
             url = urljoin(f"{url}/", f"{resource_id}/")
-
         return url
 
     def _extract_list_data(self, data):
-        """Extraer datos de lista de diferentes formatos de respuesta"""
+        """Extract list data from different response formats"""
         if isinstance(data, dict):
-            # Formatos comunes de APIs
+            # Common API formats
             if 'results' in data:
                 return data['results'], data.get('count', len(data['results']))
             elif 'data' in data:
@@ -149,48 +183,47 @@ class HttpBackend(BaseBackend):
             return [], 0
 
     def _build_query_params(self, filters=None, limit=None, offset=None, ordering=None):
-        """Construir parámetros de query para la solicitud"""
+        """Build query parameters for request"""
         params = {}
 
-        # Filtros
+        # Filters
         if filters:
             params.update(self._normalize_filters(filters))
 
-        # Paginación
+        # Pagination
         if limit is not None:
             params['limit'] = limit
         if offset is not None:
             params['offset'] = offset
 
-        # Ordenamiento
+        # Ordering
         if ordering:
             params['ordering'] = ','.join(ordering)
 
         return params
 
     def _normalize_filters(self, filters):
-        """Normalizar filtros para formato de query parameters"""
+        """Normalize filters for query parameters format"""
         normalized = {}
         for key, value in filters.items():
+            # Convert Python values to API-compatible strings
             if value is True:
                 value = 'true'
             elif value is False:
                 value = 'false'
             elif value is None:
                 value = 'null'
-            if '__' in key:
-                # Ejemplo: precio__gt -> precio_gt
-                normalized[key.replace('__', '__')] = value
-            else:
-                normalized[key] = value
+
+            # Keep original key (don't replace __ with _)
+            normalized[key] = value
 
         return normalized
 
     def _handle_response(self, response, operation):
-        """Manejar respuesta HTTP"""
+        """Handle HTTP response with proper error handling"""
         if response.status_code >= 400:
             raise RemoteAPIError(
-                message=f"Error en {operation}: {response.status_code} - {response.text}",
+                message=f"Error in {operation}: {response.status_code} - {response.text}",
                 status_code=response.status_code,
                 response_data=response.text
             )
@@ -199,29 +232,34 @@ class HttpBackend(BaseBackend):
             return response.json()
         except ValueError as e:
             raise RemoteAPIError(
-                message=f"Error parseando JSON en {operation}: {e}",
+                message=f"JSON parsing error in {operation}: {str(e)}",
+                status_code=response.status_code,
+                response_data=response.text
+            )
+        except Exception as e:
+            raise RemoteAPIError(
+                message=f"Response processing error in {operation}: {str(e)}",
                 status_code=response.status_code,
                 response_data=response.text
             )
 
     def _request_with_retry(self, method, url, **kwargs):
-        """Realizar petición con reintentos y manejo de autenticación"""
-
-        # Aplicar autenticación a la solicitud
+        """Execute request with retries and authentication handling"""
+        # Apply authentication to request
         self.auth.authenticate_request(kwargs)
 
         for attempt in range(self.max_retries + 1):
             try:
-                # Verificar y refrescar autenticación si es necesario
+                # Check and refresh authentication if needed
                 if self.auth.is_expired():
                     self.auth.refresh_auth()
-                    self._setup_session_headers()  # Actualizar headers después del refresh
+                    self._setup_session_headers()
 
                 response = self.session.request(
                     method, url, timeout=self.timeout, **kwargs
                 )
 
-                # Manejar errores de autenticación con reintento
+                # Handle authentication errors with retry
                 if response.status_code == 401 and attempt < self.max_retries:
                     self.auth.refresh_auth()
                     self._setup_session_headers()
@@ -229,30 +267,35 @@ class HttpBackend(BaseBackend):
 
                 return response
 
-            except requests.exceptions.Timeout:
+            except requests.exceptions.Timeout as e:
                 if attempt == self.max_retries:
                     raise RemoteConnectionError(
-                        f"Timeout después de {self.max_retries} intentos para {method} {url}"
+                        f"Timeout after {self.max_retries} attempts for {method} {url}: {str(e)}"
                     )
             except requests.exceptions.ConnectionError as e:
                 if attempt == self.max_retries:
                     raise RemoteConnectionError(
-                        f"Error de conexión después de {self.max_retries} intentos para {method} {url}: {e}"
+                        f"Connection error after {self.max_retries} attempts for {method} {url}: {str(e)}"
                     )
             except requests.exceptions.RequestException as e:
                 if attempt == self.max_retries:
                     raise RemoteConnectionError(
-                        f"Error de red después de {self.max_retries} intentos para {method} {url}: {e}"
+                        f"Network error after {self.max_retries} attempts for {method} {url}: {str(e)}"
+                    )
+            except Exception as e:
+                if attempt == self.max_retries:
+                    raise RemoteConnectionError(
+                        f"Unexpected error during request to {method} {url}: {str(e)}"
                     )
 
 
 class StandardHttpBackend(HttpBackend):
     """
-    Backend HTTP para APIs que siguen estándares comunes (Django REST Framework, JSON API, etc.)
+    HTTP backend for standard APIs (Django REST Framework, JSON API, etc.)
     """
 
     def _extract_list_data(self, data):
-        """Extraer datos de lista para APIs estándar"""
+        """Extract list data for standard APIs"""
         if isinstance(data, dict):
             # Django REST Framework
             if 'results' in data:
@@ -265,22 +308,28 @@ class StandardHttpBackend(HttpBackend):
 
 class SimpleHttpBackend(HttpBackend):
     """
-    Backend HTTP simplificado para APIs básicas que devuelven arrays directamente
+    Simplified HTTP backend for basic APIs returning arrays directly
     """
 
     def list(self, model, filters=None, limit=None, offset=None, ordering=None):
-        """Listar recursos - versión simplificada que espera arrays directos"""
-        url = self._build_url(model)
-        params = self._build_query_params(filters, limit, offset, ordering)
+        """List resources - simplified version expecting direct arrays"""
+        try:
+            url = self._build_url(model)
+            params = self._build_query_params(filters, limit, offset, ordering)
 
-        response = self._request_with_retry('GET', url, params=params)
-        data = self._handle_response(response, f"LIST {model.__name__}")
+            response = self._request_with_retry('GET', url, params=params)
+            data = self._handle_response(response, f"LIST {model.__name__}")
 
-        # Esperar array directo
-        if not isinstance(data, list):
-            data = []
+            # Expect direct array
+            if not isinstance(data, list):
+                data = []
 
-        return {
-            'results': [model(**item) for item in data],
-            'count': len(data)
-        }
+            return {
+                'results': [model(**item) for item in data],
+                'count': len(data)
+            }
+        except (RemoteConnectionError, RemoteAPIError):
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(
+                f"Unexpected error during list operation: {str(e)}")
