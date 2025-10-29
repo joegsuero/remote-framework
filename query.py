@@ -15,7 +15,7 @@ class RemoteQuerySet:
 
     def __init__(self, model, backend=None):
         self.model = model
-        self._cached_result = None
+        self._cached_raw = None
         self._cached_count = None
         self._backend = self._initialize_backend(backend)
         self._filters = {}
@@ -54,21 +54,30 @@ class RemoteQuerySet:
         """Return new QuerySet with matching objects."""
         clone = self._clone()
         clone._filters.update(kwargs)
-        clone._clear_cache()
         return clone
 
     def exclude(self, **kwargs):
         """Return new QuerySet with non-matching objects."""
         clone = self._clone()
         # TODO: Implement proper exclusion when backend supports it
-        clone._clear_cache()
         return clone
 
     def order_by(self, *fields):
         """Return new QuerySet with specified ordering."""
         clone = self._clone()
         clone._ordering = list(fields)
-        clone._clear_cache()
+        return clone
+
+    def limit(self, count):
+        """Limit number of results (equivalent to [:count])."""
+        clone = self._clone()
+        clone._limit = count
+        return clone
+
+    def offset(self, count):
+        """Skip number of results (equivalent to [count:])."""
+        clone = self._clone()
+        clone._offset = count
         return clone
 
     # === EXECUTION METHODS (RETURN RESULTS) ===
@@ -78,7 +87,6 @@ class RemoteQuerySet:
         try:
             queryset = self.filter(**kwargs) if kwargs else self
             results = list(queryset[:2])
-
             if not results:
                 raise ObjectDoesNotExist(
                     f"{self.model._meta.object_name} matching query does not exist.")
@@ -95,8 +103,10 @@ class RemoteQuerySet:
     def first(self):
         """Return first object or None."""
         try:
-            results = list(self[:1])
-            return results[0] if results else None
+            clone = self._clone()
+            clone._limit = 1
+            raw = clone._fetch_raw()
+            return self.model(**raw[0]) if raw else None
         except (RemoteConnectionError, RemoteAPIError, AuthError):
             raise
         except Exception as e:
@@ -117,8 +127,10 @@ class RemoteQuerySet:
         try:
             if self._cached_count is not None:
                 return self._cached_count
-            if self._cached_result is None:
-                self._execute()
+            clone = self._clone()
+            clone._limit = 0
+            clone._fetch_raw()
+            self._cached_count = clone._cached_count
             return self._cached_count
         except (RemoteConnectionError, RemoteAPIError, AuthError):
             raise
@@ -128,7 +140,9 @@ class RemoteQuerySet:
     def exists(self):
         """Return True if QuerySet contains any results."""
         try:
-            return self.count() > 0
+            clone = self._clone()
+            clone._limit = 1
+            return bool(clone._fetch_raw())
         except (RemoteConnectionError, RemoteAPIError, AuthError):
             raise
         except Exception as e:
@@ -276,22 +290,6 @@ class RemoteQuerySet:
         except Exception as e:
             raise RemoteConnectionError(f"Failed in bulk_create: {e}")
 
-    # === PAGINATION METHODS ===
-
-    def limit(self, count):
-        """Limit number of results (equivalent to [:count])."""
-        clone = self._clone()
-        clone._limit = count
-        clone._clear_cache()
-        return clone
-
-    def offset(self, count):
-        """Skip number of results (equivalent to [count:])."""
-        clone = self._clone()
-        clone._offset = count
-        clone._clear_cache()
-        return clone
-
     # === UTILITY METHODS ===
 
     def earliest(self, field_name=None):
@@ -331,7 +329,30 @@ class RemoteQuerySet:
 
     def none(self):
         """Return empty QuerySet."""
-        return []
+        clone = self._clone()
+        clone._cached_raw = []
+        clone._cached_count = 0
+        return clone
+
+    def json(self):
+        """Return raw serialized data as list of dicts."""
+        return list(self._fetch_raw())
+
+    # === UNIMPLEMENTED METHODS (FOR FUTURE) ===
+
+    def values(self, *fields):
+        """Return QuerySet that returns dictionaries instead of model instances."""
+        raise NotImplementedError(
+            "values() not implemented for RemoteQuerySet")
+
+    def values_list(self, *fields, flat=False):
+        """Return QuerySet that returns tuples of values."""
+        raise NotImplementedError(
+            "values_list() not implemented for RemoteQuerySet")
+
+    def iterator(self, chunk_size=None):
+        """Return iterator over results."""
+        return iter(self)
 
     # === INTERNAL METHODS ===
 
@@ -344,15 +365,10 @@ class RemoteQuerySet:
         clone._ordering = self._ordering.copy()
         return clone
 
-    def _clear_cache(self):
-        """Clear results cache."""
-        self._cached_result = None
-        self._cached_count = None
-
-    def _execute(self):
-        """Execute query and cache results."""
-        if self._cached_result is not None:
-            return self._cached_result
+    def _fetch_raw(self):
+        """Fetch and cache raw results from backend."""
+        if self._cached_raw is not None:
+            return self._cached_raw
 
         try:
             data = self._backend.list(
@@ -363,10 +379,9 @@ class RemoteQuerySet:
                 ordering=self._ordering
             )
 
-            self._cached_count = data.get(
-                'count', len(data.get('results', [])))
-            self._cached_result = data.get('results', [])
-            return self._cached_result
+            self._cached_raw = data.get('results', [])
+            self._cached_count = data.get('count', len(self._cached_raw))
+            return self._cached_raw
         except (RemoteConnectionError, RemoteAPIError, AuthError):
             raise
         except Exception as e:
@@ -377,7 +392,8 @@ class RemoteQuerySet:
     def __iter__(self):
         """Make QuerySet iterable."""
         try:
-            return iter(self._execute())
+            for item in self._fetch_raw():
+                yield self.model(**item)
         except (RemoteConnectionError, RemoteAPIError, AuthError):
             raise
         except Exception as e:
@@ -389,22 +405,30 @@ class RemoteQuerySet:
         try:
             if isinstance(key, slice):
                 clone = self._clone()
-                if key.start is not None:
-                    clone._offset = key.start
+                start = key.start or 0
+                if self._offset:
+                    start += self._offset
+                clone._offset = start
                 if key.stop is not None:
-                    clone._limit = key.stop - (key.start or 0)
-                return clone._execute()
+                    clone._limit = key.stop - start
+                if key.step is not None:
+                    raise NotImplementedError("Slicing step not supported")
+                return clone
             else:
                 if key < 0:
-                    total_count = self.count()
-                    if abs(key) > total_count:
+                    if self._cached_count is None:
+                        self.count()
+                    if abs(key) > self._cached_count:
                         raise IndexError("Index out of range")
-                    key = total_count + key
+                    key = self._cached_count + key
 
-                results = list(self[key:key + 1])
-                if not results:
+                clone = self._clone()
+                clone._offset = (clone._offset or 0) + key
+                clone._limit = 1
+                raw = clone._fetch_raw()
+                if not raw:
                     raise IndexError("Index out of range")
-                return results[0]
+                return self.model(**raw[0])
         except (RemoteConnectionError, RemoteAPIError, AuthError):
             raise
         except Exception as e:
@@ -433,19 +457,3 @@ class RemoteQuerySet:
                     f"[filters: {self._filters}, limit: {self._limit}, "
                     f"offset: {self._offset}, ordering: {self._ordering}] "
                     f"(Error: {e})>")
-
-    # === UNIMPLEMENTED METHODS (FOR FUTURE) ===
-
-    def values(self, *fields):
-        """Return QuerySet that returns dictionaries instead of model instances."""
-        raise NotImplementedError(
-            "values() not implemented for RemoteQuerySet")
-
-    def values_list(self, *fields, flat=False):
-        """Return QuerySet that returns tuples of values."""
-        raise NotImplementedError(
-            "values_list() not implemented for RemoteQuerySet")
-
-    def iterator(self, chunk_size=None):
-        """Return iterator over results."""
-        return iter(self)

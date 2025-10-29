@@ -61,7 +61,7 @@ class HttpBackend(BaseBackend):
             items, total_count = self._extract_list_data(data)
 
             return {
-                'results': [model(**item) for item in items],
+                'results': items,
                 'count': total_count
             }
         except (RemoteConnectionError, RemoteAPIError):
@@ -327,7 +327,7 @@ class SimpleHttpBackend(HttpBackend):
                 data = []
 
             return {
-                'results': [model(**item) for item in data],
+                'results': data,
                 'count': len(data)
             }
         except (RemoteConnectionError, RemoteAPIError):
