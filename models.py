@@ -6,6 +6,7 @@ class RemoteModel(models.Model):
     """
     Clase base para modelos remotos (versión simplificada)
     """
+    remote_id = models.BigIntegerField(primary_key=True)
     id = models.BigIntegerField()
 
     remote_base_url = None
