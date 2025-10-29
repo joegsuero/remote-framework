@@ -15,7 +15,7 @@ class RemoteFrameworkMixin:
         if hasattr(self, 'queryset') and self.queryset is not None:
             model = self.queryset.model
             print("Here")
-            return [f.name for f in model._meta.fields if f.name not in ['id', 'pk']]
+            return [f.name for f in model._meta.fields if f.name not in ['pk']]
         return []
 
     @property

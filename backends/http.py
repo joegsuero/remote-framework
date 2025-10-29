@@ -158,7 +158,9 @@ class HttpBackend(BaseBackend):
         """Build complete URL for endpoint"""
         self.validate_model_config(model)
         endpoint = model.get_remote_endpoint()
-        base_url = self.base_url.rstrip('/')
+        model_base_url = model.get_remote_base_url()
+        base_url = model_base_url if model_base_url else self.base_url
+        base_url = base_url.rstrip('/')
         endpoint_path = endpoint.lstrip('/')
         url = urljoin(f"{base_url}/", endpoint_path)
         if resource_id is not None:
