@@ -11,10 +11,9 @@ class RemoteFrameworkMixin:
 
     @cached_property
     def _model_fields(self):
-        """Una sola propiedad que usan ambos"""
+        """A property that is used by the following methods"""
         if hasattr(self, 'queryset') and self.queryset is not None:
             model = self.queryset.model
-            print("Here")
             return [f.name for f in model._meta.fields if f.name not in ['pk']]
         return []
 

@@ -4,7 +4,7 @@ from .manager import RemoteManager
 
 class RemoteModel(models.Model):
     """
-    Clase base para modelos remotos (versión simplificada)
+    Clase base para modelos remotos
     """
     remote_id = models.BigIntegerField(primary_key=True)
     id = models.BigIntegerField()
