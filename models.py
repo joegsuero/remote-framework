@@ -22,7 +22,11 @@ class RemoteModel(models.Model):
     def __init__(self, *args, **kwargs):
         self._state = {}
         kwargs['remote_id'] = kwargs.get('id', kwargs.get('pk', None))
+        self._raw_data = kwargs.copy()
         super().__init__(*args, **kwargs)
+
+    def json(self):
+        return self._raw_data
 
     @classmethod
     def get_remote_base_url(cls):
