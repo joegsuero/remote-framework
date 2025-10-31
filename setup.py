@@ -1,29 +1,58 @@
-from setuptools import setup, find_packages
+import setuptools
 
-setup(
-    name='django-remote-framework',
-    version='0.1.0',
-    packages=find_packages(),
-    include_package_data=True,
-    install_requires=[
-        'Django',
-        'djangorestframework',
-        'dj-url-filter',
-        'requests',
-        'django-cors-headers'
-    ],
-    author='José Daniel García Suero',
-    author_email='104640009+joegsuero@users.noreply.github.com',
-    description='Framework for design efficient comunication among microservices',
-    long_description=open('README.md').read(),
-    long_description_content_type='text/markdown',
-    url='https://github.com/joegsuero/django-remote-framework',
+with open("README.md", "r", encoding="utf-8") as fh:
+    long_description = fh.read()
+
+INSTALL_REQUIRES = [
+    'requests>=2.25.1',
+    'Django>=3.2',
+]
+
+SERVER_REQUIRES = [
+    'djangorestframework>=3.12.0',
+    'dj-url-filter==0.4.4'
+]
+
+TEST_REQUIRES = [
+    'pytest>=7.0',
+    'pytest-django>=4.5.2',
+    'pytest-cov>=3.0',
+    'responses>=0.18.0',
+    'coverage',
+]
+
+
+setuptools.setup(
+    name="django-remote-framework",
+    version="1.0.0",
+    author="José Daniel García Suero",
+    description="ORM-like framework for integrating remote APIs into Django models.",
+    long_description=long_description,
+    long_description_content_type="text/markdown",
+    url="https://github.com/joegsuero/django-remote-framework",
+    license="MIT",
+
+    packages=setuptools.find_packages(exclude=['tests', 'tests.*']),
+
+    install_requires=INSTALL_REQUIRES,
+
+    extras_require={
+        # Para desarrolladores que usan el Mixin del lado del servidor
+        "server": SERVER_REQUIRES,
+        # Para CI/CD y desarrollo (tests, cobertura, etc.)
+        "dev": SERVER_REQUIRES + TEST_REQUIRES,
+        "test": TEST_REQUIRES,
+    },
+
     classifiers=[
-        'Programming Language :: Python :: 3',
-        'License :: OSI Approved :: MIT License',
-        'Operating System :: OS Independent',
-        'Framework :: Django',
-        'Topic :: Software Development :: Microservices Framework',
+        "Programming Language :: Python :: 3",
+        "License :: OSI Approved :: MIT License",
+        "Operating System :: OS Independent",
+        "Framework :: Django",
+        "Framework :: Django :: 3.2",
+        "Framework :: Django :: 4.0",
+        "Topic :: Software Development :: Libraries :: Application Frameworks",
     ],
-    python_requires='>=3.8',
+
+    python_requires='>=3.7',
 )
