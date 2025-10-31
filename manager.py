@@ -5,24 +5,19 @@ from .exceptions import RemoteConnectionError
 
 
 class RemoteManager(models.Manager):
-    """
-    Manager que utiliza RemoteQuerySet y gestiona
-    la instancia del backend cacheada.
-    """
+    """Manager using RemoteQuerySet and handling cached backend instance."""
 
     def _initialize_backend(self):
-        """
-        Crea la instancia del backend.
-        Esta lógica se ha movido desde el RemoteQuerySet.
-        """
-        # self.model es inyectado por Django
+        """Creates and returns the backend instance."""
         try:
-            auth_method = getattr(self.model, 'remote_auth_method', None)
-            auth_config = getattr(self.model, 'remote_auth_config', {})
-            timeout = getattr(self.model, 'remote_timeout', None)
-            max_retries = getattr(self.model, 'remote_max_retries', None)
+            # Fetch config from the model class
+            Model = self.model
+            auth_method = getattr(Model, 'remote_auth_method', None)
+            auth_config = getattr(Model, 'remote_auth_config', {})
+            timeout = getattr(Model, 'remote_timeout', None)
+            max_retries = getattr(Model, 'remote_max_retries', None)
 
-            # Asumimos 'http' por ahora, como en tu QuerySet
+            # Assuming 'http' is the default backend type
             backend_class = get_backend('http')
 
             return backend_class(
@@ -35,31 +30,16 @@ class RemoteManager(models.Manager):
             raise RemoteConnectionError(f"Failed to initialize backend: {e}")
 
     def get_backend(self):
-        """
-        Devuelve la instancia del backend, creándola y cacheándola
-        la primera vez que se llama.
-
-        ¡Este método no ejecuta ninguna llamada de red!
-        """
-        # Usamos _cached_backend para almacenar la instancia.
-        # 'hasattr' es una forma segura de comprobarlo en el ciclo de vida de Django.
+        """Returns the backend instance (creates and caches on first call)."""
         if not hasattr(self, '_cached_backend'):
             self._cached_backend = self._initialize_backend()
         return self._cached_backend
 
     def get_queryset(self):
-        """
-        Este es el "gancho" principal. Django llama a esto
-        para obtener la instancia base del QuerySet.
-        """
-        # 1. Obtenemos el backend (cacheado o nuevo)
+        """Django hook to get the base QuerySet instance."""
         backend = self.get_backend()
-
-        # 2. Inyectamos el backend en el nuevo QuerySet
         return RemoteQuerySet(self.model, backend=backend)
 
     def create(self, **kwargs):
-        """
-        Método de conveniencia para 'objects.create()'.
-        """
+        """Convenience method for 'objects.create()'."""
         return self.get_queryset().create(**kwargs)
