@@ -17,17 +17,26 @@ class RemoteQuerySet:
         self.model = model
         self._cached_raw = None
         self._cached_count = None
+
         self._backend = self._initialize_backend(backend)
+
         self._filters = {}
         self._limit = None
         self._offset = None
         self._ordering = []
 
     def _initialize_backend(self, backend=None):
-        """Initialize backend with model configuration."""
+        """
+        Initialize backend.
+        Si el manager nos pasa un backend, lo usamos.
+        Si no, creamos uno (fallback).
+        """
         if backend:
             return backend
 
+        # --- INICIO DEL FALLBACK ---
+        # Esta lógica ahora es redundante si siempre se usa el Manager,
+        # pero es bueno mantenerla por robustez.
         try:
             auth_method = getattr(self.model, 'remote_auth_method', None)
             auth_config = getattr(self.model, 'remote_auth_config', {})

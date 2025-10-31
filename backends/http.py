@@ -132,14 +132,20 @@ class HttpBackend(BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during patch operation: {str(e)}")
 
-    def delete(self, model, remote_id):
+    def delete(self, model, remote_id, get_instance=False):
         """Delete resource"""
         try:
             url = self._build_url(model, remote_id)
-            response = self._request_with_retry('DELETE', url)
-            self._handle_response(
+            params = {}
+            if get_instance:
+                params = self._build_query_params(
+                    filters={'get_instance': get_instance})
+            response = self._request_with_retry('DELETE', url, params=params)
+            result = self._handle_response(
                 response, f"DELETE {model.__name__} {remote_id}")
-            return True
+            if result and type(result) != bool:
+                return model(**result)
+            return result
         except (RemoteConnectionError, RemoteAPIError):
             raise
         except Exception as e:
@@ -223,6 +229,10 @@ class HttpBackend(BaseBackend):
 
     def _handle_response(self, response, operation):
         """Handle HTTP response with proper error handling"""
+
+        if response.status_code == 204:
+            return True
+
         if response.status_code >= 400:
             raise RemoteAPIError(
                 message=f"Error in {operation}: {response.status_code} - {response.text}",
@@ -232,7 +242,7 @@ class HttpBackend(BaseBackend):
 
         try:
             return response.json()
-        except ValueError as e:
+        except ValueError as e:  # requests 2.27+ usa JSONDecodeError, que hereda de ValueError
             raise RemoteAPIError(
                 message=f"JSON parsing error in {operation}: {str(e)}",
                 status_code=response.status_code,
