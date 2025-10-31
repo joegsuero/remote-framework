@@ -16,66 +16,91 @@ class BaseBackend(ABC):
         self._session = None
         self._setup_backend(**kwargs)
 
-    # Intialization methods
+    # --- INITIALIZATION ---
+
     def _get_config_value(self, setting_name, provided_value, default):
+        """Get config from provided value, Django settings, or default."""
         if provided_value is not None:
             return provided_value
         return getattr(settings, setting_name, default)
 
     def _setup_backend(self, **kwargs):
+        """Hook for backend-specific initialization."""
         pass
 
-    # Core CRUD operations (abstract)
+    # --- CORE CRUD (ABSTRACT) ---
+
     @abstractmethod
     def list(self, model, filters=None, limit=None, offset=None, ordering=None):
+        """Retrieve a list of remote objects."""
         pass
 
     @abstractmethod
     def get(self, model, remote_id):
+        """Retrieve a single remote object by ID."""
         pass
 
     @abstractmethod
     def create(self, model, data):
+        """Create a new remote object (POST)."""
         pass
 
     @abstractmethod
     def update(self, model, remote_id, data):
+        """Update a remote object (PUT/full replacement)."""
         pass
+
+    # PATCH is optional for partial updates.
+    def patch(self, model, remote_id, data):
+        """Partially update a remote object (PATCH)."""
+        # Default to full update if PATCH is not implemented
+        return self.update(model, remote_id, data)
 
     @abstractmethod
     def delete(self, model, remote_id):
+        """Delete a remote object."""
         pass
 
-    # Bulk operations
+    # --- BULK OPERATIONS ---
+
     def bulk_create(self, model, objects_data):
+        """Create multiple objects (default: sequential create)."""
         return [self.create(model, data) for data in objects_data]
 
     def bulk_update(self, model, objects_data):
+        """Update multiple objects (default: sequential update)."""
         results = []
         for data in objects_data:
-            if 'remote_id' not in data:
+            remote_id = data.get('remote_id')
+            if not remote_id:
                 raise ValueError("remote_id required for bulk_update")
-            results.append(self.update(model, data['remote_id'], data))
+            results.append(self.update(model, remote_id, data))
         return results
 
-    # Query operations
+    # --- QUERY OPERATIONS ---
+
     def count(self, model, filters=None):
+        """Return total count (default: list all and count)."""
         return len(self.list(model, filters=filters))
 
     def exists(self, model, remote_id):
+        """Check if an object exists by ID."""
         try:
             self.get(model, remote_id)
             return True
         except RemoteAPIError as e:
-            if e.status_code == 404:
+            if getattr(e, 'status_code', 0) == 404:
                 return False
             raise
 
-    # Utility methods
+    # --- UTILITY METHODS ---
+
     def _handle_response(self, response, operation):
+        """Hook to process raw API response and handle errors."""
         pass
 
     def _validate_model_config(self, model):
+        """Ensure the model has required remote configuration."""
         if not hasattr(model, 'get_remote_endpoint'):
             raise ConfigurationError(
                 f"Model {model.__name__} must implement get_remote_endpoint()"
