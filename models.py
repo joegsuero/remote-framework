@@ -7,7 +7,7 @@ class RemoteModel(models.Model):
     """
     Clase base para modelos remotos
     """
-    remote_id = models.BigIntegerField(primary_key=True)
+    remote_id = models.CharField(primary_key=True)
     id = models.BigIntegerField()
 
     remote_base_url = None
@@ -17,12 +17,15 @@ class RemoteModel(models.Model):
     remote_timeout = None
     remote_max_retries = None
 
+    pk_field = 'id'
+
     class Meta:
         abstract = True
+        managed = False
 
     def __init__(self, *args, **kwargs):
         self._state = {}
-        kwargs['remote_id'] = kwargs.get('id', kwargs.get('pk', None))
+        kwargs['remote_id'] = kwargs.get(self.pk_field)
         self._raw_data = kwargs.copy()
         super().__init__(*args, **kwargs)
 
@@ -87,10 +90,8 @@ class RemoteModel(models.Model):
         if hasattr(instance, '_raw_data'):
             self._raw_data = instance._raw_data
 
-        if self.id and not self.remote_id:
-            self.remote_id = self.id
-
-    # --- NUEVOS MÉTODOS DE INSTANCIA ---
+        if getattr(self, self.pk_field) and not self.remote_id:
+            self.remote_id = getattr(self, self.pk_field)
 
     def save(self, force_insert=False, force_update=False, update_fields=None):
         """
@@ -103,9 +104,9 @@ class RemoteModel(models.Model):
             raise ValueError("Cannot force both insert and update")
 
         backend = self._get_backend()
-        # El PK de este modelo es 'remote_id'
-        pk_value = self.pk
-
+        pk_value = getattr(self, self.pk_field)
+        if not pk_value:
+            pk_value = getattr(self, 'pk')
         if pk_value is None:
             force_insert = True
 
@@ -136,11 +137,13 @@ class RemoteModel(models.Model):
         """
         Borra la instancia en el servicio remoto.
         """
-        pk_value = self.pk
+        pk_value = getattr(self, self.pk_field)
+        if not pk_value:
+            pk_value = getattr(self, 'pk')
         if pk_value is None:
             raise ValueError(
                 f"{self._meta.object_name} object can't be deleted because "
-                f"its primary key attribute is set to None."
+                f"its {self.pk_field} attribute is set to None."
             )
 
         backend = self._get_backend()
@@ -152,7 +155,7 @@ class RemoteModel(models.Model):
             if deleted_data:
 
                 self._update_self_from_instance(deleted_data)
-                self.pk = None
+                setattr(self, self.pk_field, None)
             return deleted_data
 
         except Exception as e:
