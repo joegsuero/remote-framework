@@ -16,7 +16,7 @@ REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError)
 class HttpBackend(BaseBackend):
 
     def __init__(self, base_url=None, auth_method=None, auth_config=None,
-                 timeout=None, max_retries=None, config=None, **kwargs):
+                 timeout=None, max_retries=None, config: RemoteSettings = None, **kwargs):
 
         super().__init__(
             config=config,
