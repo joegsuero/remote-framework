@@ -32,7 +32,7 @@ setuptools.setup(
     url="https://github.com/joegsuero/django-remote-framework",
     license="MIT",
 
-    packages=setuptools.find_packages(exclude=['tests', 'tests.*']),
+    packages=setuptools.find_packages(include=['remote_framework']),
 
     install_requires=INSTALL_REQUIRES,
 

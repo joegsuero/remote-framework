@@ -1,5 +1,4 @@
 import requests
-from django.conf import settings
 from urllib.parse import urljoin
 from requests.exceptions import Timeout, ConnectionError, RequestException, JSONDecodeError
 
@@ -7,27 +6,25 @@ from remote_framework.backends.exceptions import ConfigurationError
 from .base import BaseBackend
 from ..exceptions import RemoteConnectionError, RemoteAPIError
 from ..utils.serializers import json_serializer
-# Assuming utils/serializers.py contains json_serializer
+from remote_framework.config import RemoteSettings
 
-# Define exception group for network errors
 REQUESTS_CONNECTION_EXCEPTIONS = (Timeout, ConnectionError, RequestException)
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError)
 
 
 class HttpBackend(BaseBackend):
-    """HTTP/REST backend for RemoteModel. Handles session, auth, and requests."""
 
     def __init__(self, base_url=None, auth_method=None, auth_config=None,
-                 timeout=None, max_retries=None, **kwargs):
+                 timeout=None, max_retries=None, config: RemoteSettings = None, **kwargs):
+
+        super().__init__(config=config, timeout=timeout, max_retries=max_retries, **kwargs)
 
         self.base_url = self._get_config_value(
-            'REMOTE_MODEL_BASE_URL', base_url, '')
+            'REMOTE_MODEL_BASE_URL', base_url)
         self.auth_method = self._get_config_value(
-            'REMOTE_MODEL_AUTH_METHOD', auth_method, 'none')
+            'REMOTE_MODEL_AUTH_METHOD', auth_method)
         self.auth_config = self._get_config_value(
-            'REMOTE_MODEL_AUTH_CONFIG', auth_config, {})
-
-        super().__init__(timeout=timeout, max_retries=max_retries, **kwargs)
+            'REMOTE_MODEL_AUTH_CONFIG', auth_config or {})
 
     # --- SETUP & AUTHENTICATION ---
 
@@ -43,11 +40,10 @@ class HttpBackend(BaseBackend):
         self._setup_session_headers()
 
     def _setup_session_headers(self):
-        """Configure default session headers."""
+        """Configure default session headers"""
         default_headers = {
             'Content-Type': 'application/json',
-            # Use Django settings for version, fall back to a default
-            'User-Agent': f'Django-RemoteModel/{getattr(settings, "REMOTE_MODEL_VERSION", "1.0")}'
+            'User-Agent': f'Django-RemoteModel/{self.config.get_value("REMOTE_MODEL_VERSION", "1.0")}'
         }
 
         # Merge authentication headers

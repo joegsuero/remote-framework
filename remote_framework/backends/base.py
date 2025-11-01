@@ -1,28 +1,40 @@
 from abc import ABC, abstractmethod
-from django.conf import settings
 
 from remote_framework.backends.exceptions import ConfigurationError
 from ..exceptions import RemoteAPIError
 
 
+from abc import ABC, abstractmethod
+
+from remote_framework.backends.exceptions import ConfigurationError
+from remote_framework.exceptions import RemoteAPIError
+from remote_framework.config import SETTINGS, RemoteSettings
+
+
 class BaseBackend(ABC):
     """Abstract base class for all RemoteModel backends."""
 
-    def __init__(self, timeout=None, max_retries=None, **kwargs):
+    def __init__(self, config=None, timeout=None, max_retries=None, **kwargs):
+        # Use injected config or global SETTINGS object
+        self.config: RemoteSettings = config if config is not None else SETTINGS
+
+        # Resolve core configuration values
         self.timeout = self._get_config_value(
-            'REMOTE_MODEL_TIMEOUT', timeout, 30)
+            'REMOTE_MODEL_TIMEOUT', timeout)
         self.max_retries = self._get_config_value(
-            'REMOTE_MODEL_MAX_RETRIES', max_retries, 3)
+            'REMOTE_MODEL_MAX_RETRIES', max_retries)
         self._session = None
         self._setup_backend(**kwargs)
 
-    # --- INITIALIZATION ---
-
-    def _get_config_value(self, setting_name, provided_value, default):
-        """Get config from provided value, Django settings, or default."""
+    def _get_config_value(self, setting_name, provided_value):
+        """
+        Retrieves config value: 1. provided value, 2. self.config (global/injected).
+        """
         if provided_value is not None:
             return provided_value
-        return getattr(settings, setting_name, default)
+
+        # Use the config object's safe getter
+        return self.config.get_value(setting_name)
 
     def _setup_backend(self, **kwargs):
         """Hook for backend-specific initialization."""
