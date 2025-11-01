@@ -15,7 +15,7 @@ class RemoteModel(models.Model):
     remote_auth_config = {}
     remote_timeout = None
     remote_max_retries = None
-
+   
     # The 'pk_field' field below must be overwritten in the model definition if the PK source is another field
     pk_field = 'id'
 
@@ -46,7 +46,7 @@ class RemoteModel(models.Model):
             return cls.remote_endpoint
         return f"{cls._meta.model_name}s/"
 
-    remotes = RemoteManager()
+    objects = RemoteManager()
 
     # --- HELPER METHODS ---
 
@@ -121,35 +121,8 @@ class RemoteModel(models.Model):
 
         self._update_self_from_instance(updated_instance)
 
-    def _save_locally(self, force_insert=False, force_update=False, update_fields=None):
-        """
-        Saves the current instance data to the local Django database.
-        Raises an exception if Meta.managed is False.
-        """
-
-        # EXPLICIT VALIDATION REQUIRED
-        if not self._meta.managed:
-            raise ValueError(
-                f"Cannot save {self._meta.object_name} locally because its Meta.managed "
-                f"is set to False. To use save(local=True), please define the model "
-                f"with 'class Meta: managed = True' to enable local persistence."
-            )
-
-        try:
-            super().save(force_insert=force_insert,
-                         force_update=force_update, update_fields=update_fields)
-        except Exception as e:
-            raise RemoteConnectionError(f"Failed to save object locally: {e}")
-
-    def save(self, force_insert=False, force_update=False, update_fields=None, local=False):
-        """Saves instance to the remote service (default) OR to the local database (if local=True)."""
-        if local:
-            return self._save_locally(
-                force_insert=force_insert,
-                force_update=force_update,
-                update_fields=update_fields
-            )
-
+    def save(self, force_insert=False, force_update=False, update_fields=None):
+        """Saves instance to the remote service (CREATE or UPDATE)."""
         if force_insert and force_update:
             raise ValueError("Cannot force both insert and update")
 
