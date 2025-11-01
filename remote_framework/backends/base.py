@@ -24,9 +24,8 @@ class BaseBackend(ABC):
         self.max_retries = self._get_config_value(
             'REMOTE_MODEL_MAX_RETRIES', max_retries)
         self._session = None
-        self._setup_backend(**kwargs)
 
-    def _get_config_value(self, setting_name, provided_value):
+    def _get_config_value(self, setting_name, provided_value, default=None):
         """
         Retrieves config value: 1. provided value, 2. self.config (global/injected).
         """
@@ -34,7 +33,7 @@ class BaseBackend(ABC):
             return provided_value
 
         # Use the config object's safe getter
-        return self.config.get_value(setting_name)
+        return self.config.get_value(setting_name, default=default)
 
     def _setup_backend(self, **kwargs):
         """Hook for backend-specific initialization."""

@@ -1,3 +1,4 @@
+from .exceptions import ConfigurationError
 import requests
 from urllib.parse import urljoin
 from requests.exceptions import Timeout, ConnectionError, RequestException, JSONDecodeError
@@ -15,27 +16,39 @@ REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError)
 class HttpBackend(BaseBackend):
 
     def __init__(self, base_url=None, auth_method=None, auth_config=None,
-                 timeout=None, max_retries=None, config: RemoteSettings = None, **kwargs):
+                 timeout=None, max_retries=None, config=None, **kwargs):
 
-        super().__init__(config=config, timeout=timeout, max_retries=max_retries, **kwargs)
+        super().__init__(
+            config=config,
+            timeout=timeout,
+            max_retries=max_retries,
+            **kwargs
+        )
 
         self.base_url = self._get_config_value(
-            'REMOTE_MODEL_BASE_URL', base_url)
+            'REMOTE_MODEL_BASE_URL', base_url, default='')
         self.auth_method = self._get_config_value(
-            'REMOTE_MODEL_AUTH_METHOD', auth_method)
+            'REMOTE_MODEL_AUTH_METHOD', auth_method, default='none')
         self.auth_config = self._get_config_value(
-            'REMOTE_MODEL_AUTH_CONFIG', auth_config or {})
+            'REMOTE_MODEL_AUTH_CONFIG', auth_config, default={})
 
-    # --- SETUP & AUTHENTICATION ---
+        self._setup_backend(**kwargs)
 
     def _setup_backend(self, **kwargs):
-        """Configure HTTP session and authentication."""
-        from .auth import get_auth_method  # Lazy import
+        """Inicializa la sesión HTTP y la autenticación."""
 
-        # Setup authentication handler
+        if not self.base_url:
+            raise ConfigurationError(
+                "HttpBackend requires a base_url (via settings or __init__).")
+
+        self._session = requests.Session()
+        self._configure_auth()
+
+    def _configure_auth(self):
+        """Método para aplicar la autenticación basada en self.auth_method."""
+
+        from .auth import get_auth_method
         self.auth = get_auth_method(self.auth_method, **self.auth_config)
-
-        # Setup session (use auth session if provided, otherwise standard requests.Session)
         self.session = self.auth.get_session() or requests.Session()
         self._setup_session_headers()
 
@@ -215,7 +228,6 @@ class HttpBackend(BaseBackend):
 
     def _validate_model_config(self, model):
         """Ensure the model has a remote endpoint configured."""
-        self.base_validate_model_config(model)  # Call BaseBackend's method
         endpoint = model.get_remote_endpoint()
         if not endpoint:
             raise ConfigurationError(
