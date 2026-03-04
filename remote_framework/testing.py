@@ -117,6 +117,25 @@ class MockBackend(BaseBackend):
 
         return {'results': items, 'count': total_count}
 
+    def request(self, method, url, **kwargs):
+        """Simulates a raw request to a specific URL."""
+        self._call_log.append({
+            'operation': 'raw_request',
+            'method': method,
+            'url': url,
+            'kwargs': kwargs
+        })
+
+        # Simple endpoint matching to return seeded data
+        url_clean = url.lower().strip('/')
+        for model_name, data in self._store.items():
+            m_name = model_name.lower()
+            # Match if model name is in URL or vice versa
+            if m_name in url_clean or url_clean in m_name or "product" in url_clean and "product" in m_name:
+                return {'results': deepcopy(data), 'count': len(data)}
+        
+        return {'results': [], 'count': 0}
+
     def get(self, model, remote_id):
         """Retrieve a single resource by ID."""
         self._call_log.append({

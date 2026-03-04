@@ -30,6 +30,7 @@ class RemoteQuerySet:
         self._values_fields = None   # For values()
         self._values_list_fields = None  # For values_list()
         self._values_list_flat = False
+        self._raw_mode = False
 
     def _initialize_backend(self, backend=None):
         """Initializes backend (only used for robustness/testing fallback)."""
@@ -290,6 +291,12 @@ class RemoteQuerySet:
         clone._values_list_flat = flat
         return clone
 
+    def raw(self):
+        """Modifier that ensures evaluation returns raw data (list of dicts)."""
+        clone = self._clone()
+        clone._raw_mode = True
+        return clone
+
     def iterator(self, chunk_size=None):
         """Return iterator over results."""
         return iter(self)
@@ -307,6 +314,7 @@ class RemoteQuerySet:
         clone._values_fields = self._values_fields
         clone._values_list_fields = self._values_list_fields
         clone._values_list_flat = self._values_list_flat
+        clone._raw_mode = self._raw_mode
         return clone
 
     def _fetch_raw(self):
@@ -380,6 +388,11 @@ class RemoteQuerySet:
         """Make QuerySet iterable. Supports values() and values_list() modes."""
         try:
             for item in self._fetch_raw():
+                # Handle raw mode
+                if self._raw_mode:
+                    yield item
+                    continue
+
                 if self._values_fields is not None:
                     # values() mode: return dicts with selected fields
                     if self._values_fields:

@@ -96,6 +96,18 @@ class HttpBackend(BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during list operation: {e}")
 
+    def request(self, method, url, **kwargs):
+        """Execute a raw request to a specific URL."""
+        # Prepend base_url if it's a relative path
+        if not url.startswith(('http://', 'https://')):
+            url = urljoin(f"{self.base_url.rstrip('/')}/", url.lstrip('/'))
+        
+        # Validate URL security
+        self._url_validator.validate(url)
+        
+        response = self._request_with_retry(method, url, **kwargs)
+        return self._handle_response(response, f"RAW {method} {url}")
+
     def get(self, model, remote_id):
         """Retrieve specific resource by ID."""
         try:

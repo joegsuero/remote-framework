@@ -43,3 +43,7 @@ class RemoteManager(models.Manager):
     def create(self, **kwargs):
         """Convenience method for 'objects.create()'."""
         return self.get_queryset().create(**kwargs)
+
+    def raw(self, url, method='GET', **kwargs):
+        """Perform a raw API call to a specific URL."""
+        return self.get_backend().request(method, url, **kwargs)
