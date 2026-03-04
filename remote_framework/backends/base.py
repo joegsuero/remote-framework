@@ -25,7 +25,7 @@ class BaseBackend(ABC):
             'REMOTE_MODEL_MAX_RETRIES', max_retries)
         self._session = None
 
-    def _get_config_value(self, setting_name, provided_value, default=None):
+    def _get_config_value(self, setting_name, provided_value=None, default=None):
         """
         Retrieves config value: 1. provided value, 2. self.config (global/injected).
         """
