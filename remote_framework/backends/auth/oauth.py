@@ -70,25 +70,89 @@ class OAuth2Auth(BaseAuth):
 
     def _refresh_access_token(self):
         """
-        Refrescar access token usando refresh token
+        Refrescar access token usando refresh token (refresh_token grant).
         """
         if not self.refresh_token:
             raise AuthError("No hay refresh token disponible")
+        if not self.token_url:
+            raise AuthError(
+                "No hay token_url configurada para refresh OAuth2."
+            )
 
-        # Implementar lógica de refresh OAuth2
-        # Esto depende de la implementación específica de tu API
-        pass
+        import requests
+
+        try:
+            response = requests.post(
+                self.token_url,
+                data={
+                    'grant_type': 'refresh_token',
+                    'refresh_token': self.refresh_token,
+                    'client_id': self.client_id,
+                    'client_secret': self.client_secret,
+                },
+                timeout=10
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            self.access_token = data.get('access_token')
+            if not self.access_token:
+                raise AuthError(
+                    "OAuth2 refresh response did not contain access_token."
+                )
+
+            # Update refresh token if rotated
+            if 'refresh_token' in data:
+                self.refresh_token = data['refresh_token']
+
+            # Update expiry
+            expires_in = data.get('expires_in')
+            if expires_in:
+                self.token_expires_at = time.time() + int(expires_in)
+
+        except requests.exceptions.RequestException as e:
+            raise AuthError(f"Failed to refresh OAuth2 token: {e}")
 
     def _request_new_token(self):
         """
-        Solicitar nuevo token (client credentials flow)
+        Solicitar nuevo token (client_credentials flow).
         """
         if not all([self.client_id, self.client_secret, self.token_url]):
-            raise AuthError("Faltan credenciales OAuth2 para solicitar token")
+            raise AuthError(
+                "Faltan credenciales OAuth2 para solicitar token "
+                "(client_id, client_secret, token_url requeridos)."
+            )
 
-        # Implementar client credentials flow
-        # Esto depende de la implementación específica de tu API
-        pass
+        import requests
+
+        try:
+            response = requests.post(
+                self.token_url,
+                data={
+                    'grant_type': 'client_credentials',
+                    'client_id': self.client_id,
+                    'client_secret': self.client_secret,
+                },
+                timeout=10
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            self.access_token = data.get('access_token')
+            if not self.access_token:
+                raise AuthError(
+                    "OAuth2 token response did not contain access_token."
+                )
+
+            # Store expiry
+            expires_in = data.get('expires_in')
+            if expires_in:
+                self.token_expires_at = time.time() + int(expires_in)
+
+        except requests.exceptions.RequestException as e:
+            raise AuthError(
+                f"Failed to request new OAuth2 token: {e}"
+            )
 
     def is_expired(self):
         return self._is_access_token_expired()

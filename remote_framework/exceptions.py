@@ -22,3 +22,7 @@ class RemoteAPIError(RemoteModelException):
         self.status_code = status_code
         self.response_data = response_data
         super().__init__(self.message)
+
+
+class SecurityError(RemoteModelException):
+    """Security policy violation (HTTPS enforcement, disallowed hosts, SSRF)."""

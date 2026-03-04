@@ -11,12 +11,16 @@ class JWTAuth(BaseAuth):
     """
 
     def __init__(self, token=None, secret_key=None, algorithm='HS256',
-                 refresh_url=None, **kwargs):
+                 refresh_url=None, login_url=None, username=None, 
+                 password=None, **kwargs):
         super().__init__(**kwargs)
         self.token = token or self.config.get('token')
         self.secret_key = secret_key or self.config.get('secret_key')
         self.algorithm = algorithm or self.config.get('algorithm', 'HS256')
         self.refresh_url = refresh_url or self.config.get('refresh_url')
+        self.login_url = login_url or self.config.get('login_url')
+        self.username = username or self.config.get('username')
+        self.password = password or self.config.get('password')
         self._cached_token = None
 
         # Configuración por defecto desde settings
@@ -74,11 +78,36 @@ class JWTAuth(BaseAuth):
 
     def _refresh_token(self):
         """
-        Refrescar token usando el refresh URL
+        Refrescar token usando el refresh URL.
+        Makes a POST to refresh_url with the current token.
         """
-        # Implementar lógica de refresh según tu API
-        # Esto depende de la implementación específica de tu backend
-        pass
+        if not self.refresh_url:
+            raise AuthError(
+                "No hay URL de refresh configurada para JWT."
+            )
+
+        import requests
+
+        try:
+            response = requests.post(
+                self.refresh_url,
+                json={'token': self.token},
+                headers={'Content-Type': 'application/json'},
+                timeout=10
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            new_token = data.get('token') or data.get('access') or data.get('access_token')
+            if not new_token:
+                raise AuthError(
+                    "Refresh response did not contain a valid token."
+                )
+
+            self.token = new_token
+            self._cached_token = new_token
+        except requests.exceptions.RequestException as e:
+            raise AuthError(f"Failed to refresh JWT token: {e}")
 
     def create_token(self, payload, expires_in=3600):
         """
@@ -101,6 +130,43 @@ class JWTAuth(BaseAuth):
                 "Se requiere secret_key para decodificar tokens JWT")
 
         return jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
+
+    def refresh_auth(self):
+        """
+        Refrescar la autenticación. 
+        Si no hay token, intenta un login. Si hay, hace un refresh.
+        """
+        if not self.token:
+            if self.login_url and self.username and self.password:
+                return self._perform_login()
+            raise AuthError("No hay token inicial ni credenciales para login.")
+        
+        return self._refresh_token()
+
+    def _perform_login(self):
+        """
+        Realizar login inicial para obtener el primer token.
+        """
+        import requests
+        try:
+            response = requests.post(
+                self.login_url,
+                json={'username': self.username, 'password': self.password},
+                timeout=10
+            )
+            response.raise_for_status()
+            data = response.json()
+
+            # Buscar el token en los campos comunes
+            new_token = data.get('access') or data.get('token') or data.get('access_token')
+            if not new_token:
+                raise AuthError(f"Login exitoso pero no se encontró el token en la respuesta: {data}")
+
+            self.token = new_token
+            self._cached_token = new_token
+            return True
+        except requests.exceptions.RequestException as e:
+            raise AuthError(f"Error en login automático JWT: {e}")
 
     def is_expired(self):
         if self.token:

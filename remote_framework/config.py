@@ -8,6 +8,8 @@ class RemoteSettings:
     REMOTE_MODEL_MAX_RETRIES: int = 3
     REMOTE_MODEL_BASE_URL: str = ''
     REMOTE_MODEL_AUTH_METHOD: str = 'none'
+    REMOTE_MODEL_REQUIRE_HTTPS: bool = True
+    REMOTE_MODEL_ALLOWED_HOSTS: list = None  # None = all hosts allowed
 
     def __init__(self, **kwargs):
         """Allows overriding default values upon instantiation."""

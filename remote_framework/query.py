@@ -23,9 +23,13 @@ class RemoteQuerySet:
 
         # Query parameters
         self._filters = {}
+        self._excludes = {}
         self._limit = None
         self._offset = None
         self._ordering = []
+        self._values_fields = None   # For values()
+        self._values_list_fields = None  # For values_list()
+        self._values_list_flat = False
 
     def _initialize_backend(self, backend=None):
         """Initializes backend (only used for robustness/testing fallback)."""
@@ -58,8 +62,14 @@ class RemoteQuerySet:
         return clone
 
     def exclude(self, **kwargs):
-        """Return new QuerySet with non-matching objects. (TODO: Implementation needed)"""
-        return self._clone()
+        """Return new QuerySet with non-matching objects.
+
+        Exclusion filters are sent to the backend prefixed with 'exclude__'
+        so the API can handle negation.
+        """
+        clone = self._clone()
+        clone._excludes.update(kwargs)
+        return clone
 
     def order_by(self, *fields):
         """Return new QuerySet with specified ordering."""
@@ -258,14 +268,27 @@ class RemoteQuerySet:
         # === UNIMPLEMENTED METHODS (FOR FUTURE) ===
 
     def values(self, *fields):
-        """Return QuerySet that returns dictionaries instead of model instances."""
-        raise NotImplementedError(
-            "values() not implemented for RemoteQuerySet")
+        """Return QuerySet that returns dictionaries instead of model instances.
+
+        If no fields are specified, all fields from the raw data are returned.
+        """
+        clone = self._clone()
+        clone._values_fields = fields  # () means all fields, None means not in values mode
+        return clone
 
     def values_list(self, *fields, flat=False):
-        """Return QuerySet that returns tuples of values."""
-        raise NotImplementedError(
-            "values_list() not implemented for RemoteQuerySet")
+        """Return QuerySet that returns tuples of values.
+
+        If flat=True as a single field, returns a flat list of values.
+        """
+        if flat and len(fields) != 1:
+            raise TypeError(
+                "'flat' is only valid when values_list is called with a single field."
+            )
+        clone = self._clone()
+        clone._values_list_fields = fields
+        clone._values_list_flat = flat
+        return clone
 
     def iterator(self, chunk_size=None):
         """Return iterator over results."""
@@ -277,9 +300,13 @@ class RemoteQuerySet:
         """Create exact copy of current queryset."""
         clone = self.__class__(self.model, self._backend)
         clone._filters = self._filters.copy()
+        clone._excludes = self._excludes.copy()
         clone._limit = self._limit
         clone._offset = self._offset
         clone._ordering = self._ordering.copy()
+        clone._values_fields = self._values_fields
+        clone._values_list_fields = self._values_list_fields
+        clone._values_list_flat = self._values_list_flat
         return clone
 
     def _fetch_raw(self):
@@ -288,9 +315,14 @@ class RemoteQuerySet:
             return self._cached_raw
 
         try:
+            # Merge filters and exclusion filters
+            merged_filters = self._filters.copy()
+            for key, value in self._excludes.items():
+                merged_filters[f'exclude__{key}'] = value
+
             data = self._backend.list(
                 self.model,
-                filters=self._filters,
+                filters=merged_filters,
                 limit=self._limit,
                 offset=self._offset,
                 ordering=self._ordering
@@ -345,10 +377,23 @@ class RemoteQuerySet:
         return self.model(**raw[0])
 
     def __iter__(self):
-        """Make QuerySet iterable."""
+        """Make QuerySet iterable. Supports values() and values_list() modes."""
         try:
             for item in self._fetch_raw():
-                yield self.model(**item)
+                if self._values_fields is not None:
+                    # values() mode: return dicts with selected fields
+                    if self._values_fields:
+                        yield {k: item.get(k) for k in self._values_fields}
+                    else:
+                        yield item  # All fields
+                elif self._values_list_fields is not None:
+                    # values_list() mode: return tuples
+                    if self._values_list_flat:
+                        yield item.get(self._values_list_fields[0])
+                    else:
+                        yield tuple(item.get(f) for f in self._values_list_fields)
+                else:
+                    yield self.model(**item)
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:

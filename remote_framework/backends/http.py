@@ -1,5 +1,6 @@
 from .exceptions import ConfigurationError
 import requests
+import logging
 from urllib.parse import urljoin
 from requests.exceptions import Timeout, ConnectionError, RequestException, JSONDecodeError
 
@@ -7,7 +8,10 @@ from remote_framework.backends.exceptions import ConfigurationError
 from .base import BaseBackend
 from ..exceptions import RemoteConnectionError, RemoteAPIError
 from ..utils.serializers import json_serializer
+from ..security import URLValidator, sanitize_headers
 from remote_framework.config import RemoteSettings
+
+logger = logging.getLogger('remote_framework.http')
 
 REQUESTS_CONNECTION_EXCEPTIONS = (Timeout, ConnectionError, RequestException)
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError)
@@ -31,6 +35,16 @@ class HttpBackend(BaseBackend):
             'REMOTE_MODEL_AUTH_METHOD', auth_method, default='none')
         self.auth_config = self._get_config_value(
             'REMOTE_MODEL_AUTH_CONFIG', auth_config, default={})
+
+        # Initialize URL security validator
+        require_https = self._get_config_value(
+            'REMOTE_MODEL_REQUIRE_HTTPS', default=True)
+        allowed_hosts = self._get_config_value(
+            'REMOTE_MODEL_ALLOWED_HOSTS', default=None)
+        self._url_validator = URLValidator(
+            require_https=require_https,
+            allowed_hosts=allowed_hosts
+        )
 
         self._setup_backend(**kwargs)
 
@@ -166,7 +180,7 @@ class HttpBackend(BaseBackend):
     # --- URL & PARAMETER BUILDING ---
 
     def _build_url(self, model, resource_id=None):
-        """Build complete URL for endpoint."""
+        """Build complete URL for endpoint with security validation."""
         self._validate_model_config(model)
 
         endpoint = model.get_remote_endpoint()
@@ -179,6 +193,9 @@ class HttpBackend(BaseBackend):
         if resource_id is not None:
             # Append ID to URL, ensuring a trailing slash
             url = urljoin(f"{url.rstrip('/')}/", f"{resource_id}/")
+
+        # Validate URL against security policies
+        self._url_validator.validate(url)
 
         return url
 
@@ -279,15 +296,30 @@ class HttpBackend(BaseBackend):
             try:
                 # 1. Pre-check auth expiry and refresh if needed
                 if self.auth.is_expired():
+                    logger.debug("Auth expired, refreshing before request.")
                     self.auth.refresh_auth()
                     self._setup_session_headers()  # Update headers in session
+
+                logger.debug(
+                    "%s %s (attempt %d/%d)",
+                    method, url, attempt + 1, self.max_retries + 1
+                )
 
                 response = self.session.request(
                     method, url, timeout=self.timeout, **kwargs
                 )
 
+                logger.debug(
+                    "%s %s -> %d",
+                    method, url, response.status_code
+                )
+
                 # 2. Post-check auth expiry (e.g., 401 response)
                 if response.status_code == 401 and attempt < self.max_retries:
+                    logger.warning(
+                        "Received 401 on %s %s, refreshing auth (attempt %d).",
+                        method, url, attempt + 1
+                    )
                     self.auth.refresh_auth()  # Attempt refresh
                     self._setup_session_headers()
                     continue  # Retry request
@@ -296,6 +328,10 @@ class HttpBackend(BaseBackend):
 
             except REQUESTS_CONNECTION_EXCEPTIONS as e:
                 # Handle all network/connection/timeout errors
+                logger.warning(
+                    "Network error on %s %s (attempt %d/%d): %s",
+                    method, url, attempt + 1, self.max_retries + 1, e
+                )
                 if attempt == self.max_retries:
                     raise RemoteConnectionError(
                         f"Network error after {self.max_retries} attempts for {method} {url}: {e}"
