@@ -23,7 +23,12 @@ def get_backend(backend_name=None, **kwargs):
 
     backend_class = _BACKENDS[backend_name]
     try:
-        return backend_class
+        if isinstance(backend_class, str):
+            import importlib
+            module_path, class_name = backend_class.rsplit('.', 1)
+            module = importlib.import_module(module_path)
+            backend_class = getattr(module, class_name)
+        return backend_class(**kwargs)
     except ImportError as e:
         raise BackendError(
             f"No se pudo importar el backend '{backend_name}': {e}")

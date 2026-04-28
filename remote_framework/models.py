@@ -24,9 +24,6 @@ class RemoteModel(models.Model):
         managed = False
 
     def __init__(self, *args, **kwargs):
-        # We need to call _set_pk_val on init, which super().__init__ does,
-        # but the remote_id logic should run *after* raw data is set.
-        self._state = {}
         self._raw_data = kwargs.copy()
         pk_value = kwargs.get(self.pk_field)
         if pk_value is not None:
@@ -44,7 +41,8 @@ class RemoteModel(models.Model):
     def get_remote_endpoint(cls):
         if cls.remote_endpoint:
             return cls.remote_endpoint
-        return f"{cls._meta.model_name}s/"
+        model_name = getattr(cls._meta, 'model_name', None) if hasattr(cls, '_meta') else cls.__name__.lower()
+        return f"{model_name}s/"
 
     objects = RemoteManager()
 
