@@ -1,0 +1,205 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.4.0] — Unreleased
+
+**Version deliberately moved down from `1.0.0`.** The previous number promised a
+stability the library did not have: the main code path did not work, the
+published package did not import, and one backend was a stub. Declaring `0.x`
+makes the fixes below possible without pretending they are anything other than
+what they are.
+
+### Fixed
+
+- **`Model.objects` now works at all.** `get_backend()` returned a built
+  *instance*, which `RemoteManager` and `RemoteQuerySet` then called as if it
+  were a class. Every query against a real service raised
+  `TypeError: 'HttpBackend' object is not callable`, which the surrounding
+  `except Exception` reported as a misleading `RemoteConnectionError`. The
+  factory is now split into `get_backend_class()` and `build_backend()`.
+- **The published package contains its own subpackages.**
+  `find_packages(include=['remote_framework'])` shipped only the root package,
+  so `pip install django-remote-framework` produced something that failed on
+  first import. CI now builds the wheel, installs it into a clean environment
+  and imports every subpackage.
+- **`requirements.txt` is UTF-8.** It was UTF-16 with a BOM, which `pip` cannot
+  read.
+- **`QuerySet.get()` no longer reports "no match" as a connection failure.** A
+  generic `except Exception` caught the `ObjectDoesNotExist` the method had
+  just raised and re-wrapped it as `RemoteConnectionError`.
+- **`save()` on a new instance creates instead of failing.** Django initialises
+  an unset `CharField` primary key to `''`, not `None`, so every new instance
+  looked like an existing one and issued a `PUT` against a URL with no id.
+- **`save()` and `delete()` no longer flatten API errors.** A 400 with per-field
+  validation detail arrived as a bare "connection failed"; `RemoteAPIError` now
+  propagates with its `status_code` and body intact.
+- **`len(qs)` no longer costs an extra request.** It called `count()`, and since
+  `list()` uses `__len__` as a length hint, every materialisation made two
+  round trips. It now evaluates and caches once, matching Django. It also no
+  longer disagrees with `len(list(qs))` when a limit is in play.
+- **`RemoteFrameworkMixin.ordering_fields` and `.search_fields` no longer
+  recurse infinitely.** Each was a property that read the attribute it was named
+  after, so it called itself. The only classes it did not break were the ones
+  that overrode it — that is, the ones that did not need it.
+- **`remote_id` declares a `max_length`,** which raised the `fields.E120` system
+  check on database backends without unlimited `CharField` support.
+- **The manager honours the configured backend.** It hard-coded `'http'`, so
+  neither `REMOTE_MODEL_BACKEND` nor a per-model preference had any effect.
+
+### Security
+
+- **Security profiles replace the loose booleans.**
+  `REMOTE_MODEL_SECURITY_PROFILE` is one of `public`, `internal` or `dev`.
+  `REQUIRE_HTTPS = True` plus a blanket block on private ranges rejected
+  exactly the traffic this library exists to serve — intra-cluster calls run
+  over `10.x` and are usually plain HTTP behind a mesh — so the only sensible
+  reaction was to switch both off globally. `internal` allows private
+  addresses and plain HTTP, and in exchange refuses `auth_method = 'none'`: if
+  the transport carries no identity, the request must. An explicit
+  `REMOTE_MODEL_REQUIRE_HTTPS` still overrides the profile.
+- **The rejection message points at a profile, not at an off switch.** It used
+  to say "set `REMOTE_MODEL_REQUIRE_HTTPS=False`", which disables the check
+  everywhere. A defence everybody switches off is worse than no defence.
+- **SSRF validation resolves the host and checks every resulting address.** The
+  previous check matched a regex against the hostname *text*, and eight of
+  eleven probes walked through it: `127.0.0.1` (only `^0\.` was blocked, not
+  `127.0.0.0/8`), `localhost`, every IPv6 address including `::1` and
+  `fd00::/8`, all four obfuscated notations of an IPv4 address
+  (`http://2130706433/`, `0x7f000001`, `0177.0.0.1`, `127.1` — every one of
+  them `127.0.0.1`), and any DNS name pointing at a private host, including
+  `metadata.google.internal`. All eleven are now blocked under `public`.
+- **Link-local addresses and metadata hostnames are blocked in every profile**,
+  including `dev`. `169.254.169.254` and `metadata.google.internal` hand out
+  cloud credentials and are never a legitimate destination here.
+- **Redirects are revalidated hop by hop.** `requests` followed them on its own
+  and nothing rechecked the destination, so a 302 to
+  `http://169.254.169.254/` passed every check the original URL had to clear.
+  `allow_redirects` is now off and the chain is walked explicitly.
+- **Security failures are no longer retried.** A refused destination was retried
+  `max_retries` times and then re-wrapped as `RemoteConnectionError`, hiding
+  both that it was a security decision and why.
+- **Error response bodies are truncated before reaching a message.** The whole
+  body went into the exception text, and from there into logs and Sentry.
+  `RemoteAPIError.response_data` now carries the *parsed* JSON when it parses,
+  so a DRF 400 stays a dict of field errors instead of being flattened to text.
+- **The server mixin no longer exposes every model field.** It auto-discovered
+  all of them for filtering, searching and ordering — on a `User` viewset that
+  published `password` as a filterable field, and `?password__startswith=...`
+  turns that into an oracle for the hash. Exposure is now an explicit whitelist
+  via `remote_fields`; omitting it raises `ImproperlyConfigured`.
+- **`exclude__` parameters honour the same whitelist as inclusions.** They
+  bypassed it entirely, which reopened the leak above from the other side.
+- **Sensitive field names stay excluded even under `remote_expose_all_fields`.**
+  Names containing `password`, `secret`, `token`, `hash`, `signature` and
+  similar are never auto-discovered.
+
+### Changed
+
+- **BREAKING: retries are limited to idempotent methods.** Every method was
+  retried, `POST` included. A timeout after the server processed a write
+  created a second resource — one order became two. `GET`, `HEAD`, `OPTIONS`,
+  `TRACE`, `PUT` and `DELETE` are retried; `POST` and `PATCH` are not, unless
+  the caller sends an `Idempotency-Key` header asserting the server
+  deduplicates by it. The exhaustion message says so.
+- **Retries back off exponentially with full jitter.** There was no backoff at
+  all: three immediate retries against a service that is already struggling is
+  a retry-storm generator, not a mitigation. The delay is drawn from
+  `[0, base * 2**attempt]`, because a fixed delay re-synchronises every client
+  that failed together. Tunable via `REMOTE_MODEL_RETRY_BACKOFF` and
+  `REMOTE_MODEL_RETRY_BACKOFF_MAX`.
+- **A 401 refresh no longer consumes a network retry.** The two were sharing
+  one counter, so an expired token could eat the budget a real network failure
+  needed. A 401 means the server answered, so an auth refresh is retried
+  whatever the method.
+- **BREAKING:** ViewSets using `RemoteFrameworkMixin` must declare
+  `remote_fields` (or a per-capability `remote_filter_fields` /
+  `remote_search_fields` / `remote_ordering_fields`). Set
+  `remote_expose_all_fields = True` to restore the previous behaviour, minus
+  the sensitive names.
+- **BREAKING:** minimum supported versions are now Python 3.9 and Django 4.2.
+  Python 3.7 and Django 3.2 are both out of support upstream.
+- **PyJWT is an optional dependency.** It was imported at module level and was
+  therefore required by every install; it is now imported on demand and lives
+  behind the `jwt` extra.
+- **`django.contrib.sessions` is no longer pulled in unconditionally.** Auth
+  classes resolve lazily, so an install that only uses token auth no longer
+  imports the session backend.
+- **The core imports without Django configured.** Seven modules imported
+  `django.conf.settings` at module level, contradicting the framework-agnostic
+  `config.py`. Settings now resolve through a lazy proxy that reads Django on
+  every access when it is available.
+- **Settings resolve on access, not at import time.** The global `SETTINGS`
+  object was a snapshot taken when the module was first imported, so importing
+  before `django.setup()` — or changing settings in a test — had no effect.
+- Packaging moved from `setup.py` to `pyproject.toml`.
+- `RemoteQuerySet` builds its backend lazily, so one constructed without an
+  injected backend now works instead of raising `AttributeError`.
+
+### Added
+
+- **A typed exception hierarchy**, split by what the caller can conclude.
+  `RemoteAPIError` means the service answered, so the request definitely
+  arrived: `RemoteValidationError` (400/422, with `.error_dict` and
+  `.messages`), `RemoteAuthenticationError` (401), `RemotePermissionDenied`
+  (403), `RemoteNotFound` (404), `RemoteConflict` (409), `RemoteRateLimited`
+  (429, with `.retry_after` read from the header), `RemoteServerError` (5xx)
+  and `RemoteUnavailable` (502/503/504). `RemoteConnectionError` means the
+  request may never have arrived, with `RemoteTimeout` as the case where the
+  server may have done the work and only lost the race to answer. Everything
+  subclasses one of the two original types, so existing handlers keep working.
+- **A per-service circuit breaker** (`remote_framework.resilience`), on by
+  default. After `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` consecutive failures
+  the circuit opens and calls fail immediately with `CircuitOpen` instead of
+  each caller paying the full timeout against a service that is down. After
+  `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` exactly one trial request is admitted --
+  releasing the whole backlog is how a service that just recovered goes down
+  again. Keyed by `scheme://host:port` and shared process-wide, so every model
+  pointing at one host trips together. Only transport failures and 5xx count:
+  a 400 or a 404 is the service working and refusing, and counting those would
+  let one client sending bad input take a healthy service offline.
+- **Error bodies are redacted by key**, not just truncated. Values under
+  `password`, `token`, `secret`, `signature` and similar are masked, while
+  per-field validation messages survive intact.
+- `REMOTE_MODEL_CIRCUIT_BREAKER`, `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` and
+  `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` settings; `circuit_breaker=` on
+  `HttpBackend` for per-backend control.
+- `REMOTE_MODEL_SECURITY_PROFILE`, `REMOTE_MODEL_MAX_REDIRECTS`,
+  `REMOTE_MODEL_RETRY_BACKOFF` and `REMOTE_MODEL_RETRY_BACKOFF_MAX` settings.
+- `HttpBackend.is_retryable(method, headers)`, `IDEMPOTENT_METHODS`.
+- `remote_framework.security`: `SecurityProfile`, `PROFILES`, `get_profile()`,
+  `parse_ip_literal()`, `resolve_hostname()`, `classify_address()`,
+  `clear_dns_cache()`, and `URLValidator.validate_redirect()`.
+- `RemoteManager.reset_backend()` to drop the cached backend when configuration
+  changes at runtime.
+- Per-model `remote_backend` to select a transport for a single model.
+- End-to-end tests that start from `Model.objects` against a mocked HTTP layer,
+  with nothing injected. The previous integration test files were empty, which
+  is why none of the above was caught.
+- Tests for the server mixin, for packaging, and for the whitelist.
+- CI: Python 3.9–3.13 × Django 4.2–5.2, `ruff`, coverage, and a job that
+  installs the built wheel into a clean environment.
+- `CHANGELOG.md` and `CONTRIBUTING.md`.
+
+### Removed
+
+- **The phantom GraphQL backend.** It was registered in the factory as an
+  available backend, but the module never existed, so `get_backend('graphql')`
+  raised on import.
+
+### Known limitations
+
+Documented rather than fixed; these are the next milestones.
+
+- SSRF validation resolves DNS at request time but does not pin the resolved
+  address into the connection, so DNS rebinding has a narrow window between the
+  check and the connect.
+- There is no mTLS: no `cert=`, no `verify=` passthrough, no workload identity,
+  no request signing. Credentials are long-lived and read from settings.
+- The backend is cached on the manager, which is one instance per process, so
+  the HTTP session and its token are shared across threads and requests.
+- `.update()` and `.delete()` on a queryset issue one request per object.
+- The `protobuf` backend is a stub and remains one.

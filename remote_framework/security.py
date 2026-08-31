@@ -1,28 +1,254 @@
-"""
-Security utilities for the remote_framework.
+"""Security policy for outbound requests.
 
-Provides URL validation, credential sanitization, and host whitelisting
-to protect against SSRF, credential leaking, and insecure connections.
+Two ideas carry this module.
+
+**Profiles instead of loose booleans.** ``REQUIRE_HTTPS = True`` plus a blanket
+block on private ranges rejects exactly the traffic this library exists to
+serve: intra-cluster calls run over ``10.x`` and are usually plain HTTP behind a
+mesh that already encrypts. A developer who hits that on their first deploy
+turns both switches off globally and ends up with less protection than if
+neither had existed. So the choice is declared once, by name -- ``public``,
+``internal`` or ``dev`` -- and the framework enforces the rest.
+
+**Addresses are checked after resolution, not as text.** Matching a regex
+against the hostname string missed ``127.0.0.1``, ``localhost``, every IPv6
+address, all four obfuscated notations of an IPv4 address, and any DNS name
+pointing at a private host -- ``metadata.google.internal`` included.
 """
 
+import ipaddress
 import re
+import socket
+import time
 from urllib.parse import urlparse
 
 from .exceptions import SecurityError
 
+#: How long a resolved hostname stays cached, in seconds. Short on purpose:
+#: this cache exists to avoid resolving the same host on every request, not to
+#: pin an address.
+DNS_CACHE_TTL = 30
+
+#: Hostnames that are never a legitimate destination, in any profile. These
+#: resolve to link-local metadata services that hand out cloud credentials.
+BLOCKED_HOSTNAMES = frozenset({
+    'metadata.google.internal',
+    'metadata.goog',
+    'metadata',
+    'instance-data',
+})
+
+
+class SecurityProfile:
+    """A named security posture.
+
+    Link-local, reserved, multicast and unspecified addresses are refused by
+    every profile: no profile has a legitimate reason to reach a cloud metadata
+    service or a broadcast address.
+    """
+
+    __slots__ = ('name', 'require_https', 'allow_private', 'allow_loopback',
+                 'require_identity', 'block_unresolvable', 'description')
+
+    def __init__(self, name, require_https, allow_private, allow_loopback,
+                 require_identity, description, block_unresolvable=True):
+        self.name = name
+        self.require_https = require_https
+        self.allow_private = allow_private
+        self.allow_loopback = allow_loopback
+        self.require_identity = require_identity
+        #: Refuse a host that does not resolve. A destination that cannot be
+        #: checked cannot be trusted -- but in development the name is often
+        #: served by a test double or a proxy, so `dev` lets it through.
+        self.block_unresolvable = block_unresolvable
+        self.description = description
+
+    def __repr__(self):
+        return f'<SecurityProfile {self.name}>'
+
+
+PROFILES = {
+    'public': SecurityProfile(
+        name='public',
+        require_https=True,
+        allow_private=False,
+        allow_loopback=False,
+        require_identity=False,
+        description='Calling a service over the public internet.',
+    ),
+    'internal': SecurityProfile(
+        name='internal',
+        require_https=False,
+        allow_private=True,
+        allow_loopback=False,
+        require_identity=True,
+        description=(
+            'Calling a service on a private network -- a Kubernetes pod '
+            'network, a VPC -- where transport encryption is the mesh\'s job. '
+            'Plain HTTP and private addresses are allowed; carrying an '
+            'identity is not optional.'
+        ),
+    ),
+    'dev': SecurityProfile(
+        name='dev',
+        require_https=False,
+        allow_private=True,
+        allow_loopback=True,
+        require_identity=False,
+        block_unresolvable=False,
+        description='Local development. Permissive. Never use in production.',
+    ),
+}
+
+DEFAULT_PROFILE = 'public'
+
+
+def get_profile(name):
+    """Return the :class:`SecurityProfile` called ``name``."""
+    if isinstance(name, SecurityProfile):
+        return name
+    if name not in PROFILES:
+        raise SecurityError(
+            f"Unknown security profile '{name}'. "
+            f"Choose one of: {', '.join(sorted(PROFILES))}."
+        )
+    return PROFILES[name]
+
+
+# --- ADDRESS PARSING -------------------------------------------------------
+
+#: A bare IPv4 in one of the notations ``inet_aton`` accepts: dotted quad,
+#: dotted triple/pair, a single integer, and each part in decimal, octal (``0``
+#: prefix) or hex (``0x`` prefix). ``http://2130706433/`` is ``127.0.0.1``.
+_IPV4_LIKE = re.compile(r'^(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+)){0,3}$')
+
+
+def parse_ip_literal(hostname):
+    """Return ``hostname`` as an IP address, or ``None`` if it is a name.
+
+    Handles every notation an IPv4 address can be written in, not just the
+    dotted quad: ``2130706433``, ``0x7f000001``, ``0177.0.0.1`` and ``127.1``
+    are all ``127.0.0.1``, and all four used to sail past validation.
+    """
+    try:
+        return ipaddress.ip_address(hostname)
+    except ValueError:
+        pass
+
+    # An IPv6 literal arrives from urlparse without its brackets, but may keep
+    # a zone id.
+    if ':' in hostname:
+        try:
+            return ipaddress.ip_address(hostname.split('%', 1)[0])
+        except ValueError:
+            return None
+
+    if _IPV4_LIKE.match(hostname):
+        try:
+            return ipaddress.ip_address(socket.inet_aton(hostname))
+        except (OSError, ValueError):
+            return None
+
+    return None
+
+
+_dns_cache = {}
+
+
+def resolve_hostname(hostname, use_cache=True):
+    """Return every IP address ``hostname`` resolves to.
+
+    Raises :class:`SecurityError` when the name does not resolve: a destination
+    that cannot be checked is not a destination that can be trusted.
+    """
+    literal = parse_ip_literal(hostname)
+    if literal is not None:
+        return [literal]
+
+    now = time.monotonic()
+    if use_cache:
+        cached = _dns_cache.get(hostname)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+
+    try:
+        infos = socket.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as e:
+        raise SecurityError(
+            f"Could not resolve host '{hostname}': {e}. "
+            f"A destination that cannot be resolved cannot be validated."
+        ) from e
+
+    addresses = []
+    seen = set()
+    for info in infos:
+        raw = info[4][0].split('%', 1)[0]
+        if raw in seen:
+            continue
+        seen.add(raw)
+        try:
+            addresses.append(ipaddress.ip_address(raw))
+        except ValueError:  # pragma: no cover - getaddrinfo returns valid IPs
+            continue
+
+    if use_cache:
+        _dns_cache[hostname] = (now + DNS_CACHE_TTL, addresses)
+    return addresses
+
+
+def clear_dns_cache():
+    """Drop the resolution cache. Intended for tests."""
+    _dns_cache.clear()
+
+
+def classify_address(address):
+    """Return why ``address`` is unsafe, or ``None`` when it is a public address.
+
+    The returned key is one of ``'loopback'``, ``'link_local'``, ``'private'``,
+    ``'reserved'``, ``'multicast'`` or ``'unspecified'``; profiles decide which
+    of those they tolerate.
+    """
+    if address.is_unspecified:
+        return 'unspecified'
+    if address.is_loopback:
+        return 'loopback'
+    # Checked before `is_private`, which is true for link-local too. This is
+    # the cloud metadata range (169.254.169.254) and is never allowed.
+    if address.is_link_local:
+        return 'link_local'
+    if address.is_multicast:
+        return 'multicast'
+    if address.is_reserved:
+        return 'reserved'
+    if address.is_private:
+        return 'private'
+    return None
+
 
 class URLValidator:
-    """Validates URLs against security policies (HTTPS enforcement, allowed hosts)."""
+    """Validates URLs against a security profile.
 
-    def __init__(self, require_https=True, allowed_hosts=None):
-        self.require_https = require_https
-        self.allowed_hosts = allowed_hosts  # None means all hosts allowed
+    ``require_https`` and ``allowed_hosts`` still work and still win over the
+    profile, so existing configuration keeps its meaning.
+    """
+
+    #: Categories no profile may allow.
+    ALWAYS_BLOCKED = frozenset(
+        {'link_local', 'multicast', 'reserved', 'unspecified'})
+
+    def __init__(self, require_https=None, allowed_hosts=None,
+                 profile=DEFAULT_PROFILE, resolve_dns=True):
+        self.profile = get_profile(profile)
+        # An explicit setting overrides the profile's default.
+        self.require_https = (
+            self.profile.require_https if require_https is None
+            else require_https
+        )
+        self.allowed_hosts = allowed_hosts  # None means every host
+        self.resolve_dns = resolve_dns
 
     def validate(self, url):
-        """
-        Validate a URL against security policies.
-        Raises SecurityError if validation fails.
-        """
+        """Validate ``url``. Raises :class:`SecurityError` on any violation."""
         parsed = urlparse(url)
 
         if not parsed.scheme or not parsed.netloc:
@@ -30,76 +256,166 @@ class URLValidator:
                 f"Invalid URL format: '{url}'. Must include scheme and host."
             )
 
-        # HTTPS enforcement
         if self.require_https and parsed.scheme != 'https':
             raise SecurityError(
                 f"HTTPS is required but URL uses '{parsed.scheme}'. "
-                f"Set REMOTE_MODEL_REQUIRE_HTTPS=False to allow HTTP connections."
+                f"Security profile '{self.profile.name}' requires HTTPS. "
+                f"For traffic inside a private network where a mesh handles "
+                f"encryption, set REMOTE_MODEL_SECURITY_PROFILE='internal'."
             )
 
-        # Allowed hosts check
-        if self.allowed_hosts is not None:
-            hostname = parsed.hostname
-            if hostname not in self.allowed_hosts:
-                raise SecurityError(
-                    f"Host '{hostname}' is not in the allowed hosts list. "
-                    f"Add it to REMOTE_MODEL_ALLOWED_HOSTS to allow connections."
-                )
+        hostname = parsed.hostname
+        if not hostname:
+            raise SecurityError(f"URL has no host: '{url}'.")
 
-        # Block private/internal IPs to prevent SSRF
-        self._check_for_ssrf(parsed)
+        if self.allowed_hosts is not None and hostname not in self.allowed_hosts:
+            raise SecurityError(
+                f"Host '{hostname}' is not in the allowed hosts list. "
+                f"Add it to REMOTE_MODEL_ALLOWED_HOSTS to allow connections."
+            )
 
+        self._check_destination(hostname)
         return True
 
-    def _check_for_ssrf(self, parsed_url):
-        """Reject URLs pointing to private/internal network addresses."""
-        hostname = parsed_url.hostname
-        if not hostname:
-            return
+    def validate_redirect(self, url, from_url=None):
+        """Validate a redirect target with the same policy as the original URL.
 
-        # Block common internal hostnames (except localhost in dev)
-        private_patterns = [
-            r'^10\.',
-            r'^172\.(1[6-9]|2[0-9]|3[01])\.',
-            r'^192\.168\.',
-            r'^0\.',
-            r'^169\.254\.',  # Link-local
-        ]
+        ``requests`` follows redirects on its own by default, and nothing
+        revalidated the destination: a 302 to ``http://169.254.169.254/`` used
+        to sail through every check above.
+        """
+        try:
+            return self.validate(url)
+        except SecurityError as e:
+            origin = f" (redirected from {from_url})" if from_url else ""
+            raise SecurityError(f"Blocked redirect to '{url}'{origin}: {e}") from e
 
-        for pattern in private_patterns:
-            if re.match(pattern, hostname):
-                raise SecurityError(
-                    f"Requests to private network addresses are blocked: '{hostname}'. "
-                    f"This is a security measure to prevent SSRF attacks."
-                )
+    # --- INTERNALS ---
+
+    def _check_destination(self, hostname):
+        lowered = hostname.lower().rstrip('.')
+        if lowered in BLOCKED_HOSTNAMES:
+            raise SecurityError(
+                f"Requests to '{hostname}' are blocked: it is a cloud metadata "
+                f"endpoint, a standard target for SSRF attacks."
+            )
+
+        if not self.resolve_dns:
+            address = parse_ip_literal(hostname)
+            addresses = [address] if address is not None else []
+        else:
+            try:
+                addresses = resolve_hostname(hostname)
+            except SecurityError:
+                if self.profile.block_unresolvable:
+                    raise
+                # `dev` only: the name is probably served by a test double or
+                # a proxy. The request will fail on its own if it is not.
+                addresses = []
+
+        for address in addresses:
+            category = classify_address(address)
+            if category is None:
+                continue
+            if category in self.ALWAYS_BLOCKED:
+                raise SecurityError(self._blocked_message(
+                    hostname, address, category))
+            if category == 'loopback' and not self.profile.allow_loopback:
+                raise SecurityError(self._blocked_message(
+                    hostname, address, category))
+            if category == 'private' and not self.profile.allow_private:
+                raise SecurityError(self._blocked_message(
+                    hostname, address, category))
+
+    def _blocked_message(self, hostname, address, category):
+        shown = (f"'{hostname}'" if str(address) == hostname
+                 else f"'{hostname}' (resolves to {address})")
+        message = (
+            f"Requests to {category.replace('_', '-')} addresses are blocked: "
+            f"{shown}. This prevents SSRF attacks."
+        )
+        if category == 'link_local':
+            return message + (
+                " Link-local addresses host cloud metadata services and are "
+                "refused by every security profile."
+            )
+        if category in ('private', 'loopback'):
+            suggestion = 'internal' if category == 'private' else 'dev'
+            return message + (
+                f" Security profile '{self.profile.name}' does not allow them. "
+                f"If this is deliberate, set "
+                f"REMOTE_MODEL_SECURITY_PROFILE='{suggestion}' rather than "
+                f"disabling validation globally."
+            )
+        return message
+
+
+# --- CREDENTIAL HANDLING ---------------------------------------------------
+
+SENSITIVE_HEADER_KEYS = frozenset({
+    'authorization', 'cookie', 'set-cookie',
+    'x-api-key', 'x-csrf-token', 'x-auth-token', 'proxy-authorization',
+})
 
 
 def sanitize_headers(headers):
-    """
-    Remove sensitive headers from a headers dict for safe logging.
-    Returns a new dict with sensitive values masked.
-    """
+    """Return a copy of ``headers`` with sensitive values masked, for logging."""
     if not headers:
         return {}
 
-    sensitive_keys = {
-        'authorization', 'cookie', 'set-cookie',
-        'x-api-key', 'x-csrf-token', 'proxy-authorization',
+    return {
+        key: (mask_credential(value) if key.lower() in SENSITIVE_HEADER_KEYS
+              else value)
+        for key, value in headers.items()
     }
 
-    sanitized = {}
-    for key, value in headers.items():
-        if key.lower() in sensitive_keys:
-            sanitized[key] = mask_credential(value)
-        else:
-            sanitized[key] = value
 
-    return sanitized
+#: Key fragments whose *values* are masked when an error body is kept for
+#: logging. Matching on the key, not the value, keeps validation messages
+#: readable: "Must be a positive number." is not a secret, but whatever sits
+#: under "token" is.
+SENSITIVE_KEY_FRAGMENTS = (
+    'password', 'passwd', 'secret', 'token', 'api_key', 'apikey',
+    'private_key', 'authorization', 'credential', 'salt', 'signature',
+    'access_key', 'refresh', 'otp', 'pin',
+)
+
+#: Depth beyond which a nested error body is replaced by a placeholder rather
+#: than walked. Error payloads are not arbitrary data structures.
+MAX_REDACTION_DEPTH = 6
+
+
+def _is_sensitive_key(key):
+    lowered = str(key).lower()
+    return any(fragment in lowered for fragment in SENSITIVE_KEY_FRAGMENTS)
+
+
+def redact_structure(data, _depth=0):
+    """Return ``data`` with values under sensitive-looking keys masked.
+
+    Error bodies end up in logs and in Sentry. Truncating them bounds the
+    volume; this bounds the damage. Redaction is driven by the *key*, so a
+    per-field validation message survives intact while the value under
+    ``"token"`` does not.
+    """
+    if _depth > MAX_REDACTION_DEPTH:
+        return '...'
+
+    if isinstance(data, dict):
+        return {
+            key: ('***' if _is_sensitive_key(key)
+                  else redact_structure(value, _depth + 1))
+            for key, value in data.items()
+        }
+
+    if isinstance(data, (list, tuple)):
+        return [redact_structure(item, _depth + 1) for item in data]
+
+    return data
 
 
 def mask_credential(value):
-    """
-    Mask a credential string for safe logging.
+    """Mask a credential string for safe logging.
 
     Examples:
         'Bearer eyJ0eXAi...abc123' -> 'Bearer eyJ0***123'
@@ -110,9 +426,7 @@ def mask_credential(value):
         return '***'
 
     parts = value.split(' ', 1)
-
     if len(parts) == 2:
-        # Format: "Scheme credential"
         scheme, credential = parts
         return f"{scheme} {_mask_string(credential)}"
 
@@ -120,7 +434,7 @@ def mask_credential(value):
 
 
 def _mask_string(s):
-    """Mask the middle of a string, preserving first 3 and last 3 chars."""
+    """Mask the middle of a string, preserving the first and last 3 chars."""
     if len(s) <= 6:
         return '***'
     return f"{s[:3]}***{s[-3:]}"

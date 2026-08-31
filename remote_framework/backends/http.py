@@ -1,26 +1,70 @@
-from .exceptions import ConfigurationError
-import requests
 import logging
+import random
+import time
 from urllib.parse import urljoin
-from requests.exceptions import Timeout, ConnectionError, RequestException, JSONDecodeError
+
+import requests
+from requests.exceptions import ConnectionError, JSONDecodeError, RequestException, Timeout
 
 from remote_framework.backends.exceptions import ConfigurationError
-from .base import BaseBackend
-from ..exceptions import RemoteConnectionError, RemoteAPIError
-from ..utils.serializers import json_serializer
-from ..security import URLValidator, sanitize_headers
 from remote_framework.config import RemoteSettings
+
+from ..exceptions import (
+    RemoteAPIError,
+    RemoteConnectionError,
+    RemoteRateLimited,
+    RemoteTimeout,
+    SecurityError,
+    exception_for_status,
+)
+from ..resilience import (
+    CircuitOpen,
+    NullCircuitBreaker,
+    get_shared_breaker,
+    service_key,
+)
+from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_structure
+from ..utils.serializers import json_serializer
+from .base import BaseBackend
 
 logger = logging.getLogger('remote_framework.http')
 
 REQUESTS_CONNECTION_EXCEPTIONS = (Timeout, ConnectionError, RequestException)
-REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError)
+REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, SecurityError,
+                     CircuitOpen)
+
+#: Failures that retrying cannot fix, and that must reach the caller intact.
+NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen)
+
+#: A response at or above this status counts as the service failing, not as the
+#: service correctly refusing. A 404 must never open a circuit.
+SERVER_ERROR_STATUS = 500
+
+#: Longest error-response excerpt copied into an exception message. Bodies end
+#: up in logs and in Sentry, and can carry PII or secrets.
+MAX_ERROR_BODY_CHARS = 500
+
+#: Redirect statuses where the follow-up request must become a GET without a
+#: body, matching what browsers and `requests` do.
+_REDIRECT_TO_GET_STATUSES = (301, 302, 303)
+
+#: Methods whose repetition is safe by definition. A network failure tells you
+#: nothing about whether the server processed the request, so retrying anything
+#: else risks acting twice -- a timeout after a POST was handled creates a
+#: second resource.
+IDEMPOTENT_METHODS = frozenset(
+    {'GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'})
+
+#: A caller who sets this header asserts the server deduplicates by it, which
+#: makes a non-idempotent method safe to retry.
+IDEMPOTENCY_KEY_HEADER = 'idempotency-key'
 
 
 class HttpBackend(BaseBackend):
 
     def __init__(self, base_url=None, auth_method=None, auth_config=None,
-                 timeout=None, max_retries=None, config: RemoteSettings = None, **kwargs):
+                 timeout=None, max_retries=None, config: RemoteSettings = None,
+                 circuit_breaker=None, **kwargs):
 
         super().__init__(
             config=config,
@@ -36,17 +80,44 @@ class HttpBackend(BaseBackend):
         self.auth_config = self._get_config_value(
             'REMOTE_MODEL_AUTH_CONFIG', auth_config, default={})
 
-        # Initialize URL security validator
-        require_https = self._get_config_value(
-            'REMOTE_MODEL_REQUIRE_HTTPS', default=True)
-        allowed_hosts = self._get_config_value(
-            'REMOTE_MODEL_ALLOWED_HOSTS', default=None)
+        # Security posture. `require_https` stays honoured when set explicitly;
+        # left unset, the profile decides.
+        self.security_profile = get_profile(self._get_config_value(
+            'REMOTE_MODEL_SECURITY_PROFILE', default=DEFAULT_PROFILE))
+        self.max_redirects = self._get_config_value(
+            'REMOTE_MODEL_MAX_REDIRECTS', default=5)
+        self.retry_backoff = self._get_config_value(
+            'REMOTE_MODEL_RETRY_BACKOFF', default=0.5)
+        self.retry_backoff_max = self._get_config_value(
+            'REMOTE_MODEL_RETRY_BACKOFF_MAX', default=30.0)
+        self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
         self._url_validator = URLValidator(
-            require_https=require_https,
-            allowed_hosts=allowed_hosts
+            require_https=self._get_config_value('REMOTE_MODEL_REQUIRE_HTTPS'),
+            allowed_hosts=self._get_config_value('REMOTE_MODEL_ALLOWED_HOSTS'),
+            profile=self.security_profile,
         )
 
         self._setup_backend(**kwargs)
+
+    def _build_circuit_breaker(self, provided):
+        """Return the breaker this backend reports to.
+
+        The default is the process-wide one, keyed by service: Django builds a
+        manager -- and so a backend -- per model, but whether the catalog
+        service is answering is a fact about the service, not about the model
+        asking. Ten models pointing at one host have to trip together.
+        """
+        if provided is not None:
+            return provided
+        if not self._get_config_value('REMOTE_MODEL_CIRCUIT_BREAKER',
+                                      default=True):
+            return NullCircuitBreaker()
+        return get_shared_breaker(
+            failure_threshold=self._get_config_value(
+                'REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD', default=5),
+            reset_timeout=self._get_config_value(
+                'REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT', default=30.0),
+        )
 
     def _setup_backend(self, **kwargs):
         """Inicializa la sesión HTTP y la autenticación."""
@@ -55,8 +126,29 @@ class HttpBackend(BaseBackend):
             raise ConfigurationError(
                 "HttpBackend requires a base_url (via settings or __init__).")
 
+        self._check_identity_requirement()
         self._session = requests.Session()
         self._configure_auth()
+
+    def _check_identity_requirement(self):
+        """Refuse anonymous traffic where the profile demands an identity.
+
+        On a private network the transport is trusted to the mesh, so the
+        caller's identity is the only thing left distinguishing a legitimate
+        request from anything else that reached the pod network.
+        """
+        if not self.security_profile.require_identity:
+            return
+        if self.auth_method and self.auth_method != 'none':
+            return
+
+        raise SecurityError(
+            f"Security profile '{self.security_profile.name}' requires an "
+            f"authenticated identity, but REMOTE_MODEL_AUTH_METHOD is 'none'. "
+            f"Private-network traffic carries no transport identity, so the "
+            f"request must carry one. Configure an auth method, or use the "
+            f"'dev' profile for local development."
+        )
 
     def _configure_auth(self):
         """Método para aplicar la autenticación basada en self.auth_method."""
@@ -101,10 +193,10 @@ class HttpBackend(BaseBackend):
         # Prepend base_url if it's a relative path
         if not url.startswith(('http://', 'https://')):
             url = urljoin(f"{self.base_url.rstrip('/')}/", url.lstrip('/'))
-        
+
         # Validate URL security
         self._url_validator.validate(url)
-        
+
         response = self._request_with_retry(method, url, **kwargs)
         return self._handle_response(response, f"RAW {method} {url}")
 
@@ -265,6 +357,63 @@ class HttpBackend(BaseBackend):
 
     # --- REQUEST & RESPONSE HANDLING ---
 
+    @staticmethod
+    def _error_excerpt(response):
+        """Return a short, safe excerpt of an error body for a message.
+
+        The whole body used to be interpolated into the exception message, and
+        from there into logs and Sentry -- exactly the leak `sanitize_headers`
+        works to prevent two modules away. The full payload is still reachable
+        through `RemoteAPIError.response_data` for callers that need it.
+        """
+        text = response.text or ''
+        if len(text) <= MAX_ERROR_BODY_CHARS:
+            return text
+        return f"{text[:MAX_ERROR_BODY_CHARS]}... [truncated, {len(text)} chars]"
+
+    @staticmethod
+    def _error_payload(response):
+        """Parsed JSON body when it parses, else the raw text -- redacted.
+
+        A DRF validation error is a dict of field -> messages; keeping it
+        structured is what lets a caller act on it. Values under
+        sensitive-looking keys are masked on the way out, because this ends up
+        in logs.
+        """
+        try:
+            return redact_structure(response.json())
+        except Exception:
+            return response.text
+
+    @staticmethod
+    def _retry_after_seconds(response):
+        """The server's own `Retry-After`, in seconds, when it sent one.
+
+        Only the delta-seconds form is read; an HTTP-date needs clock
+        agreement this library has no way to check.
+        """
+        raw = response.headers.get('retry-after')
+        if not raw:
+            return None
+        try:
+            return max(0.0, float(raw.strip()))
+        except (TypeError, ValueError):
+            return None
+
+    def _api_error(self, response, operation):
+        """Build the most specific exception for an error response."""
+        status = response.status_code
+        error_class = exception_for_status(status)
+        message = (f"Error in {operation}: {status} - "
+                   f"{self._error_excerpt(response)}")
+        kwargs = {
+            'status_code': status,
+            'response_data': self._error_payload(response),
+        }
+        if error_class is RemoteRateLimited:
+            kwargs['retry_after'] = self._retry_after_seconds(response)
+        return error_class(message, **kwargs)
+
     def _handle_response(self, response, operation):
         """Handle HTTP response with proper error handling."""
 
@@ -274,13 +423,8 @@ class HttpBackend(BaseBackend):
         # Use requests' built-in check for HTTP errors (4xx, 5xx)
         try:
             response.raise_for_status()
-        except requests.exceptions.HTTPError:
-            # Capture and re-raise as a RemoteAPIError with status code
-            raise RemoteAPIError(
-                message=f"Error in {operation}: {response.status_code} - {response.text}",
-                status_code=response.status_code,
-                response_data=response.text
-            )
+        except requests.exceptions.HTTPError as e:
+            raise self._api_error(response, operation) from e
 
         try:
             return response.json()
@@ -289,22 +433,134 @@ class HttpBackend(BaseBackend):
             raise RemoteAPIError(
                 message=f"JSON parsing error in {operation}: {e}",
                 status_code=response.status_code,
-                response_data=response.text
-            )
+                response_data=self._error_excerpt(response)
+            ) from e
         except Exception as e:
             # Catch other potential errors
             raise RemoteAPIError(
                 message=f"Response processing error in {operation}: {e}",
                 status_code=response.status_code,
-                response_data=response.text
+                response_data=self._error_excerpt(response)
+            ) from e
+
+    # --- REDIRECTS ---
+
+    def _send(self, method, url, **kwargs):
+        """Send one request, following redirects only to validated destinations.
+
+        `requests` follows redirects itself by default, and nothing revalidated
+        where they led: a 302 to `http://169.254.169.254/` passed through every
+        check the original URL had to clear. Redirects are disabled on the
+        session and walked here instead, validating each hop.
+        """
+        kwargs['allow_redirects'] = False
+        response = self.session.request(
+            method, url, timeout=self.timeout, **kwargs)
+
+        for hop in range(self.max_redirects):
+            location = response.headers.get('location')
+            if not response.is_redirect or not location:
+                return response
+
+            target = urljoin(response.url, location)
+            self._url_validator.validate_redirect(target, from_url=response.url)
+            logger.debug("Redirect %d: %s %s -> %s",
+                         hop + 1, method, response.url, target)
+
+            method, kwargs = self._redirect_request(response, method, kwargs)
+            response = self.session.request(
+                method, target, timeout=self.timeout, **kwargs)
+
+        if response.is_redirect:
+            raise RemoteConnectionError(
+                f"Exceeded {self.max_redirects} redirects starting at "
+                f"{method} {url}."
             )
+        return response
+
+    @staticmethod
+    def _redirect_request(response, method, kwargs):
+        """Adjust method and body for the next hop of a redirect."""
+        if response.status_code in _REDIRECT_TO_GET_STATUSES and method != 'HEAD':
+            # 303 mandates it; 301 and 302 do it by convention, and `requests`
+            # behaves the same way.
+            kwargs = {k: v for k, v in kwargs.items()
+                      if k not in ('json', 'data', 'files')}
+            return 'GET', kwargs
+        return method, kwargs
+
+    # --- RETRIES ---
+
+    @staticmethod
+    def is_retryable(method, headers=None):
+        """Whether repeating ``method`` after a network failure is safe.
+
+        A timeout says nothing about whether the server processed the request.
+        Repeating a ``POST`` on that basis is how one order becomes two, so
+        writes are not retried unless the caller supplies an
+        ``Idempotency-Key``, which asserts the server deduplicates by it.
+        """
+        if method.upper() in IDEMPOTENT_METHODS:
+            return True
+        return any(key.lower() == IDEMPOTENCY_KEY_HEADER
+                   for key in (headers or {}))
+
+    def _retry_delay(self, attempt):
+        """Full-jitter exponential backoff, in seconds.
+
+        The delay is drawn uniformly from ``[0, base]`` rather than being the
+        base itself: fixed backoff re-synchronises every client that failed
+        together, which is a retry storm with extra steps.
+        """
+        base = min(self.retry_backoff * (2 ** attempt), self.retry_backoff_max)
+        return random.uniform(0, base)
 
     def _request_with_retry(self, method, url, **kwargs):
+        """Send a request through the circuit breaker, retrying if allowed.
+
+        The gate is checked once per logical request, not once per attempt: the
+        retry budget and the breaker measure different things, and letting
+        retries multiply the failure count would trip the circuit N times
+        faster than the configured threshold says.
+        """
+        service = service_key(url)
+        self.circuit_breaker.before_request(service)
+
+        try:
+            response = self._attempt_with_retries(method, url, **kwargs)
+        except RemoteConnectionError as e:
+            # The transport failed. That is the service being unreachable,
+            # which is exactly what the breaker exists to notice.
+            self.circuit_breaker.record_failure(service, e)
+            raise
+
+        if response.status_code >= SERVER_ERROR_STATUS:
+            # A 5xx is the service failing. A 4xx is the service working and
+            # saying no, and must not count -- otherwise one client sending bad
+            # input takes a healthy service offline for everybody.
+            self.circuit_breaker.record_failure(
+                service, f"HTTP {response.status_code}")
+        else:
+            self.circuit_breaker.record_success(service)
+
+        return response
+
+    def _attempt_with_retries(self, method, url, **kwargs):
         """Execute request with retries and authentication handling."""
         # Initial authentication application (e.g., adding token)
         self.auth.authenticate_request(kwargs)
 
-        for attempt in range(self.max_retries + 1):
+        # A network failure may or may not have reached the server, so only
+        # safely repeatable requests get more than one attempt. A 401 is
+        # different -- the server answered, and answered "no" -- so an auth
+        # refresh is always worth one more try, whatever the method.
+        network_attempts = (self.max_retries + 1
+                            if self.is_retryable(method, kwargs.get('headers'))
+                            else 1)
+        auth_retries_left = self.max_retries
+
+        attempt = 0
+        while True:
             try:
                 # 1. Pre-check auth expiry and refresh if needed
                 if self.auth.is_expired():
@@ -312,46 +568,67 @@ class HttpBackend(BaseBackend):
                     self.auth.refresh_auth()
                     self._setup_session_headers()  # Update headers in session
 
-                logger.debug(
-                    "%s %s (attempt %d/%d)",
-                    method, url, attempt + 1, self.max_retries + 1
-                )
+                logger.debug("%s %s (attempt %d/%d)",
+                             method, url, attempt + 1, network_attempts)
 
-                response = self.session.request(
-                    method, url, timeout=self.timeout, **kwargs
-                )
+                response = self._send(method, url, **kwargs)
 
-                logger.debug(
-                    "%s %s -> %d",
-                    method, url, response.status_code
-                )
+                logger.debug("%s %s -> %d", method, url, response.status_code)
 
                 # 2. Post-check auth expiry (e.g., 401 response)
-                if response.status_code == 401 and attempt < self.max_retries:
+                if response.status_code == 401 and auth_retries_left > 0:
+                    auth_retries_left -= 1
                     logger.warning(
-                        "Received 401 on %s %s, refreshing auth (attempt %d).",
-                        method, url, attempt + 1
-                    )
+                        "Received 401 on %s %s, refreshing auth.", method, url)
                     self.auth.refresh_auth()  # Attempt refresh
                     self._setup_session_headers()
-                    continue  # Retry request
+                    continue  # Retry request, without consuming a network try
 
                 return response
 
+            except NON_RETRYABLE_EXCEPTIONS:
+                # A refused destination stays refused. Retrying a security
+                # decision only turns one blocked request into N, and wrapping
+                # it in RemoteConnectionError hides why it was refused.
+                raise
+
             except REQUESTS_CONNECTION_EXCEPTIONS as e:
-                # Handle all network/connection/timeout errors
+                attempt += 1
                 logger.warning(
                     "Network error on %s %s (attempt %d/%d): %s",
-                    method, url, attempt + 1, self.max_retries + 1, e
+                    method, url, attempt, network_attempts, e
                 )
-                if attempt == self.max_retries:
-                    raise RemoteConnectionError(
-                        f"Network error after {self.max_retries} attempts for {method} {url}: {e}"
-                    )
-                # If not last attempt, the loop continues (implicitly retries)
+                if attempt >= network_attempts:
+                    # A timeout gets its own type: unlike a refused connection,
+                    # it leaves open the possibility that the server did the
+                    # work and only lost the race to answer.
+                    error_class = (RemoteTimeout if isinstance(e, Timeout)
+                                   else RemoteConnectionError)
+                    raise error_class(
+                        self._exhausted_message(method, url, network_attempts, e)
+                    ) from e
+                self._sleep_before_retry(attempt)
+
             except Exception as e:
-                # Handle unexpected errors
-                if attempt == self.max_retries:
+                attempt += 1
+                if attempt >= network_attempts:
                     raise RemoteConnectionError(
                         f"Unexpected error during request to {method} {url}: {e}"
-                    )
+                    ) from e
+                self._sleep_before_retry(attempt)
+
+    def _sleep_before_retry(self, attempt):
+        delay = self._retry_delay(attempt)
+        logger.debug("Backing off %.3fs before retry %d", delay, attempt + 1)
+        time.sleep(delay)
+
+    def _exhausted_message(self, method, url, attempts, error):
+        if attempts == 1:
+            return (
+                f"Network error on {method} {url}: {error}. Not retried: "
+                f"{method} is not idempotent, and a network failure does not "
+                f"say whether the server processed it. Send an "
+                f"'Idempotency-Key' header to make this request retryable."
+            )
+        return (f"Network error after {attempts} attempts for "
+                f"{method} {url}: {error}")

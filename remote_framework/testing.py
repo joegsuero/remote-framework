@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 
 from .backends.base import BaseBackend
-from .exceptions import RemoteAPIError, ObjectDoesNotExist
+from .exceptions import RemoteAPIError
 
 
 class MockResponse:
@@ -133,7 +133,7 @@ class MockBackend(BaseBackend):
             # Match if model name is in URL or vice versa
             if m_name in url_clean or url_clean in m_name or "product" in url_clean and "product" in m_name:
                 return {'results': deepcopy(data), 'count': len(data)}
-        
+
         return {'results': [], 'count': 0}
 
     def get(self, model, remote_id):

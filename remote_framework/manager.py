@@ -1,7 +1,34 @@
 from django.db import models
-from .query import RemoteQuerySet
-from .backends import get_backend
+
+from .backends import build_backend
+from .backends.exceptions import BackendError
 from .exceptions import RemoteConnectionError
+from .query import RemoteQuerySet
+
+#: Model attributes that override the global backend configuration.
+_MODEL_BACKEND_CONFIG = (
+    ('remote_auth_method', 'auth_method'),
+    ('remote_auth_config', 'auth_config'),
+    ('remote_timeout', 'timeout'),
+    ('remote_max_retries', 'max_retries'),
+    ('remote_base_url', 'base_url'),
+)
+
+
+def build_backend_for_model(model):
+    """Build a backend instance configured from ``model``'s remote attributes.
+
+    Per-model ``remote_backend`` wins over the ``REMOTE_MODEL_BACKEND`` setting,
+    which in turn wins over the ``http`` default.
+    """
+    kwargs = {}
+    for model_attr, backend_kwarg in _MODEL_BACKEND_CONFIG:
+        value = getattr(model, model_attr, None)
+        if value is not None:
+            kwargs[backend_kwarg] = value
+
+    backend_name = getattr(model, 'remote_backend', None)
+    return build_backend(backend_name, **kwargs)
 
 
 class RemoteManager(models.Manager):
@@ -10,30 +37,25 @@ class RemoteManager(models.Manager):
     def _initialize_backend(self):
         """Creates and returns the backend instance."""
         try:
-            # Fetch config from the model class
-            Model = self.model
-            auth_method = getattr(Model, 'remote_auth_method', None)
-            auth_config = getattr(Model, 'remote_auth_config', {})
-            timeout = getattr(Model, 'remote_timeout', None)
-            max_retries = getattr(Model, 'remote_max_retries', None)
-
-            # Assuming 'http' is the default backend type
-            backend_class = get_backend('http')
-
-            return backend_class(
-                auth_method=auth_method,
-                auth_config=auth_config,
-                timeout=timeout,
-                max_retries=max_retries
-            )
-        except Exception as e:
-            raise RemoteConnectionError(f"Failed to initialize backend: {e}")
+            return build_backend_for_model(self.model)
+        except BackendError as e:
+            raise RemoteConnectionError(
+                f"Failed to initialize backend for {self.model.__name__}: {e}"
+            ) from e
 
     def get_backend(self):
         """Returns the backend instance (creates and caches on first call)."""
         if not hasattr(self, '_cached_backend'):
             self._cached_backend = self._initialize_backend()
         return self._cached_backend
+
+    def reset_backend(self):
+        """Drop the cached backend so the next call rebuilds it.
+
+        Needed whenever configuration changes at runtime -- notably in tests.
+        """
+        if hasattr(self, '_cached_backend'):
+            del self._cached_backend
 
     def get_queryset(self):
         """Django hook to get the base QuerySet instance."""

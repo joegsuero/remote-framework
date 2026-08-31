@@ -1,0 +1,63 @@
+"""django-remote-framework — consume remote services through the Django ORM.
+
+The public surface is deliberately small. Everything else is an implementation
+detail that may move as the contract layer lands.
+"""
+
+__version__ = '0.4.0'
+
+__all__ = [
+    '__version__',
+    'RemoteModel',
+    'RemoteManager',
+    'RemoteQuerySet',
+    'MockBackend',
+    'mock_remote_model',
+    'RemoteModelException',
+    'ObjectDoesNotExist',
+    'MultipleObjectsReturned',
+    'SecurityError',
+    # The service answered with an error
+    'RemoteAPIError',
+    'RemoteValidationError',
+    'RemoteAuthenticationError',
+    'RemotePermissionDenied',
+    'RemoteNotFound',
+    'RemoteConflict',
+    'RemoteRateLimited',
+    'RemoteServerError',
+    'RemoteUnavailable',
+    # The service may never have answered
+    'RemoteConnectionError',
+    'RemoteTimeout',
+]
+
+_EXCEPTION_NAMES = frozenset(
+    name for name in __all__
+    if name.startswith('Remote') or name in (
+        'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError')
+) - {'RemoteModel', 'RemoteManager', 'RemoteQuerySet'}
+
+
+def __getattr__(name):
+    """Import the public names on demand.
+
+    Keeps ``import remote_framework`` free of side effects: importing the
+    package must not require Django to be configured yet.
+    """
+    if name in ('RemoteModel',):
+        from .models import RemoteModel
+        return RemoteModel
+    if name in ('RemoteManager',):
+        from .manager import RemoteManager
+        return RemoteManager
+    if name in ('RemoteQuerySet',):
+        from .query import RemoteQuerySet
+        return RemoteQuerySet
+    if name in ('MockBackend', 'mock_remote_model'):
+        from . import testing
+        return getattr(testing, name)
+    if name in _EXCEPTION_NAMES:
+        from . import exceptions
+        return getattr(exceptions, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

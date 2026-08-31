@@ -1,184 +1,420 @@
-# settings.py
+# django-remote-framework
+
+**Consume another service's REST API through the Django ORM you already know.**
+
+[![CI](https://github.com/joegsuero/django-remote-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/joegsuero/django-remote-framework/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://pypi.org/project/django-remote-framework/)
+[![Django](https://img.shields.io/badge/django-4.2%20%E2%80%93%205.2-092E20)](https://pypi.org/project/django-remote-framework/)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+
+> **Status: 0.4.0, alpha.** The API will change before 1.0. See [CHANGELOG.md](CHANGELOG.md).
+
+---
+
+## The problem
+
+Every service you talk to costs you the same forty lines.
+
+<table>
+<tr>
+<th align="left">Without</th>
+<th align="left">With</th>
+</tr>
+<tr>
+<td valign="top">
 
 ```python
-# settings.py
-REMOTE_MODEL_BACKEND = 'http'  # o 'protobuf' en el futuro
-REMOTE_MODEL_BASE_URL = 'https://api.microservicio.com/v1'
-REMOTE_MODEL_TIMEOUT = 30
-REMOTE_MODEL_MAX_RETRIES = 3
-REMOTE_MODEL_HEADERS = {
-    'X-API-Key': 'tu-api-key-aqui',
-    'Accept': 'application/json',
-}
+import requests
 
-# Método de autenticación por defecto
-REMOTE_MODEL_AUTH_METHOD = 'token'  # 'session', 'token', 'basic', 'jwt', 'oauth2', 'none'
+def cheap_products_in_stock():
+    results, url = [], f"{BASE}/products/"
+    params = {
+        "price__lt": 100,
+        "stock__gt": 0,
+        "ordering": "name",
+        "limit": 100,
+    }
+    while url:
+        for attempt in range(3):
+            try:
+                r = requests.get(
+                    url,
+                    params=params,
+                    headers=AUTH_HEADERS,
+                    timeout=30,
+                )
+                break
+            except requests.Timeout:
+                if attempt == 2:
+                    raise
+        r.raise_for_status()
+        payload = r.json()
+        results += payload["results"]
+        url, params = payload.get("next"), None
+    return results
 
-# Configuración específica por método de autenticación
-REMOTE_MODEL_AUTH_CONFIG = {
-    # Para Token Auth
-    'token': 'mi-token-secreto',
-    'token_name': 'Token',  # Opcional
-
-    # Para Basic Auth
-    'username': 'usuario',
-    'password': 'contraseña',
-
-    # Para JWT
-    'token': 'jwt-token-here',
-    'secret_key': 'clave-secreta-jwt',
-    'algorithm': 'HS256',
-    'refresh_url': 'https://api.example.com/auth/refresh',
-
-    # Para OAuth2
-    'client_id': 'tu-client-id',
-    'client_secret': 'tu-client-secret',
-    'token_url': 'https://api.example.com/oauth/token',
-    'access_token': 'tu-access-token',
-    'refresh_token': 'tu-refresh-token',
-}
-
-# Configuración por modelo (sobrescribe la configuración global)
-REMOTE_MODEL_CONFIG = {
-    'mi_app.ProductoRemoto': {
-        'backend': 'http',
-        'base_url': 'https://api.productos.com/v1',
-        'auth_method': 'jwt',
-        'auth_config': {
-            'token': 'jwt-especifico-para-productos',
-            'secret_key': 'clave-productos',
-        }
-    },
-}
+# ...and again for every other endpoint,
+# and no way to test it without mocking
+# HTTP bytes.
 ```
 
+</td>
+<td valign="top">
+
 ```python
+Product.objects.filter(
+    price__lt=100,
+    stock__gt=0,
+).order_by("name")[:100]
+```
 
-from django_remote_model import RemoteModel
+And in your tests, no HTTP at all:
 
-class ProductoRemoto(RemoteModel):
-    nombre = models.CharField(max_length=100)
-    precio = models.DecimalField(max_digits=10, decimal_places=2)
-    stock = models.IntegerField()
+```python
+with mock_remote_model(Product, seed_data=[
+    {"id": 1, "name": "Widget",
+     "price": 9.99, "stock": 100},
+]):
+    assert Product.objects.filter(
+        price__lt=10).count() == 1
+```
+
+</td>
+</tr>
+</table>
+
+---
+
+## Install
+
+```bash
+pip install django-remote-framework
+```
+
+Optional extras:
+
+```bash
+pip install "django-remote-framework[server]"   # DRF mixin for the producing side
+pip install "django-remote-framework[jwt]"      # JWT authentication
+```
+
+---
+
+## Quickstart
+
+**1. Point at the service** — `settings.py`:
+
+```python
+REMOTE_MODEL_BASE_URL = "https://catalog.internal/api/v1"
+REMOTE_MODEL_AUTH_METHOD = "token"
+REMOTE_MODEL_AUTH_CONFIG = {"token": os.environ["CATALOG_TOKEN"]}
+```
+
+**2. Declare the resource** — `models.py`:
+
+```python
+from django.db import models
+from remote_framework.models import RemoteModel
+
+
+class Product(RemoteModel):
+    name = models.CharField(max_length=100)
+    price = models.DecimalField(max_digits=10, decimal_places=2)
+    stock = models.IntegerField(default=0)
+
+    remote_endpoint = "products/"      # a class attribute, not Meta
 
     class Meta:
-        remote_endpoint = 'productos/'  # Opcional
+        managed = False                # nothing is stored locally
+```
 
-    def __str__(self):
-        return self.nombre
+**3. Query it like any other model:**
 
-# Uso en vistas
-def lista_productos(request):
-    # Filtros como en Django ORM
-    productos = ProductoRemoto.objects.filter(
-        precio__lt=100,
-        stock__gt=0
-    ).order_by('nombre')
+```python
+Product.objects.filter(price__lt=100, stock__gt=0).order_by("name")[:10]
+Product.objects.exclude(category="discontinued")
+Product.objects.get(id=42)
+Product.objects.count()
+Product.objects.values_list("name", flat=True)
 
-    # Paginación
-    productos_paginados = productos[0:10]
+product = Product.objects.get(id=42)
+product.price = 89.99
+product.save(update_fields=["price"])     # PATCH /products/42/
+product.delete()                          # DELETE /products/42/
+```
 
-    return render(request, 'productos.html', {
-        'productos': productos_paginados
-    })
+---
 
+## Testing without mocking HTTP
+
+This is the part worth staying for. `MockBackend` is a full in-memory
+implementation of the backend contract: filtering, ordering, pagination and
+CRUD, plus a log of every call made. Your tests exercise the same query code
+your views run, with no HTTP layer to mock and nothing to re-record when the
+remote service changes shape.
+
+```python
+from remote_framework.testing import mock_remote_model
+
+
+def test_only_cheap_items_in_stock_are_offered():
+    with mock_remote_model(Product, seed_data=[
+        {"id": 1, "name": "Widget", "price": 9.99, "stock": 100},
+        {"id": 2, "name": "Gadget", "price": 24.99, "stock": 0},
+    ]) as backend:
+
+        offered = Product.objects.filter(price__lt=10, stock__gt=0)
+
+        assert [p.name for p in offered] == ["Widget"]
+        assert backend.get_call_log()[0]["operation"] == "list"
+```
+
+Compare that to `responses` or `httpretty`, where you assert on URLs and JSON
+bodies and every change to the remote service breaks the fixture rather than
+the test.
+
+---
+
+---
+
+## The producing side
+
+The same library installs on the service that *publishes* the data. The mixin
+turns a DRF ViewSet into an endpoint this client understands — the `field__lookup`
+filter syntax, `exclude__` negation, and LimitOffset pagination.
+
+```python
+from rest_framework import viewsets
+from remote_framework.mixins import RemoteFrameworkMixin
+
+
+class ProductViewSet(RemoteFrameworkMixin, viewsets.ModelViewSet):
+    queryset = Product.objects.all()
+    serializer_class = ProductSerializer
+
+    # Explicit whitelist. Required: these fields become filterable,
+    # searchable and orderable by any client.
+    remote_fields = ["name", "price", "stock", "category"]
+
+    # Optional: narrow one capability. Sorting by an unindexed column
+    # is a denial-of-service vector, so keep this list short.
+    remote_ordering_fields = ["name", "price"]
+```
+
+`remote_fields` is not optional by accident. Anything you list can be filtered
+on, and filtering on a value lets a client infer it one lookup at a time.
+Omitting the whitelist raises `ImproperlyConfigured` rather than quietly
+exposing every column.
+
+Requires the `server` extra.
+
+---
+
+## Configuration
+
+All settings are read from Django's `settings.py` when Django is configured,
+and fall back to the defaults below otherwise.
+
+| Setting | Default | Meaning |
+|:--|:--|:--|
+| `REMOTE_MODEL_BASE_URL` | `''` | Base URL of the remote service. Required. |
+| `REMOTE_MODEL_BACKEND` | `'http'` | Transport backend. |
+| `REMOTE_MODEL_SECURITY_PROFILE` | `'public'` | `public`, `internal` or `dev`. See below. |
+| `REMOTE_MODEL_TIMEOUT` | `30` | Per-request timeout, in seconds. |
+| `REMOTE_MODEL_MAX_RETRIES` | `3` | Retries on network failure, idempotent methods only. |
+| `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Backoff base in seconds, with full jitter. |
+| `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30` | Ceiling for that base. |
+| `REMOTE_MODEL_CIRCUIT_BREAKER` | `True` | Stop calling a service that keeps failing. |
+| `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before the circuit opens. |
+| `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request is allowed. |
+| `REMOTE_MODEL_MAX_REDIRECTS` | `5` | Redirects to follow. Every hop is revalidated. |
+| `REMOTE_MODEL_AUTH_METHOD` | `'none'` | `none`, `token`, `basic`, `session`, `jwt`, `oauth2`. |
+| `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the chosen method. |
+| `REMOTE_MODEL_REQUIRE_HTTPS` | profile | Overrides the profile when set explicitly. |
+| `REMOTE_MODEL_ALLOWED_HOSTS` | `None` | Host allowlist. `None` means every host. |
+
+### Security profiles
+
+Where your services live is one decision, not four switches. Declare it once:
+
+```python
+REMOTE_MODEL_SECURITY_PROFILE = "internal"
+```
+
+| | `public` | `internal` | `dev` |
+|:--|:--|:--|:--|
+| HTTPS required | yes | no — the mesh encrypts | no |
+| Private ranges (`10.x`, `192.168.x`) | blocked | **allowed** | allowed |
+| Loopback | blocked | blocked | allowed |
+| Link-local & cloud metadata | **always blocked** | **always blocked** | **always blocked** |
+| Caller identity required | no | **yes** | no |
+
+`internal` is the profile for service-to-service traffic on a pod network or a
+VPC. It allows plain HTTP because the mesh already provides transport security
+— and for exactly that reason it refuses `REMOTE_MODEL_AUTH_METHOD = "none"`:
+if the transport carries no identity, the request has to.
+
+Every profile blocks link-local addresses and metadata hostnames
+(`169.254.169.254`, `metadata.google.internal`), because no legitimate use of
+this library needs them and they are the standard SSRF target. Destinations are
+checked **after DNS resolution**, so a name pointing at a private host is caught
+too, as are the obfuscated notations of an address (`http://2130706433/` is
+`127.0.0.1`). Redirects are followed manually and revalidated hop by hop.
+
+Any of these can be overridden per model:
+
+```python
+class Product(RemoteModel):
+    remote_base_url = "https://catalog.internal/api/v1"
+    remote_endpoint = "products/"
+    remote_auth_method = "jwt"
+    remote_timeout = 5
+    remote_max_retries = 2
+```
+
+Keep credentials in the environment, not in `settings.py`.
+
+### Retries
+
+A network failure tells you nothing about whether the server processed the
+request. Retrying a `POST` on that basis is how one order becomes two, so:
+
+- `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` and `DELETE` are retried.
+- `POST` and `PATCH` are **not** — unless you send an `Idempotency-Key` header,
+  which asserts the server deduplicates by it.
+- Backoff is exponential with **full jitter**: the delay is drawn from
+  `[0, base * 2**attempt]`, not fixed. A fixed delay re-synchronises every
+  client that failed together, which is a retry storm with extra steps.
+- Security refusals are never retried. A blocked destination stays blocked.
+
+### Circuit breaker
+
+Retries help when a service hiccups. They hurt when it is *down*: every caller
+keeps paying the full timeout and keeps holding a worker thread while adding
+load to something already failing. After
+`REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` consecutive failures the circuit for
+that service opens and calls fail immediately with `CircuitOpen`, without
+sending anything. After `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` one trial request
+is let through; if it succeeds the circuit closes.
+
+- The circuit is keyed by **service** (`scheme://host:port`), not by model.
+  Django builds a backend per model, but "is the catalog answering?" is a fact
+  about the catalog, so every model pointing at it trips together.
+- Only transport failures and **5xx** count. A 400 or a 404 is the service
+  working correctly and saying no — counting those would let one client sending
+  bad input take a healthy service offline for everybody.
+- Retries and the breaker are separate budgets: three attempts of one logical
+  request are one failure, not three.
+
+```python
+from remote_framework.resilience import CircuitOpen
+
+try:
+    products = Product.objects.filter(stock__gt=0)
+except CircuitOpen as e:
+    products = cached_products()          # degrade instead of hanging
+    log.warning("catalog is down, retry in %ss", e.retry_after)
 ```
 
 ```python
-
-# Ejemplos de uso
-from django_remote_model.backends import get_backend
-
-# Backend por defecto (configurado en settings)
-backend = get_backend()
-
-# Backend específico
-http_backend = get_backend('http')
-protobuf_backend = get_backend('protobuf')  # Cuando esté implementado
-
-# Backend con configuración personalizada
-custom_backend = get_backend(
-    'http',
-    base_url='https://api.custom.com/v1',
-    headers={'Authorization': 'Bearer token123'},
-    timeout=60
+Product.objects.raw(
+    "products/", method="POST",
+    json={"name": "Widget"},
+    headers={"Idempotency-Key": str(uuid4())},   # now retryable
 )
-
-# Registrar un backend personalizado
-from django_remote_model.backends import register_backend
-register_backend('mi_backend', '.mi_backend.MiBackendPersonalizado')
-
 ```
+
+### Errors
+
+Failures are typed by what you can conclude from them, not by status code.
+
+| | The service answered | The service may never have answered |
+|:--|:--|:--|
+| Base | `RemoteAPIError` | `RemoteConnectionError` |
+| | `RemoteValidationError` (400/422) | `RemoteTimeout` |
+| | `RemoteAuthenticationError` (401) | |
+| | `RemotePermissionDenied` (403) | |
+| | `RemoteNotFound` (404) | |
+| | `RemoteConflict` (409) | |
+| | `RemoteRateLimited` (429) | |
+| | `RemoteServerError` (5xx) | |
+| | `RemoteUnavailable` (502/503/504) | |
+
+That split is the one that matters operationally: a `RemoteAPIError` proves the
+request arrived, a `RemoteConnectionError` proves nothing — which is why writes
+are not retried after one.
 
 ```python
-
-# Uso con diferentes métodos de autenticación
-
-# 1. Token Auth (simplificado)
-backend_token = get_backend(
-    'http',
-    auth_method='token',
-    auth_config={'token': 'mi-token-123'}
-)
-
-# 2. Basic Auth
-backend_basic = get_backend(
-    'http',
-    auth_method='basic',
-    auth_config={
-        'username': 'usuario',
-        'password': 'contraseña'
-    }
-)
-
-# 3. JWT Auth
-backend_jwt = get_backend(
-    'http',
-    auth_method='jwt',
-    auth_config={
-        'token': 'eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9...',
-        'secret_key': 'mi-clave-secreta',
-        'refresh_url': 'https://api.example.com/refresh'
-    }
-)
-
-# 4. Session Auth (para APIs internas)
-backend_session = get_backend(
-    'http',
-    auth_method='session',
-    auth_config={'session_key': request.session.session_key}
-)
-
-# 5. OAuth2
-backend_oauth = get_backend(
-    'http',
-    auth_method='oauth2',
-    auth_config={
-        'client_id': 'client-id',
-        'client_secret': 'client-secret',
-        'token_url': 'https://api.example.com/oauth/token'
-    }
-)
-
-# 6. Sin autenticación
-backend_none = get_backend(
-    'http',
-    auth_method='none'
-)
-
-# models.py
-from django_remote_model import RemoteModel
-
-class ProductoRemoto(RemoteModel):
-    nombre = models.CharField(max_length=100)
-    precio = models.DecimalField(max_digits=10, decimal_places=2)
-
-    class Meta:
-        remote_endpoint = 'productos/'
-        # Configuración específica de autenticación para este modelo
-        remote_auth_method = 'jwt'
-        remote_auth_config = {
-            'token': 'token-especifico-productos'
-        }
-
+try:
+    Product.objects.create(name="", price=-1)
+except RemoteValidationError as e:
+    print(e.error_dict)   # {'price': ['Ensure this value is >= 0.'],
+                          #  'name': ['This field may not be blank.']}
+except RemoteRateLimited as e:
+    sleep(e.retry_after or 60)
 ```
+
+Error bodies kept on the exception are redacted by key, so a value under
+`token` or `password` is masked while the validation messages stay readable.
+
+---
+
+## What this is not
+
+Being clear about the edges saves you from finding them in production.
+
+- **Not a full ORM over the network.** There are no joins, no aggregates and no
+  foreign keys between services. `.update()` and `.delete()` on a queryset issue
+  **one request per object**, sequentially. The ORM metaphor makes these look
+  cheap; they are not.
+- **Not async.** Everything runs on `requests`. Resolving five services is the
+  sum of five latencies, not the longest of them.
+- **Not a generic REST client.** The filter syntax the client emits
+  (`price__lt=100`) is what the DRF mixin on the other end understands. This
+  integrates *your* Python services with each other, not arbitrary third-party
+  APIs. Use their official SDKs for those.
+- **Not a replacement for a service mesh.** mTLS, network-level retries and
+  circuit breaking belong there if you already run one.
+- **Not event-driven.** No queues, no outbox, no sagas.
+
+SSRF validation resolves DNS at request time and does not pin the resolved
+address into the connection, so a DNS rebinding attack has a narrow window
+between the check and the connect.
+
+---
+
+## Status and roadmap
+
+`0.x` means the API is still moving. The current focus, in order:
+
+1. **Reliability** — exponential backoff with jitter, retries on idempotent
+   methods only, `Idempotency-Key` for writes, circuit breaker, per-request
+   context via `contextvars`, typed errors (`RemoteValidationError` with
+   per-field detail, `RemoteNotFound`, `RemoteTimeout`), OpenTelemetry traces.
+2. **Security** — mTLS and workload identity, short-lived service tokens with a
+   verified audience, secret providers, and a `remote doctor` that audits the
+   configuration. Profiles and SSRF validation already landed in 0.4.0.
+3. **Contract** — a declared contract as the source of truth, generating the
+   server, the client, the test fakes and the schema from one definition.
+
+See [docs/ANALISIS_PRODUCTO.md](../docs/ANALISIS_PRODUCTO.md) for the full
+analysis this roadmap comes from.
+
+---
+
+## Development
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -e ".[dev]"
+pytest
+ruff check .
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+## License
+
+MIT. See [LICENSE](LICENSE).

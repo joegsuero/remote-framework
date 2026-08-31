@@ -1,5 +1,4 @@
 from abc import ABC, abstractmethod
-from django.conf import settings
 
 
 class BaseAuth(ABC):

@@ -1,5 +1,6 @@
 import base64
-from django.conf import settings
+
+from ...config import SETTINGS
 from .base import BaseAuth
 
 
@@ -14,11 +15,9 @@ class BasicAuth(BaseAuth):
         self.password = password or self.config.get('password')
 
         if not self.username:
-            self.username = getattr(
-                settings, 'REMOTE_MODEL_BASIC_USERNAME', '')
+            self.username = SETTINGS.get_value('REMOTE_MODEL_BASIC_USERNAME', '')
         if not self.password:
-            self.password = getattr(
-                settings, 'REMOTE_MODEL_BASIC_PASSWORD', '')
+            self.password = SETTINGS.get_value('REMOTE_MODEL_BASIC_PASSWORD', '')
 
     def get_headers(self):
         if self.username and self.password:

@@ -1,8 +1,8 @@
 from abc import ABC, abstractmethod
 
 from remote_framework.backends.exceptions import ConfigurationError
-from remote_framework.exceptions import RemoteAPIError
 from remote_framework.config import SETTINGS, RemoteSettings
+from remote_framework.exceptions import RemoteAPIError
 
 
 class BaseBackend(ABC):

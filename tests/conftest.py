@@ -2,6 +2,7 @@
 Pytest configuration and shared fixtures for remote_framework tests.
 """
 import os
+
 import django
 import pytest
 
@@ -9,12 +10,29 @@ import pytest
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
 django.setup()
 
-from remote_framework.testing import MockBackend, mock_remote_model
 from remote_framework.query import RemoteQuerySet
-from tests.models import FakeProduct, SAMPLE_PRODUCTS
-
+from remote_framework.resilience import reset_shared_breaker
+from remote_framework.security import clear_dns_cache
+from remote_framework.testing import MockBackend, mock_remote_model
+from tests.models import SAMPLE_PRODUCTS, FakeProduct
 
 # --- Fixtures ---
+
+
+@pytest.fixture(autouse=True)
+def isolated_process_state():
+    """Reset the process-wide caches around every test.
+
+    The circuit breaker and the DNS cache are deliberately shared across
+    backends within a process, which is right in production and poison in a
+    test suite: one test's failures would trip the circuit for the next.
+    """
+    reset_shared_breaker()
+    clear_dns_cache()
+    yield
+    reset_shared_breaker()
+    clear_dns_cache()
+
 
 @pytest.fixture
 def mock_backend():

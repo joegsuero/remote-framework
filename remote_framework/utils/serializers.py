@@ -1,8 +1,9 @@
+import datetime
+import json
+from decimal import Decimal
+
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import models
-import json
-import datetime
-from decimal import Decimal
 
 
 class RemoteModelJSONEncoder(DjangoJSONEncoder):

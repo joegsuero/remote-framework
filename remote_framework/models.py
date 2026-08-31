@@ -1,22 +1,40 @@
 from django.db import models
+
+from .exceptions import RemoteAPIError, RemoteConnectionError
 from .manager import RemoteManager
-from .exceptions import RemoteConnectionError
+from .resilience import CircuitOpen
+
+#: Values Django uses for an unset field that must be read as "no primary key".
+_EMPTY_PK_VALUES = (None, '')
 
 
 class RemoteModel(models.Model):
-    """Base class for remote models"""
-    remote_id = models.CharField(primary_key=True)
-    # The 'id' field below might not be strictly necessary if another field is the source PK, but it's included because is Django default pk field
-    id = models.BigIntegerField()
+    """Base class for remote models.
+
+    Identity note: ``remote_id`` is Django's primary key and mirrors whatever
+    field the remote service uses as its identifier. Which field that is comes
+    from ``pk_field`` (``'id'`` by default). Both are nullable/blank because a
+    freshly built instance has no remote identity yet -- that is precisely how
+    ``save()`` tells a create from an update.
+    """
+
+    # Django's primary key. A mirror of the remote identifier, kept as text so
+    # it can hold an int id, a UUID or a slug without changing the base class.
+    remote_id = models.CharField(
+        primary_key=True, max_length=255, blank=True, default='')
+    # The remote identifier itself, under its default name. Nullable: an
+    # unsaved instance genuinely has no id yet.
+    id = models.BigIntegerField(null=True, blank=True, default=None)
 
     remote_base_url = None
     remote_endpoint = None
+    remote_backend = None
     remote_auth_method = None
-    remote_auth_config = {}
+    remote_auth_config = None
     remote_timeout = None
     remote_max_retries = None
-   
-    # The 'pk_field' field below must be overwritten in the model definition if the PK source is another field
+
+    # Override in the model definition when the remote PK is another field.
     pk_field = 'id'
 
     class Meta:
@@ -83,17 +101,24 @@ class RemoteModel(models.Model):
         if hasattr(instance, '_raw_data'):
             self._raw_data = instance._raw_data
 
-        # Ensure remote_id (the PK) is set if the remote PK field is set.
+        # Mirror the remote identifier into remote_id (Django's PK).
         remote_pk_value = getattr(self, self.pk_field, None)
-        if remote_pk_value and not self.remote_id:
+        if (remote_pk_value not in _EMPTY_PK_VALUES
+                and self.remote_id in _EMPTY_PK_VALUES):
             self.remote_id = remote_pk_value
 
     def _get_pk_value(self):
-        """Tries to get the PK from remote_id (Django PK) or pk_field."""
-        pk_value = self.pk
-        if pk_value is None:
-            pk_value = getattr(self, self.pk_field, None)
-        return pk_value
+        """Return the remote primary key, or ``None`` when the object is new.
+
+        Django initialises an unset ``CharField`` primary key to ``''``, not to
+        ``None``. Reading ``self.pk`` alone therefore makes every brand-new
+        instance look like an existing one, and ``save()`` issues a PUT against
+        a URL with no id. Both empty forms are normalised here.
+        """
+        for candidate in (self.pk, getattr(self, self.pk_field, None)):
+            if candidate not in _EMPTY_PK_VALUES:
+                return candidate
+        return None
 
     def _remote_create(self, backend):
         """Handles the CREATE operation."""
@@ -140,8 +165,12 @@ class RemoteModel(models.Model):
                 raise ValueError(
                     "Cannot update an object without a primary key.")
 
+        except (RemoteAPIError, RemoteConnectionError, CircuitOpen):
+            # Already carries status_code and body; flattening it here would
+            # report a 400 validation error as a connection failure.
+            raise
         except Exception as e:
-            raise RemoteConnectionError(f"Failed to save object: {e}")
+            raise RemoteConnectionError(f"Failed to save object: {e}") from e
 
     def delete(self, get_instance=False, **kwargs):
         """Deletes instance from the remote service."""
@@ -162,10 +191,14 @@ class RemoteModel(models.Model):
                 self._update_self_from_instance(deleted_data)
 
             # Clear the primary key fields after a successful delete
+            # Django's own delete() sets pk to None; _get_pk_value() reads
+            # both None and '' as "no identity".
             setattr(self, self.pk_field, None)
             self.remote_id = None
 
             return deleted_data
 
+        except (RemoteAPIError, RemoteConnectionError, CircuitOpen):
+            raise
         except Exception as e:
-            raise RemoteConnectionError(f"Failed to delete object: {e}")
+            raise RemoteConnectionError(f"Failed to delete object: {e}") from e

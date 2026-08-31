@@ -1,74 +1,207 @@
-from rest_framework.pagination import LimitOffsetPagination
-from rest_framework import filters, viewsets
-from url_filter.integrations.drf import DjangoFilterBackend
+"""Server-side support: expose a Django model as an endpoint this library can consume.
+
+Field exposure is an explicit whitelist. Auto-discovering every model field --
+what this mixin used to do -- turns each field into both a data leak (filtering
+on a value lets you infer it, one lookup at a time) and a denial-of-service
+vector (ordering by an unindexed column). ``User.password`` was exposed as a
+filterable, orderable field.
+"""
+
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.functional import cached_property
-from django.db.models import Q
+from rest_framework import filters
+from rest_framework.pagination import LimitOffsetPagination
+
+try:
+    from url_filter.integrations.drf import DjangoFilterBackend
+except ImportError:  # pragma: no cover - depends on optional extras
+    # dj-url-filter is what gives the client its `field__lookup` syntax, but a
+    # missing (or broken) install must not make this module unimportable.
+    DjangoFilterBackend = None
+
+#: Field-name fragments never exposed automatically, even with
+#: ``remote_expose_all_fields``. Defence in depth, not a substitute for a
+#: whitelist.
+SENSITIVE_FIELD_FRAGMENTS = (
+    'password', 'passwd', 'secret', 'token', 'api_key', 'apikey',
+    'private_key', 'salt', 'hash', 'signature', 'credential', 'otp',
+)
+
+#: Never exposed: identity plumbing the client addresses by URL, not by filter.
+ALWAYS_EXCLUDED_FIELDS = ('id', 'pk')
+
+
+def _is_sensitive(field_name):
+    lowered = field_name.lower()
+    return any(fragment in lowered for fragment in SENSITIVE_FIELD_FRAGMENTS)
+
 
 class RemoteFrameworkMixin:
-    """
-    Mixin for ViewSets that enables compatibility with django-remote-model.
-    
+    """Mixin for ViewSets consumed by ``remote_framework`` clients.
+
+    Declare what the endpoint exposes::
+
+        class ProductViewSet(RemoteFrameworkMixin, ModelViewSet):
+            queryset = Product.objects.all()
+            serializer_class = ProductSerializer
+            remote_fields = ['name', 'price', 'stock', 'category']
+
+    Narrow a single capability when the shared list is too broad::
+
+            remote_ordering_fields = ['price']   # sort only by an indexed column
+
     Features:
-    - Automatic field discovery for filtering, searching, and ordering.
-    - Support for exclusion filters via 'exclude__' prefix in query parameters.
-    - Standardized pagination (LimitOffset).
+    - Explicit whitelist for filtering, searching and ordering.
+    - Exclusion filters via the ``exclude__`` prefix in query parameters.
+    - Standardised LimitOffset pagination.
     """
-    
+
     pagination_class = LimitOffsetPagination
-    filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    
+
+    #: The whitelist. Every capability below falls back to it.
+    remote_fields = None
+    #: Per-capability overrides; each defaults to ``remote_fields``.
+    remote_filter_fields = None
+    remote_search_fields = None
+    remote_ordering_fields = None
+    #: Opt in to the old auto-discovery. Sensitive names stay excluded.
+    remote_expose_all_fields = False
+
+    @property
+    def filter_backends(self):
+        backends = [filters.SearchFilter, filters.OrderingFilter]
+        if DjangoFilterBackend is not None:
+            backends.insert(0, DjangoFilterBackend)
+        return backends
+
+    # --- FIELD RESOLUTION ---
+
+    def _declared_on_subclass(self, name):
+        """Return ``name`` as declared by a subclass, or ``None``.
+
+        Resolved against the class hierarchy rather than ``self`` on purpose:
+        the properties below are *named* ``ordering_fields`` and
+        ``search_fields``, so ``getattr(self, 'ordering_fields')`` inside one
+        of them calls the property again. That was an unconditional
+        ``RecursionError`` for anything that did not override the attribute --
+        that is, for every class the property existed to serve.
+        """
+        for klass in type(self).__mro__:
+            if klass is RemoteFrameworkMixin:
+                continue
+            if name in klass.__dict__:
+                return klass.__dict__[name]
+        return None
+
     @cached_property
-    def _get_exposed_fields(self):
-        """Identify fields that can be filtered/ordered."""
-        if hasattr(self, 'get_queryset'):
-            model = self.get_queryset().model
-            return [f.name for f in model._meta.get_fields() if hasattr(f, 'name') and f.name not in ['id', 'pk']]
-        return []
+    def _model_field_names(self):
+        """Concrete field names on the viewset's model."""
+        if not hasattr(self, 'get_queryset'):
+            return []
+        model = self.get_queryset().model
+        return [
+            f.name for f in model._meta.get_fields()
+            if hasattr(f, 'name') and f.name not in ALWAYS_EXCLUDED_FIELDS
+        ]
+
+    @cached_property
+    def _auto_discovered_fields(self):
+        """Every model field minus the obviously sensitive ones.
+
+        Only reachable with ``remote_expose_all_fields = True``.
+        """
+        return [name for name in self._model_field_names if not _is_sensitive(name)]
+
+    def _resolve_exposed_fields(self, capability):
+        """Resolve the whitelist for ``'filter'``, ``'search'`` or ``'ordering'``."""
+        specific = getattr(self, f'remote_{capability}_fields', None)
+        if specific is not None:
+            return list(specific)
+
+        if self.remote_fields is not None:
+            return list(self.remote_fields)
+
+        if self.remote_expose_all_fields:
+            return self._auto_discovered_fields
+
+        raise ImproperlyConfigured(
+            f"{type(self).__name__} uses RemoteFrameworkMixin but declares no "
+            f"exposed fields. Set `remote_fields` to the list of fields clients "
+            f"may filter, search and order by (or `remote_{capability}_fields` "
+            f"for this capability alone). To restore the old behaviour of "
+            f"exposing every model field, set `remote_expose_all_fields = True` "
+            f"-- but note that opens internal columns to filtering and sorting."
+        )
 
     def get_filter_fields(self):
-        return getattr(self, 'filterset_fields', self._get_exposed_fields)
+        declared = self._declared_on_subclass('filterset_fields')
+        if declared is not None:
+            return declared
+        return self._resolve_exposed_fields('filter')
+
+    @property
+    def filterset_fields(self):
+        return self.get_filter_fields()
 
     @property
     def filter_fields(self):
-        # Compatibility with older DRF/url-filter versions
+        # Compatibility with older DRF/url-filter versions.
         return self.get_filter_fields()
 
     @property
     def ordering_fields(self):
-        return getattr(self, 'ordering_fields', self._get_exposed_fields)
+        declared = self._declared_on_subclass('ordering_fields')
+        if declared is not None:
+            return declared
+        return self._resolve_exposed_fields('ordering')
 
     @property
     def search_fields(self):
-        return getattr(self, 'search_fields', self._get_exposed_fields)
+        declared = self._declared_on_subclass('search_fields')
+        if declared is not None:
+            return declared
+        return self._resolve_exposed_fields('search')
+
+    # --- FILTERING ---
 
     def filter_queryset(self, queryset):
+        """Standard filtering plus ``exclude__`` support.
+
+        Exclusions honour the same whitelist as inclusions; otherwise
+        ``exclude__password__startswith=`` would reintroduce exactly the leak
+        the whitelist closes.
         """
-        Enhances standard filtering with exclusion support.
-        Expects query params like 'exclude__field=value'.
-        """
-        # 1. Apply standard filters (DjangoFilterBackend, Search, Ordering)
         queryset = super().filter_queryset(queryset)
-        
-        # 2. Apply Custom Exclusions
-        query_params = self.request.query_params
+
+        allowed = set(self.get_filter_fields())
         exclude_params = {}
-        
-        for param, value in query_params.items():
-            if param.startswith('exclude__'):
-                # Extract the actual lookup (e.g., exclude__name__icontains -> name__icontains)
-                lookup = param[len('exclude__'):]
-                
-                # Normalize values (DRF specific strings to Python types)
-                if value.lower() == 'true':
-                    value = True
-                elif value.lower() == 'false':
-                    value = False
-                elif value.lower() == 'null':
-                    value = None
-                
-                exclude_params[lookup] = value
-        
+
+        for param, value in self.request.query_params.items():
+            if not param.startswith('exclude__'):
+                continue
+
+            lookup = param[len('exclude__'):]
+            field_name = lookup.split('__', 1)[0]
+            if field_name not in allowed:
+                # Ignored rather than rejected: that is already how DRF treats
+                # an unrecognised query parameter.
+                continue
+
+            exclude_params[lookup] = self._normalize_value(value)
+
         if exclude_params:
             queryset = queryset.exclude(**exclude_params)
-            
+
         return queryset
+
+    @staticmethod
+    def _normalize_value(value):
+        """Turn DRF's query-string strings back into Python values."""
+        lowered = value.lower()
+        if lowered == 'true':
+            return True
+        if lowered == 'false':
+            return False
+        if lowered == 'null':
+            return None
+        return value

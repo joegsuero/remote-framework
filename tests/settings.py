@@ -16,12 +16,17 @@ DATABASES = {
     }
 }
 
-# Remote framework settings for tests (HTTPS disabled for testing)
+# Remote framework settings for tests.
+# The 'dev' profile is the honest way to say "this is not production": it
+# allows plain HTTP and loopback instead of switching individual protections
+# off. Cloud metadata endpoints stay blocked even here.
+REMOTE_MODEL_SECURITY_PROFILE = 'dev'
 REMOTE_MODEL_BASE_URL = 'http://testserver/api/v1'
 REMOTE_MODEL_TIMEOUT = 5
 REMOTE_MODEL_MAX_RETRIES = 1
+# No real sleeping in tests; the backoff itself is tested directly.
+REMOTE_MODEL_RETRY_BACKOFF = 0
 REMOTE_MODEL_AUTH_METHOD = 'none'
-REMOTE_MODEL_REQUIRE_HTTPS = False
 REMOTE_MODEL_ALLOWED_HOSTS = None
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'

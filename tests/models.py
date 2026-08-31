@@ -2,7 +2,9 @@
 Shared models and sample data for remote_framework tests.
 """
 from django.db import models
+
 from remote_framework.models import RemoteModel
+
 
 class FakeProduct(RemoteModel):
     """Concrete RemoteModel for testing."""

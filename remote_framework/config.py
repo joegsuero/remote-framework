@@ -1,4 +1,20 @@
+"""Configuration layer.
+
+The core of the library must not require Django. This module exposes a single
+``SETTINGS`` object that resolves values in this order:
+
+1. Django's ``settings`` module, when Django is installed *and* configured.
+2. The agnostic defaults declared on :class:`RemoteSettings`.
+3. The ``default`` passed to :meth:`get_value`.
+
+Resolution happens on every access, not at import time, so importing
+``remote_framework`` before ``django.setup()`` -- or changing settings inside a
+test with ``override_settings`` -- behaves as a caller would expect.
+"""
+
 import typing as t
+
+_UNSET = object()
 
 
 class RemoteSettings:
@@ -7,9 +23,29 @@ class RemoteSettings:
     REMOTE_MODEL_TIMEOUT: int = 30
     REMOTE_MODEL_MAX_RETRIES: int = 3
     REMOTE_MODEL_BASE_URL: str = ''
+    REMOTE_MODEL_BACKEND: str = 'http'
     REMOTE_MODEL_AUTH_METHOD: str = 'none'
-    REMOTE_MODEL_REQUIRE_HTTPS: bool = True
+    #: Named security posture: 'public', 'internal' or 'dev'.
+    #: See remote_framework.security.PROFILES.
+    REMOTE_MODEL_SECURITY_PROFILE: str = 'public'
+    #: None means "whatever the security profile says". Setting it explicitly
+    #: overrides the profile.
+    REMOTE_MODEL_REQUIRE_HTTPS: bool = None
     REMOTE_MODEL_ALLOWED_HOSTS: list = None  # None = all hosts allowed
+    #: Maximum redirects to follow. Each hop is revalidated.
+    REMOTE_MODEL_MAX_REDIRECTS: int = 5
+    #: Base of the exponential backoff between retries, in seconds. The actual
+    #: delay is drawn uniformly from [0, base * 2**attempt] -- full jitter.
+    REMOTE_MODEL_RETRY_BACKOFF: float = 0.5
+    #: Ceiling for that base, in seconds.
+    REMOTE_MODEL_RETRY_BACKOFF_MAX: float = 30.0
+    #: Stop calling a service that keeps failing, instead of paying the full
+    #: timeout on every request while it is down.
+    REMOTE_MODEL_CIRCUIT_BREAKER: bool = True
+    #: Consecutive failed requests to one service before the circuit opens.
+    REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD: int = 5
+    #: Seconds an open circuit waits before allowing one trial request.
+    REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT: float = 30.0
 
     def __init__(self, **kwargs):
         """Allows overriding default values upon instantiation."""
@@ -28,37 +64,70 @@ class RemoteSettings:
 AGNOSTIC_SETTINGS = RemoteSettings()
 
 
-def _load_django_settings() -> RemoteSettings:
-    """
-    Safely attempts to load settings from django.conf.settings.
-    Returns agnostic config if Django is not installed or configured.
-    """
+def _get_django_settings():
+    """Return Django's configured settings object, or ``None`` when unavailable."""
     try:
         from django.conf import settings as django_settings
+    except (OSError, ImportError, RuntimeError):
+        # Django is not installed or not importable in this environment.
+        return None
 
-        # Check if Django settings have been initialized
-        if not getattr(django_settings, 'configured', False):
-            return AGNOSTIC_SETTINGS
+    try:
+        if not django_settings.configured:
+            return None
+    except (OSError, ImportError, RuntimeError):
+        return None
 
-        django_config = RemoteSettings()
+    return django_settings
 
-        # Load known settings from Django or fallback to default
-        for name in dir(AGNOSTIC_SETTINGS):
-            if name.isupper():
 
-                default_value = getattr(AGNOSTIC_SETTINGS, name)
+class LazySettings:
+    """Settings proxy that resolves against Django on every access.
 
-                # Prioritize Django setting, then RemoteSettings default
-                value = getattr(django_settings, name, default_value)
-                setattr(django_config, name, value)
+    Behaves like :class:`RemoteSettings` for reads, so anything that only calls
+    ``get_value()`` or reads an upper-case attribute can accept either object.
+    """
 
-        return django_config
+    def get_value(self, setting_name: str, default: t.Any = None) -> t.Any:
+        django_settings = _get_django_settings()
+        if django_settings is not None:
+            value = getattr(django_settings, setting_name, _UNSET)
+            if value is not _UNSET:
+                return value
+        return AGNOSTIC_SETTINGS.get_value(setting_name, default)
 
-    except (ImportError, RuntimeError, EnvironmentError):
-        # ImportError: Django is not installed/accessible.
-        # RuntimeError: Django settings not configured.
+    def __getattr__(self, name: str) -> t.Any:
+        if name.startswith('_'):
+            raise AttributeError(name)
+        value = self.get_value(name, _UNSET)
+        if value is _UNSET:
+            raise AttributeError(
+                f"'{type(self).__name__}' has no setting '{name}'")
+        return value
+
+    def __repr__(self):
+        source = 'django' if _get_django_settings() is not None else 'agnostic'
+        return f'<LazySettings source={source}>'
+
+
+def _load_django_settings() -> RemoteSettings:
+    """Snapshot the current configuration into a plain :class:`RemoteSettings`.
+
+    Kept for callers that need a frozen copy; the library itself uses the live
+    ``SETTINGS`` proxy.
+    """
+    django_settings = _get_django_settings()
+    if django_settings is None:
         return AGNOSTIC_SETTINGS
+
+    snapshot = RemoteSettings()
+    for name in dir(AGNOSTIC_SETTINGS):
+        if name.isupper():
+            default_value = getattr(AGNOSTIC_SETTINGS, name)
+            setattr(snapshot, name, getattr(
+                django_settings, name, default_value))
+    return snapshot
 
 
 # The global configuration object used throughout the library
-SETTINGS = _load_django_settings()
+SETTINGS = LazySettings()
