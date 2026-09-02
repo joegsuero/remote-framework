@@ -13,6 +13,11 @@ __all__ = [
     'RemoteQuerySet',
     'MockBackend',
     'mock_remote_model',
+    # Deadlines
+    'deadline',
+    'Deadline',
+    'current_deadline',
+    'DeadlineExceeded',
     'RemoteModelException',
     'ObjectDoesNotExist',
     'MultipleObjectsReturned',
@@ -57,6 +62,9 @@ def __getattr__(name):
     if name in ('MockBackend', 'mock_remote_model'):
         from . import testing
         return getattr(testing, name)
+    if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded'):
+        from . import deadlines
+        return getattr(deadlines, name)
     if name in _EXCEPTION_NAMES:
         from . import exceptions
         return getattr(exceptions, name)

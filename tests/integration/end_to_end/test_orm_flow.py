@@ -196,3 +196,58 @@ class TestWriteFlow:
 
         assert responses.calls[0].request.method == 'DELETE'
         assert responses.calls[0].request.url.startswith(detail_url(1))
+
+
+class TestDeadlinesFromTheOrm:
+    """A budget set around ORM calls has to reach the socket.
+
+    This is the layer a user actually touches: nothing here knows a backend
+    exists.
+    """
+
+    @responses.activate
+    def test_one_budget_covers_several_queries(self):
+        from remote_framework.deadlines import DEADLINE_HEADER, deadline
+
+        responses.add(responses.GET, LIST_URL,
+                      json={'count': 0, 'results': []})
+        responses.add(responses.GET, LIST_URL,
+                      json={'count': 0, 'results': []})
+
+        with deadline(5.0):
+            list(FakeProduct.objects.all())
+            list(FakeProduct.objects.filter(active=True))
+
+        budgets = [int(call.request.headers[DEADLINE_HEADER])
+                   for call in responses.calls]
+        # The second query gets what the first one left, not a fresh five
+        # seconds. That difference is the whole point of a deadline.
+        assert budgets[1] <= budgets[0] <= 5000
+
+    @responses.activate
+    def test_a_spent_budget_stops_the_query_before_it_is_sent(self):
+        from remote_framework.deadlines import (
+            Deadline,
+            DeadlineExceeded,
+            deadline,
+        )
+
+        responses.add(responses.GET, LIST_URL,
+                      json={'count': 0, 'results': []})
+
+        with deadline(Deadline(expires_at=0.0)):
+            with pytest.raises(DeadlineExceeded):
+                list(FakeProduct.objects.all())
+
+        assert len(responses.calls) == 0
+
+    @responses.activate
+    def test_without_a_deadline_nothing_changes(self):
+        from remote_framework.deadlines import DEADLINE_HEADER
+
+        responses.add(responses.GET, LIST_URL,
+                      json={'count': 0, 'results': []})
+
+        list(FakeProduct.objects.all())
+
+        assert DEADLINE_HEADER not in responses.calls[0].request.headers

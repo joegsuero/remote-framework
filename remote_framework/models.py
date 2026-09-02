@@ -1,5 +1,6 @@
 from django.db import models
 
+from .deadlines import DeadlineExceeded
 from .exceptions import RemoteAPIError, RemoteConnectionError
 from .manager import RemoteManager
 from .resilience import CircuitOpen
@@ -165,7 +166,8 @@ class RemoteModel(models.Model):
                 raise ValueError(
                     "Cannot update an object without a primary key.")
 
-        except (RemoteAPIError, RemoteConnectionError, CircuitOpen):
+        except (RemoteAPIError, RemoteConnectionError, CircuitOpen,
+                DeadlineExceeded):
             # Already carries status_code and body; flattening it here would
             # report a 400 validation error as a connection failure.
             raise
@@ -198,7 +200,8 @@ class RemoteModel(models.Model):
 
             return deleted_data
 
-        except (RemoteAPIError, RemoteConnectionError, CircuitOpen):
+        except (RemoteAPIError, RemoteConnectionError, CircuitOpen,
+                DeadlineExceeded):
             raise
         except Exception as e:
             raise RemoteConnectionError(f"Failed to delete object: {e}") from e

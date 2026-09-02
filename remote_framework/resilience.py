@@ -135,6 +135,18 @@ class CircuitBreaker:
                 retry_after=self._retry_after(circuit),
             )
 
+    def release(self, service):
+        """Give back a half-open trial without judging the service.
+
+        For requests that ended for a reason that says nothing about the
+        remote host: a deadline that ran out, a redirect refused by the URL
+        validator, a bug in the caller. Without this the trial slot stays
+        marked in flight and the circuit sits half-open forever, rejecting
+        every request while never admitting another trial.
+        """
+        with self._lock:
+            self._circuit(service).pop('trial_in_flight', None)
+
     def record_success(self, service):
         """Note that ``service`` answered."""
         with self._lock:
@@ -198,6 +210,9 @@ class NullCircuitBreaker:
     reset_timeout = 0.0
 
     def before_request(self, service):
+        return
+
+    def release(self, service):
         return
 
     def record_success(self, service):

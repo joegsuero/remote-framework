@@ -1,5 +1,6 @@
 from remote_framework.backends.auth.exceptions import AuthError
 
+from .deadlines import DeadlineExceeded
 from .exceptions import (
     MultipleObjectsReturned,
     ObjectDoesNotExist,
@@ -10,7 +11,7 @@ from .resilience import CircuitOpen
 
 REPR_OUTPUT_SIZE = 20
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError,
-                     CircuitOpen)
+                     CircuitOpen, DeadlineExceeded)
 
 
 class RemoteQuerySet:

@@ -224,6 +224,9 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_MAX_RETRIES` | `3` | Retries on network failure, idempotent methods only. |
 | `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Backoff base in seconds, with full jitter. |
 | `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30` | Ceiling for that base. |
+| `REMOTE_MODEL_DEADLINE` | `None` | Budget for an inbound request, in seconds. Needs the middleware. |
+| `REMOTE_MODEL_DEADLINE_HEADER` | `X-Request-Deadline-Ms` | Header carrying the remaining budget. |
+| `REMOTE_MODEL_PROPAGATE_DEADLINE` | `True` | Send the remaining budget to the callee. |
 | `REMOTE_MODEL_CIRCUIT_BREAKER` | `True` | Stop calling a service that keeps failing. |
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before the circuit opens. |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request is allowed. |
@@ -286,6 +289,68 @@ request. Retrying a `POST` on that basis is how one order becomes two, so:
   `[0, base * 2**attempt]`, not fixed. A fixed delay re-synchronises every
   client that failed together, which is a retry storm with extra steps.
 - Security refusals are never retried. A blocked destination stays blocked.
+
+### Deadlines
+
+`REMOTE_MODEL_TIMEOUT = 30` does not mean a request finishes in 30 seconds. It
+means *each hop* gets 30. A page that calls three services, each retrying twice
+with backoff, is a two-minute page under a thirty-second timeout — and the user
+left long ago, while every one of those services is still working on an answer
+nobody will read.
+
+A deadline is one budget for the whole operation:
+
+```python
+from remote_framework import deadline
+
+with deadline(2.0):
+    products = Product.objects.filter(active=True)
+    prices = Price.objects.filter(sku__in=[p.sku for p in products])
+```
+
+Both calls share the two seconds. If listing products takes 1.9s, the price
+lookup gets 0.1s, not another 30. Concretely, the budget:
+
+- clamps every socket timeout to whatever is left, so it binds instead of
+  merely advising;
+- ends the retry loop when the backoff no longer fits — sleeping out the
+  remainder only to fail is worse than failing now;
+- refuses to send at all once spent, raising `DeadlineExceeded`, which — like
+  `CircuitOpen` — promises **nothing reached the network**. A deadline that
+  expires mid-flight surfaces as `RemoteTimeout` instead, because then the
+  server may well have done the work;
+- travels to the callee as remaining milliseconds in `X-Request-Deadline-Ms`.
+
+Nesting can only ever **shrink** a budget, which is what makes `with
+deadline(...)` safe to write inside a function that does not know its caller:
+
+```python
+with deadline(5.0):
+    with deadline(30.0):      # still 5 seconds
+        ...
+    with deadline(None):      # opt out, for work that outlives the request
+        ...
+```
+
+To make the budget cross into *your* service, add the middleware:
+
+```python
+MIDDLEWARE = [
+    'remote_framework.middleware.RemoteDeadlineMiddleware',
+    ...
+]
+REMOTE_MODEL_DEADLINE = 10.0    # local ceiling, in seconds
+```
+
+It adopts the tighter of what the caller sent and what this service allows
+itself. Both directions matter: an upstream with 2 seconds left must not be
+waited on for 10, and a caller claiming 900 seconds must not be able to pin a
+worker here for 900 — on an untrusted edge that header is a client-supplied
+number, and `REMOTE_MODEL_DEADLINE` is what keeps it honest.
+
+The budget travels as *remaining milliseconds*, never as a timestamp, for the
+same reason only the delta-seconds form of `Retry-After` is read: two machines
+agreeing on the clock is an assumption, and a wrong one fails silently.
 
 ### Circuit breaker
 
@@ -388,9 +453,10 @@ between the check and the connect.
 `0.x` means the API is still moving. The current focus, in order:
 
 1. **Reliability** — exponential backoff with jitter, retries on idempotent
-   methods only, `Idempotency-Key` for writes, circuit breaker, per-request
-   context via `contextvars`, typed errors (`RemoteValidationError` with
-   per-field detail, `RemoteNotFound`, `RemoteTimeout`), OpenTelemetry traces.
+   methods only, `Idempotency-Key` for writes, circuit breaker, propagated
+   deadlines, typed errors (`RemoteValidationError` with per-field detail,
+   `RemoteNotFound`, `RemoteTimeout`). Still to come: user and tenant identity
+   in the per-request context, and OpenTelemetry traces.
 2. **Security** — mTLS and workload identity, short-lived service tokens with a
    verified audience, secret providers, and a `remote doctor` that audits the
    configuration. Profiles and SSRF validation already landed in 0.4.0.

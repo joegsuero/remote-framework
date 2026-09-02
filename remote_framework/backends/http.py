@@ -9,6 +9,13 @@ from requests.exceptions import ConnectionError, JSONDecodeError, RequestExcepti
 from remote_framework.backends.exceptions import ConfigurationError
 from remote_framework.config import RemoteSettings
 
+from ..deadlines import (
+    DEADLINE_HEADER,
+    DeadlineExceeded,
+    clamp_timeout,
+    current_deadline,
+    remaining_time,
+)
 from ..exceptions import (
     RemoteAPIError,
     RemoteConnectionError,
@@ -31,10 +38,11 @@ logger = logging.getLogger('remote_framework.http')
 
 REQUESTS_CONNECTION_EXCEPTIONS = (Timeout, ConnectionError, RequestException)
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, SecurityError,
-                     CircuitOpen)
+                     CircuitOpen, DeadlineExceeded)
 
 #: Failures that retrying cannot fix, and that must reach the caller intact.
-NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen)
+NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen,
+                            DeadlineExceeded)
 
 #: A response at or above this status counts as the service failing, not as the
 #: service correctly refusing. A 404 must never open a circuit.
@@ -90,6 +98,10 @@ class HttpBackend(BaseBackend):
             'REMOTE_MODEL_RETRY_BACKOFF', default=0.5)
         self.retry_backoff_max = self._get_config_value(
             'REMOTE_MODEL_RETRY_BACKOFF_MAX', default=30.0)
+        self.deadline_header = self._get_config_value(
+            'REMOTE_MODEL_DEADLINE_HEADER', default=DEADLINE_HEADER)
+        self.propagate_deadline = self._get_config_value(
+            'REMOTE_MODEL_PROPAGATE_DEADLINE', default=True)
         self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
         self._url_validator = URLValidator(
             require_https=self._get_config_value('REMOTE_MODEL_REQUIRE_HTTPS'),
@@ -445,6 +457,19 @@ class HttpBackend(BaseBackend):
 
     # --- REDIRECTS ---
 
+    def _deadline_headers(self, headers):
+        """Add the remaining budget to ``headers``, if there is one to send.
+
+        Recomputed for every hop and every retry: the value is what is left
+        *now*, and a redirect chain can spend a meaningful part of it.
+        """
+        active = current_deadline()
+        if active is None or not self.propagate_deadline:
+            return headers
+        merged = dict(headers or {})
+        merged[self.deadline_header] = str(active.remaining_ms())
+        return merged
+
     def _send(self, method, url, **kwargs):
         """Send one request, following redirects only to validated destinations.
 
@@ -452,10 +477,17 @@ class HttpBackend(BaseBackend):
         where they led: a 302 to `http://169.254.169.254/` passed through every
         check the original URL had to clear. Redirects are disabled on the
         session and walked here instead, validating each hop.
+
+        The socket timeout is the smaller of `self.timeout` and what is left of
+        the deadline. Without that clamp the deadline would be advisory: a
+        30-second timeout under a 2-second budget still holds the thread for 30.
         """
         kwargs['allow_redirects'] = False
+        kwargs['headers'] = self._deadline_headers(kwargs.get('headers'))
         response = self.session.request(
-            method, url, timeout=self.timeout, **kwargs)
+            method, url,
+            timeout=clamp_timeout(self.timeout, f"{method} {url}"),
+            **kwargs)
 
         for hop in range(self.max_redirects):
             location = response.headers.get('location')
@@ -468,8 +500,11 @@ class HttpBackend(BaseBackend):
                          hop + 1, method, response.url, target)
 
             method, kwargs = self._redirect_request(response, method, kwargs)
+            kwargs['headers'] = self._deadline_headers(kwargs.get('headers'))
             response = self.session.request(
-                method, target, timeout=self.timeout, **kwargs)
+                method, target,
+                timeout=clamp_timeout(self.timeout, f"{method} {target}"),
+                **kwargs)
 
         if response.is_redirect:
             raise RemoteConnectionError(
@@ -524,6 +559,14 @@ class HttpBackend(BaseBackend):
         faster than the configured threshold says.
         """
         service = service_key(url)
+
+        # The deadline is checked before the gate, not after: a request that is
+        # already too late must not consume the breaker's single half-open
+        # trial, which is the one chance a recovering service gets.
+        active = current_deadline()
+        if active is not None:
+            active.check(f"{method} {url}")
+
         self.circuit_breaker.before_request(service)
 
         try:
@@ -532,6 +575,13 @@ class HttpBackend(BaseBackend):
             # The transport failed. That is the service being unreachable,
             # which is exactly what the breaker exists to notice.
             self.circuit_breaker.record_failure(service, e)
+            raise
+        except BaseException:
+            # Ran out of budget, refused a redirect, or hit a bug here. None of
+            # that is evidence about the remote host, so it must not count as a
+            # failure -- but the half-open trial still has to be given back, or
+            # the circuit stays half-open forever with a trial that never lands.
+            self.circuit_breaker.release(service)
             raise
 
         if response.status_code >= SERVER_ERROR_STATUS:
@@ -598,16 +648,19 @@ class HttpBackend(BaseBackend):
                     "Network error on %s %s (attempt %d/%d): %s",
                     method, url, attempt, network_attempts, e
                 )
+                # A timeout gets its own type: unlike a refused connection, it
+                # leaves open the possibility that the server did the work and
+                # only lost the race to answer.
+                error_class = (RemoteTimeout if isinstance(e, Timeout)
+                               else RemoteConnectionError)
                 if attempt >= network_attempts:
-                    # A timeout gets its own type: unlike a refused connection,
-                    # it leaves open the possibility that the server did the
-                    # work and only lost the race to answer.
-                    error_class = (RemoteTimeout if isinstance(e, Timeout)
-                                   else RemoteConnectionError)
                     raise error_class(
                         self._exhausted_message(method, url, network_attempts, e)
                     ) from e
-                self._sleep_before_retry(attempt)
+                if not self._sleep_before_retry(attempt):
+                    raise error_class(
+                        self._out_of_budget_message(method, url, attempt, e)
+                    ) from e
 
             except Exception as e:
                 attempt += 1
@@ -615,12 +668,37 @@ class HttpBackend(BaseBackend):
                     raise RemoteConnectionError(
                         f"Unexpected error during request to {method} {url}: {e}"
                     ) from e
-                self._sleep_before_retry(attempt)
+                if not self._sleep_before_retry(attempt):
+                    raise RemoteConnectionError(
+                        self._out_of_budget_message(method, url, attempt, e)
+                    ) from e
 
     def _sleep_before_retry(self, attempt):
+        """Back off before the next attempt.
+
+        Returns ``False`` when the deadline leaves no room for one -- sleeping
+        out the remainder of a budget only to fail is worse than failing now,
+        because the caller could have been doing something else.
+        """
         delay = self._retry_delay(attempt)
+        remaining = remaining_time()
+        if remaining is not None and remaining <= delay:
+            return False
         logger.debug("Backing off %.3fs before retry %d", delay, attempt + 1)
         time.sleep(delay)
+        return True
+
+    @staticmethod
+    def _out_of_budget_message(method, url, attempts, error):
+        """Why the retries stopped early. The transport error is still the type.
+
+        Not a `DeadlineExceeded`: something *was* sent, so whether the server
+        acted on it is unknown, and that ambiguity is what the connection-error
+        family means. `DeadlineExceeded` promises the opposite.
+        """
+        return (f"Network error on {method} {url} after {attempts} "
+                f"attempt(s): {error}. Not retried again: the deadline leaves "
+                f"less time than the backoff would take.")
 
     def _exhausted_message(self, method, url, attempts, error):
         if attempts == 1:

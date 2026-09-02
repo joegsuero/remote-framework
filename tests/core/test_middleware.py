@@ -1,0 +1,98 @@
+"""The middleware that makes a deadline survive the process boundary.
+
+Client side, the backend sends what is left of its budget. This is the other
+half: the receiving service adopts it, so its own outbound calls inherit the
+remainder instead of starting a fresh thirty seconds.
+"""
+import pytest
+from django.test import RequestFactory, override_settings
+
+from remote_framework.deadlines import current_deadline
+from remote_framework.middleware import RemoteDeadlineMiddleware
+
+HEADER_META = 'HTTP_X_REQUEST_DEADLINE_MS'
+
+
+@pytest.fixture
+def rf():
+    return RequestFactory()
+
+
+def run(request, seen=None):
+    """Run the middleware, capturing the deadline in force inside the view."""
+    seen = [] if seen is None else seen
+
+    def view(_request):
+        seen.append(current_deadline())
+        return 'response'
+
+    result = RemoteDeadlineMiddleware(view)(request)
+    return result, seen
+
+
+class TestWithoutConfiguration:
+    def test_nothing_happens(self, rf):
+        result, seen = run(rf.get('/products/'))
+
+        assert result == 'response'
+        assert seen == [None]
+
+    def test_the_response_still_comes_back(self, rf):
+        result, _ = run(rf.get('/products/', **{HEADER_META: '2000'}))
+
+        assert result == 'response'
+
+
+class TestAdoptingAnInboundBudget:
+    def test_the_header_becomes_the_view_deadline(self, rf):
+        _, seen = run(rf.get('/products/', **{HEADER_META: '2000'}))
+
+        assert seen[0].remaining() == pytest.approx(2.0, abs=0.1)
+
+    def test_junk_is_ignored_rather_than_rejected(self, rf):
+        # A malformed header from an upstream service should not turn an
+        # otherwise fine request into an error.
+        result, seen = run(rf.get('/products/', **{HEADER_META: 'soon'}))
+
+        assert result == 'response'
+        assert seen == [None]
+
+    @override_settings(REMOTE_MODEL_DEADLINE_HEADER='X-Budget-Ms')
+    def test_the_header_name_is_configurable(self, rf):
+        _, seen = run(rf.get('/products/', **{'HTTP_X_BUDGET_MS': '1500'}))
+
+        assert seen[0].remaining() == pytest.approx(1.5, abs=0.1)
+
+    def test_it_is_gone_once_the_response_is_returned(self, rf):
+        run(rf.get('/products/', **{HEADER_META: '2000'}))
+
+        assert current_deadline() is None
+
+
+class TestTheLocalCeiling:
+    @override_settings(REMOTE_MODEL_DEADLINE=10.0)
+    def test_a_request_without_a_header_gets_the_local_budget(self, rf):
+        _, seen = run(rf.get('/products/'))
+
+        assert seen[0].remaining() == pytest.approx(10.0, abs=0.1)
+
+    @override_settings(REMOTE_MODEL_DEADLINE=10.0)
+    def test_a_tighter_caller_wins(self, rf):
+        # An upstream service with 2 seconds left must not be waited on for 10.
+        _, seen = run(rf.get('/products/', **{HEADER_META: '2000'}))
+
+        assert seen[0].remaining() == pytest.approx(2.0, abs=0.1)
+
+    @override_settings(REMOTE_MODEL_DEADLINE=10.0)
+    def test_a_caller_cannot_inflate_the_local_budget(self, rf):
+        # On an untrusted edge the header is a client-supplied number. Without
+        # the ceiling, one request could pin a worker here for 15 minutes.
+        _, seen = run(rf.get('/products/', **{HEADER_META: '900000'}))
+
+        assert seen[0].remaining() == pytest.approx(10.0, abs=0.1)
+
+    @override_settings(REMOTE_MODEL_DEADLINE=10.0)
+    def test_an_already_spent_header_arrives_expired(self, rf):
+        _, seen = run(rf.get('/products/', **{HEADER_META: '0'}))
+
+        assert seen[0].expired

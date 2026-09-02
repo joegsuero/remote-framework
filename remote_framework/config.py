@@ -39,6 +39,16 @@ class RemoteSettings:
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5
     #: Ceiling for that base, in seconds.
     REMOTE_MODEL_RETRY_BACKOFF_MAX: float = 30.0
+    #: Budget in seconds for a whole inbound request, installed by
+    #: ``RemoteDeadlineMiddleware``. None = no deadline unless the caller sets
+    #: one. Doubles as the ceiling for an inbound deadline header: an upstream
+    #: service can shrink this service's budget, never inflate it.
+    REMOTE_MODEL_DEADLINE: float = None
+    #: Header carrying the remaining budget, in integer milliseconds.
+    REMOTE_MODEL_DEADLINE_HEADER: str = 'X-Request-Deadline-Ms'
+    #: Send the remaining budget to the callee. Turn it off for services that
+    #: reject unknown headers.
+    REMOTE_MODEL_PROPAGATE_DEADLINE: bool = True
     #: Stop calling a service that keeps failing, instead of paying the full
     #: timeout on every request while it is down.
     REMOTE_MODEL_CIRCUIT_BREAKER: bool = True

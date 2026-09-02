@@ -138,9 +138,34 @@ what they are.
 - Packaging moved from `setup.py` to `pyproject.toml`.
 - `RemoteQuerySet` builds its backend lazily, so one constructed without an
   injected backend now works instead of raising `AttributeError`.
+- **A half-open circuit no longer gets stuck.** The breaker admits exactly one
+  trial request while recovering, and the slot was only released by recording a
+  success or a failure. Any other way out of the request -- a redirect refused
+  by the URL validator, a spent deadline, a bug in the caller -- left the trial
+  marked in flight forever, so the circuit stayed half-open and rejected every
+  subsequent call without ever admitting another trial. `CircuitBreaker.release()`
+  now gives the slot back without counting it as evidence about the host.
 
 ### Added
 
+- **Propagated deadlines** (`remote_framework.deadlines`). A timeout is per
+  call; a deadline is per operation, and only the second one bounds a chain.
+  `with deadline(2.0):` gives every query inside the block one shared budget:
+  it clamps each socket timeout to whatever is left, ends the retry loop when
+  the backoff no longer fits, and refuses to send once spent, raising
+  `DeadlineExceeded` -- which, like `CircuitOpen`, promises nothing reached the
+  network. A budget that expires mid-flight still surfaces as `RemoteTimeout`,
+  because there the server may have done the work. Nesting can only shrink a
+  budget, never extend it, which makes `with deadline(...)` safe inside a
+  function that does not know its caller.
+- **`RemoteDeadlineMiddleware`**, the other half of that: it reads the
+  remaining budget off the inbound request and installs it, so a service's own
+  outbound calls inherit the remainder instead of starting a fresh 30 seconds.
+  The budget travels as remaining milliseconds in `X-Request-Deadline-Ms`,
+  never as a timestamp -- the same reason only the delta-seconds form of
+  `Retry-After` is read. The adopted budget is the tighter of the caller's and
+  `REMOTE_MODEL_DEADLINE`, so an untrusted client cannot pin a worker by
+  claiming fifteen minutes.
 - **A typed exception hierarchy**, split by what the caller can conclude.
   `RemoteAPIError` means the service answered, so the request definitely
   arrived: `RemoteValidationError` (400/422, with `.error_dict` and
