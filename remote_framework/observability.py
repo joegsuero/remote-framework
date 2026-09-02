@@ -1,0 +1,307 @@
+"""Spans, metrics and trace propagation.
+
+When a page is slow in production, this library currently answers none of the
+questions you actually have: which of the three services ate the four seconds,
+what happened on one specific user's request, whether the catalog's circuit was
+open last night. Eight ``logger.debug`` calls do not answer any of them.
+
+Three things fix that, and they are not the same thing:
+
+**Trace propagation** puts a ``traceparent`` header on every outbound request,
+so the twelve calls one user action produced group themselves into one tree
+across services. This is on by default and costs a ``urandom(16)`` per request,
+because it is useful even if nobody here collects anything: the *callee's* logs
+end up carrying the same trace id.
+
+**Spans** measure each logical request, turning "the page takes 4s" into "3.6s
+of it is billing, which retried twice".
+
+**Metrics** aggregate: latency distribution per service, retries, and circuit
+breaker transitions. ``CircuitBreaker.snapshot()`` has always exposed the last
+one and nobody published it, so a circuit could sit open for half an hour
+unnoticed.
+
+## What goes where
+
+:class:`Instrumentation` is the sink. The default propagates trace context and
+drops everything else, so the library has no telemetry dependency. Point
+``REMOTE_MODEL_INSTRUMENTATION`` at
+``remote_framework.otel.OpenTelemetryInstrumentation`` (extra: ``otel``) to
+send spans and metrics to a real collector, or subclass it for anything else.
+
+Propagation is delegated to the sink through :meth:`Instrumentation.inject`,
+rather than being generated here and handed over. Two components independently
+minting span ids for the same request is how a trace tree ends up with two
+roots, so exactly one of them gets to be the authority: the sink.
+"""
+
+import os
+import typing as t
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
+
+#: W3C Trace Context. `traceparent` is the parent span; `tracestate` is
+#: vendor data that must be forwarded untouched.
+TRACEPARENT_HEADER = 'traceparent'
+TRACESTATE_HEADER = 'tracestate'
+
+_VERSION = '00'
+_INVALID_TRACE_ID = '0' * 32
+_INVALID_SPAN_ID = '0' * 16
+
+#: Metric names. Aligned with OpenTelemetry's HTTP client conventions where
+#: they exist, prefixed where they do not.
+DURATION_METRIC = 'http.client.request.duration'
+RETRY_METRIC = 'remote_framework.client.retries'
+CIRCUIT_METRIC = 'remote_framework.circuit.state_changes'
+
+
+def generate_trace_id():
+    return os.urandom(16).hex()
+
+
+def generate_span_id():
+    return os.urandom(8).hex()
+
+
+@dataclass(frozen=True)
+class TraceContext:
+    """One position in a distributed trace.
+
+    ``trace_id`` is constant for the whole user action; ``span_id`` identifies
+    the operation currently running, and becomes the *parent* of whatever this
+    process calls next.
+    """
+
+    trace_id: str
+    span_id: str
+    sampled: bool = True
+    #: `tracestate`, forwarded verbatim. It is vendor-specific and this library
+    #: has no business interpreting it.
+    state: str = ''
+
+    @classmethod
+    def start(cls, sampled=True):
+        """Begin a new trace."""
+        return cls(trace_id=generate_trace_id(), span_id=generate_span_id(),
+                   sampled=sampled)
+
+    def child(self):
+        """A new span in the same trace, parented to this one."""
+        return replace(self, span_id=generate_span_id())
+
+    def to_header(self):
+        return (f'{_VERSION}-{self.trace_id}-{self.span_id}-'
+                f'{"01" if self.sampled else "00"}')
+
+    @classmethod
+    def from_header(cls, value, state=''):
+        """Parse a ``traceparent``, or return ``None`` if it is unusable.
+
+        Malformed input is ignored rather than rejected: a broken header from
+        an upstream service should cost you a trace, not a request.
+        """
+        if not value:
+            return None
+        parts = str(value).strip().split('-')
+        if len(parts) < 4:
+            return None
+        version, trace_id, span_id, flags = parts[:4]
+
+        if version == 'ff' or len(version) != 2:
+            return None
+        if len(trace_id) != 32 or trace_id == _INVALID_TRACE_ID:
+            return None
+        if len(span_id) != 16 or span_id == _INVALID_SPAN_ID:
+            return None
+        try:
+            int(trace_id, 16), int(span_id, 16)
+            sampled = bool(int(flags, 16) & 0x01)
+        except ValueError:
+            return None
+
+        return cls(trace_id=trace_id, span_id=span_id, sampled=sampled,
+                   state=state or '')
+
+
+_current_trace: ContextVar[t.Optional[TraceContext]] = ContextVar(
+    'remote_framework_trace', default=None)
+
+
+def current_trace():
+    """The trace this code is running under, or ``None``."""
+    return _current_trace.get()
+
+
+def set_trace(trace):
+    """Install ``trace``. Returns a token for :func:`reset_trace`."""
+    return _current_trace.set(trace)
+
+
+def reset_trace(token):
+    _current_trace.reset(token)
+
+
+# --- SPANS ------------------------------------------------------------------
+
+
+class Span:
+    """One measured operation.
+
+    The default implementation records nothing; it exists so call sites can be
+    written once, unconditionally, without ``if instrumentation is not None``
+    scattered through the transport.
+    """
+
+    def __init__(self, name, attributes=None):
+        self.name = name
+        self.attributes = dict(attributes or {})
+
+    def set_attribute(self, key, value):
+        self.attributes[key] = value
+
+    def set_attributes(self, attributes):
+        self.attributes.update(attributes or {})
+
+    def record_exception(self, exception):
+        pass
+
+    def set_error(self, error_type):
+        self.attributes['error.type'] = error_type
+
+    def end(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc is not None:
+            self.record_exception(exc)
+            self.set_error(type(exc).__name__)
+        self.end()
+        return False
+
+
+class Instrumentation:
+    """Where spans and metrics go.
+
+    The default propagates trace context and drops the rest, which is what
+    makes telemetry optional without making the call sites conditional.
+    """
+
+    def start_span(self, name, attributes=None):
+        """Begin a span, and make its trace context current for its duration."""
+        return _TracingSpan(name, attributes)
+
+    def counter(self, name, value=1, attributes=None):
+        """Add to a monotonic counter."""
+
+    def histogram(self, name, value, attributes=None):
+        """Record one observation of a distribution -- a latency, typically."""
+
+    def inject(self, headers):
+        """Add propagation headers for the current trace to ``headers``.
+
+        The sink owns this because the sink owns span identity. A subclass
+        backed by a real tracer must inject *its* ids, not ours, or the callee
+        joins a trace tree that does not exist on the collector.
+        """
+        trace = current_trace()
+        if trace is None:
+            return
+        headers[TRACEPARENT_HEADER] = trace.to_header()
+        if trace.state:
+            headers[TRACESTATE_HEADER] = trace.state
+
+    @contextmanager
+    def extract(self, headers):
+        """Continue the caller's trace for the duration of the block.
+
+        The mirror of :meth:`inject`, and the sink's job for the same reason:
+        whoever reads the incoming ids has to be whoever will later write the
+        outgoing ones. ``headers`` is a case-insensitive mapping -- Django's
+        ``request.headers`` is one.
+
+        An absent or malformed header is not an error. A new trace simply
+        starts here, which is what happens at the edge of a system anyway.
+        """
+        trace = TraceContext.from_header(
+            headers.get(TRACEPARENT_HEADER),
+            state=headers.get(TRACESTATE_HEADER) or '')
+        if trace is None:
+            yield None
+            return
+        token = set_trace(trace)
+        try:
+            yield trace
+        finally:
+            reset_trace(token)
+
+
+class _TracingSpan(Span):
+    """A span that maintains the in-house trace context and nothing else."""
+
+    def __init__(self, name, attributes=None):
+        super().__init__(name, attributes)
+        self._token = None
+
+    def __enter__(self):
+        parent = current_trace()
+        trace = parent.child() if parent is not None else TraceContext.start()
+        self._token = set_trace(trace)
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            if self._token is not None:
+                reset_trace(self._token)
+                self._token = None
+
+
+# --- THE PROCESS-WIDE SINK --------------------------------------------------
+
+_instrumentation = None
+_DEFAULT = Instrumentation()
+
+
+def _load(path):
+    """Import a dotted path and call it if it is a class or factory."""
+    module_name, _, attribute = str(path).rpartition('.')
+    if not module_name:
+        raise ValueError(
+            f"REMOTE_MODEL_INSTRUMENTATION must be a dotted path, got {path!r}")
+    import importlib
+    target = getattr(importlib.import_module(module_name), attribute)
+    return target() if callable(target) else target
+
+
+def get_instrumentation():
+    """The configured sink, resolved once per process.
+
+    Resolution is deferred to first use rather than done at import: the sink
+    may need Django configured, and importing this module must not.
+    """
+    global _instrumentation
+    if _instrumentation is None:
+        from .config import SETTINGS
+        path = SETTINGS.get_value('REMOTE_MODEL_INSTRUMENTATION', None)
+        _instrumentation = _load(path) if path else _DEFAULT
+    return _instrumentation
+
+
+def set_instrumentation(instrumentation):
+    """Install a sink directly, bypassing settings. Returns the previous one."""
+    global _instrumentation
+    previous = _instrumentation
+    _instrumentation = instrumentation
+    return previous
+
+
+def reset_instrumentation():
+    """Forget the resolved sink so the next call re-reads settings."""
+    global _instrumentation
+    _instrumentation = None

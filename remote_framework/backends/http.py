@@ -1,7 +1,7 @@
 import logging
 import random
 import time
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import requests
 from requests.exceptions import ConnectionError, JSONDecodeError, RequestException, Timeout
@@ -24,6 +24,12 @@ from ..exceptions import (
     RemoteTimeout,
     SecurityError,
     exception_for_status,
+)
+from ..observability import (
+    DURATION_METRIC,
+    RETRY_METRIC,
+    Span,
+    get_instrumentation,
 )
 from ..resilience import (
     CircuitOpen,
@@ -103,6 +109,8 @@ class HttpBackend(BaseBackend):
             'REMOTE_MODEL_DEADLINE_HEADER', default=DEADLINE_HEADER)
         self.propagate_deadline = self._get_config_value(
             'REMOTE_MODEL_PROPAGATE_DEADLINE', default=True)
+        self.propagate_trace = self._get_config_value(
+            'REMOTE_MODEL_PROPAGATE_TRACE', default=True)
         self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
         self._url_validator = URLValidator(
             require_https=self._get_config_value('REMOTE_MODEL_REQUIRE_HTTPS'),
@@ -467,6 +475,11 @@ class HttpBackend(BaseBackend):
         """
         ambient = context_headers(self.config)
 
+        if self.propagate_trace:
+            # Delegated to the sink: whoever mints span ids owns the header,
+            # or the callee joins a trace tree the collector never saw.
+            get_instrumentation().inject(ambient)
+
         active = current_deadline()
         if active is not None and self.propagate_deadline:
             ambient[self.deadline_header] = str(active.remaining_ms())
@@ -564,7 +577,42 @@ class HttpBackend(BaseBackend):
         faster than the configured threshold says.
         """
         service = service_key(url)
+        instrumentation = get_instrumentation()
 
+        # The span wraps the whole logical request, retries included: "how long
+        # did this take to answer" is the question a caller has, and three
+        # attempts of one request are one answer.
+        with instrumentation.start_span(
+                f'{method} {service}',
+                {'http.request.method': method,
+                 'server.address': service,
+                 # Path only, never the query string: an API that takes a token
+                 # as a query parameter would put it in the trace otherwise.
+                 'url.path': urlparse(url).path},
+        ) as span:
+            started = time.monotonic()
+            error_type = None
+            try:
+                return self._guarded_request(method, url, service, span,
+                                             **kwargs)
+            except BaseException as e:
+                # The span learns this from `__exit__`, which runs *after* this
+                # `finally`. Reading it off the span here would label every
+                # failed request as a successful one.
+                error_type = type(e).__name__
+                raise
+            finally:
+                # `url.path` is deliberately dropped: a metric label is a time
+                # series, and one per URL is how a metrics backend falls over.
+                attributes = {k: v for k, v in span.attributes.items()
+                              if k != 'url.path'}
+                if error_type is not None:
+                    attributes['error.type'] = error_type
+                instrumentation.histogram(
+                    DURATION_METRIC, time.monotonic() - started, attributes)
+
+    def _guarded_request(self, method, url, service, span, **kwargs):
+        """The breaker gate and the retry budget, with the span kept honest."""
         # The deadline is checked before the gate, not after: a request that is
         # already too late must not consume the breaker's single half-open
         # trial, which is the one chance a recovering service gets.
@@ -575,7 +623,8 @@ class HttpBackend(BaseBackend):
         self.circuit_breaker.before_request(service)
 
         try:
-            response = self._attempt_with_retries(method, url, **kwargs)
+            response = self._attempt_with_retries(method, url, span=span,
+                                                  **kwargs)
         except RemoteConnectionError as e:
             # The transport failed. That is the service being unreachable,
             # which is exactly what the breaker exists to notice.
@@ -589,6 +638,8 @@ class HttpBackend(BaseBackend):
             self.circuit_breaker.release(service)
             raise
 
+        span.set_attribute('http.response.status_code', response.status_code)
+
         if response.status_code >= SERVER_ERROR_STATUS:
             # A 5xx is the service failing. A 4xx is the service working and
             # saying no, and must not count -- otherwise one client sending bad
@@ -600,8 +651,9 @@ class HttpBackend(BaseBackend):
 
         return response
 
-    def _attempt_with_retries(self, method, url, **kwargs):
+    def _attempt_with_retries(self, method, url, span=None, **kwargs):
         """Execute request with retries and authentication handling."""
+        span = span if span is not None else Span('unrecorded')
         # Initial authentication application (e.g., adding token)
         self.auth.authenticate_request(kwargs)
 
@@ -649,6 +701,12 @@ class HttpBackend(BaseBackend):
 
             except REQUESTS_CONNECTION_EXCEPTIONS as e:
                 attempt += 1
+                span.set_attribute('http.request.resend_count', attempt)
+                get_instrumentation().counter(RETRY_METRIC, 1, {
+                    'http.request.method': method,
+                    'server.address': service_key(url),
+                    'error.type': type(e).__name__,
+                })
                 logger.warning(
                     "Network error on %s %s (attempt %d/%d): %s",
                     method, url, attempt, network_attempts, e

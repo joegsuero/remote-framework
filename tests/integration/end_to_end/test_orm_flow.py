@@ -251,3 +251,63 @@ class TestDeadlinesFromTheOrm:
         list(FakeProduct.objects.all())
 
         assert DEADLINE_HEADER not in responses.calls[0].request.headers
+
+
+class TestObservabilityFromTheOrm:
+    """A query nobody instrumented by hand still shows up in the trace."""
+
+    @responses.activate
+    def test_a_query_carries_a_traceparent(self):
+        from remote_framework.observability import (
+            TRACEPARENT_HEADER,
+            TraceContext,
+        )
+
+        responses.add(responses.GET, LIST_URL,
+                      json={'count': 0, 'results': []})
+
+        list(FakeProduct.objects.all())
+
+        header = responses.calls[0].request.headers[TRACEPARENT_HEADER]
+        assert TraceContext.from_header(header) is not None
+
+    @responses.activate
+    def test_two_queries_under_one_trace_stay_together(self):
+        from remote_framework.observability import (
+            TRACEPARENT_HEADER,
+            TraceContext,
+            get_instrumentation,
+        )
+
+        responses.add(responses.GET, LIST_URL,
+                      json={'count': 0, 'results': []})
+        responses.add(responses.GET, LIST_URL,
+                      json={'count': 0, 'results': []})
+
+        with get_instrumentation().start_span('handling a request'):
+            list(FakeProduct.objects.all())
+            list(FakeProduct.objects.filter(active=True))
+
+        traces = {TraceContext.from_header(
+            call.request.headers[TRACEPARENT_HEADER]).trace_id
+            for call in responses.calls}
+        assert len(traces) == 1
+
+    @responses.activate
+    def test_a_query_is_measured(self):
+        from remote_framework.observability import (
+            DURATION_METRIC,
+            set_instrumentation,
+        )
+        from tests.instrumentation import SpyInstrumentation
+
+        responses.add(responses.GET, LIST_URL,
+                      json={'count': 0, 'results': []})
+        spy = SpyInstrumentation()
+        previous = set_instrumentation(spy)
+        try:
+            list(FakeProduct.objects.all())
+        finally:
+            set_instrumentation(previous)
+
+        assert len(spy.histogram_values(DURATION_METRIC)) == 1

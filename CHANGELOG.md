@@ -49,6 +49,12 @@ what they are.
   check on database backends without unlimited `CharField` support.
 - **The manager honours the configured backend.** It hard-coded `'http'`, so
   neither `REMOTE_MODEL_BACKEND` nor a per-model preference had any effect.
+- **`remote_framework.logging` no longer claims to redact anything.** Its
+  docstring promised "all logged data is sanitized to avoid leaking
+  credentials" over a module that is a `logging.getLogger()` wrapper and
+  nothing else. A false security guarantee is worse than none, because it is
+  the reason nobody adds the filter that would actually do it. The docstring
+  now says what the module does and shows the filter to add.
 
 ### Security
 
@@ -148,6 +154,27 @@ what they are.
 
 ### Added
 
+- **Observability** (`remote_framework.observability`). Three separate things,
+  enabled independently. *Trace propagation* is on by default and needs no
+  collector: every outbound request carries a W3C `traceparent`, so the twelve
+  calls one user action produced group into one tree -- including in the
+  callee's logs, which is where it pays for itself even if nothing is collected
+  locally. *Spans* measure each logical request, retries included, turning "the
+  page takes 4s" into "3.6s of it is billing, which retried twice". *Metrics*
+  aggregate: latency per service, retries, and circuit transitions.
+  `CircuitBreaker.snapshot()` had always exposed the last one with nothing
+  publishing it, so a circuit could sit open for half an hour unnoticed.
+  `Instrumentation` is the sink; the default drops spans and metrics, which is
+  what keeps the library free of a telemetry dependency.
+- **`remote_framework.otel.OpenTelemetryInstrumentation`** (extra: `otel`), an
+  adapter that forwards all of it to a real collector, plus an observable gauge
+  reporting whether each circuit is open *right now* -- the question a counter
+  of transitions cannot answer. Point `REMOTE_MODEL_INSTRUMENTATION` at it.
+  Propagation is delegated to the sink in both directions, because whoever
+  mints span ids must be whoever writes them on the wire; two components doing
+  it independently is how a trace tree ends up with two roots.
+- **`RemoteContextMiddleware` adopts an inbound `traceparent`**, so a service
+  continues the caller's trace instead of starting a second one next to it.
 - **Per-request context** (`remote_framework.context`). The backend is cached
   on the manager, which Django builds once per model per process -- right when
   configuration is global, wrong the moment it varies per request, because

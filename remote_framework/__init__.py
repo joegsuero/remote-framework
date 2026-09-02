@@ -22,6 +22,12 @@ __all__ = [
     'request_context',
     'RequestContext',
     'current_context',
+    # Observability
+    'Instrumentation',
+    'Span',
+    'TraceContext',
+    'current_trace',
+    'set_instrumentation',
     'RemoteModelException',
     'ObjectDoesNotExist',
     'MultipleObjectsReturned',
@@ -72,6 +78,10 @@ def __getattr__(name):
     if name in ('request_context', 'RequestContext', 'current_context'):
         from . import context
         return getattr(context, name)
+    if name in ('Instrumentation', 'Span', 'TraceContext', 'current_trace',
+                'set_instrumentation'):
+        from . import observability
+        return getattr(observability, name)
     if name in _EXCEPTION_NAMES:
         from . import exceptions
         return getattr(exceptions, name)

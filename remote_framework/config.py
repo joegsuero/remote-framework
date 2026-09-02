@@ -39,6 +39,11 @@ class RemoteSettings:
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5
     #: Ceiling for that base, in seconds.
     REMOTE_MODEL_RETRY_BACKOFF_MAX: float = 30.0
+    #: Dotted path to an Instrumentation subclass or factory. None keeps the
+    #: default: trace context is propagated, spans and metrics are dropped.
+    REMOTE_MODEL_INSTRUMENTATION: str = None
+    #: Send `traceparent` so the callee joins the same trace.
+    REMOTE_MODEL_PROPAGATE_TRACE: bool = True
     #: Send the request context (tenant, user, correlation id) to the callee.
     REMOTE_MODEL_PROPAGATE_CONTEXT: bool = True
     REMOTE_MODEL_TENANT_HEADER: str = 'X-Tenant-Id'

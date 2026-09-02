@@ -12,6 +12,11 @@ django.setup()
 
 from remote_framework.context import reset_context, set_context
 from remote_framework.deadlines import reset_deadline, set_deadline
+from remote_framework.observability import (
+    reset_instrumentation,
+    reset_trace,
+    set_trace,
+)
 from remote_framework.query import RemoteQuerySet
 from remote_framework.resilience import reset_shared_breaker
 from remote_framework.security import clear_dns_cache
@@ -29,15 +34,21 @@ def isolated_process_state():
     backends within a process, which is right in production and poison in a
     test suite: one test's failures would trip the circuit for the next. The
     deadline and the request context are per-context rather than per-process,
-    but a test that sets one without unwinding it would leak the same way.
+    but a test that sets one without unwinding it would leak the same way. The
+    instrumentation sink is resolved once and memoised, so a test that installs
+    a spy would keep it for the rest of the session.
     """
     reset_shared_breaker()
     clear_dns_cache()
+    reset_instrumentation()
     deadline_token = set_deadline(None)
     context_token = set_context(None)
+    trace_token = set_trace(None)
     yield
+    reset_trace(trace_token)
     reset_context(context_token)
     reset_deadline(deadline_token)
+    reset_instrumentation()
     reset_shared_breaker()
     clear_dns_cache()
 

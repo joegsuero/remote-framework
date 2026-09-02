@@ -53,11 +53,17 @@ server = [
 ]
 # JWT authentication.
 jwt = ["PyJWT>=2.0"]
+# Send spans and metrics to an OpenTelemetry collector. Only the API is needed
+# at runtime; the SDK belongs to the application that configures the exporter.
+otel = ["opentelemetry-api>=1.20"]
 test = [
     "pytest>=7.0",
     "pytest-django>=4.5.2",
     "pytest-cov>=3.0",
     "responses>=0.18.0",
+    # Exercises the OTel adapter against the real SDK's in-memory exporter.
+    "opentelemetry-api>=1.20",
+    "opentelemetry-sdk>=1.20",
 ]
 lint = [
     "ruff>=0.6",

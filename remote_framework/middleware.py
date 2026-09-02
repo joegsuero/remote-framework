@@ -30,6 +30,7 @@ from .context import (
     set_context,
 )
 from .deadlines import DEADLINE_HEADER, Deadline, deadline, parse_deadline_header
+from .observability import get_instrumentation
 
 logger = logging.getLogger('remote_framework.deadlines')
 
@@ -113,6 +114,10 @@ class RemoteContextMiddleware:
       takes it at face value. That setting is correct exactly when a gateway
       or mesh in front strips the header and re-sets it from a verified
       identity, and dangerous everywhere else.
+    * **Trace context** — adopted, so the spans this service produces hang off
+      the caller's trace instead of starting a second tree. Extraction is
+      delegated to the instrumentation sink, which is also what will write the
+      outgoing headers; splitting those two is how the ids stop matching.
 
     Subclass and override :meth:`get_user_id` or :meth:`get_tenant` to read
     them from wherever your project keeps them.
@@ -179,7 +184,8 @@ class RemoteContextMiddleware:
         )
         token = set_context(context)
         try:
-            response = self.get_response(request)
+            with get_instrumentation().extract(request.headers):
+                response = self.get_response(request)
         finally:
             reset_context(token)
 

@@ -110,6 +110,8 @@ jobs:
               "remote_framework.security",
               "remote_framework.config",
               "remote_framework.testing",
+              "remote_framework.observability",
+              "remote_framework.middleware",
           ]:
               importlib.import_module(name)
 
@@ -123,10 +125,12 @@ jobs:
           from remote_framework.config import SETTINGS
           from remote_framework.backends import get_available_backends
           from remote_framework.backends.auth import get_auth_class
+          from remote_framework.observability import TraceContext
 
           assert SETTINGS.get_value("REMOTE_MODEL_TIMEOUT") == 30
           assert "http" in get_available_backends()
           assert get_auth_class("token").__name__ == "TokenAuth"
+          assert len(TraceContext.start().to_header()) == 55
           print("core imports with Django installed but unconfigured")
           PY
 
@@ -140,4 +144,36 @@ jobs:
               print("PyJWT absent, and the package still imports")
           else:
               raise SystemExit("PyJWT was pulled in as a hard dependency")
+          PY
+
+      - name: OpenTelemetry must stay optional
+        # The default sink propagates trace context and drops the rest, which
+        # is what makes telemetry optional without making the call sites
+        # conditional. If the API ever becomes a hard dependency, this fails.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import importlib
+          try:
+              importlib.import_module("opentelemetry")
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("OpenTelemetry was pulled in as a hard dependency")
+
+          from remote_framework.observability import get_instrumentation
+          headers = {}
+          with get_instrumentation().start_span("check"):
+              get_instrumentation().inject(headers)
+          assert "traceparent" in headers, headers
+
+          # The adapter module imports fine; it is *constructing* it that
+          # needs the package, and the error has to say how to get it.
+          from remote_framework.otel import OpenTelemetryInstrumentation
+          try:
+              OpenTelemetryInstrumentation()
+          except ImportError as exc:
+              assert "django-remote-framework[otel]" in str(exc), exc
+              print("the adapter is absent, and it says how to install it")
+          else:
+              raise SystemExit("OpenTelemetryInstrumentation built without OTel")
           PY

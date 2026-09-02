@@ -63,9 +63,15 @@ class CircuitBreaker:
     """
 
     def __init__(self, failure_threshold=5, reset_timeout=30.0,
-                 success_threshold=1, time_source=time.monotonic):
+                 success_threshold=1, time_source=time.monotonic,
+                 on_transition=None):
         if failure_threshold < 1:
             raise ValueError('failure_threshold must be at least 1')
+        #: Called as ``(service, from_state, to_state, last_error)`` whenever
+        #: the state actually changes. A hook rather than a direct call into
+        #: observability, so the breaker stays testable on its own and this
+        #: module keeps no telemetry import.
+        self.on_transition = on_transition
         self.failure_threshold = failure_threshold
         self.reset_timeout = reset_timeout
         #: Consecutive successes needed in HALF_OPEN before closing again.
@@ -93,14 +99,23 @@ class CircuitBreaker:
         """Current state of ``service``, resolving an elapsed OPEN to HALF_OPEN."""
         with self._lock:
             circuit = self._circuit(service)
-            self._maybe_half_open(circuit)
+            self._maybe_half_open(service, circuit)
             return circuit['state']
 
-    def _maybe_half_open(self, circuit):
+    def _transition(self, service, circuit, new_state):
+        old_state = circuit['state']
+        if old_state == new_state:
+            return
+        circuit['state'] = new_state
+        if self.on_transition is not None:
+            self.on_transition(service, old_state, new_state,
+                               circuit['last_error'])
+
+    def _maybe_half_open(self, service, circuit):
         if circuit['state'] != OPEN:
             return
         if self._now() - circuit['opened_at'] >= self.reset_timeout:
-            circuit['state'] = HALF_OPEN
+            self._transition(service, circuit, HALF_OPEN)
             circuit['successes'] = 0
 
     def _retry_after(self, circuit):
@@ -118,7 +133,7 @@ class CircuitBreaker:
         """
         with self._lock:
             circuit = self._circuit(service)
-            self._maybe_half_open(circuit)
+            self._maybe_half_open(service, circuit)
 
             if circuit['state'] == CLOSED:
                 return
@@ -157,7 +172,7 @@ class CircuitBreaker:
                 circuit['successes'] += 1
                 if circuit['successes'] < self.success_threshold:
                     return
-                circuit['state'] = CLOSED
+                self._transition(service, circuit, CLOSED)
 
             circuit['failures'] = 0
             circuit['successes'] = 0
@@ -176,6 +191,9 @@ class CircuitBreaker:
             # is needed to close, but one failure is enough to re-open.
             if (circuit['state'] == HALF_OPEN
                     or circuit['failures'] >= self.failure_threshold):
+                # A re-open from HALF_OPEN is not a state *change*, but it does
+                # restart the timer, so the timestamp moves either way.
+                self._transition(service, circuit, OPEN)
                 circuit['state'] = OPEN
                 circuit['opened_at'] = self._now()
                 circuit['successes'] = 0
@@ -237,6 +255,20 @@ _shared_breaker = None
 _shared_breaker_lock = threading.Lock()
 
 
+def _report_transition(service, old_state, new_state, last_error):
+    """Publish a circuit transition as a metric.
+
+    `snapshot()` has always exposed this and nothing published it, so a circuit
+    could sit open for half an hour with nobody the wiser.
+    """
+    from .observability import CIRCUIT_METRIC, get_instrumentation
+    get_instrumentation().counter(CIRCUIT_METRIC, 1, {
+        'server.address': service,
+        'from': old_state,
+        'to': new_state,
+    })
+
+
 def get_shared_breaker(failure_threshold=5, reset_timeout=30.0,
                        success_threshold=1):
     """Return the process-wide breaker, creating it on first use.
@@ -257,7 +289,18 @@ def get_shared_breaker(failure_threshold=5, reset_timeout=30.0,
                     failure_threshold=failure_threshold,
                     reset_timeout=reset_timeout,
                     success_threshold=success_threshold,
+                    on_transition=_report_transition,
                 )
+    return _shared_breaker
+
+
+def current_shared_breaker():
+    """The process-wide breaker if one exists, without creating it.
+
+    For observers -- a metrics callback should report on the breaker the
+    application built, never bring one into being as a side effect of being
+    scraped.
+    """
     return _shared_breaker
 
 

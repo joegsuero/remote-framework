@@ -58,6 +58,9 @@ def test_requirements_file_is_utf8_readable():
     'RemoteModel', 'RemoteManager', 'RemoteQuerySet',
     'MockBackend', 'mock_remote_model',
     'RemoteAPIError', 'RemoteConnectionError', 'SecurityError',
+    'deadline', 'Deadline', 'DeadlineExceeded',
+    'request_context', 'RequestContext',
+    'Instrumentation', 'Span', 'TraceContext', 'set_instrumentation',
 ])
 def test_public_names_are_reachable_from_the_root_package(name):
     assert getattr(remote_framework, name) is not None

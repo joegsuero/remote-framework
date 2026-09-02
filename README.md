@@ -96,6 +96,7 @@ Optional extras:
 ```bash
 pip install "django-remote-framework[server]"   # DRF mixin for the producing side
 pip install "django-remote-framework[jwt]"      # JWT authentication
+pip install "django-remote-framework[otel]"     # OpenTelemetry traces and metrics
 ```
 
 ---
@@ -233,6 +234,8 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_DEADLINE` | `None` | Budget for an inbound request, in seconds. Needs the middleware. |
 | `REMOTE_MODEL_DEADLINE_HEADER` | `X-Request-Deadline-Ms` | Header carrying the remaining budget. |
 | `REMOTE_MODEL_PROPAGATE_DEADLINE` | `True` | Send the remaining budget to the callee. |
+| `REMOTE_MODEL_PROPAGATE_TRACE` | `True` | Send `traceparent` so the callee joins the same trace. |
+| `REMOTE_MODEL_INSTRUMENTATION` | `None` | Dotted path to the sink that receives spans and metrics. |
 | `REMOTE_MODEL_CIRCUIT_BREAKER` | `True` | Stop calling a service that keeps failing. |
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before the circuit opens. |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request is allowed. |
@@ -416,6 +419,70 @@ The budget travels as *remaining milliseconds*, never as a timestamp, for the
 same reason only the delta-seconds form of `Retry-After` is read: two machines
 agreeing on the clock is an assumption, and a wrong one fails silently.
 
+### Observability
+
+When a page is slow, the question is *which* of the four services ate the four
+seconds. Nothing in a log line answers that. Three separate things do, and they
+are enabled independently.
+
+**Trace propagation** is on by default and needs no collector. Every outbound
+request carries a W3C `traceparent`, so the calls one user action produced group
+into one tree — including in the *callee's* logs, which is where it pays for
+itself even if you collect nothing here. It costs one `urandom(16)` per request.
+
+```python
+from remote_framework.observability import current_trace
+
+current_trace().trace_id       # the id every service in this chain shares
+```
+
+`RemoteContextMiddleware` adopts an inbound `traceparent`, so a call that
+arrives already in a trace continues it instead of starting a second one.
+
+**Spans and metrics** need somewhere to go. Point `REMOTE_MODEL_INSTRUMENTATION`
+at a sink:
+
+```python
+# pip install "django-remote-framework[otel]"
+REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentation"
+```
+
+That emits one client span per logical request — retries included, since three
+attempts of one request are one answer to "how long did this take" — plus:
+
+| Metric | What it answers |
+|:--|:--|
+| `http.client.request.duration` | Latency per service, split by method and status |
+| `remote_framework.client.retries` | Which service is flaky rather than down |
+| `remote_framework.circuit.state_changes` | When a circuit opened or closed |
+| `remote_framework.circuit.state` | Whether it is open *right now* |
+
+The last one matters more than it looks: a counter of transitions tells you a
+circuit opened at some point, and `CircuitBreaker.snapshot()` has always known
+the current state with nothing publishing it — a circuit could sit open for half
+an hour with nobody the wiser.
+
+Metric labels are deliberately low-cardinality. The URL path is recorded on the
+**span**, never on a metric: one time series per URL is how a metrics backend
+falls over. Query strings are recorded nowhere, so an API that takes a token as
+a query parameter does not leak it into your traces.
+
+Without OpenTelemetry there is no dependency and no import; the default sink
+propagates trace context and drops the rest. To send telemetry somewhere else,
+subclass `Instrumentation`:
+
+```python
+from remote_framework.observability import Instrumentation
+
+class StatsdInstrumentation(Instrumentation):
+    def histogram(self, name, value, attributes=None):
+        statsd.timing(name, value * 1000, tags=attributes)
+```
+
+Propagation is the sink's job too, via `inject()`. Two components independently
+minting span ids for the same request is how a trace tree ends up with two
+roots, so exactly one of them is the authority.
+
 ### Circuit breaker
 
 Retries help when a service hiccups. They hurt when it is *down*: every caller
@@ -520,7 +587,7 @@ between the check and the connect.
    methods only, `Idempotency-Key` for writes, circuit breaker, propagated
    deadlines, per-request context with user and tenant identity, typed errors
    (`RemoteValidationError` with per-field detail, `RemoteNotFound`,
-   `RemoteTimeout`). Still to come: OpenTelemetry traces and metrics.
+   `RemoteTimeout`), and distributed tracing with an OpenTelemetry adapter.
 2. **Security** — mTLS and workload identity, short-lived service tokens with a
    verified audience, secret providers, and a `remote doctor` that audits the
    configuration. Profiles and SSRF validation already landed in 0.4.0.

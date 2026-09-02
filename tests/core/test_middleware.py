@@ -14,6 +14,7 @@ from remote_framework.middleware import (
     RemoteContextMiddleware,
     RemoteDeadlineMiddleware,
 )
+from remote_framework.observability import TraceContext, current_trace
 
 HEADER_META = 'HTTP_X_REQUEST_DEADLINE_MS'
 
@@ -233,3 +234,54 @@ class TestScoping:
 
         assert dict(context.backend) == {'base_url': 'https://acme.internal/api/'}
         assert context.backend_key()
+
+
+def run_trace(request):
+    """Run the context middleware, capturing the trace in force in the view."""
+    seen = []
+
+    def view(_request):
+        seen.append(current_trace())
+        return HttpResponse('ok')
+
+    RemoteContextMiddleware(view)(request)
+    return seen[0]
+
+
+class TestTheInboundTrace:
+    """A service that starts its own trace is a service you cannot follow."""
+
+    def test_it_is_adopted(self):
+        inbound = TraceContext.start()
+
+        seen = run_trace(rf_get(HTTP_TRACEPARENT=inbound.to_header()))
+
+        assert seen == inbound
+
+    def test_tracestate_comes_along(self):
+        inbound = TraceContext.start()
+
+        seen = run_trace(rf_get(HTTP_TRACEPARENT=inbound.to_header(),
+                                HTTP_TRACESTATE='vendor=opaque'))
+
+        assert seen.state == 'vendor=opaque'
+
+    def test_no_header_means_no_trace_yet(self):
+        # The span opened by the first outbound request starts one. Minting a
+        # trace id here would produce one per request even for requests that
+        # never call anything.
+        assert run_trace(rf_get()) is None
+
+    def test_a_broken_header_costs_a_trace_not_a_request(self):
+        response = RemoteContextMiddleware(
+            lambda request: HttpResponse('ok'))(
+                rf_get(HTTP_TRACEPARENT='garbage'))
+
+        assert response.status_code == 200
+
+    def test_it_does_not_outlive_the_request(self):
+        inbound = TraceContext.start()
+
+        run_trace(rf_get(HTTP_TRACEPARENT=inbound.to_header()))
+
+        assert current_trace() is None
