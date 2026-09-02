@@ -10,6 +10,7 @@ import pytest
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
 django.setup()
 
+from remote_framework.context import reset_context, set_context
 from remote_framework.deadlines import reset_deadline, set_deadline
 from remote_framework.query import RemoteQuerySet
 from remote_framework.resilience import reset_shared_breaker
@@ -27,14 +28,16 @@ def isolated_process_state():
     The circuit breaker and the DNS cache are deliberately shared across
     backends within a process, which is right in production and poison in a
     test suite: one test's failures would trip the circuit for the next. The
-    deadline is per-context rather than per-process, but a test that sets one
-    without unwinding it would leak the same way.
+    deadline and the request context are per-context rather than per-process,
+    but a test that sets one without unwinding it would leak the same way.
     """
     reset_shared_breaker()
     clear_dns_cache()
-    token = set_deadline(None)
+    deadline_token = set_deadline(None)
+    context_token = set_context(None)
     yield
-    reset_deadline(token)
+    reset_context(context_token)
+    reset_deadline(deadline_token)
     reset_shared_breaker()
     clear_dns_cache()
 

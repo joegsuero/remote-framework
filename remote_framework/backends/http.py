@@ -9,6 +9,7 @@ from requests.exceptions import ConnectionError, JSONDecodeError, RequestExcepti
 from remote_framework.backends.exceptions import ConfigurationError
 from remote_framework.config import RemoteSettings
 
+from ..context import context_headers
 from ..deadlines import (
     DEADLINE_HEADER,
     DeadlineExceeded,
@@ -457,18 +458,22 @@ class HttpBackend(BaseBackend):
 
     # --- REDIRECTS ---
 
-    def _deadline_headers(self, headers):
-        """Add the remaining budget to ``headers``, if there is one to send.
+    def _ambient_headers(self, headers):
+        """Add what the current request context contributes to ``headers``.
 
-        Recomputed for every hop and every retry: the value is what is left
-        *now*, and a redirect chain can spend a meaningful part of it.
+        Recomputed for every hop and every retry: the deadline value is what is
+        left *now*, and a redirect chain can spend a meaningful part of it.
+        Headers the caller passed explicitly win, since they were asked for.
         """
+        ambient = context_headers(self.config)
+
         active = current_deadline()
-        if active is None or not self.propagate_deadline:
+        if active is not None and self.propagate_deadline:
+            ambient[self.deadline_header] = str(active.remaining_ms())
+
+        if not ambient:
             return headers
-        merged = dict(headers or {})
-        merged[self.deadline_header] = str(active.remaining_ms())
-        return merged
+        return {**ambient, **(headers or {})}
 
     def _send(self, method, url, **kwargs):
         """Send one request, following redirects only to validated destinations.
@@ -483,7 +488,7 @@ class HttpBackend(BaseBackend):
         30-second timeout under a 2-second budget still holds the thread for 30.
         """
         kwargs['allow_redirects'] = False
-        kwargs['headers'] = self._deadline_headers(kwargs.get('headers'))
+        kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
         response = self.session.request(
             method, url,
             timeout=clamp_timeout(self.timeout, f"{method} {url}"),
@@ -500,7 +505,7 @@ class HttpBackend(BaseBackend):
                          hop + 1, method, response.url, target)
 
             method, kwargs = self._redirect_request(response, method, kwargs)
-            kwargs['headers'] = self._deadline_headers(kwargs.get('headers'))
+            kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
             response = self.session.request(
                 method, target,
                 timeout=clamp_timeout(self.timeout, f"{method} {target}"),

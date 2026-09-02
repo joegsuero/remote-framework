@@ -18,6 +18,10 @@ __all__ = [
     'Deadline',
     'current_deadline',
     'DeadlineExceeded',
+    # Per-request context
+    'request_context',
+    'RequestContext',
+    'current_context',
     'RemoteModelException',
     'ObjectDoesNotExist',
     'MultipleObjectsReturned',
@@ -65,6 +69,9 @@ def __getattr__(name):
     if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded'):
         from . import deadlines
         return getattr(deadlines, name)
+    if name in ('request_context', 'RequestContext', 'current_context'):
+        from . import context
+        return getattr(context, name)
     if name in _EXCEPTION_NAMES:
         from . import exceptions
         return getattr(exceptions, name)

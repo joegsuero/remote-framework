@@ -311,19 +311,11 @@ def mock_remote_model(model_class, seed_data=None):
     if seed_data:
         backend.seed(model_class.__name__, seed_data)
 
-    # Save original backend
-    original_backend = None
-    if hasattr(model_class.objects, '_cached_backend'):
-        original_backend = model_class.objects._cached_backend
-
-    # Inject mock backend
-    model_class.objects._cached_backend = backend
+    manager = model_class.objects
+    previous = manager._backend_override
+    manager.set_backend(backend)
 
     try:
         yield backend
     finally:
-        # Restore original
-        if original_backend is not None:
-            model_class.objects._cached_backend = original_backend
-        elif hasattr(model_class.objects, '_cached_backend'):
-            del model_class.objects._cached_backend
+        manager.set_backend(previous)

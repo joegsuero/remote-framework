@@ -224,6 +224,12 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_MAX_RETRIES` | `3` | Retries on network failure, idempotent methods only. |
 | `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Backoff base in seconds, with full jitter. |
 | `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30` | Ceiling for that base. |
+| `REMOTE_MODEL_PROPAGATE_CONTEXT` | `True` | Send tenant, user and correlation id to the callee. |
+| `REMOTE_MODEL_TENANT_HEADER` | `X-Tenant-Id` | |
+| `REMOTE_MODEL_USER_HEADER` | `X-User-Id` | |
+| `REMOTE_MODEL_CORRELATION_HEADER` | `X-Correlation-Id` | Also echoed on the response. |
+| `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Only behind a gateway that re-sets it. |
+| `REMOTE_MODEL_BACKEND_CACHE_SIZE` | `32` | Differently-configured backends kept alive per model. |
 | `REMOTE_MODEL_DEADLINE` | `None` | Budget for an inbound request, in seconds. Needs the middleware. |
 | `REMOTE_MODEL_DEADLINE_HEADER` | `X-Request-Deadline-Ms` | Header carrying the remaining budget. |
 | `REMOTE_MODEL_PROPAGATE_DEADLINE` | `True` | Send the remaining budget to the callee. |
@@ -289,6 +295,64 @@ request. Retrying a `POST` on that basis is how one order becomes two, so:
   `[0, base * 2**attempt]`, not fixed. A fixed delay re-synchronises every
   client that failed together, which is a retry storm with extra steps.
 - Security refusals are never retried. A blocked destination stays blocked.
+
+### Request context
+
+The backend is cached on the manager, which Django builds once per model per
+process. That is right when configuration is global — one connection pool,
+reused — and wrong the moment it varies per request, because then every tenant
+shares one base URL and one token.
+
+```python
+from remote_framework import request_context
+
+with request_context(tenant='acme', user_id=str(request.user.pk)):
+    Product.objects.all()
+```
+
+Two different things ride along, and they behave differently on purpose:
+
+- **Identity and correlation** (`tenant`, `user_id`, `correlation_id`, plus any
+  `headers=`) travel to the callee as headers. They change nothing about how
+  the request is built, so they need no backend of their own.
+- **Backend overrides** change how the backend is *constructed*, so a context
+  that sets them gets its own instance, cached under its own key:
+
+```python
+with request_context(tenant='acme',
+                     backend={'base_url': 'https://acme.internal/api/',
+                              'auth_config': {'token': tenant_token}}):
+    Product.objects.all()          # its own session, its own pool
+```
+
+With no overrides the key is constant, so you get the single cached backend you
+always had — same object, same connection pool. The cache is bounded by
+`REMOTE_MODEL_BACKEND_CACHE_SIZE` and evicts least-recently-used, because each
+entry owns a connection pool.
+
+To populate the context from the incoming request:
+
+```python
+MIDDLEWARE = [
+    'remote_framework.middleware.RemoteContextMiddleware',
+    'remote_framework.middleware.RemoteDeadlineMiddleware',
+    ...
+]
+```
+
+It reads `request.user` and `request.tenant`, and generates a correlation id
+when the caller did not send one (echoing it back on the response, so a caller
+can quote it in a bug report). Override `get_user_id`, `get_tenant` or
+`get_backend_overrides` on a subclass to read them from wherever your project
+keeps them.
+
+**What it will not do is believe an identity header.** A deadline header is
+safe to adopt: the worst a caller can do is shorten its own budget. `X-User-Id:
+1` is an impersonation primitive for any service that takes it at face value,
+so identity comes from what this process actually authenticated.
+`REMOTE_MODEL_TRUST_IDENTITY_HEADERS = True` turns that off, and is correct
+exactly when a gateway or mesh in front strips those headers and re-sets them
+from a verified identity.
 
 ### Deadlines
 
@@ -454,9 +518,9 @@ between the check and the connect.
 
 1. **Reliability** — exponential backoff with jitter, retries on idempotent
    methods only, `Idempotency-Key` for writes, circuit breaker, propagated
-   deadlines, typed errors (`RemoteValidationError` with per-field detail,
-   `RemoteNotFound`, `RemoteTimeout`). Still to come: user and tenant identity
-   in the per-request context, and OpenTelemetry traces.
+   deadlines, per-request context with user and tenant identity, typed errors
+   (`RemoteValidationError` with per-field detail, `RemoteNotFound`,
+   `RemoteTimeout`). Still to come: OpenTelemetry traces and metrics.
 2. **Security** — mTLS and workload identity, short-lived service tokens with a
    verified audience, secret providers, and a `remote doctor` that audits the
    configuration. Profiles and SSRF validation already landed in 0.4.0.

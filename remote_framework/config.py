@@ -39,6 +39,18 @@ class RemoteSettings:
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5
     #: Ceiling for that base, in seconds.
     REMOTE_MODEL_RETRY_BACKOFF_MAX: float = 30.0
+    #: Send the request context (tenant, user, correlation id) to the callee.
+    REMOTE_MODEL_PROPAGATE_CONTEXT: bool = True
+    REMOTE_MODEL_TENANT_HEADER: str = 'X-Tenant-Id'
+    REMOTE_MODEL_USER_HEADER: str = 'X-User-Id'
+    REMOTE_MODEL_CORRELATION_HEADER: str = 'X-Correlation-Id'
+    #: Believe an inbound identity header. Off by default: `X-User-Id: 1` is an
+    #: impersonation primitive for any service that trusts it unverified. Only
+    #: turn this on behind a gateway or mesh that strips and re-sets it.
+    REMOTE_MODEL_TRUST_IDENTITY_HEADERS: bool = False
+    #: Differently-configured backends one model keeps alive at once. Each owns
+    #: a connection pool, so this bounds a real resource.
+    REMOTE_MODEL_BACKEND_CACHE_SIZE: int = 32
     #: Budget in seconds for a whole inbound request, installed by
     #: ``RemoteDeadlineMiddleware``. None = no deadline unless the caller sets
     #: one. Doubles as the ceiling for an inbound deadline header: an upstream

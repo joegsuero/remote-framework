@@ -5,10 +5,15 @@ half: the receiving service adopts it, so its own outbound calls inherit the
 remainder instead of starting a fresh thirty seconds.
 """
 import pytest
+from django.http import HttpResponse
 from django.test import RequestFactory, override_settings
 
+from remote_framework.context import CORRELATION_HEADER, current_context
 from remote_framework.deadlines import current_deadline
-from remote_framework.middleware import RemoteDeadlineMiddleware
+from remote_framework.middleware import (
+    RemoteContextMiddleware,
+    RemoteDeadlineMiddleware,
+)
 
 HEADER_META = 'HTTP_X_REQUEST_DEADLINE_MS'
 
@@ -16,6 +21,10 @@ HEADER_META = 'HTTP_X_REQUEST_DEADLINE_MS'
 @pytest.fixture
 def rf():
     return RequestFactory()
+
+
+def rf_get(**meta):
+    return RequestFactory().get('/products/', **meta)
 
 
 def run(request, seen=None):
@@ -96,3 +105,131 @@ class TestTheLocalCeiling:
         _, seen = run(rf.get('/products/', **{HEADER_META: '0'}))
 
         assert seen[0].expired
+
+
+# --- RemoteContextMiddleware ------------------------------------------------
+
+class FakeUser:
+    is_authenticated = True
+
+    def __init__(self, pk):
+        self.pk = pk
+
+
+class AnonymousUser:
+    is_authenticated = False
+    pk = None
+
+
+def run_context(request, middleware_class=RemoteContextMiddleware):
+    """Run the middleware, capturing the context in force inside the view."""
+    seen = []
+
+    def view(_request):
+        seen.append(current_context())
+        return HttpResponse('ok')
+
+    response = middleware_class(view)(request)
+    return response, seen[0]
+
+
+class TestCorrelationId:
+    def test_one_is_generated_when_the_caller_sent_none(self):
+        _, context = run_context(rf_get())
+
+        assert context.correlation_id
+
+    def test_the_caller_s_id_is_adopted(self):
+        # It is a log tag: forging one only confuses the forger's own traces.
+        _, context = run_context(rf_get(HTTP_X_CORRELATION_ID='abc123'))
+
+        assert context.correlation_id == 'abc123'
+
+    def test_it_is_echoed_back_to_the_caller(self):
+        response, context = run_context(rf_get())
+
+        assert response[CORRELATION_HEADER] == context.correlation_id
+
+
+class TestIdentityComesFromAuthentication:
+    def test_the_authenticated_user_is_carried(self):
+        request = rf_get()
+        request.user = FakeUser(pk=7)
+
+        _, context = run_context(request)
+
+        assert context.user_id == '7'
+
+    def test_an_anonymous_user_carries_nothing(self):
+        request = rf_get()
+        request.user = AnonymousUser()
+
+        _, context = run_context(request)
+
+        assert context.user_id is None
+
+    def test_the_tenant_is_read_off_the_request(self):
+        request = rf_get()
+        request.tenant = 'acme'
+
+        _, context = run_context(request)
+
+        assert context.tenant == 'acme'
+
+
+class TestIdentityHeadersAreNotBelieved:
+    """The deliberate asymmetry with the deadline header.
+
+    A caller can only shorten its own budget, so adopting a deadline is safe.
+    ``X-User-Id: 1`` is an impersonation primitive for any service that takes
+    it at face value.
+    """
+
+    def test_an_inbound_user_header_is_ignored_by_default(self):
+        _, context = run_context(rf_get(HTTP_X_USER_ID='1'))
+
+        assert context.user_id is None
+
+    def test_an_inbound_tenant_header_is_ignored_by_default(self):
+        _, context = run_context(rf_get(HTTP_X_TENANT_ID='victim-corp'))
+
+        assert context.tenant is None
+
+    @override_settings(REMOTE_MODEL_TRUST_IDENTITY_HEADERS=True)
+    def test_they_are_believed_once_explicitly_trusted(self):
+        # Correct exactly when a gateway strips and re-sets them.
+        _, context = run_context(
+            rf_get(HTTP_X_USER_ID='7', HTTP_X_TENANT_ID='acme'))
+
+        assert context.user_id == '7'
+        assert context.tenant == 'acme'
+
+    @override_settings(REMOTE_MODEL_TRUST_IDENTITY_HEADERS=True)
+    def test_a_real_authenticated_user_still_wins(self):
+        request = rf_get(HTTP_X_USER_ID='1')
+        request.user = FakeUser(pk=7)
+
+        _, context = run_context(request)
+
+        assert context.user_id == '7'
+
+
+class TestScoping:
+    def test_the_context_is_gone_once_the_response_is_returned(self):
+        run_context(rf_get())
+
+        assert current_context().user_id is None
+        assert current_context().correlation_id is None
+
+    def test_backend_overrides_come_from_the_hook(self):
+        class PerTenant(RemoteContextMiddleware):
+            def get_tenant(self, request):
+                return 'acme'
+
+            def get_backend_overrides(self, request):
+                return {'base_url': 'https://acme.internal/api/'}
+
+        _, context = run_context(rf_get(), PerTenant)
+
+        assert dict(context.backend) == {'base_url': 'https://acme.internal/api/'}
+        assert context.backend_key()

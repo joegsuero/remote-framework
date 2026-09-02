@@ -1,4 +1,4 @@
-"""Django middleware that makes a deadline cross the process boundary.
+"""Django middleware: what crosses the process boundary, and what must not.
 
 This is the half that turns a local budget into a *propagated* one. The client
 side sends what is left of its budget on every request; this reads it back on
@@ -18,8 +18,17 @@ the behaviour you had before deadlines existed.
 """
 
 import logging
+import uuid
 
 from .config import SETTINGS
+from .context import (
+    CORRELATION_HEADER,
+    TENANT_HEADER,
+    USER_HEADER,
+    current_context,
+    reset_context,
+    set_context,
+)
 from .deadlines import DEADLINE_HEADER, Deadline, deadline, parse_deadline_header
 
 logger = logging.getLogger('remote_framework.deadlines')
@@ -80,3 +89,103 @@ class RemoteDeadlineMiddleware:
                      request.method, request.path, budget)
         with deadline(budget):
             return self.get_response(request)
+
+
+class RemoteContextMiddleware:
+    """Populate the request context from the inbound request.
+
+    Add it above ``RemoteDeadlineMiddleware``::
+
+        MIDDLEWARE = [
+            'remote_framework.middleware.RemoteContextMiddleware',
+            'remote_framework.middleware.RemoteDeadlineMiddleware',
+            ...
+        ]
+
+    What it adopts, and what it deliberately does not:
+
+    * **Correlation id** — taken from the header, or generated. It is a log
+      tag; a caller who forges one only confuses their own traces.
+    * **User and tenant** — read from ``request.user`` and ``request.tenant``,
+      the things this process actually authenticated. The *headers* are only
+      believed when ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` is on, because
+      ``X-User-Id: 1`` is an impersonation primitive for any service that
+      takes it at face value. That setting is correct exactly when a gateway
+      or mesh in front strips the header and re-sets it from a verified
+      identity, and dangerous everywhere else.
+
+    Subclass and override :meth:`get_user_id` or :meth:`get_tenant` to read
+    them from wherever your project keeps them.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def _setting(self, name, default):
+        return SETTINGS.get_value(name, default=default)
+
+    def _header(self, request, setting, default):
+        name = self._setting(setting, default)
+        return request.META.get(_header_key(name)) if name else None
+
+    # --- WHAT GOES INTO THE CONTEXT ---
+
+    def get_correlation_id(self, request):
+        """Tie this request's logs to the caller's. Generated when absent."""
+        inbound = self._header(request, 'REMOTE_MODEL_CORRELATION_HEADER',
+                               CORRELATION_HEADER)
+        return inbound or uuid.uuid4().hex
+
+    def get_user_id(self, request):
+        """The authenticated user, as a string, or ``None``."""
+        user = getattr(request, 'user', None)
+        if user is not None and getattr(user, 'is_authenticated', False):
+            return str(user.pk)
+        if self._setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False):
+            return self._header(request, 'REMOTE_MODEL_USER_HEADER',
+                                USER_HEADER)
+        return None
+
+    def get_tenant(self, request):
+        """The tenant being served, or ``None``.
+
+        Django has no tenant concept, so this reads ``request.tenant`` -- what
+        django-tenants and most in-house equivalents set -- and otherwise
+        nothing, unless identity headers are trusted.
+        """
+        tenant = getattr(request, 'tenant', None)
+        if tenant is not None:
+            return str(getattr(tenant, 'pk', tenant))
+        if self._setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False):
+            return self._header(request, 'REMOTE_MODEL_TENANT_HEADER',
+                                TENANT_HEADER)
+        return None
+
+    def get_backend_overrides(self, request):
+        """Backend arguments this request needs, e.g. a per-tenant base URL.
+
+        Empty by default. Whatever this returns keys the backend cache, so
+        anything unbounded here -- a per-user URL, say -- will churn
+        connection pools.
+        """
+        return {}
+
+    def __call__(self, request):
+        context = current_context().merge(
+            tenant=self.get_tenant(request),
+            user_id=self.get_user_id(request),
+            correlation_id=self.get_correlation_id(request),
+            backend=self.get_backend_overrides(request) or None,
+        )
+        token = set_context(context)
+        try:
+            response = self.get_response(request)
+        finally:
+            reset_context(token)
+
+        header = self._setting('REMOTE_MODEL_CORRELATION_HEADER',
+                               CORRELATION_HEADER)
+        if header and context.correlation_id:
+            # Echoed back so the caller can quote it in a bug report.
+            response[header] = context.correlation_id
+        return response

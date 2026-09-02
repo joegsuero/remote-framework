@@ -167,7 +167,10 @@ class TestRetriesRespectTheBudget:
         # Sleeping out the remainder of a budget only to fail is worse than
         # failing now: the caller could have been doing something else.
         backend = build_backend(max_retries=5)
-        backend.retry_backoff = 10.0
+        # Pinned, not just configured high: full jitter draws the delay from
+        # [0, base], so a real backoff would occasionally fit inside the
+        # budget and this would pass or fail on the dice.
+        backend._retry_delay = lambda attempt: 10.0
         for _ in range(6):
             responses.add(responses.GET, LIST_URL,
                           body=RequestsConnectionError())
@@ -194,7 +197,10 @@ class TestRetriesRespectTheBudget:
         # Something *was* sent, so whether the server acted is unknown -- and
         # that ambiguity is exactly what the connection-error family means.
         backend = build_backend(max_retries=5)
-        backend.retry_backoff = 10.0
+        # Pinned, not just configured high: full jitter draws the delay from
+        # [0, base], so a real backoff would occasionally fit inside the
+        # budget and this would pass or fail on the dice.
+        backend._retry_delay = lambda attempt: 10.0
         for _ in range(6):
             responses.add(responses.GET, LIST_URL,
                           body=RequestsConnectionError())

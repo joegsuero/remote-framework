@@ -148,6 +148,27 @@ what they are.
 
 ### Added
 
+- **Per-request context** (`remote_framework.context`). The backend is cached
+  on the manager, which Django builds once per model per process -- right when
+  configuration is global, wrong the moment it varies per request, because
+  then every tenant shares one base URL and one token.
+  `with request_context(tenant='acme', user_id='7'):` carries identity and a
+  correlation id to the callee as headers, and `backend={...}` overrides give
+  that context its own backend instance, keyed by a digest of the overrides so
+  no credential ends up in a cache key. With no overrides the key is constant
+  and you get the single cached backend you always had. The cache is bounded
+  by `REMOTE_MODEL_BACKEND_CACHE_SIZE` and evicts least-recently-used, since
+  each entry owns a connection pool.
+- **`RemoteContextMiddleware`**, which populates that context from
+  `request.user` and `request.tenant`, and generates a correlation id when the
+  caller sent none -- echoing it back on the response. It deliberately does
+  **not** believe an inbound identity header: a deadline header is safe to
+  adopt because the worst a caller can do is shorten its own budget, while
+  `X-User-Id: 1` is an impersonation primitive for any service that takes it at
+  face value. `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` opts in, and is correct
+  exactly behind a gateway that strips and re-sets those headers.
+- **`RemoteManager.set_backend()`**, the supported way to inject a double.
+  `mock_remote_model` used to reach in and assign `_cached_backend` directly.
 - **Propagated deadlines** (`remote_framework.deadlines`). A timeout is per
   call; a deadline is per operation, and only the second one bounds a chain.
   `with deadline(2.0):` gives every query inside the block one shared budget:
