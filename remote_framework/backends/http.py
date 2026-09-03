@@ -38,8 +38,9 @@ from ..resilience import (
     service_key,
 )
 from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_structure
+from ..tls import RotationWatcher, TLSConfig
 from ..transport import install as install_pinning
-from ..transport import pinned_to
+from ..transport import peer_must_be, pinned_to
 from ..utils.serializers import json_serializer
 from .base import BaseBackend
 
@@ -81,7 +82,7 @@ class HttpBackend(BaseBackend):
 
     def __init__(self, base_url=None, auth_method=None, auth_config=None,
                  timeout=None, max_retries=None, config: RemoteSettings = None,
-                 circuit_breaker=None, **kwargs):
+                 circuit_breaker=None, tls=None, **kwargs):
 
         super().__init__(
             config=config,
@@ -116,6 +117,11 @@ class HttpBackend(BaseBackend):
         self.pin_address = self._get_config_value(
             'REMOTE_MODEL_PIN_ADDRESS', default=True)
         self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
+        self.tls = tls if tls is not None else self._build_tls_config()
+        # Only watch files that exist: with no client material there is
+        # nothing to rotate, and the request path should not pay a stat for it.
+        paths = self.tls.material_paths()
+        self._rotation = RotationWatcher(paths) if paths else None
         self._url_validator = URLValidator(
             require_https=self._get_config_value('REMOTE_MODEL_REQUIRE_HTTPS'),
             allowed_hosts=self._get_config_value('REMOTE_MODEL_ALLOWED_HOSTS'),
@@ -144,6 +150,26 @@ class HttpBackend(BaseBackend):
                 'REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT', default=30.0),
         )
 
+    def _build_tls_config(self):
+        """The TLS posture, resolved from settings.
+
+        Certificate material is a property of the deployment, not of a model,
+        so it is not among the per-model overrides. A caller who needs a
+        different posture per backend passes ``tls=TLSConfig(...)``.
+        """
+        return TLSConfig(
+            client_cert=self._get_config_value('REMOTE_MODEL_TLS_CLIENT_CERT'),
+            client_key=self._get_config_value('REMOTE_MODEL_TLS_CLIENT_KEY'),
+            ca_bundle=self._get_config_value('REMOTE_MODEL_TLS_CA_BUNDLE'),
+            verify=self._get_config_value('REMOTE_MODEL_TLS_VERIFY',
+                                          default=True),
+            spiffe_trust_domain=self._get_config_value(
+                'REMOTE_MODEL_SPIFFE_TRUST_DOMAIN'),
+            spiffe_allowed_ids=self._get_config_value(
+                'REMOTE_MODEL_SPIFFE_ALLOWED_IDS'),
+            profile=self.security_profile,
+        )
+
     def _setup_backend(self, **kwargs):
         """Inicializa la sesión HTTP y la autenticación."""
 
@@ -161,18 +187,26 @@ class HttpBackend(BaseBackend):
         On a private network the transport is trusted to the mesh, so the
         caller's identity is the only thing left distinguishing a legitimate
         request from anything else that reached the pod network.
+
+        A client certificate satisfies this, and does it better than a header:
+        it proves possession of a private key that never leaves the process,
+        where a bearer token only proves that someone once obtained it.
         """
         if not self.security_profile.require_identity:
             return
         if self.auth_method and self.auth_method != 'none':
             return
+        if self.tls.presents_identity:
+            return
 
         raise SecurityError(
             f"Security profile '{self.security_profile.name}' requires an "
-            f"authenticated identity, but REMOTE_MODEL_AUTH_METHOD is 'none'. "
-            f"Private-network traffic carries no transport identity, so the "
-            f"request must carry one. Configure an auth method, or use the "
-            f"'dev' profile for local development."
+            f"authenticated identity, but REMOTE_MODEL_AUTH_METHOD is 'none' "
+            f"and no client certificate is configured. Private-network "
+            f"traffic carries no transport identity, so the request must "
+            f"carry one. Configure an auth method, set "
+            f"REMOTE_MODEL_TLS_CLIENT_CERT for mTLS, or use the 'dev' profile "
+            f"for local development."
         )
 
     def _configure_auth(self):
@@ -186,7 +220,16 @@ class HttpBackend(BaseBackend):
             # validator approved, instead of resolving the name a second time
             # and trusting whatever comes back.
             install_pinning(self.session)
+        self._apply_tls(self.session)
         self._setup_session_headers()
+
+    def _apply_tls(self, session):
+        """Put the client certificate and the trust store on the session."""
+        if not hasattr(session, 'mount'):
+            return
+        if self.tls.requests_cert is not None:
+            session.cert = self.tls.requests_cert
+        session.verify = self.tls.requests_verify
 
     def _setup_session_headers(self):
         """Configure default session headers"""
@@ -516,6 +559,7 @@ class HttpBackend(BaseBackend):
         """
         kwargs['allow_redirects'] = False
         kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
+        self._drop_pool_if_rotated()
         response = self._send_pinned(
             method, url, self._url_validator.approve(url), **kwargs)
 
@@ -543,11 +587,29 @@ class HttpBackend(BaseBackend):
 
     def _send_pinned(self, method, url, approved, **kwargs):
         """One request, dialled at the addresses ``approved`` for its host."""
-        with pinned_to(urlparse(url).hostname, approved):
+        with pinned_to(urlparse(url).hostname, approved),                 peer_must_be(self.tls.spiffe_verifier):
             return self.session.request(
                 method, url,
                 timeout=clamp_timeout(self.timeout, f"{method} {url}"),
                 **kwargs)
+
+    def _drop_pool_if_rotated(self):
+        """Reopen connections when the certificate on disk has been replaced.
+
+        A short-lived workload certificate is the point of SPIFFE, and the
+        failure it causes without this is quiet: `requests` reads
+        ``session.cert`` on every request, but the handshake happened once, so
+        a pooled connection goes on presenting the certificate it was opened
+        with until that one expires and every call starts failing -- with the
+        files on disk perfectly fresh and nothing in the configuration
+        changed.
+        """
+        if self._rotation is None or not self._rotation.rotated():
+            return
+        logger.info(
+            "TLS material rotated; dropping pooled connections so the new "
+            "certificate is presented.")
+        self.session.close()
 
     @staticmethod
     def _redirect_request(response, method, kwargs):

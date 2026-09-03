@@ -28,7 +28,11 @@ __all__ = [
     'TraceContext',
     'current_trace',
     'set_instrumentation',
+    # Transport security
+    'TLSConfig',
+    'SpiffeVerifier',
     'RemoteModelException',
+    'ConfigurationError',
     'ObjectDoesNotExist',
     'MultipleObjectsReturned',
     'SecurityError',
@@ -50,7 +54,8 @@ __all__ = [
 _EXCEPTION_NAMES = frozenset(
     name for name in __all__
     if name.startswith('Remote') or name in (
-        'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError')
+        'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError',
+        'ConfigurationError')
 ) - {'RemoteModel', 'RemoteManager', 'RemoteQuerySet'}
 
 
@@ -82,6 +87,9 @@ def __getattr__(name):
                 'set_instrumentation'):
         from . import observability
         return getattr(observability, name)
+    if name in ('TLSConfig', 'SpiffeVerifier'):
+        from . import tls
+        return getattr(tls, name)
     if name in _EXCEPTION_NAMES:
         from . import exceptions
         return getattr(exceptions, name)

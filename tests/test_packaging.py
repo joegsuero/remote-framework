@@ -8,6 +8,9 @@ version honest without needing a full build.
 import importlib
 import pkgutil
 import re
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -38,6 +41,48 @@ def test_every_subpackage_imports(package_name):
     assert importlib.import_module(package_name) is not None
 
 
+def _top_level_modules():
+    """Every module directly under ``remote_framework``."""
+    root = Path(remote_framework.__path__[0])
+    return sorted(f'remote_framework.{path.stem}' for path in root.glob('*.py')
+                  if path.stem != '__init__')
+
+
+def test_no_module_needs_another_one_imported_first():
+    """Each module must import on its own, in a fresh interpreter.
+
+    A cycle between two modules is invisible in a test suite, because
+    something always imports the other one first. It shows up as an
+    ImportError for the one person whose first line is the module in the
+    middle -- which is how `remote_framework.tls` reaching into
+    `remote_framework.backends.exceptions` got caught, by the clean-install
+    job rather than by anything here.
+
+    One subprocess, with ``sys.modules`` purged between imports so each one is
+    genuinely first.
+    """
+    script = textwrap.dedent("""
+        import importlib
+        import os
+        import sys
+
+        os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
+        import django
+        django.setup()
+
+        for name in sys.argv[1:]:
+            for loaded in [m for m in sys.modules if m.startswith('remote_framework')]:
+                del sys.modules[loaded]
+            importlib.import_module(name)
+        print('ok')
+    """)
+    result = subprocess.run(
+        [sys.executable, '-c', script, *_top_level_modules()],
+        capture_output=True, text=True, cwd=str(PROJECT_ROOT))
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_version_matches_pyproject():
     pyproject = (PROJECT_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
     declared = re.search(r'^version = "([^"]+)"',
@@ -61,6 +106,7 @@ def test_requirements_file_is_utf8_readable():
     'deadline', 'Deadline', 'DeadlineExceeded',
     'request_context', 'RequestContext',
     'Instrumentation', 'Span', 'TraceContext', 'set_instrumentation',
+    'TLSConfig', 'SpiffeVerifier', 'ConfigurationError',
 ])
 def test_public_names_are_reachable_from_the_root_package(name):
     assert getattr(remote_framework, name) is not None

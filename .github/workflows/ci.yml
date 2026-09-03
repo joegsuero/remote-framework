@@ -113,6 +113,7 @@ jobs:
               "remote_framework.observability",
               "remote_framework.middleware",
               "remote_framework.transport",
+              "remote_framework.tls",
           ]:
               importlib.import_module(name)
 
@@ -163,6 +164,48 @@ jobs:
           sock.close()
           listener.close()
           print("the connection went to the pinned address, host intact")
+          PY
+
+      - name: TLS posture must be checked before a socket is opened
+        # Reading a SPIFFE ID out of a peer certificate uses nothing beyond
+        # the standard library's `ssl`, so none of this may depend on
+        # `cryptography` being installed -- it is not, here.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import importlib
+
+          try:
+              importlib.import_module("cryptography")
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("cryptography was pulled in as a hard dependency")
+
+          from remote_framework.exceptions import SecurityError
+          from remote_framework.security import PROFILES
+          from remote_framework.tls import TLSConfig, spiffe_ids_of
+
+          identity = "spiffe://prod.example/ns/default/sa/catalog"
+          assert spiffe_ids_of(
+              {"subjectAltName": (("URI", identity),)}) == (identity,)
+          # An unverified peer has no identity: `getpeercert()` is empty.
+          assert spiffe_ids_of({}) == ()
+
+          try:
+              TLSConfig(verify=False, profile=PROFILES["internal"])
+          except SecurityError as exc:
+              assert "REMOTE_MODEL_TLS_CA_BUNDLE" in str(exc), exc
+          else:
+              raise SystemExit("unverified TLS was accepted outside dev")
+
+          try:
+              TLSConfig(client_cert="/nonexistent/svid.pem")
+          except Exception as exc:
+              assert "/nonexistent/svid.pem" in str(exc), exc
+          else:
+              raise SystemExit("a missing certificate path was accepted")
+
+          print("TLS misconfiguration fails at construction, and says why")
           PY
 
       - name: PyJWT must stay optional

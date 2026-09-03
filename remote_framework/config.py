@@ -38,6 +38,20 @@ class RemoteSettings:
     #: hostname a second time. Closes the DNS rebinding window. Turn it off
     #: only if a custom transport adapter needs to own the connection.
     REMOTE_MODEL_PIN_ADDRESS: bool = True
+    #: Path to the client certificate presented for mTLS. May hold the private
+    #: key too, which is how a SPIFFE helper usually writes it.
+    REMOTE_MODEL_TLS_CLIENT_CERT: str = None
+    #: Path to the private key, when it lives in its own file.
+    REMOTE_MODEL_TLS_CLIENT_KEY: str = None
+    #: CA bundle (file or directory) used to verify the peer. None uses the
+    #: system trust store, via certifi.
+    REMOTE_MODEL_TLS_VERIFY: bool = True
+    REMOTE_MODEL_TLS_CA_BUNDLE: str = None
+    #: Require the peer's certificate to carry a SPIFFE ID from this trust
+    #: domain. Replaces the hostname check with an identity check.
+    REMOTE_MODEL_SPIFFE_TRUST_DOMAIN: str = None
+    #: Exact SPIFFE IDs the peer may present. Combines with the trust domain.
+    REMOTE_MODEL_SPIFFE_ALLOWED_IDS: list = None
     #: Base of the exponential backoff between retries, in seconds. The actual
     #: delay is drawn uniformly from [0, base * 2**attempt] -- full jitter.
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5

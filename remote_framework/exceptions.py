@@ -13,6 +13,13 @@ which is exactly why non-idempotent requests are not retried.
 
 Everything new subclasses one of the two, so existing ``except RemoteAPIError``
 and ``except RemoteConnectionError`` handlers keep catching what they caught.
+
+``BackendError`` and its subclasses are a third, smaller family: the library
+was configured or used wrongly, and no request was attempted. They live here
+rather than in ``remote_framework.backends.exceptions`` -- which re-exports
+them -- because this module imports nothing. A module that only needs to raise
+a ``ConfigurationError`` should not have to import the backend registry to do
+it, and one that did produced a circular import.
 """
 
 
@@ -37,6 +44,23 @@ class SecurityError(RemoteModelException):
 
 
 # --- THE SERVICE ANSWERED ---------------------------------------------------
+
+
+class BackendError(Exception):
+    """General backend error for remote operations."""
+
+
+class ConfigurationError(BackendError):
+    """The library was configured in a way that cannot work.
+
+    Raised while a backend is being built, never mid-request: a wrong path or
+    a missing base URL should fail where it can still be read as a
+    configuration problem.
+    """
+
+
+class SerializationError(BackendError):
+    """Data serialization/deserialization error."""
 
 
 class RemoteAPIError(RemoteModelException):

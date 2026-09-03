@@ -1,0 +1,335 @@
+"""Mutual TLS, and the workload identity that makes it worth having.
+
+A bearer token proves that whoever holds it once obtained it. A client
+certificate proves that the process on the other end holds a private key it
+never sent anywhere. On a pod network that difference is the whole security
+model, which is why the `internal` profile accepts a client certificate as the
+identity it demands.
+
+Three things live here.
+
+**`cert=` and `verify=`, exposed and checked at construction.** A path that
+does not exist becomes a ``ConfigurationError`` when the backend is built,
+naming the path -- not an opaque ``SSLError`` on the first request of the
+night. Turning verification off is refused outside the `dev` profile, in the
+same spirit as the rest of this library: the error points at a profile, never
+at an off switch.
+
+**Rotation.** A SPIFFE workload certificate is short-lived by design; SPIRE
+rewrites it on disk roughly hourly. ``requests`` reads ``session.cert`` per
+request, but the TLS handshake happens once per *connection*, so a pooled
+connection keeps presenting the certificate it was opened with -- and when the
+old one expires the calls start failing with nothing in the configuration
+having changed. :class:`RotationWatcher` notices the files moved and the
+backend drops the pool.
+
+**Peer identity.** A SPIFFE ID lives in the certificate's URI SAN
+(``spiffe://trust-domain/workload``), and standard TLS verification does not
+look there: it matches a hostname against the DNS SANs, which a SPIFFE
+certificate often does not have at all. So configuring an expected identity
+replaces the hostname check rather than merely relaxing it -- the connection
+is refused unless the peer presents an SVID that matches. Refusing to
+verify a hostname *and* not checking the identity would be a downgrade; doing
+both is not.
+
+What is deliberately not here: the SPIFFE Workload API. Fetching an SVID over
+the agent's gRPC socket needs a gRPC stack this library does not carry. The
+file-based mode this module supports is what a SPIFFE Helper sidecar produces,
+and it is how most deployments feed certificates to a process that is not
+SPIFFE-aware.
+"""
+
+import os
+import time
+from urllib.parse import urlparse
+
+from .exceptions import ConfigurationError, SecurityError
+
+#: URI scheme of a SPIFFE identity.
+SPIFFE_SCHEME = 'spiffe'
+
+#: Seconds between two checks of the certificate files on disk. Rotation
+#: happens on the order of an hour, so this is already far more often than it
+#: needs to be; the point is to bound the syscalls, not to catch the change
+#: within milliseconds.
+ROTATION_CHECK_INTERVAL = 5.0
+
+
+def parse_spiffe_id(value):
+    """Return ``(trust_domain, path)`` for a SPIFFE ID, or ``None``.
+
+    Deliberately strict: a trust domain is what authorises an identity, so
+    anything that is not unambiguously ``spiffe://domain/path`` is not treated
+    as an identity at all.
+    """
+    if not isinstance(value, str):
+        return None
+    parsed = urlparse(value)
+    if parsed.scheme != SPIFFE_SCHEME or not parsed.netloc:
+        return None
+    # A SPIFFE ID carries no user info, port, query or fragment.
+    if any((parsed.query, parsed.fragment, parsed.params)):
+        return None
+    if '@' in parsed.netloc or ':' in parsed.netloc:
+        return None
+    return parsed.netloc.lower(), parsed.path
+
+
+def spiffe_ids_of(peercert):
+    """Every SPIFFE ID in a peer certificate's URI SANs.
+
+    ``peercert`` is what :meth:`ssl.SSLSocket.getpeercert` returns. It is an
+    empty mapping when the certificate was not verified, which is why an
+    unverified connection can never satisfy an identity requirement.
+    """
+    return tuple(
+        value
+        for kind, value in (peercert or {}).get('subjectAltName', ())
+        if kind == 'URI' and parse_spiffe_id(value) is not None
+    )
+
+
+class SpiffeVerifier:
+    """Requires the peer to present an acceptable SPIFFE identity.
+
+    ``allowed_ids`` is an exact allowlist; ``trust_domain`` accepts any
+    identity issued by one authority. At least one must be given -- a verifier
+    that accepts everything is worse than no verifier, because it turns the
+    hostname check off and puts nothing in its place.
+    """
+
+    #: The hostname check is not weakened, it is *replaced*: this is a
+    #: stricter question than "does the name match a DNS SAN".
+    replaces_hostname_check = True
+
+    def __init__(self, trust_domain=None, allowed_ids=None):
+        self.trust_domain = trust_domain.lower() if trust_domain else None
+        self.allowed_ids = frozenset(allowed_ids or ())
+
+        for identity in self.allowed_ids:
+            if parse_spiffe_id(identity) is None:
+                raise ConfigurationError(
+                    f"'{identity}' is not a SPIFFE ID. Expected the form "
+                    f"'spiffe://trust-domain/workload'."
+                )
+        if self.trust_domain is None and not self.allowed_ids:
+            raise ConfigurationError(
+                'A SPIFFE verifier needs a trust domain or an allowlist of '
+                'identities. Without one it would accept any peer while '
+                'having replaced the hostname check.'
+            )
+
+    def accepts(self, identity):
+        """Whether ``identity`` satisfies this verifier."""
+        if identity in self.allowed_ids:
+            return True
+        if self.trust_domain is None:
+            return False
+        parsed = parse_spiffe_id(identity)
+        return parsed is not None and parsed[0] == self.trust_domain
+
+    def verify(self, sock):
+        """Raise :class:`SecurityError` unless the peer's SVID is acceptable."""
+        presented = spiffe_ids_of(sock.getpeercert())
+        if not presented:
+            raise SecurityError(
+                f"The peer presented no verified SPIFFE identity, and "
+                f"{self._expectation()} was required. A SPIFFE ID travels in "
+                f"the certificate's URI SAN; a certificate without one cannot "
+                f"satisfy a workload identity requirement."
+            )
+        if not any(self.accepts(identity) for identity in presented):
+            raise SecurityError(
+                f"The peer's SPIFFE identity is not accepted: presented "
+                f"{', '.join(presented)}, but {self._expectation()} was "
+                f"required."
+            )
+
+    def _expectation(self):
+        if self.allowed_ids and self.trust_domain:
+            return (f"one of {', '.join(sorted(self.allowed_ids))} or any "
+                    f"identity from '{self.trust_domain}'")
+        if self.allowed_ids:
+            return f"one of {', '.join(sorted(self.allowed_ids))}"
+        return f"an identity from trust domain '{self.trust_domain}'"
+
+    def __repr__(self):
+        return (f'<SpiffeVerifier trust_domain={self.trust_domain!r} '
+                f'allowed={len(self.allowed_ids)}>')
+
+
+class TLSConfig:
+    """Resolved TLS posture for one backend.
+
+    Everything is checked here, at construction, because every one of these
+    mistakes is otherwise invisible until a request fails: a path with a typo,
+    a key without its certificate, an identity requirement over a connection
+    nobody verifies.
+    """
+
+    __slots__ = ('client_cert', 'client_key', 'ca_bundle', 'verify',
+                 'spiffe_verifier')
+
+    def __init__(self, client_cert=None, client_key=None, ca_bundle=None,
+                 verify=True, spiffe_trust_domain=None, spiffe_allowed_ids=None,
+                 profile=None):
+        self.client_cert = self._existing_path(client_cert, 'client certificate')
+        self.client_key = self._existing_path(client_key, 'client private key')
+        self.ca_bundle = self._existing_path(ca_bundle, 'CA bundle',
+                                             allow_directory=True)
+        self.verify = bool(verify)
+
+        if self.client_key and not self.client_cert:
+            raise ConfigurationError(
+                'REMOTE_MODEL_TLS_CLIENT_KEY was given without '
+                'REMOTE_MODEL_TLS_CLIENT_CERT. A key on its own presents no '
+                'identity.'
+            )
+
+        if not self.verify:
+            self._refuse_unverified(profile)
+
+        if spiffe_trust_domain or spiffe_allowed_ids:
+            if not self.verify:
+                raise SecurityError(
+                    'A SPIFFE identity cannot be required while TLS '
+                    'verification is off. An unverified chain proves nothing '
+                    'about the certificate the identity is read from, so the '
+                    'check would be theatre.'
+                )
+            self.spiffe_verifier = SpiffeVerifier(
+                trust_domain=spiffe_trust_domain,
+                allowed_ids=spiffe_allowed_ids)
+        else:
+            self.spiffe_verifier = None
+
+    # --- WHAT `requests` NEEDS ---
+
+    @property
+    def requests_cert(self):
+        """The value for ``session.cert``: ``None``, a path, or a pair."""
+        if not self.client_cert:
+            return None
+        if self.client_key:
+            return (self.client_cert, self.client_key)
+        return self.client_cert
+
+    @property
+    def requests_verify(self):
+        """The value for ``session.verify``: ``False``, a bundle path, or ``True``."""
+        if not self.verify:
+            return False
+        return self.ca_bundle or True
+
+    # --- QUERIES ---
+
+    @property
+    def presents_identity(self):
+        """Whether this backend proves who it is at the transport layer.
+
+        A client certificate is an identity the `internal` profile accepts: it
+        is a private key the process holds and never sends, which is a
+        stronger claim than any header this library could add.
+        """
+        return self.client_cert is not None
+
+    @property
+    def is_configured(self):
+        """Whether anything here differs from `requests`' defaults."""
+        return bool(self.client_cert or self.ca_bundle or not self.verify
+                    or self.spiffe_verifier)
+
+    def material_paths(self):
+        """The files whose contents can be rotated underneath us."""
+        return tuple(path for path in (self.client_cert, self.client_key,
+                                       self.ca_bundle)
+                     if path and os.path.isfile(path))
+
+    # --- INTERNALS ---
+
+    @staticmethod
+    def _existing_path(value, what, allow_directory=False):
+        if value is None:
+            return None
+        path = os.fspath(value)
+        # A CA bundle may be a directory of hashed certificates, which is what
+        # `openssl rehash` produces and what `verify=` accepts.
+        exists = os.path.exists(path) if allow_directory else os.path.isfile(path)
+        if not exists:
+            raise ConfigurationError(
+                f"The {what} '{path}' does not exist. Configuring TLS against "
+                f"a path that is not there fails on the first request, with an "
+                f"SSL error that says nothing about the cause."
+            )
+        return path
+
+    @staticmethod
+    def _refuse_unverified(profile):
+        if profile is not None and getattr(profile, 'name', None) == 'dev':
+            return
+        name = getattr(profile, 'name', 'public')
+        raise SecurityError(
+            f"REMOTE_MODEL_TLS_VERIFY=False disables certificate "
+            f"verification, which makes TLS decorative: any host that can "
+            f"answer is accepted. Security profile '{name}' refuses it. For "
+            f"local work against a self-signed service, point "
+            f"REMOTE_MODEL_TLS_CA_BUNDLE at its CA instead, or use the 'dev' "
+            f"profile if you mean it."
+        )
+
+    def __repr__(self):
+        return (f'<TLSConfig cert={bool(self.client_cert)} '
+                f'verify={self.requests_verify!r} '
+                f'spiffe={self.spiffe_verifier is not None}>')
+
+
+class RotationWatcher:
+    """Notices that certificate files on disk have been replaced.
+
+    Short-lived certificates are the point of SPIFFE, and the failure they
+    cause is quiet: ``session.cert`` still names the right paths, the files on
+    disk are fresh, and yet every call keeps presenting the certificate the
+    pooled connection was opened with until it expires. This is what turns
+    that into a pool reset.
+    """
+
+    def __init__(self, paths, interval=ROTATION_CHECK_INTERVAL, clock=None):
+        self._paths = tuple(paths)
+        self._interval = interval
+        self._clock = clock or time.monotonic
+        self._checked_at = self._clock()
+        self._state = self._read()
+
+    def _read(self):
+        """A cheap identity for the current material.
+
+        Size and modification time, not a hash of the contents: this runs on
+        the request path, and a rotation that produced a byte-identical file
+        would not have changed anything worth reopening a connection for.
+        """
+        state = []
+        for path in self._paths:
+            try:
+                info = os.stat(path)
+                state.append((path, info.st_mtime_ns, info.st_size))
+            except OSError:
+                # Mid-rotation the file can be absent for an instant. Recording
+                # that as a distinct state means the next check sees a change
+                # and the pool is reset once the new file lands.
+                state.append((path, None, None))
+        return tuple(state)
+
+    def rotated(self):
+        """Whether the material changed since the last time this said so."""
+        if not self._paths:
+            return False
+        now = self._clock()
+        if now - self._checked_at < self._interval:
+            return False
+        self._checked_at = now
+
+        state = self._read()
+        if state == self._state:
+            return False
+        self._state = state
+        return True

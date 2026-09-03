@@ -19,6 +19,13 @@ instead of resolving again.
 caller asked for. A pin that verified the certificate against an IP address
 would trade one hole for a worse one.
 
+This module also owns the other question asked at connection time: **what the
+peer has to prove**. A workload identity is checked once, on the handshake that
+opens the connection, and refusing it has to close the socket rather than let
+the request through -- so it belongs next to the connection classes, not to the
+request path. What counts as an acceptable peer is
+:mod:`remote_framework.tls`'s business; this module only asks.
+
 **Proxied traffic is not pinned**, and does not need to be: the connection is
 made to the proxy, the origin name is resolved at the far end, and nothing this
 process does to a socket can change that. ``requests`` builds a separate pool
@@ -38,6 +45,11 @@ from urllib3.exceptions import HTTPError
 #: the same reason as the deadline and the request context: it is ambient state
 #: belonging to one logical operation.
 _pinned = contextvars.ContextVar('remote_framework.transport.pin', default=None)
+
+#: What the peer must prove on the next handshake, or ``None``. Anything with
+#: a ``verify(sock)`` method and a ``replaces_hostname_check`` flag will do;
+#: :class:`remote_framework.tls.SpiffeVerifier` is the one implementation.
+_peer = contextvars.ContextVar('remote_framework.transport.peer', default=None)
 
 
 @contextlib.contextmanager
@@ -79,6 +91,29 @@ def current_pin(hostname):
     return addresses
 
 
+@contextlib.contextmanager
+def peer_must_be(verifier):
+    """Require the peer to satisfy ``verifier`` for connections in this block.
+
+    ``None`` is the ordinary case and costs nothing: TLS still verifies the
+    chain and the hostname the way it always did.
+    """
+    if verifier is None:
+        yield None
+        return
+
+    token = _peer.set(verifier)
+    try:
+        yield verifier
+    finally:
+        _peer.reset(token)
+
+
+def current_peer_verifier():
+    """What the peer must prove on the next handshake, or ``None``."""
+    return _peer.get()
+
+
 class _PinnedConnection:
     """Mixin: dial the pinned address instead of resolving the hostname.
 
@@ -116,7 +151,28 @@ class _PinnedHTTPConnection(_PinnedConnection, HTTPConnection):
 
 
 class _PinnedHTTPSConnection(_PinnedConnection, HTTPSConnection):
-    pass
+    """HTTPS with the pin, and with whatever the peer has to prove."""
+
+    def connect(self):
+        verifier = current_peer_verifier()
+        if verifier is not None and verifier.replaces_hostname_check:
+            # Not a relaxation. A workload certificate usually carries no DNS
+            # SAN at all, so the hostname match cannot succeed and cannot be
+            # the check; the identity check below stands in its place and asks
+            # a stricter question. Dropping one without adding the other would
+            # be a downgrade, so the two are set here together.
+            self.assert_hostname = False
+
+        super().connect()
+
+        if verifier is not None:
+            try:
+                verifier.verify(self.sock)
+            except BaseException:
+                # An unacceptable peer must not be left holding an open
+                # socket, and must never see the request body.
+                self.close()
+                raise
 
 
 class _PinnedHTTPConnectionPool(HTTPConnectionPool):

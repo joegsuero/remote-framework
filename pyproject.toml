@@ -64,6 +64,10 @@ test = [
     # Exercises the OTel adapter against the real SDK's in-memory exporter.
     "opentelemetry-api>=1.20",
     "opentelemetry-sdk>=1.20",
+    # Issues throwaway certificates so the mTLS tests can run a real
+    # handshake. Not a runtime dependency: reading a SPIFFE ID out of a peer
+    # certificate needs nothing beyond the standard library's `ssl`.
+    "cryptography>=42",
 ]
 lint = [
     "ruff>=0.6",

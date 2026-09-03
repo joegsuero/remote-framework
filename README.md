@@ -241,6 +241,12 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request is allowed. |
 | `REMOTE_MODEL_MAX_REDIRECTS` | `5` | Redirects to follow. Every hop is revalidated. |
 | `REMOTE_MODEL_PIN_ADDRESS` | `True` | Connect to the address that was validated, not to a second lookup. |
+| `REMOTE_MODEL_TLS_CLIENT_CERT` | `None` | Client certificate presented for mTLS. May hold the key too. |
+| `REMOTE_MODEL_TLS_CLIENT_KEY` | `None` | Private key, when it lives in its own file. |
+| `REMOTE_MODEL_TLS_CA_BUNDLE` | `None` | CA bundle (file or directory) used to verify the peer. |
+| `REMOTE_MODEL_TLS_VERIFY` | `True` | `False` is refused outside the `dev` profile. |
+| `REMOTE_MODEL_SPIFFE_TRUST_DOMAIN` | `None` | Require the peer's SPIFFE ID to come from this trust domain. |
+| `REMOTE_MODEL_SPIFFE_ALLOWED_IDS` | `None` | Exact SPIFFE IDs the peer may present. |
 | `REMOTE_MODEL_AUTH_METHOD` | `'none'` | `none`, `token`, `basic`, `session`, `jwt`, `oauth2`. |
 | `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the chosen method. |
 | `REMOTE_MODEL_REQUIRE_HTTPS` | profile | Overrides the profile when set explicitly. |
@@ -297,6 +303,56 @@ class Product(RemoteModel):
 ```
 
 Keep credentials in the environment, not in `settings.py`.
+
+### mTLS and workload identity
+
+A bearer token proves that whoever holds it once obtained it. A client
+certificate proves that the process on the other end holds a private key it
+never sent anywhere. On a pod network that difference is the security model,
+which is why the `internal` profile accepts a client certificate as the
+identity it demands:
+
+```python
+REMOTE_MODEL_SECURITY_PROFILE = "internal"
+REMOTE_MODEL_TLS_CLIENT_CERT = "/run/spiffe/svid.pem"   # key may be in here
+REMOTE_MODEL_TLS_CLIENT_KEY = "/run/spiffe/svid.key"
+REMOTE_MODEL_TLS_CA_BUNDLE = "/run/spiffe/bundle.pem"
+```
+
+Paths are checked when the backend is built, so a typo is a
+`ConfigurationError` naming the path — not an opaque `SSLError` on the first
+request of the night. `REMOTE_MODEL_TLS_VERIFY = False` is refused outside the
+`dev` profile: unverified TLS accepts any host that can answer, and the error
+points at a CA bundle instead.
+
+**Certificates rotate.** A SPIFFE SVID is short-lived by design and SPIRE
+rewrites it on disk roughly hourly. `requests` reads the certificate path on
+every request, but the handshake happens once per *connection*, so a pooled
+connection goes on presenting the certificate it was opened with until that one
+expires and every call starts failing — with the files on disk perfectly fresh
+and nothing in the configuration changed. The backend notices the material
+moved and drops the pool.
+
+**Verifying who answered.** A SPIFFE ID lives in the certificate's URI SAN, and
+ordinary TLS verification does not look there — it matches a hostname against
+the DNS SANs, which a workload certificate often does not have at all:
+
+```python
+REMOTE_MODEL_SPIFFE_TRUST_DOMAIN = "prod.example"
+# or, to pin one exact peer:
+REMOTE_MODEL_SPIFFE_ALLOWED_IDS = ["spiffe://prod.example/ns/default/sa/catalog"]
+```
+
+Configuring this **replaces** the hostname check rather than relaxing it: the
+connection is refused unless the peer presents a verified SVID that matches,
+and the request is never sent to a peer that fails. Turning the name check off
+without putting an identity check in its place would be a downgrade; doing both
+together is not.
+
+What this does not do is talk to the SPIFFE Workload API — fetching an SVID
+over the agent's gRPC socket needs a gRPC stack this library does not carry.
+The file-based mode is what a SPIFFE Helper sidecar produces, and it is how
+most deployments feed certificates to a process that is not SPIFFE-aware.
 
 ### Retries
 
@@ -581,8 +637,10 @@ Being clear about the edges saves you from finding them in production.
   (`price__lt=100`) is what the DRF mixin on the other end understands. This
   integrates *your* Python services with each other, not arbitrary third-party
   APIs. Use their official SDKs for those.
-- **Not a replacement for a service mesh.** mTLS, network-level retries and
-  circuit breaking belong there if you already run one.
+- **Not a replacement for a service mesh.** Network-level retries, traffic
+  policy and L7 routing belong there if you already run one. This library does
+  mTLS because a client has to hold its own key either way, not because it
+  wants to be the mesh.
 - **Not event-driven.** No queues, no outbox, no sagas.
 
 SSRF validation resolves DNS once and connects to the address it approved, so
@@ -601,10 +659,10 @@ socket changes that.
    deadlines, per-request context with user and tenant identity, typed errors
    (`RemoteValidationError` with per-field detail, `RemoteNotFound`,
    `RemoteTimeout`), and distributed tracing with an OpenTelemetry adapter.
-2. **Security** — mTLS and workload identity, short-lived service tokens with a
-   verified audience, secret providers, and a `remote doctor` that audits the
-   configuration. Profiles, SSRF validation and address pinning already landed
-   in 0.4.0.
+2. **Security** — short-lived service tokens with a verified audience, secret
+   providers, and a `remote doctor` that audits the configuration. Profiles,
+   SSRF validation, address pinning, mTLS and SPIFFE workload identity already
+   landed in 0.4.0.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.
 

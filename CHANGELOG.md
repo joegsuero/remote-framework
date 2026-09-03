@@ -58,6 +58,29 @@ what they are.
 
 ### Security
 
+- **mTLS, with the rotation that makes it survive contact with SPIFFE.**
+  `REMOTE_MODEL_TLS_CLIENT_CERT`, `_CLIENT_KEY`, `_CA_BUNDLE` and `_VERIFY`
+  expose the client certificate and the trust store, checked when the backend
+  is built so a wrong path is a `ConfigurationError` naming it rather than an
+  opaque `SSLError` on the first request. `REMOTE_MODEL_TLS_VERIFY = False` is
+  refused outside the `dev` profile. A client certificate now satisfies the
+  `internal` profile's identity requirement — it proves possession of a
+  private key that never left the process, which a header cannot. And because
+  a workload certificate is short-lived by design, the backend watches the
+  files: `requests` reads the path per request but the handshake happens once
+  per connection, so without this a pooled connection keeps presenting the
+  certificate it was opened with until that one expires — with the files on
+  disk fresh and nothing in the configuration changed.
+- **Workload identity: the peer's SPIFFE ID is verified.**
+  `REMOTE_MODEL_SPIFFE_TRUST_DOMAIN` and `REMOTE_MODEL_SPIFFE_ALLOWED_IDS`
+  require the peer to present an SVID from a given authority, or one exact
+  identity. A SPIFFE ID lives in the certificate's URI SAN, where ordinary
+  TLS verification does not look — it matches a hostname against the DNS SANs,
+  which a workload certificate often does not have at all. So configuring an
+  identity **replaces** the hostname check rather than relaxing it: the
+  connection is refused, and the request never sent, unless a verified SVID
+  matches. Requiring an identity while verification is off is refused
+  outright, since an identity read from an unverified chain proves nothing.
 - **The connection goes to the address that was validated.** Resolving a name,
   approving what came back and then handing the *name* to the socket layer
   leaves the two lookups free to disagree. An attacker who controls DNS for a
