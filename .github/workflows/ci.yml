@@ -112,6 +112,7 @@ jobs:
               "remote_framework.testing",
               "remote_framework.observability",
               "remote_framework.middleware",
+              "remote_framework.transport",
           ]:
               importlib.import_module(name)
 
@@ -132,6 +133,36 @@ jobs:
           assert get_auth_class("token").__name__ == "TokenAuth"
           assert len(TraceContext.start().to_header()) == 55
           print("core imports with Django installed but unconfigured")
+          PY
+
+      - name: A pinned connection must dial the pinned address
+        # The pin is the difference between checking a name and connecting to
+        # what was checked. If the urllib3 internals it rests on ever move,
+        # this fails here rather than silently reopening the rebinding window.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import socket
+
+          from remote_framework.transport import (
+              _PinnedHTTPConnection, pinned_to)
+
+          # A listening socket is enough: the kernel completes the handshake
+          # from the backlog, so nothing has to call accept().
+          listener = socket.socket()
+          listener.bind(("127.0.0.1", 0))
+          listener.listen(1)
+          port = listener.getsockname()[1]
+
+          # Reserved by RFC 2606: this name cannot resolve, so the connection
+          # can only succeed by using the pin.
+          conn = _PinnedHTTPConnection("pinned.invalid", port=port, timeout=2)
+          with pinned_to("pinned.invalid", ["127.0.0.1"]):
+              sock = conn._new_conn()
+          assert sock.getpeername()[0] == "127.0.0.1"
+          assert conn.host == "pinned.invalid", conn.host
+          sock.close()
+          listener.close()
+          print("the connection went to the pinned address, host intact")
           PY
 
       - name: PyJWT must stay optional

@@ -14,6 +14,11 @@ neither had existed. So the choice is declared once, by name -- ``public``,
 against the hostname string missed ``127.0.0.1``, ``localhost``, every IPv6
 address, all four obfuscated notations of an IPv4 address, and any DNS name
 pointing at a private host -- ``metadata.google.internal`` included.
+
+And the resolution is checked *once*: :meth:`URLValidator.approve` hands the
+approved addresses back so the connection can be made to them, rather than
+letting the socket layer look the name up a second time and get a different
+answer. See :mod:`remote_framework.transport`.
 """
 
 import ipaddress
@@ -249,6 +254,22 @@ class URLValidator:
 
     def validate(self, url):
         """Validate ``url``. Raises :class:`SecurityError` on any violation."""
+        self.approve(url)
+        return True
+
+    def approve(self, url):
+        """Validate ``url`` and return the addresses it was approved for.
+
+        The same checks as :meth:`validate`, except that the resolution result
+        comes back instead of being thrown away. That is the whole point: a
+        caller that connects to *these* addresses is not exposed to a second
+        lookup returning something else. See
+        :mod:`remote_framework.transport`.
+
+        Returns an empty tuple when there is nothing to pin -- an unresolvable
+        name under the `dev` profile, or a validator built with
+        ``resolve_dns=False``.
+        """
         parsed = urlparse(url)
 
         if not parsed.scheme or not parsed.netloc:
@@ -274,8 +295,7 @@ class URLValidator:
                 f"Add it to REMOTE_MODEL_ALLOWED_HOSTS to allow connections."
             )
 
-        self._check_destination(hostname)
-        return True
+        return tuple(self._check_destination(hostname))
 
     def validate_redirect(self, url, from_url=None):
         """Validate a redirect target with the same policy as the original URL.
@@ -284,8 +304,13 @@ class URLValidator:
         revalidated the destination: a 302 to ``http://169.254.169.254/`` used
         to sail through every check above.
         """
+        self.approve_redirect(url, from_url)
+        return True
+
+    def approve_redirect(self, url, from_url=None):
+        """:meth:`approve` for a redirect hop, with the hop named in the error."""
         try:
-            return self.validate(url)
+            return self.approve(url)
         except SecurityError as e:
             origin = f" (redirected from {from_url})" if from_url else ""
             raise SecurityError(f"Blocked redirect to '{url}'{origin}: {e}") from e
@@ -293,6 +318,7 @@ class URLValidator:
     # --- INTERNALS ---
 
     def _check_destination(self, hostname):
+        """Check every address ``hostname`` resolves to. Returns them."""
         lowered = hostname.lower().rstrip('.')
         if lowered in BLOCKED_HOSTNAMES:
             raise SecurityError(
@@ -326,6 +352,11 @@ class URLValidator:
             if category == 'private' and not self.profile.allow_private:
                 raise SecurityError(self._blocked_message(
                     hostname, address, category))
+
+        # Every address cleared the profile, so any of them is a legitimate
+        # destination. They are returned in resolution order so a caller can
+        # fail over to the second when the first refuses the connection.
+        return addresses
 
     def _blocked_message(self, hostname, address, category):
         shown = (f"'{hostname}'" if str(address) == hostname

@@ -34,6 +34,10 @@ class RemoteSettings:
     REMOTE_MODEL_ALLOWED_HOSTS: list = None  # None = all hosts allowed
     #: Maximum redirects to follow. Each hop is revalidated.
     REMOTE_MODEL_MAX_REDIRECTS: int = 5
+    #: Connect to the address the validator approved instead of resolving the
+    #: hostname a second time. Closes the DNS rebinding window. Turn it off
+    #: only if a custom transport adapter needs to own the connection.
+    REMOTE_MODEL_PIN_ADDRESS: bool = True
     #: Base of the exponential backoff between retries, in seconds. The actual
     #: delay is drawn uniformly from [0, base * 2**attempt] -- full jitter.
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5

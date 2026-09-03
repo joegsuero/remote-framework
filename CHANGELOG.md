@@ -58,6 +58,20 @@ what they are.
 
 ### Security
 
+- **The connection goes to the address that was validated.** Resolving a name,
+  approving what came back and then handing the *name* to the socket layer
+  leaves the two lookups free to disagree. An attacker who controls DNS for a
+  name this service can be made to fetch answers the first query with a public
+  address that passes every check, and the second — milliseconds later — with
+  `169.254.169.254`; the check passes and the connection lands on the metadata
+  service. Validating the name more carefully does not close that window, so
+  `URLValidator.approve()` now returns the addresses it cleared and
+  `remote_framework.transport` dials them. The hostname still builds the `Host`
+  header, still travels as TLS SNI and is still what the certificate is
+  verified against — only the TCP destination is fixed. A name with several
+  records keeps its failover; traffic through a proxy is not pinned, because
+  the proxy resolves the origin and nothing this process does to a socket
+  changes that. `REMOTE_MODEL_PIN_ADDRESS` turns it off.
 - **Security profiles replace the loose booleans.**
   `REMOTE_MODEL_SECURITY_PROFILE` is one of `public`, `internal` or `dev`.
   `REQUIRE_HTTPS = True` plus a blanket block on private ranges rejected

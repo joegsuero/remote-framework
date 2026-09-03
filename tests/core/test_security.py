@@ -180,6 +180,58 @@ class TestSsrfProtection:
             validator('dev').validate('http://169.254.169.254/x')
 
 
+class TestApprovedAddresses:
+    """`approve()` returns what it cleared, so the connection can use it.
+
+    Validating a name and then handing that name to the socket layer is a race
+    an attacker who controls the name gets to win: the second lookup need not
+    agree with the first. `remote_framework.transport` closes it by connecting
+    to these addresses, which only works if the check hands them back.
+    """
+
+    def test_it_returns_the_resolved_addresses(self):
+        v = URLValidator(profile='dev', resolve_dns=True)
+
+        assert ipaddress.ip_address('127.0.0.1') in v.approve('http://localhost/x')
+
+    def test_an_ip_literal_is_returned_as_itself(self):
+        v = URLValidator(profile='dev', resolve_dns=True)
+
+        assert v.approve('http://127.0.0.1:8000/x') == (
+            ipaddress.ip_address('127.0.0.1'),)
+
+    def test_it_refuses_what_validate_refuses(self):
+        v = URLValidator(profile='dev', resolve_dns=True)
+
+        with pytest.raises(SecurityError, match='metadata services'):
+            v.approve('http://169.254.169.254/x')
+
+    def test_nothing_to_pin_is_an_empty_tuple_not_a_failure(self):
+        # `dev` tolerates a name that does not resolve, because it is usually
+        # served by a test double. There is simply nothing to pin.
+        v = URLValidator(profile='dev', resolve_dns=True)
+
+        assert v.approve('http://nothing.invalid/x') == ()
+
+    def test_validate_still_answers_true(self):
+        # The public entry point keeps its signature; `approve` is the one
+        # that hands back the resolution.
+        assert validator('dev').validate('http://api.example.com/x') is True
+
+    def test_approve_redirect_names_the_hop_it_refused(self):
+        v = validator('public')
+
+        with pytest.raises(SecurityError, match='Blocked redirect'):
+            v.approve_redirect('http://169.254.169.254/',
+                               from_url='https://api.example.com/thing')
+
+    def test_approve_redirect_returns_addresses_for_a_safe_hop(self):
+        v = URLValidator(profile='dev', resolve_dns=True)
+
+        assert v.approve_redirect('http://127.0.0.1/x') == (
+            ipaddress.ip_address('127.0.0.1'),)
+
+
 class TestRedirectValidation:
     def test_a_safe_redirect_passes(self):
         v = validator('public')

@@ -240,6 +240,7 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before the circuit opens. |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request is allowed. |
 | `REMOTE_MODEL_MAX_REDIRECTS` | `5` | Redirects to follow. Every hop is revalidated. |
+| `REMOTE_MODEL_PIN_ADDRESS` | `True` | Connect to the address that was validated, not to a second lookup. |
 | `REMOTE_MODEL_AUTH_METHOD` | `'none'` | `none`, `token`, `basic`, `session`, `jwt`, `oauth2`. |
 | `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the chosen method. |
 | `REMOTE_MODEL_REQUIRE_HTTPS` | profile | Overrides the profile when set explicitly. |
@@ -272,6 +273,17 @@ this library needs them and they are the standard SSRF target. Destinations are
 checked **after DNS resolution**, so a name pointing at a private host is caught
 too, as are the obfuscated notations of an address (`http://2130706433/` is
 `127.0.0.1`). Redirects are followed manually and revalidated hop by hop.
+
+Resolution happens **once**, and the connection is made to the address that was
+approved. Checking a name and then handing that same name to the socket layer
+leaves the two lookups free to disagree: an attacker who controls DNS for a
+name answers the first query with a public address that passes every check, and
+the second — milliseconds later — with `169.254.169.254`. That is DNS
+rebinding, and validating the name more carefully does not close it. The
+hostname is still what builds the `Host` header, what TLS sends as SNI and what
+the certificate is verified against; only the TCP destination is fixed. A name
+with several records keeps its failover, and traffic through a proxy is not
+pinned because the proxy, not this process, resolves the origin.
 
 Any of these can be overridden per model:
 
@@ -573,9 +585,10 @@ Being clear about the edges saves you from finding them in production.
   circuit breaking belong there if you already run one.
 - **Not event-driven.** No queues, no outbox, no sagas.
 
-SSRF validation resolves DNS at request time and does not pin the resolved
-address into the connection, so a DNS rebinding attack has a narrow window
-between the check and the connect.
+SSRF validation resolves DNS once and connects to the address it approved, so
+the rebinding window is closed — except for traffic that leaves through a
+proxy, where the proxy resolves the origin and nothing this process does to a
+socket changes that.
 
 ---
 
@@ -590,7 +603,8 @@ between the check and the connect.
    `RemoteTimeout`), and distributed tracing with an OpenTelemetry adapter.
 2. **Security** — mTLS and workload identity, short-lived service tokens with a
    verified audience, secret providers, and a `remote doctor` that audits the
-   configuration. Profiles and SSRF validation already landed in 0.4.0.
+   configuration. Profiles, SSRF validation and address pinning already landed
+   in 0.4.0.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.
 

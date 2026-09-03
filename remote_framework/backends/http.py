@@ -38,6 +38,8 @@ from ..resilience import (
     service_key,
 )
 from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_structure
+from ..transport import install as install_pinning
+from ..transport import pinned_to
 from ..utils.serializers import json_serializer
 from .base import BaseBackend
 
@@ -111,6 +113,8 @@ class HttpBackend(BaseBackend):
             'REMOTE_MODEL_PROPAGATE_DEADLINE', default=True)
         self.propagate_trace = self._get_config_value(
             'REMOTE_MODEL_PROPAGATE_TRACE', default=True)
+        self.pin_address = self._get_config_value(
+            'REMOTE_MODEL_PIN_ADDRESS', default=True)
         self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
         self._url_validator = URLValidator(
             require_https=self._get_config_value('REMOTE_MODEL_REQUIRE_HTTPS'),
@@ -177,6 +181,11 @@ class HttpBackend(BaseBackend):
         from .auth import get_auth_method
         self.auth = get_auth_method(self.auth_method, **self.auth_config)
         self.session = self.auth.get_session() or requests.Session()
+        if self.pin_address:
+            # Connections made through this session dial the address the
+            # validator approved, instead of resolving the name a second time
+            # and trusting whatever comes back.
+            install_pinning(self.session)
         self._setup_session_headers()
 
     def _setup_session_headers(self):
@@ -499,13 +508,16 @@ class HttpBackend(BaseBackend):
         The socket timeout is the smaller of `self.timeout` and what is left of
         the deadline. Without that clamp the deadline would be advisory: a
         30-second timeout under a 2-second budget still holds the thread for 30.
+
+        Each hop resolves its destination exactly once, and the connection is
+        pinned to what that resolution returned. Validating a name and then
+        letting the socket layer look it up again is a race an attacker who
+        controls the name gets to win.
         """
         kwargs['allow_redirects'] = False
         kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
-        response = self.session.request(
-            method, url,
-            timeout=clamp_timeout(self.timeout, f"{method} {url}"),
-            **kwargs)
+        response = self._send_pinned(
+            method, url, self._url_validator.approve(url), **kwargs)
 
         for hop in range(self.max_redirects):
             location = response.headers.get('location')
@@ -513,16 +525,14 @@ class HttpBackend(BaseBackend):
                 return response
 
             target = urljoin(response.url, location)
-            self._url_validator.validate_redirect(target, from_url=response.url)
+            approved = self._url_validator.approve_redirect(
+                target, from_url=response.url)
             logger.debug("Redirect %d: %s %s -> %s",
                          hop + 1, method, response.url, target)
 
             method, kwargs = self._redirect_request(response, method, kwargs)
             kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
-            response = self.session.request(
-                method, target,
-                timeout=clamp_timeout(self.timeout, f"{method} {target}"),
-                **kwargs)
+            response = self._send_pinned(method, target, approved, **kwargs)
 
         if response.is_redirect:
             raise RemoteConnectionError(
@@ -530,6 +540,14 @@ class HttpBackend(BaseBackend):
                 f"{method} {url}."
             )
         return response
+
+    def _send_pinned(self, method, url, approved, **kwargs):
+        """One request, dialled at the addresses ``approved`` for its host."""
+        with pinned_to(urlparse(url).hostname, approved):
+            return self.session.request(
+                method, url,
+                timeout=clamp_timeout(self.timeout, f"{method} {url}"),
+                **kwargs)
 
     @staticmethod
     def _redirect_request(response, method, kwargs):
