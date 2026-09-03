@@ -247,6 +247,16 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_TLS_VERIFY` | `True` | `False` is refused outside the `dev` profile. |
 | `REMOTE_MODEL_SPIFFE_TRUST_DOMAIN` | `None` | Require the peer's SPIFFE ID to come from this trust domain. |
 | `REMOTE_MODEL_SPIFFE_ALLOWED_IDS` | `None` | Exact SPIFFE IDs the peer may present. |
+| `REMOTE_MODEL_TOKEN_FILE` | `None` | File the platform rewrites with a short-lived token. |
+| `REMOTE_MODEL_TOKEN_SOURCE` | `None` | Dotted path to a callable that returns a token. |
+| `REMOTE_MODEL_TOKEN_AUDIENCE` | `None` | Audience the token must carry, or it is not sent. |
+| `REMOTE_MODEL_TOKEN_LEEWAY` | `30` | Seconds before expiry at which a token is replaced. |
+| `REMOTE_MODEL_SIGNING_KEY` | `None` | Shared secret for signing outbound requests. |
+| `REMOTE_MODEL_SIGNING_KEY_ID` | `None` | Key id sent with the signature. |
+| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: `{key id: secret}`. |
+| `REMOTE_MODEL_SIGNATURE_MAX_AGE` | `300` | How old an inbound signature may be. |
+| `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Paths that require a signature. Default: all. |
+| `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a replay store. Default is per process. |
 | `REMOTE_MODEL_AUTH_METHOD` | `'none'` | `none`, `token`, `basic`, `session`, `jwt`, `oauth2`. |
 | `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the chosen method. |
 | `REMOTE_MODEL_REQUIRE_HTTPS` | profile | Overrides the profile when set explicitly. |
@@ -353,6 +363,72 @@ What this does not do is talk to the SPIFFE Workload API — fetching an SVID
 over the agent's gRPC socket needs a gRPC stack this library does not carry.
 The file-based mode is what a SPIFFE Helper sidecar produces, and it is how
 most deployments feed certificates to a process that is not SPIFFE-aware.
+
+### Service tokens
+
+A long-lived secret in `settings.py` is a credential with no expiry and no
+audience: whoever reads it once can use it anywhere, forever. A service token
+is minted for one caller, one audience and a few minutes:
+
+```python
+REMOTE_MODEL_AUTH_METHOD = "service_token"
+REMOTE_MODEL_TOKEN_FILE = "/var/run/secrets/tokens/catalog"   # k8s rewrites it
+REMOTE_MODEL_TOKEN_AUDIENCE = "catalog"
+```
+
+`REMOTE_MODEL_TOKEN_SOURCE` takes a dotted path to a callable instead, for any
+flow this library does not implement — an OAuth2 exchange, a vault read.
+
+**The audience is checked before the token leaves.** A token minted for the
+catalog service, attached to a request to billing, hands billing a credential
+it can replay against catalog. Nothing looks wrong at either end; the confused
+deputy is the client. A token whose `aud` does not contain the configured
+audience is not sent, and neither is one that carries no audience at all.
+
+**Refresh happens before expiry, not after** — otherwise every rotation has a
+window of failures, widened by whatever clock skew exists with the issuer — and
+**one thread refreshes at a time**, because a stampede of concurrent refreshes
+can invalidate a rotating credential for all of them. A thread that still holds
+a usable token is never held up by someone else's refresh.
+
+Reading claims from the token is not verification and does not pretend to be:
+it is base64 and JSON, applied to a credential this process already holds. The
+signature is the callee's to check, and it has the key.
+
+### Signed requests
+
+A token says who is calling. A signature says that *this* request is the one
+they made — same method, same path, same body. Where TLS terminates at an
+ingress and the last hop is plain HTTP, that is a different guarantee from the
+one mTLS gives.
+
+```python
+# calling side
+REMOTE_MODEL_SIGNING_KEY = env("ORDERS_SIGNING_KEY")
+REMOTE_MODEL_SIGNING_KEY_ID = "orders"
+
+# answering side
+MIDDLEWARE = ["remote_framework.middleware.RemoteSignatureMiddleware", ...]
+REMOTE_MODEL_SIGNING_KEYS = {"orders": env("ORDERS_SIGNING_KEY")}
+REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/internal/"]
+```
+
+A signature on its own is replayable: capture a valid signed request and it
+stays valid forever. So every signature carries a timestamp and a nonce, and
+the verifier refuses anything stale or anything it has already seen. The two
+are not separable here — a verifier that only checks the HMAC accepts replays,
+and that is the mistake worth designing out.
+
+The default nonce store is per process, so behind several workers a replay can
+land on a worker that has not seen it. Point
+`REMOTE_MODEL_SIGNATURE_NONCE_STORE` at
+`remote_framework.signing.DjangoCacheNonceStore` and the check becomes shared,
+as good as the cache backend behind it.
+
+The **host is not signed**: a caller sees a URL, a server sees a `Host` header,
+and every proxy between them may rewrite it. The consequence is worth stating
+plainly — a signing key authorises whoever holds it, so one key belongs to
+exactly one pair of services.
 
 ### Retries
 
@@ -659,9 +735,9 @@ socket changes that.
    deadlines, per-request context with user and tenant identity, typed errors
    (`RemoteValidationError` with per-field detail, `RemoteNotFound`,
    `RemoteTimeout`), and distributed tracing with an OpenTelemetry adapter.
-2. **Security** — short-lived service tokens with a verified audience, secret
-   providers, and a `remote doctor` that audits the configuration. Profiles,
-   SSRF validation, address pinning, mTLS and SPIFFE workload identity already
+2. **Security** — secret providers, and a `remote doctor` that audits the
+   configuration. Profiles, SSRF validation, address pinning, mTLS, SPIFFE
+   workload identity, short-lived service tokens and signed requests already
    landed in 0.4.0.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.

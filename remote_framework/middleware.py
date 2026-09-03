@@ -17,6 +17,7 @@ Without it a chain still works -- each hop just starts its own budget, which is
 the behaviour you had before deadlines existed.
 """
 
+import json
 import logging
 import uuid
 
@@ -30,9 +31,14 @@ from .context import (
     set_context,
 )
 from .deadlines import DEADLINE_HEADER, Deadline, deadline, parse_deadline_header
+from .exceptions import ConfigurationError, SecurityError
 from .observability import get_instrumentation
+from .signing import DEFAULT_MAX_AGE, SignatureVerifier
 
 logger = logging.getLogger('remote_framework.deadlines')
+#: Signature refusals are a different thing to look for than a deadline being
+#: installed, and somebody filtering for one should not get the other.
+signature_logger = logging.getLogger('remote_framework.signing')
 
 
 def _header_key(header_name):
@@ -195,3 +201,88 @@ class RemoteContextMiddleware:
             # Echoed back so the caller can quote it in a bug report.
             response[header] = context.correlation_id
         return response
+
+
+class RemoteSignatureMiddleware:
+    """Refuse requests that are not signed, stale, or already seen.
+
+    The answering half of :mod:`remote_framework.signing`. A signature says
+    that this request is the one the caller made; the timestamp and the nonce
+    say that it is not a copy of one they made earlier. A verifier without
+    both is a verifier that accepts replays forever, which is why they are not
+    separable here::
+
+        MIDDLEWARE = [
+            'remote_framework.middleware.RemoteSignatureMiddleware',
+            ...
+        ]
+        REMOTE_MODEL_SIGNING_KEYS = {'orders': env('ORDERS_SIGNING_KEY')}
+        REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ['/api/internal/']
+
+    Put it **high** in the stack: it reads ``request.body``, and a middleware
+    that consumed the stream first would leave nothing to verify.
+
+    Listing it without configuring keys raises rather than quietly doing
+    nothing. Somebody who added a signature middleware meant to check
+    signatures, and a security control that silently does not run is worse
+    than one that was never added.
+
+    The key id that signed the request is left on ``request.signed_by``, so a
+    view can tell one caller from another by the key they hold.
+    """
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+        keys = SETTINGS.get_value('REMOTE_MODEL_SIGNING_KEYS')
+        if not keys:
+            raise ConfigurationError(
+                'RemoteSignatureMiddleware is installed but '
+                'REMOTE_MODEL_SIGNING_KEYS is empty, so nothing could be '
+                'verified. Configure the keys, or remove the middleware.'
+            )
+        self.prefixes = tuple(
+            SETTINGS.get_value('REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES')
+            or ('/',))
+        self.verifier = SignatureVerifier(
+            keys,
+            max_age=SETTINGS.get_value('REMOTE_MODEL_SIGNATURE_MAX_AGE',
+                                       DEFAULT_MAX_AGE),
+            nonce_store=_build_nonce_store(),
+        )
+
+    def __call__(self, request):
+        request.signed_by = None
+        if not request.path.startswith(self.prefixes):
+            return self.get_response(request)
+
+        try:
+            request.signed_by = self.verifier.verify(
+                request.method, request.get_full_path(), request.headers,
+                request.body)
+        except SecurityError as e:
+            signature_logger.warning(
+                'Refused an unsigned or invalid request to %s: %s',
+                request.path, e)
+            from django.http import HttpResponse
+            return HttpResponse(
+                json.dumps({'detail': str(e)}),
+                status=401, content_type='application/json')
+
+        return self.get_response(request)
+
+
+def _build_nonce_store():
+    """The replay store named by settings, or the in-process default."""
+    path = SETTINGS.get_value('REMOTE_MODEL_SIGNATURE_NONCE_STORE')
+    if not path:
+        return None
+    import importlib
+
+    module_path, _, name = path.rpartition('.')
+    try:
+        return getattr(importlib.import_module(module_path), name)()
+    except (ImportError, AttributeError, ValueError) as e:
+        raise ConfigurationError(
+            f"Could not build the nonce store '{path}': {e}. Falling back "
+            f"silently would leave replay protection weaker than configured."
+        ) from e

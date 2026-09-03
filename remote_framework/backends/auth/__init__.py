@@ -17,6 +17,7 @@ _AUTH_METHODS = {
     'token': '.token.TokenAuth',
     'basic': '.basic.BasicAuth',
     'jwt': '.jwt.JWTAuth',
+    'service_token': '.service_token.ServiceTokenAuth',
     'oauth2': '.oauth.OAuth2Auth',
     'none': '.base.NoAuth',
 }
@@ -28,6 +29,7 @@ _LAZY_EXPORTS = {
     'TokenAuth': '.token',
     'BasicAuth': '.basic',
     'JWTAuth': '.jwt',
+    'ServiceTokenAuth': '.service_token',
     'OAuth2Auth': '.oauth',
     'NoAuth': '.base',
 }

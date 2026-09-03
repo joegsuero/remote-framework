@@ -15,6 +15,11 @@ what they are.
 
 ### Fixed
 
+- **A refreshed credential is now the one that gets retried.** Authentication
+  was applied once, before the retry loop. A request-level header wins over a
+  session one, so after a 401 the backend refreshed the credential and then
+  sent the *old* one again — the whole refresh-and-retry path spent an attempt
+  and changed nothing. Auth is now applied on every attempt.
 - **`Model.objects` now works at all.** `get_backend()` returned a built
   *instance*, which `RemoteManager` and `RemoteQuerySet` then called as if it
   were a class. Every query against a real service raised
@@ -58,6 +63,27 @@ what they are.
 
 ### Security
 
+- **Short-lived service tokens, with the audience checked before they are
+  sent.** `REMOTE_MODEL_AUTH_METHOD = 'service_token'` reads a token from a
+  file the platform rotates, or from a callable. A token minted for the
+  catalog service and attached to a request to billing hands billing a
+  credential it can replay against catalog — nothing looks wrong at either
+  end, and the confused deputy is the client — so a token whose `aud` does not
+  contain `REMOTE_MODEL_TOKEN_AUDIENCE` is not sent, and neither is one with
+  no audience at all. Refresh happens *before* expiry rather than after, since
+  refreshing after it guarantees a window of failures on every rotation, and
+  exactly one thread refreshes at a time: a stampede of concurrent refreshes
+  can invalidate a rotating credential for all of them. A thread that still
+  holds a usable token is never held up by someone else's refresh.
+- **Signed requests, with replay protection that is not optional.**
+  `REMOTE_MODEL_SIGNING_KEY` signs method, path, query, timestamp, nonce and a
+  hash of the body on the *prepared* request — the only place the query string
+  and body are what will actually be sent. `RemoteSignatureMiddleware` is the
+  answering half. A signature alone is replayable, so age and nonce are
+  checked as part of verification rather than as an extra; the nonce is
+  recorded only after the signature verifies, so nobody can burn a nonce with
+  unsigned traffic. The host is deliberately not signed — a proxy may rewrite
+  it — which means a signing key belongs to exactly one pair of services.
 - **mTLS, with the rotation that makes it survive contact with SPIFFE.**
   `REMOTE_MODEL_TLS_CLIENT_CERT`, `_CLIENT_KEY`, `_CA_BUNDLE` and `_VERIFY`
   expose the client certificate and the trust store, checked when the backend

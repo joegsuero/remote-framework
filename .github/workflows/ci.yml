@@ -114,6 +114,8 @@ jobs:
               "remote_framework.middleware",
               "remote_framework.transport",
               "remote_framework.tls",
+              "remote_framework.tokens",
+              "remote_framework.signing",
           ]:
               importlib.import_module(name)
 
@@ -206,6 +208,59 @@ jobs:
               raise SystemExit("a missing certificate path was accepted")
 
           print("TLS misconfiguration fails at construction, and says why")
+          PY
+
+      - name: A signature must not be usable twice, and a token must know its audience
+        # Both are refusals, and a refusal that silently stops happening is
+        # the failure mode worth catching in a clean install.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import base64
+          import json
+          import time
+
+          from remote_framework.exceptions import SecurityError
+          from remote_framework.signing import RequestSigner, SignatureVerifier
+          from remote_framework.tokens import CallableTokenSource, TokenManager
+
+          signer = RequestSigner("shared-secret", key_id="orders")
+          headers = signer.headers_for("POST", "/api/x?p=1", b'{"a": 1}')
+          verifier = SignatureVerifier({"orders": "shared-secret"})
+          assert verifier.verify(
+              "POST", "/api/x?p=1", headers, b'{"a": 1}') == "orders"
+
+          try:
+              verifier.verify("POST", "/api/x?p=1", headers, b'{"a": 1}')
+          except SecurityError as exc:
+              assert "already been seen" in str(exc), exc
+          else:
+              raise SystemExit("a signed request was accepted twice")
+
+          try:
+              verifier.verify("POST", "/api/x?p=1", headers, b'{"a": 2}')
+          except SecurityError:
+              pass
+          else:
+              raise SystemExit("a tampered body verified")
+
+          def segment(payload):
+              raw = json.dumps(payload).encode()
+              return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+          token = ".".join([segment({"alg": "HS256"}),
+                            segment({"aud": "billing",
+                                     "exp": time.time() + 300}),
+                            "sig"])
+          manager = TokenManager(CallableTokenSource(lambda: token),
+                                 audience="catalog")
+          try:
+              manager.current()
+          except SecurityError as exc:
+              assert "minted for billing" in str(exc), exc
+          else:
+              raise SystemExit("a token for another audience was sent")
+
+          print("replays and misdirected tokens are refused")
           PY
 
       - name: PyJWT must stay optional

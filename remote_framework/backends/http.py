@@ -38,6 +38,7 @@ from ..resilience import (
     service_key,
 )
 from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_structure
+from ..signing import RequestSigner
 from ..tls import RotationWatcher, TLSConfig
 from ..transport import install as install_pinning
 from ..transport import peer_must_be, pinned_to
@@ -82,7 +83,7 @@ class HttpBackend(BaseBackend):
 
     def __init__(self, base_url=None, auth_method=None, auth_config=None,
                  timeout=None, max_retries=None, config: RemoteSettings = None,
-                 circuit_breaker=None, tls=None, **kwargs):
+                 circuit_breaker=None, tls=None, signer=None, **kwargs):
 
         super().__init__(
             config=config,
@@ -118,6 +119,7 @@ class HttpBackend(BaseBackend):
             'REMOTE_MODEL_PIN_ADDRESS', default=True)
         self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
         self.tls = tls if tls is not None else self._build_tls_config()
+        self.signer = signer if signer is not None else self._build_signer()
         # Only watch files that exist: with no client material there is
         # nothing to rotate, and the request path should not pay a stat for it.
         paths = self.tls.material_paths()
@@ -170,6 +172,15 @@ class HttpBackend(BaseBackend):
             profile=self.security_profile,
         )
 
+    def _build_signer(self):
+        """The HMAC signer, when a signing key is configured."""
+        secret = self._get_config_value('REMOTE_MODEL_SIGNING_KEY')
+        if not secret:
+            return None
+        return RequestSigner(
+            secret,
+            key_id=self._get_config_value('REMOTE_MODEL_SIGNING_KEY_ID'))
+
     def _setup_backend(self, **kwargs):
         """Inicializa la sesión HTTP y la autenticación."""
 
@@ -221,6 +232,11 @@ class HttpBackend(BaseBackend):
             # and trusting whatever comes back.
             install_pinning(self.session)
         self._apply_tls(self.session)
+        if self.signer is not None:
+            # `session.auth` and not a header, because the signature covers
+            # the query string and the body -- neither of which is final
+            # until `requests` has prepared the request.
+            self.session.auth = self.signer
         self._setup_session_headers()
 
     def _apply_tls(self, session):
@@ -734,9 +750,10 @@ class HttpBackend(BaseBackend):
     def _attempt_with_retries(self, method, url, span=None, **kwargs):
         """Execute request with retries and authentication handling."""
         span = span if span is not None else Span('unrecorded')
-        # Initial authentication application (e.g., adding token)
-        self.auth.authenticate_request(kwargs)
-
+        # Whether this request may be repeated is decided from the headers the
+        # caller supplied, before auth adds any of its own: an `Idempotency-Key`
+        # is the caller's assertion, and nothing here should be able to create
+        # one by accident.
         # A network failure may or may not have reached the server, so only
         # safely repeatable requests get more than one attempt. A 401 is
         # different -- the server answered, and answered "no" -- so an auth
@@ -754,6 +771,13 @@ class HttpBackend(BaseBackend):
                     logger.debug("Auth expired, refreshing before request.")
                     self.auth.refresh_auth()
                     self._setup_session_headers()  # Update headers in session
+
+                # Applied on every attempt, not once before the loop. A
+                # request-level header wins over a session one, so applying it
+                # once meant that after a 401 the credential was refreshed and
+                # then the *old* one was sent again -- making the whole
+                # refresh-and-retry path do nothing but spend an attempt.
+                self.auth.authenticate_request(kwargs)
 
                 logger.debug("%s %s (attempt %d/%d)",
                              method, url, attempt + 1, network_attempts)

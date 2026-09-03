@@ -52,6 +52,32 @@ class RemoteSettings:
     REMOTE_MODEL_SPIFFE_TRUST_DOMAIN: str = None
     #: Exact SPIFFE IDs the peer may present. Combines with the trust domain.
     REMOTE_MODEL_SPIFFE_ALLOWED_IDS: list = None
+    #: File the platform rewrites with a short-lived service token. This is
+    #: the shape of a projected Kubernetes service account token.
+    REMOTE_MODEL_TOKEN_FILE: str = None
+    #: Dotted path to a callable returning a token, for any flow this library
+    #: does not implement itself.
+    REMOTE_MODEL_TOKEN_SOURCE: str = None
+    #: Audience the token must carry. A token minted for another service is
+    #: not sent: the callee could replay it against the one it was meant for.
+    REMOTE_MODEL_TOKEN_AUDIENCE: str = None
+    #: Seconds before expiry at which a token is replaced.
+    REMOTE_MODEL_TOKEN_LEEWAY: float = 30.0
+    #: Shared secret used to sign outbound requests. A signing key authorises
+    #: whoever holds it, so one key belongs to exactly one pair of services.
+    REMOTE_MODEL_SIGNING_KEY: str = None
+    #: Key id sent alongside the signature, so the callee can rotate keys and
+    #: tell its callers apart.
+    REMOTE_MODEL_SIGNING_KEY_ID: str = None
+    #: Answering side: {key id: secret}. Required by RemoteSignatureMiddleware.
+    REMOTE_MODEL_SIGNING_KEYS: dict = None
+    #: How old an inbound signature may be, in seconds.
+    REMOTE_MODEL_SIGNATURE_MAX_AGE: float = 300.0
+    #: Path prefixes that require a signature. Default: every path.
+    REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES: list = None
+    #: Dotted path to a nonce store class. The default is per-process, which
+    #: behind several workers means a replay can land on a different one.
+    REMOTE_MODEL_SIGNATURE_NONCE_STORE: str = None
     #: Base of the exponential backoff between retries, in seconds. The actual
     #: delay is drawn uniformly from [0, base * 2**attempt] -- full jitter.
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5

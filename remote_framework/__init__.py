@@ -31,6 +31,11 @@ __all__ = [
     # Transport security
     'TLSConfig',
     'SpiffeVerifier',
+    # Service identity
+    'ServiceToken',
+    'TokenManager',
+    'RequestSigner',
+    'SignatureVerifier',
     'RemoteModelException',
     'ConfigurationError',
     'ObjectDoesNotExist',
@@ -90,6 +95,12 @@ def __getattr__(name):
     if name in ('TLSConfig', 'SpiffeVerifier'):
         from . import tls
         return getattr(tls, name)
+    if name in ('ServiceToken', 'TokenManager'):
+        from . import tokens
+        return getattr(tokens, name)
+    if name in ('RequestSigner', 'SignatureVerifier'):
+        from . import signing
+        return getattr(signing, name)
     if name in _EXCEPTION_NAMES:
         from . import exceptions
         return getattr(exceptions, name)
