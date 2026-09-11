@@ -430,6 +430,44 @@ and every proxy between them may rewrite it. The consequence is worth stating
 plainly — a signing key authorises whoever holds it, so one key belongs to
 exactly one pair of services.
 
+### Secrets
+
+A setting that holds a secret can hold a *reference* to one instead, so the
+key material stays out of the repository and out of every image built from
+it:
+
+```python
+from remote_framework.secret import AWSSecret, EnvSecret, FileSecret, VaultSecret
+
+REMOTE_MODEL_SIGNING_KEY = VaultSecret('orders/signing', key='current')
+REMOTE_MODEL_SIGNING_KEYS = {
+    'billing': FileSecret('/var/run/secrets/billing-signing-key'),
+}
+REMOTE_MODEL_AUTH_CONFIG = {'token': EnvSecret('CATALOG_API_TOKEN')}
+```
+
+| Reference | Reads from | Re-read after |
+|:--|:--|:--|
+| `EnvSecret(name)` | an environment variable | every read |
+| `FileSecret(path)` | a file, e.g. a mounted Kubernetes secret | 5 s |
+| `VaultSecret(path, key=...)` | HashiCorp Vault KV v1/v2, via `VAULT_ADDR` / `VAULT_TOKEN` | 5 min |
+| `AWSSecret(secret_id, key=None)` | AWS Secrets Manager (`pip install "django-remote-framework[aws]"`) | 5 min |
+
+References are objects, not `'env:NAME'` strings, so a password that happens
+to start with `env:` can never be looked up by mistake. Their `repr` names
+the source and never the value.
+
+A reference that cannot be read fails when the backend or the signature
+middleware is built -- at startup, as a `ConfigurationError` naming it. After
+that, a failed re-read keeps serving the last good value and logs a warning:
+an outage of the secret store does not become an outage of every service
+that reads from it.
+
+The signer and the verifier resolve their key on every request, through the
+cache, so a rotated signing key takes effect within one re-read interval
+without restarting anything. Auth-method credentials are read once, when the
+backend is built.
+
 ### Retries
 
 A network failure tells you nothing about whether the server processed the
@@ -729,7 +767,9 @@ WARNING   signing.nonce-store-local
 ```
 
 It exits `1` on a critical finding, so it can gate a deploy; `--strict` fails
-on warnings too. `--json` is for machines. The report never contains key
+on warnings too. `--json` is for machines. In CI, where production's
+secrets are not present, `--no-read-secrets` stops it reading the variables
+and files they point at. The report never contains key
 material or a token -- it is meant to be pasted into an issue -- and it makes
 no network calls unless you pass `--online`, which resolves the base URL and
 checks the addresses against the profile. Where the console script is not on
@@ -773,9 +813,9 @@ socket changes that.
    deadlines, per-request context with user and tenant identity, typed errors
    (`RemoteValidationError` with per-field detail, `RemoteNotFound`,
    `RemoteTimeout`), and distributed tracing with an OpenTelemetry adapter.
-2. **Security** — secret providers. Profiles, SSRF validation, address
+2. **Security** — complete in 0.4.0: profiles, SSRF validation, address
    pinning, mTLS, SPIFFE workload identity, short-lived service tokens, signed
-   requests and `remote doctor` already landed in 0.4.0.
+   requests, secret providers and `remote doctor`.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.
 

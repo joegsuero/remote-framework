@@ -35,6 +35,7 @@ import threading
 import time
 
 from .exceptions import ConfigurationError, SecurityError
+from .secret import is_ref, reveal
 
 logger = logging.getLogger('remote_framework.signing')
 
@@ -121,13 +122,25 @@ class RequestSigner:
     """
 
     def __init__(self, secret, key_id=None, clock=None):
-        if not secret:
+        # Resolved once here so a missing or unreadable secret fails while the
+        # backend is being built. The reference itself is what is kept: it is
+        # resolved again per request, through its cache, so a rotated key is
+        # picked up without rebuilding anything.
+        if not secret or not reveal(secret):
             raise ConfigurationError(
                 'Request signing needs a shared secret. Set '
                 'REMOTE_MODEL_SIGNING_KEY, or leave signing off.')
-        self.secret = secret
+        self._secret = secret
         self.key_id = key_id
         self._clock = clock or time.time
+
+    @property
+    def secret(self):
+        return reveal(self._secret)
+
+    def __repr__(self):
+        source = self._secret if is_ref(self._secret) else 'a literal secret'
+        return f'<RequestSigner key_id={self.key_id!r} from {source}>'
 
     def headers_for(self, method, path, body):
         """The signature headers for one request."""
@@ -225,12 +238,19 @@ class SignatureVerifier:
     def __init__(self, keys, max_age=DEFAULT_MAX_AGE,
                  future_tolerance=DEFAULT_FUTURE_TOLERANCE, nonce_store=None,
                  clock=None):
-        if isinstance(keys, (str, bytes)):
+        if isinstance(keys, (str, bytes)) or is_ref(keys):
             keys = {None: keys}
         if not keys:
             raise ConfigurationError(
                 'A signature verifier needs at least one key. Set '
                 'REMOTE_MODEL_SIGNING_KEYS to a mapping of key id to secret.')
+        # Every key is read once now, so an unreadable one stops the service
+        # at startup instead of refusing that caller's traffic at 3am. The
+        # references are kept and resolved per request, for rotation.
+        for key_id, secret in keys.items():
+            if not reveal(secret):
+                raise ConfigurationError(
+                    f'The signing key for {key_id!r} is empty.')
         self.keys = keys
         self.max_age = max_age
         self.future_tolerance = future_tolerance
@@ -279,7 +299,7 @@ class SignatureVerifier:
 
     def _secret_for(self, key_id):
         try:
-            return self.keys[key_id]
+            return reveal(self.keys[key_id])
         except KeyError:
             raise SecurityError(
                 f"No signing key is configured for key id {key_id!r}."

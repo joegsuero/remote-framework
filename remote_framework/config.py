@@ -14,6 +14,8 @@ test with ``override_settings`` -- behaves as a caller would expect.
 
 import typing as t
 
+from .secret import reveal
+
 _UNSET = object()
 
 
@@ -126,7 +128,20 @@ class RemoteSettings:
             # else: silently ignore unknown keys
 
     def get_value(self, setting_name: str, default: t.Any = None) -> t.Any:
-        """Safe method to retrieve a configuration value."""
+        """Safe method to retrieve a configuration value.
+
+        A secret reference (see :mod:`remote_framework.secret`) comes back
+        resolved, so every existing reader accepts one without knowing.
+        """
+        return reveal(self.get_raw(setting_name, default))
+
+    def get_raw(self, setting_name: str, default: t.Any = None) -> t.Any:
+        """The value as written: a secret reference stays a reference.
+
+        For the readers that must not trigger a fetch -- ``remote doctor``
+        auditing offline -- and for those that keep the reference so a rotated
+        secret reaches them without a rebuild.
+        """
         if hasattr(self, setting_name):
             return getattr(self, setting_name)
         return default
@@ -160,12 +175,17 @@ class LazySettings:
     """
 
     def get_value(self, setting_name: str, default: t.Any = None) -> t.Any:
+        """The setting, with any secret reference resolved."""
+        return reveal(self.get_raw(setting_name, default))
+
+    def get_raw(self, setting_name: str, default: t.Any = None) -> t.Any:
+        """The setting as written. See :meth:`RemoteSettings.get_raw`."""
         django_settings = _get_django_settings()
         if django_settings is not None:
             value = getattr(django_settings, setting_name, _UNSET)
             if value is not _UNSET:
                 return value
-        return AGNOSTIC_SETTINGS.get_value(setting_name, default)
+        return AGNOSTIC_SETTINGS.get_raw(setting_name, default)
 
     def __getattr__(self, name: str) -> t.Any:
         if name.startswith('_'):

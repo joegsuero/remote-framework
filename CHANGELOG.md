@@ -217,6 +217,36 @@ what they are.
 
 ### Added
 
+- **Secret providers** (`remote_framework.secret`). A setting that holds key
+  material can now hold a reference to it -- `EnvSecret`, `FileSecret`,
+  `VaultSecret` (KV v1/v2 over Vault's HTTP API, no client library) or
+  `AWSSecret` (extra: `aws`, with boto3 imported only on first read). Until
+  now every signing key and credential came from `settings.py`, which puts it
+  in the repository and in every image built from it, with no expiry and no
+  record of who read it.
+  References are objects rather than `'env:NAME'` strings, so a password that
+  happens to start with `env:` can never be looked up instead of used, and
+  their `repr` names the source, never the value; they refuse to be pickled,
+  since a pickle would carry the cached value with it. `get_value()` resolves
+  a reference, so every existing reader accepts one unchanged; `get_raw()`
+  returns it as written.
+  A reference that cannot be read fails at build time, as a
+  `ConfigurationError` naming it. After that a value is reused for its `ttl`,
+  and a failed re-read keeps serving the last good value, logs, and retries
+  in thirty seconds: an outage of the secret store must not become an outage
+  of every service reading from it. Refresh is single-flight, and never makes
+  a thread that holds a usable value wait.
+  **The signer and the verifier resolve their key per request**, through that
+  cache, which is what lets a rotated signing key take effect without
+  rebuilding a backend or restarting a process. Vault errors never quote the
+  response body: on success it *is* the secret.
+  `remote doctor` gains five checks: `secret.literal` for key material
+  written into settings, `secret.unreadable`, `secret.remote-unchecked` for
+  Vault and AWS references it did not read offline, `secret.vault-no-address`
+  and `-no-token`, and `secret.aws-missing`. It reads raw settings, so
+  auditing never calls a secret store, and `--no-read-secrets` is for CI,
+  where production's variables legitimately do not exist.
+
 - **`remote doctor`** (`remote_framework.doctor`, `remote_framework.cli`), a
   command that audits the configuration and reports what is unsafe, missing,
   or quietly doing nothing. It exists because the dangerous settings do not

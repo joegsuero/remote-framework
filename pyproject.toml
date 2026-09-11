@@ -61,6 +61,9 @@ jwt = ["PyJWT>=2.0"]
 # Send spans and metrics to an OpenTelemetry collector. Only the API is needed
 # at runtime; the SDK belongs to the application that configures the exporter.
 otel = ["opentelemetry-api>=1.20"]
+# Read secrets from AWS Secrets Manager (remote_framework.secret.AWSSecret).
+# Imported only when such a secret is first read.
+aws = ["boto3>=1.26"]
 test = [
     "pytest>=7.0",
     "pytest-django>=4.5.2",

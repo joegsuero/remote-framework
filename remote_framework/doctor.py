@@ -32,6 +32,8 @@ import os
 from urllib.parse import urlparse
 
 from .config import SETTINGS, _get_django_settings
+from .exceptions import ConfigurationError
+from .secret import AWSSecret, VaultSecret, is_ref
 from .security import (
     BLOCKED_HOSTNAMES,
     PROFILES,
@@ -66,6 +68,20 @@ PLACEHOLDER_SECRETS = frozenset({
     'secret', 'changeme', 'change-me', 'password', 'test', 'testing',
     'key', 'signing-key', 'your-secret-here', 'todo', 'xxx',
 })
+
+#: Settings that hold key material, as a value or as a mapping of them.
+SECRET_SETTINGS = (
+    'REMOTE_MODEL_SIGNING_KEY',
+    'REMOTE_MODEL_SIGNING_KEYS',
+    'REMOTE_MODEL_API_TOKEN',
+    'REMOTE_MODEL_BASIC_PASSWORD',
+    'REMOTE_MODEL_JWT_SECRET_KEY',
+    'REMOTE_MODEL_OAUTH_CLIENT_SECRET',
+)
+
+#: Keys of REMOTE_MODEL_AUTH_CONFIG that are credentials, not options.
+SECRET_AUTH_KEYS = ('token', 'password', 'secret_key', 'client_secret',
+                    'access_token', 'refresh_token')
 
 
 class Finding:
@@ -112,9 +128,14 @@ class Audit:
     ``override_settings``.
     """
 
-    def __init__(self, settings=None, online=False, django=_UNSET):
+    def __init__(self, settings=None, online=False, django=_UNSET,
+                 read_secrets=True):
         self.settings = settings if settings is not None else SETTINGS
         self.online = online
+        #: Read the environment variables and files secrets point at. Off in
+        #: CI, where production's variables legitimately do not exist and a
+        #: red doctor would only teach people to ignore it.
+        self.read_secrets = read_secrets
         #: Django's own settings -- DEBUG and MIDDLEWARE -- which are a
         #: different source from the library's. Passing it explicitly is what
         #: lets a caller audit a configuration that is not the running one.
@@ -123,7 +144,16 @@ class Audit:
     # --- READING ---
 
     def value(self, name, default=None):
-        return self.settings.get_value(name, default)
+        """The setting as written: a secret reference stays a reference.
+
+        Auditing must never be the thing that calls Vault. A check that needs
+        a secret's value asks :meth:`local_secret`, which knows what is cheap
+        and allowed to read.
+        """
+        get_raw = getattr(self.settings, 'get_raw', None)
+        if get_raw is None:
+            return self.settings.get_value(name, default)
+        return get_raw(name, default)
 
     def django_value(self, name, default=None):
         """A plain Django setting -- ``DEBUG``, ``MIDDLEWARE``.
@@ -205,6 +235,43 @@ class Audit:
             host = f'{host}:{parsed.port}'
         return parsed._replace(
             netloc=f'{parsed.username}:***@{host}').geturl()
+
+    def secret_settings(self):
+        """``(label, value)`` for every place a secret is configured.
+
+        The label names the setting -- and the key, for a mapping -- so a
+        finding can say where without saying what.
+        """
+        found = []
+        for name in SECRET_SETTINGS:
+            raw = self.value(name)
+            if isinstance(raw, dict):
+                found.extend((f"{name}['{key}']", item)
+                             for key, item in raw.items() if item)
+            elif raw:
+                found.append((name, raw))
+        config = self.value('REMOTE_MODEL_AUTH_CONFIG') or {}
+        if isinstance(config, dict):
+            found.extend((f"REMOTE_MODEL_AUTH_CONFIG['{key}']", config[key])
+                         for key in SECRET_AUTH_KEYS if config.get(key))
+        return found
+
+    def local_secret(self, value):
+        """A secret's value, if reading it is allowed and needs no network.
+
+        ``None`` otherwise: a remote reference while offline, any reference
+        with ``read_secrets`` off, anything that fails to read.
+        """
+        if not is_ref(value):
+            return value if isinstance(value, str) else None
+        if not self.read_secrets:
+            return None
+        if isinstance(value, (VaultSecret, AWSSecret)) and not self.online:
+            return None
+        try:
+            return value.resolve()
+        except ConfigurationError:
+            return None
 
     def read_text(self, path, limit=64 * 1024):
         """Read a file, or return ``None``. Never raises, never logs content."""
@@ -807,8 +874,8 @@ def signing_key_id_without_a_key(audit):
 
 @check
 def signing_key_is_strong(audit):
-    secret = audit.value('REMOTE_MODEL_SIGNING_KEY')
-    if not secret or not isinstance(secret, str):
+    secret = audit.local_secret(audit.value('REMOTE_MODEL_SIGNING_KEY'))
+    if not secret:
         return
     if secret.strip().lower() in PLACEHOLDER_SECRETS:
         yield Finding(
@@ -968,6 +1035,111 @@ def every_path_requires_a_signature(audit):
         'answer 401, because none of them can sign.',
         'Set REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES to the service-to-'
         "service routes, e.g. ['/api/internal/'].")
+
+
+# --- SECRETS ----------------------------------------------------------------
+
+def _plural(count, one, many):
+    return one if count == 1 else many
+
+
+@check
+def secrets_written_into_settings(audit):
+    if audit.profile_name == 'dev':
+        return
+    literal = [label for label, value in audit.secret_settings()
+               if not is_ref(value)]
+    if not literal:
+        return
+    yield Finding(
+        WARNING, 'secret.literal',
+        f"{len(literal)} {_plural(len(literal), 'secret is', 'secrets are')} "
+        f"written into settings: {', '.join(literal)}.",
+        'A secret in a settings file is in the repository, in every image '
+        'built from it, and in the memory of everyone who ever read it -- '
+        'with no expiry and no record of who looked.',
+        'Point the setting at where the secret lives: EnvSecret, FileSecret, '
+        'VaultSecret or AWSSecret, from remote_framework.secret.')
+
+
+@check
+def referenced_secrets_can_be_read(audit):
+    """Read what is local; say what was not read, and why.
+
+    A reference that cannot be read stops whatever needs it from being built,
+    so in *this* environment the process would not start. Run where the
+    service runs, that is the finding. Run in CI, ``--no-read-secrets`` is
+    the honest answer.
+    """
+    if not audit.read_secrets:
+        return
+    remote = []
+    for label, value in audit.secret_settings():
+        if not is_ref(value):
+            continue
+        if isinstance(value, (VaultSecret, AWSSecret)) and not audit.online:
+            remote.append(label)
+            continue
+        try:
+            value.resolve()
+        except ConfigurationError as e:
+            yield Finding(
+                CRITICAL, 'secret.unreadable',
+                f'{label} cannot be read.',
+                f'{e} Whatever needs it refuses to build, so the process does '
+                f'not start in this environment.',
+                'If this is CI rather than where the service runs, pass '
+                '--no-read-secrets.')
+    if remote:
+        yield Finding(
+            NOTE, 'secret.remote-unchecked',
+            f"{len(remote)} {_plural(len(remote), 'secret lives', 'secrets live')} "
+            f"in Vault or AWS and {_plural(len(remote), 'was', 'were')} not "
+            f"read: {', '.join(remote)}.",
+            'Offline, the doctor does not call a secret store.',
+            'Run with --online to read them.')
+
+
+@check
+def vault_references_have_somewhere_to_go(audit):
+    """Address and token are checked locally; nothing is sent to Vault."""
+    if not audit.read_secrets:
+        return
+    for label, value in audit.secret_settings():
+        if not isinstance(value, VaultSecret):
+            continue
+        if not (value.address or os.environ.get('VAULT_ADDR')):
+            yield Finding(
+                CRITICAL, 'secret.vault-no-address',
+                f'{label} is in Vault, but there is no Vault address.',
+                'The first read fails, so whatever needs it does not build.',
+                'Pass address= to the reference, or set VAULT_ADDR.')
+        if value.token is None and not os.environ.get('VAULT_TOKEN'):
+            yield Finding(
+                CRITICAL, 'secret.vault-no-token',
+                f'{label} is in Vault, but there is no token to read it with.',
+                'The first read fails, so whatever needs it does not build.',
+                'Pass token= -- a FileSecret pointing at an agent sink works '
+                '-- or set VAULT_TOKEN.')
+
+
+@check
+def aws_references_have_boto3(audit):
+    # A fact about the install, not the environment: checked even in CI.
+    labels = [label for label, value in audit.secret_settings()
+              if isinstance(value, AWSSecret) and value._client is None]
+    if not labels:
+        return
+    try:
+        importlib.import_module('boto3')
+    except ImportError:
+        yield Finding(
+            CRITICAL, 'secret.aws-missing',
+            f"{', '.join(labels)} {_plural(len(labels), 'is', 'are')} in AWS "
+            f'Secrets Manager, and boto3 is not installed.',
+            'The first read raises, so nothing that needs these secrets '
+            'builds.',
+            'pip install django-remote-framework[aws]')
 
 
 # --- DEADLINES, RETRIES, BREAKER --------------------------------------------
@@ -1272,12 +1444,29 @@ def describe(audit):
                     else 'signs outbound' if signs
                     else 'verifies inbound' if verifies
                     else 'none'),
+        'secrets': _describe_secrets(audit),
         'django': 'configured' if audit.django is not None else 'not configured',
         'online': audit.online,
     }
 
 
-def run(settings=None, online=False, checks=None, django=_UNSET):
+def _describe_secrets(audit):
+    configured = audit.secret_settings()
+    if not configured:
+        return 'none'
+    refs = [value for _, value in configured if is_ref(value)]
+    parts = []
+    if refs:
+        kinds = sorted({type(ref).__name__.replace('Secret', '').lower()
+                        for ref in refs})
+        parts.append(f"{len(refs)} referenced ({', '.join(kinds)})")
+    if len(configured) > len(refs):
+        parts.append(f'{len(configured) - len(refs)} literal')
+    return ', '.join(parts)
+
+
+def run(settings=None, online=False, checks=None, django=_UNSET,
+        read_secrets=True):
     """Run every check and return a :class:`Report`.
 
     ``settings`` and ``django`` are two different sources -- the library's
@@ -1286,7 +1475,8 @@ def run(settings=None, online=False, checks=None, django=_UNSET):
     doctor that crashes on the first surprise tells you less than one that
     finishes.
     """
-    audit = Audit(settings=settings, online=online, django=django)
+    audit = Audit(settings=settings, online=online, django=django,
+                  read_secrets=read_secrets)
     selected = CHECKS if checks is None else list(checks)
     findings = []
     for func in selected:

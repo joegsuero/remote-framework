@@ -233,7 +233,9 @@ class RemoteSignatureMiddleware:
 
     def __init__(self, get_response):
         self.get_response = get_response
-        keys = SETTINGS.get_value('REMOTE_MODEL_SIGNING_KEYS')
+        # Raw, so secret references reach the verifier unresolved and a
+        # rotated key is picked up without restarting the process.
+        keys = SETTINGS.get_raw('REMOTE_MODEL_SIGNING_KEYS')
         if not keys:
             raise ConfigurationError(
                 'RemoteSignatureMiddleware is installed but '

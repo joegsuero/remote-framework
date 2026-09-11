@@ -116,6 +116,9 @@ jobs:
               "remote_framework.tls",
               "remote_framework.tokens",
               "remote_framework.signing",
+              "remote_framework.secret",
+              "remote_framework.doctor",
+              "remote_framework.cli",
           ]:
               importlib.import_module(name)
 
@@ -261,6 +264,66 @@ jobs:
               raise SystemExit("a token for another audience was sent")
 
           print("replays and misdirected tokens are refused")
+          PY
+
+      - name: A secret reference rotates, never prints its value, and boto3 stays optional
+        # A reference that leaked its value, or a signer that froze the key it
+        # was built with, would both pass every test that only checks the
+        # happy path. These are the two properties that make it worth having.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import importlib
+          import os
+
+          try:
+              importlib.import_module("boto3")
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("boto3 was pulled in as a hard dependency")
+
+          from remote_framework.config import RemoteSettings
+          from remote_framework.exceptions import ConfigurationError
+          from remote_framework.secret import AWSSecret, EnvSecret
+          from remote_framework.signing import RequestSigner, SignatureVerifier
+
+          os.environ["ORDERS_KEY"] = "first-key-value"
+          ref = EnvSecret("ORDERS_KEY")
+          settings = RemoteSettings(REMOTE_MODEL_SIGNING_KEY=ref)
+          assert settings.get_value("REMOTE_MODEL_SIGNING_KEY") == "first-key-value"
+          assert settings.get_raw("REMOTE_MODEL_SIGNING_KEY") is ref
+          assert "first-key-value" not in repr(ref) + str(ref)
+
+          signer = RequestSigner(ref, key_id="orders")
+          os.environ["ORDERS_KEY"] = "second-key-value"
+          headers = signer.headers_for("GET", "/x", b"")
+          verifier = SignatureVerifier({"orders": "second-key-value"})
+          assert verifier.verify("GET", "/x", headers, b"") == "orders"
+
+          try:
+              AWSSecret("prod/orders").resolve()
+          except ConfigurationError as exc:
+              assert "django-remote-framework[aws]" in str(exc), exc
+          else:
+              raise SystemExit("an AWS secret resolved without boto3")
+
+          print("references resolve, rotate, and never print their value")
+          PY
+
+      - name: The remote command is installed and answers
+        run: |
+          set +e
+          /tmp/clean/bin/remote doctor --json > /tmp/doctor.json
+          code=$?
+          set -e
+          # No settings module: the library defaults have no base URL, which
+          # is critical, so the command must say so and exit 1.
+          test "$code" = "1"
+          /tmp/clean/bin/python - <<'PY'
+          import json
+          report = json.load(open("/tmp/doctor.json"))
+          assert "base-url.missing" in [f["code"] for f in report["findings"]]
+          print("remote doctor ran from the console script and exited 1")
           PY
 
       - name: PyJWT must stay optional

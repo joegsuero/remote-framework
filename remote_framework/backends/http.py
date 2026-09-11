@@ -173,8 +173,14 @@ class HttpBackend(BaseBackend):
         )
 
     def _build_signer(self):
-        """The HMAC signer, when a signing key is configured."""
-        secret = self._get_config_value('REMOTE_MODEL_SIGNING_KEY')
+        """The HMAC signer, when a signing key is configured.
+
+        Read raw: a secret reference goes to the signer as a reference, so a
+        rotated key reaches the next request. Resolving it here would freeze
+        the value for the life of the backend.
+        """
+        get_raw = getattr(self.config, 'get_raw', self.config.get_value)
+        secret = get_raw('REMOTE_MODEL_SIGNING_KEY')
         if not secret:
             return None
         return RequestSigner(

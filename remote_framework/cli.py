@@ -63,6 +63,10 @@ def _build_parser():
         '--online', action='store_true',
         help='allow DNS: resolve the base URL and classify its addresses')
     audit.add_argument(
+        '--no-read-secrets', action='store_false', dest='read_secrets',
+        help='do not read the variables and files secrets point at -- for '
+             'CI, where production secrets are not present')
+    audit.add_argument(
         '--strict', action='store_true',
         help='exit 1 on warnings too, not only on critical findings')
     audit.add_argument(
@@ -82,7 +86,7 @@ def _doctor_command(args):
         print(error, file=sys.stderr)
         return 2
 
-    report = doctor.run(online=args.online)
+    report = doctor.run(online=args.online, read_secrets=args.read_secrets)
 
     if args.as_json:
         _write(json.dumps(report.as_dict(), indent=2, sort_keys=True))
@@ -145,11 +149,13 @@ def _setup_django(settings_module=None):
     # unconfigured settings object imports the module, which is the very thing
     # the try block below is here to report on.
     if django.conf.settings.configured:
-        already = getattr(django.conf.settings, 'SETTINGS_MODULE', None)
+        already = _loaded_settings_module(django.conf.settings)
         if already != module:
-            return (f"Django is already configured with '{already}', so "
-                    f"'{module}' cannot be loaded in this process. Run "
-                    f'`remote doctor` as its own process.')
+            source = (f"with '{already}'" if already else
+                      'by settings.configure(), not from a settings module')
+            return (f"Django is already configured {source}, so '{module}' "
+                    f'cannot be loaded in this process. Run `remote doctor` '
+                    f'as its own process.')
 
     try:
         django.setup()
@@ -157,6 +163,24 @@ def _setup_django(settings_module=None):
         return (f"Could not load the settings module '{module}': "
                 f'{type(e).__name__}: {e}')
     return None
+
+
+def _loaded_settings_module(settings):
+    """The settings module Django actually loaded, or ``None``.
+
+    ``override_settings`` -- and pytest-django's ``settings`` fixture --
+    wrap the real settings in a ``UserSettingsHolder``, which declares
+    ``SETTINGS_MODULE = None`` as a class attribute. Reading the attribute off
+    the top of the stack would say "no module" for every overridden
+    configuration and refuse to audit the very settings that are loaded. The
+    module is on whatever is at the bottom of the ``default_settings`` chain.
+    """
+    holder = getattr(settings, '_wrapped', settings)
+    while getattr(holder, 'SETTINGS_MODULE', None) is None:
+        holder = getattr(holder, 'default_settings', None)
+        if holder is None:
+            return None
+    return holder.SETTINGS_MODULE
 
 
 # --- RENDERING --------------------------------------------------------------
@@ -196,6 +220,7 @@ def _render_summary(summary, paint):
         ('tls', summary['tls']),
         ('token', summary['token']),
         ('signing', summary['signing']),
+        ('secrets', summary['secrets']),
         ('settings', 'django' if summary['django'] == 'configured'
          else 'library defaults (no Django settings module)'),
         ('dns', 'resolved' if summary['online'] else 'not used (offline)'),

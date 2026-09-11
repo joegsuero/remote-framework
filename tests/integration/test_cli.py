@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,6 +65,19 @@ class TestTheCommandItself:
         assert 'remote doctor' in out
         assert 'profile.dev-in-production' in out
 
+    def test_ci_can_skip_reading_secrets(self, capsys, settings, monkeypatch):
+        from remote_framework.secret import EnvSecret
+        monkeypatch.delenv('NOT_IN_CI', raising=False)
+        settings.REMOTE_MODEL_SIGNING_KEY = EnvSecret('NOT_IN_CI')
+
+        main(['doctor', '--json'])
+        read = json.loads(capsys.readouterr().out)
+        main(['doctor', '--json', '--no-read-secrets'])
+        skipped = json.loads(capsys.readouterr().out)
+
+        assert 'secret.unreadable' in [f['code'] for f in read['findings']]
+        assert 'secret.unreadable' not in [f['code'] for f in skipped['findings']]
+
     def test_json_output_is_json(self, capsys):
         main(['doctor', '--json'])
 
@@ -82,6 +96,48 @@ class TestTheCommandItself:
         assert code == 2
         assert 'some.other.settings' in error
         assert 'tests.settings' in error
+
+
+class TestWhichSettingsAreLoaded:
+    """The guard against auditing the wrong settings must see the right ones.
+
+    `override_settings` -- and pytest-django's `settings` fixture -- wrap the
+    loaded settings in a UserSettingsHolder, which declares
+    `SETTINGS_MODULE = None` as a class attribute. The first version of the
+    guard read that and refused to audit the very settings that were loaded.
+    """
+
+    def test_a_settings_module(self):
+        from remote_framework.cli import _loaded_settings_module
+        loaded = SimpleNamespace(SETTINGS_MODULE='proj.settings')
+
+        assert _loaded_settings_module(
+            SimpleNamespace(_wrapped=loaded)) == 'proj.settings'
+
+    def test_the_same_module_under_an_override(self):
+        from django.conf import UserSettingsHolder
+
+        from remote_framework.cli import _loaded_settings_module
+        loaded = SimpleNamespace(SETTINGS_MODULE='proj.settings')
+
+        assert _loaded_settings_module(SimpleNamespace(
+            _wrapped=UserSettingsHolder(loaded))) == 'proj.settings'
+
+    def test_configured_by_hand_there_is_no_module(self):
+        from django.conf import UserSettingsHolder, global_settings
+
+        from remote_framework.cli import _loaded_settings_module
+
+        assert _loaded_settings_module(SimpleNamespace(
+            _wrapped=UserSettingsHolder(global_settings))) is None
+
+    def test_an_overridden_setting_is_still_audited(self, capsys, settings):
+        settings.REMOTE_MODEL_TIMEOUT = 7
+
+        code = main(['doctor', '--json'])
+
+        assert code != 2, capsys.readouterr().err
+        assert json.loads(capsys.readouterr().out)['checks']
 
 
 class TestRendering:

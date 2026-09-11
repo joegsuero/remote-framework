@@ -7,14 +7,17 @@ leaked a signing key or a bearer token would be worse than no tool at all.
 That is `TestNothingLeaks`, and it is the reason the rest can be trusted.
 """
 import json
+import sys
 import time
 from types import SimpleNamespace
 
 import pytest
+import responses
 
 from remote_framework import doctor
 from remote_framework.cli import render
 from remote_framework.config import RemoteSettings
+from remote_framework.secret import AWSSecret, EnvSecret, VaultSecret
 
 SIGNATURE_MIDDLEWARE = doctor.SIGNATURE_MIDDLEWARE
 DEADLINE_MIDDLEWARE = doctor.DEADLINE_MIDDLEWARE
@@ -37,9 +40,23 @@ def django(**settings):
     return SimpleNamespace(**settings)
 
 
-def report(django_settings=None, online=False, **values):
+class Settings(RemoteSettings):
+    """RemoteSettings that also keeps names it does not declare.
+
+    ``RemoteSettings(**values)`` drops unknown keys, and several settings the
+    doctor reads -- REMOTE_MODEL_AUTH_CONFIG, REMOTE_MODEL_API_TOKEN -- are
+    read with a default rather than declared.
+    """
+
+    def __init__(self, **values):
+        super().__init__()
+        self.__dict__.update(values)
+
+
+def report(django_settings=None, online=False, read_secrets=True, **values):
     values.setdefault('REMOTE_MODEL_BASE_URL', 'https://catalog.test/api/v1')
-    return doctor.run(settings=RemoteSettings(**values), online=online,
+    return doctor.run(settings=Settings(**values), online=online,
+                      read_secrets=read_secrets,
                       django=django_settings if django_settings is not None
                       else django())
 
@@ -584,6 +601,126 @@ class TestSigning:
             REMOTE_MODEL_SIGNING_KEYS={'orders': STRONG_KEY})
 
 
+# --- SECRETS ----------------------------------------------------------------
+
+class TestSecrets:
+    def test_a_literal_key_is_named_but_not_printed(self):
+        text = render(report(REMOTE_MODEL_SIGNING_KEY=STRONG_KEY))
+        finding = find('secret.literal', REMOTE_MODEL_SIGNING_KEY=STRONG_KEY)
+
+        assert finding.level == doctor.WARNING
+        assert 'REMOTE_MODEL_SIGNING_KEY' in finding.summary
+        assert STRONG_KEY not in text
+
+    def test_every_key_of_a_mapping_is_named(self):
+        finding = find('secret.literal',
+                       REMOTE_MODEL_SIGNING_KEYS={'billing': 'a', 'orders': 'b'})
+
+        assert "['billing']" in finding.summary
+        assert "['orders']" in finding.summary
+        assert '2 secrets are' in finding.summary
+
+    def test_credentials_in_the_auth_config_count(self):
+        finding = find('secret.literal', REMOTE_MODEL_AUTH_METHOD='token',
+                       REMOTE_MODEL_AUTH_CONFIG={'token': 'abc',
+                                                 'token_name': 'Bearer'})
+
+        assert "REMOTE_MODEL_AUTH_CONFIG['token']" in finding.summary
+        # An option is not a credential.
+        assert 'token_name' not in finding.summary
+
+    def test_dev_is_allowed_its_literals(self):
+        assert 'secret.literal' not in codes(
+            django(DEBUG=True), REMOTE_MODEL_SECURITY_PROFILE='dev',
+            REMOTE_MODEL_SIGNING_KEY=STRONG_KEY)
+
+    def test_a_reference_is_not_a_literal(self, monkeypatch):
+        monkeypatch.setenv('ORDERS_SIGNING_KEY', STRONG_KEY)
+        result = report(REMOTE_MODEL_SIGNING_KEY=EnvSecret('ORDERS_SIGNING_KEY'))
+
+        assert 'secret.literal' not in result.codes()
+        assert 'secret.unreadable' not in result.codes()
+        assert result.summary['secrets'] == '1 referenced (env)'
+
+    def test_a_reference_that_cannot_be_read_is_critical(self, monkeypatch):
+        monkeypatch.delenv('ORDERS_SIGNING_KEY', raising=False)
+
+        finding = find('secret.unreadable',
+                       REMOTE_MODEL_SIGNING_KEY=EnvSecret('ORDERS_SIGNING_KEY'))
+
+        assert finding.level == doctor.CRITICAL
+        assert 'ORDERS_SIGNING_KEY' in finding.detail
+
+    def test_ci_can_say_the_secrets_are_not_here(self, monkeypatch):
+        # Production's variables do not exist in CI. Going red there would
+        # teach people to ignore the doctor.
+        monkeypatch.delenv('ORDERS_SIGNING_KEY', raising=False)
+
+        assert 'secret.unreadable' not in codes(
+            read_secrets=False,
+            REMOTE_MODEL_SIGNING_KEY=EnvSecret('ORDERS_SIGNING_KEY'))
+
+    @responses.activate
+    def test_vault_is_not_called_offline(self):
+        finding = find('secret.remote-unchecked',
+                       REMOTE_MODEL_SIGNING_KEY=VaultSecret(
+                           'orders', key='k', address='https://vault.test',
+                           token='t'))
+
+        assert finding.level == doctor.NOTE
+        assert len(responses.calls) == 0
+
+    def test_a_vault_reference_with_nowhere_to_go(self, monkeypatch):
+        monkeypatch.delenv('VAULT_ADDR', raising=False)
+        monkeypatch.delenv('VAULT_TOKEN', raising=False)
+
+        found = codes(REMOTE_MODEL_SIGNING_KEY=VaultSecret('orders', key='k'))
+
+        assert 'secret.vault-no-address' in found
+        assert 'secret.vault-no-token' in found
+
+    def test_the_vault_environment_is_enough(self, monkeypatch):
+        monkeypatch.setenv('VAULT_ADDR', 'https://vault.test')
+        monkeypatch.setenv('VAULT_TOKEN', 't')
+
+        found = codes(REMOTE_MODEL_SIGNING_KEY=VaultSecret('orders', key='k'))
+
+        assert 'secret.vault-no-address' not in found
+        assert 'secret.vault-no-token' not in found
+
+    def test_an_aws_reference_without_boto3(self, monkeypatch):
+        # About the install, not the environment: reported even in CI.
+        monkeypatch.setitem(sys.modules, 'boto3', None)
+
+        finding = find('secret.aws-missing', read_secrets=False,
+                       REMOTE_MODEL_SIGNING_KEY=AWSSecret('prod/orders'))
+
+        assert finding.level == doctor.CRITICAL
+        assert '[aws]' in finding.fix
+
+    def test_a_short_key_behind_a_reference_is_still_short(self, monkeypatch):
+        monkeypatch.setenv('ORDERS_SIGNING_KEY', 'short')
+
+        assert 'signing.short-key' in codes(
+            REMOTE_MODEL_SIGNING_KEY=EnvSecret('ORDERS_SIGNING_KEY'))
+
+    def test_a_key_it_may_not_read_is_not_judged(self, monkeypatch):
+        monkeypatch.setenv('ORDERS_SIGNING_KEY', 'short')
+
+        assert 'signing.short-key' not in codes(
+            read_secrets=False,
+            REMOTE_MODEL_SIGNING_KEY=EnvSecret('ORDERS_SIGNING_KEY'))
+
+    def test_the_summary_counts_both_kinds(self, monkeypatch):
+        monkeypatch.setenv('ORDERS_SIGNING_KEY', STRONG_KEY)
+
+        summary = report(
+            REMOTE_MODEL_SIGNING_KEY=EnvSecret('ORDERS_SIGNING_KEY'),
+            REMOTE_MODEL_SIGNING_KEYS={'billing': STRONG_KEY}).summary
+
+        assert summary['secrets'] == '1 referenced (env), 1 literal'
+
+
 # --- RESILIENCE -------------------------------------------------------------
 
 class TestResilience:
@@ -682,13 +819,15 @@ class TestObservability:
 # --- THE ENGINE -------------------------------------------------------------
 
 class TestTheRunItself:
-    def test_a_well_configured_service_is_clean(self, tmp_path):
+    def test_a_well_configured_service_is_clean(self, tmp_path, monkeypatch):
         """The doctor has to be satisfiable, or nobody will try.
 
         A tool that reports something no matter what is configured teaches
         people to ignore it. This is the configuration it approves of.
         """
         cert = _write_cert(tmp_path)
+        monkeypatch.setenv('ORDERS_SIGNING_KEY', STRONG_KEY)
+        monkeypatch.setenv('BILLING_SIGNING_KEY', STRONG_KEY)
         result = report(
             django(DEBUG=False,
                    REMOTE_MODEL_SECURITY_PROFILE='internal',
@@ -699,9 +838,10 @@ class TestTheRunItself:
             REMOTE_MODEL_ALLOWED_HOSTS=['catalog.internal'],
             REMOTE_MODEL_TLS_CLIENT_CERT=str(cert),
             REMOTE_MODEL_SPIFFE_TRUST_DOMAIN='example.org',
-            REMOTE_MODEL_SIGNING_KEY=STRONG_KEY,
+            REMOTE_MODEL_SIGNING_KEY=EnvSecret('ORDERS_SIGNING_KEY'),
             REMOTE_MODEL_SIGNING_KEY_ID='orders',
-            REMOTE_MODEL_SIGNING_KEYS={'billing': STRONG_KEY},
+            REMOTE_MODEL_SIGNING_KEYS={
+                'billing': EnvSecret('BILLING_SIGNING_KEY')},
             REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES=['/api/internal/'],
             REMOTE_MODEL_SIGNATURE_NONCE_STORE=(
                 'remote_framework.signing.DjangoCacheNonceStore'),
