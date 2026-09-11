@@ -36,6 +36,11 @@ dependencies = [
     "Django>=4.2",
 ]
 
+[project.scripts]
+# `remote doctor` today; `remote inspect` and `remote contract diff` once the
+# contract layer lands. See remote_framework/cli.py.
+remote = "remote_framework.cli:main"
+
 [project.urls]
 Homepage = "https://github.com/joegsuero/django-remote-framework"
 Source = "https://github.com/joegsuero/django-remote-framework"

@@ -257,7 +257,7 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_SIGNATURE_MAX_AGE` | `300` | How old an inbound signature may be. |
 | `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Paths that require a signature. Default: all. |
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a replay store. Default is per process. |
-| `REMOTE_MODEL_AUTH_METHOD` | `'none'` | `none`, `token`, `basic`, `session`, `jwt`, `oauth2`. |
+| `REMOTE_MODEL_AUTH_METHOD` | `'none'` | `none`, `token`, `basic`, `jwt`, `oauth2`, `service_token`. |
 | `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the chosen method. |
 | `REMOTE_MODEL_REQUIRE_HTTPS` | profile | Overrides the profile when set explicitly. |
 | `REMOTE_MODEL_ALLOWED_HOSTS` | `None` | Host allowlist. `None` means every host. |
@@ -697,6 +697,44 @@ except RemoteRateLimited as e:
 Error bodies kept on the exception are redacted by key, so a value under
 `token` or `password` is masked while the validation messages stay readable.
 
+### Auditing the configuration
+
+About thirty of the settings above are security controls, and the dangerous
+ones fail silently: without `REMOTE_MODEL_SIGNING_KEY` nothing is signed,
+without `REMOTE_MODEL_TOKEN_AUDIENCE` a token minted for another service is
+sent anyway, and `REMOTE_MODEL_SIGNING_KEYS` with no middleware installed
+verifies nothing. `remote doctor` reports what is configured and what that
+actually does:
+
+```console
+$ remote doctor --settings myproject.settings
+remote doctor  |  django-remote-framework 0.4.0
+
+  profile   internal
+  base url  http://catalog.internal/api/v1
+  auth      service_token
+  ...
+
+CRITICAL  token.expired
+  The token on disk expired 3h ago.
+  Every request using it is rejected by the callee.
+  -> Whatever writes this file has stopped. Check the projected volume or
+     the sidecar.
+
+WARNING   signing.nonce-store-local
+  Replay protection uses the default in-process nonce store.
+  ...
+
+49 checks  |  1 critical  |  1 warning  |  3 notes
+```
+
+It exits `1` on a critical finding, so it can gate a deploy; `--strict` fails
+on warnings too. `--json` is for machines. The report never contains key
+material or a token -- it is meant to be pasted into an issue -- and it makes
+no network calls unless you pass `--online`, which resolves the base URL and
+checks the addresses against the profile. Where the console script is not on
+the path, `python -m remote_framework doctor` is the same command.
+
 ---
 
 ## What this is not
@@ -735,10 +773,9 @@ socket changes that.
    deadlines, per-request context with user and tenant identity, typed errors
    (`RemoteValidationError` with per-field detail, `RemoteNotFound`,
    `RemoteTimeout`), and distributed tracing with an OpenTelemetry adapter.
-2. **Security** — secret providers, and a `remote doctor` that audits the
-   configuration. Profiles, SSRF validation, address pinning, mTLS, SPIFFE
-   workload identity, short-lived service tokens and signed requests already
-   landed in 0.4.0.
+2. **Security** — secret providers. Profiles, SSRF validation, address
+   pinning, mTLS, SPIFFE workload identity, short-lived service tokens, signed
+   requests and `remote doctor` already landed in 0.4.0.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.
 

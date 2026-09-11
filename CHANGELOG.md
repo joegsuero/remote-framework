@@ -217,6 +217,39 @@ what they are.
 
 ### Added
 
+- **`remote doctor`** (`remote_framework.doctor`, `remote_framework.cli`), a
+  command that audits the configuration and reports what is unsafe, missing,
+  or quietly doing nothing. It exists because the dangerous settings do not
+  fail loudly: without `REMOTE_MODEL_SIGNING_KEY` nothing is signed, without
+  `REMOTE_MODEL_TOKEN_AUDIENCE` the confused-deputy check never runs, and
+  `REMOTE_MODEL_SIGNING_KEYS` with no middleware installed verifies nothing at
+  all -- each one a security control present in `settings.py` and absent from
+  the running process, which is the worst combination there is. Forty-nine
+  checks across profile, destination, identity, TLS, SPIFFE, tokens, signing,
+  resilience, transport and observability. It exits 1 on a critical finding so
+  it can gate a deploy, and `--strict` promotes warnings for teams that have
+  cleared them.
+  Three rules shape it. **The report carries no secrets**: key material is
+  described -- its length, whether it parses -- and never printed, and a
+  password in the base URL is masked before the summary block. **No network by
+  default**: `--online` opts into DNS, because a check that fails when CI
+  cannot resolve a production hostname is a check the team turns off. **A
+  finding names its consequence**, not just the fact: "any host on the path
+  can read and rewrite every request" is what makes somebody act.
+  Two checks earn their keep immediately. `token.expired` reads the *claims*
+  of the token actually on disk -- never the token -- which is the commonest
+  cause of "it authenticated yesterday", visible without sending a request.
+  `resilience.worst-case` computes the number nobody works out until an
+  incident forces them: four attempts of thirty seconds plus backoff is two
+  minutes of a blocked worker, and nothing caps it without a deadline.
+  Findings carry stable, greppable codes, and a check that raises becomes a
+  finding rather than taking the run down with it. `--json` for machines.
+  Available as `remote doctor`, and as `python -m remote_framework doctor`
+  where the console script is not on the path.
+  Auditing a settings module Django has already loaded something else from is
+  refused outright: `--settings` would be accepted and silently ignored, and a
+  report describing a configuration nobody asked about is worse than no report.
+
 - **Observability** (`remote_framework.observability`). Three separate things,
   enabled independently. *Trace propagation* is on by default and needs no
   collector: every outbound request carries a W3C `traceparent`, so the twelve

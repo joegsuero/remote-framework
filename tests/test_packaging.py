@@ -91,6 +91,28 @@ def test_version_matches_pyproject():
     assert remote_framework.__version__ == declared
 
 
+def test_the_console_script_points_at_something_callable():
+    # A wrong entry point does not fail at build time or at install time. It
+    # fails the first time somebody types `remote`, in their environment.
+    pyproject = (PROJECT_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
+    declared = re.search(r'^remote = "([^"]+)"', pyproject,
+                         re.MULTILINE).group(1)
+    module_path, _, name = declared.partition(':')
+
+    module = importlib.import_module(module_path)
+
+    assert callable(getattr(module, name))
+
+
+def test_the_cli_runs_without_arguments():
+    # argparse exits the process on a usage error; `main` has to return the
+    # code instead, or `python -m remote_framework` would raise SystemExit
+    # through its own entry point.
+    from remote_framework.cli import main
+
+    assert main([]) == 2
+
+
 def test_requirements_file_is_utf8_readable():
     # It used to be UTF-16 with a BOM, which pip cannot read.
     content = (PROJECT_ROOT / 'requirements.txt').read_text(encoding='utf-8')

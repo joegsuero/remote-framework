@@ -1,0 +1,240 @@
+"""``remote`` -- the command line side of the library.
+
+Today it has one subcommand, ``doctor``. The roadmap adds ``inspect``,
+``export`` and ``contract diff`` once the contract layer lands, which is why
+this is a dispatcher and not a single script.
+
+``doctor`` reads a Django settings module, so it needs one: ``--settings``, or
+``DJANGO_SETTINGS_MODULE`` in the environment. With neither it still runs,
+against the library's own defaults, and says so -- that is useful for checking
+what a bare install would do, and misleading if you thought you were auditing
+your project, so the header always names which one it read.
+"""
+
+import argparse
+import json
+import os
+import sys
+import textwrap
+
+from . import doctor
+
+#: ANSI, applied only to a terminal. A report redirected to a file or a CI log
+#: has to stay readable, and escape codes in a pasted issue do not.
+_COLORS = {
+    doctor.CRITICAL: '\033[31;1m',
+    doctor.WARNING: '\033[33;1m',
+    doctor.NOTE: '\033[2m',
+}
+_RESET = '\033[0m'
+_BOLD = '\033[1m'
+_DIM = '\033[2m'
+
+WIDTH = 78
+
+
+def main(argv=None):
+    """Entry point. Returns the process exit code."""
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.command is None:
+        parser.print_help()
+        return 2
+    return args.handler(args)
+
+
+def _build_parser():
+    parser = argparse.ArgumentParser(
+        prog='remote',
+        description='Tools for django-remote-framework.')
+    subcommands = parser.add_subparsers(dest='command')
+
+    audit = subcommands.add_parser(
+        'doctor',
+        help='audit the configuration and report what is unsafe',
+        description=(
+            'Check the configuration and report what is unsafe, missing, or '
+            'quietly doing nothing. Exits 1 when something critical is found, '
+            'so it can gate a deploy.'))
+    audit.add_argument(
+        '--settings', metavar='MODULE',
+        help='Django settings module (default: $DJANGO_SETTINGS_MODULE)')
+    audit.add_argument(
+        '--online', action='store_true',
+        help='allow DNS: resolve the base URL and classify its addresses')
+    audit.add_argument(
+        '--strict', action='store_true',
+        help='exit 1 on warnings too, not only on critical findings')
+    audit.add_argument(
+        '--json', action='store_true', dest='as_json',
+        help='machine-readable output')
+    audit.add_argument(
+        '--no-color', action='store_true',
+        help='never emit ANSI colour')
+    audit.set_defaults(handler=_doctor_command)
+
+    return parser
+
+
+def _doctor_command(args):
+    error = _setup_django(args.settings)
+    if error:
+        print(error, file=sys.stderr)
+        return 2
+
+    report = doctor.run(online=args.online)
+
+    if args.as_json:
+        _write(json.dumps(report.as_dict(), indent=2, sort_keys=True))
+    else:
+        color = not args.no_color and sys.stdout.isatty()
+        _write(render(report, color=color))
+
+    return 1 if report.failed(strict=args.strict) else 0
+
+
+def _write(text):
+    """Print, surviving a console that cannot encode what is in the report.
+
+    Findings quote hostnames and paths, which need not be ASCII, and a Windows
+    console is cp1252. Losing a character beats losing the report.
+    """
+    encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(text.encode(encoding, 'replace').decode(encoding))
+
+
+def _setup_django(settings_module=None):
+    """Configure Django when there is something to configure.
+
+    Returns an error string, or ``None``. Running with no settings module at
+    all is not an error: the checks that need Django skip themselves, and the
+    header says the audit was against library defaults.
+    """
+    if settings_module:
+        os.environ['DJANGO_SETTINGS_MODULE'] = settings_module
+    elif not os.environ.get('DJANGO_SETTINGS_MODULE'):
+        return None
+
+    module = os.environ['DJANGO_SETTINGS_MODULE']
+    # The settings module usually lives in the project directory, which is the
+    # working directory but not necessarily on the path.
+    if '' not in sys.path and os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
+
+    # Two separate try blocks on purpose: `django.setup()` raises
+    # ModuleNotFoundError -- an ImportError -- when the *settings* module is
+    # missing, and reporting that as "Django is not installed" sends whoever
+    # ran this looking in the wrong place entirely.
+    try:
+        import django
+        import django.conf
+    except ImportError:
+        return ('Django is not installed, so a settings module cannot be '
+                'read. Install it, or run without --settings to check the '
+                'library defaults.')
+
+    # Django reads its settings module once. Called from inside a process
+    # that is already configured -- a management command, a script, a test --
+    # `--settings` would be accepted and quietly ignored, and the report would
+    # describe a configuration nobody asked about. Auditing the wrong settings
+    # is worse than refusing to audit at all.
+    # `configured` is checked first on purpose: reading any attribute off an
+    # unconfigured settings object imports the module, which is the very thing
+    # the try block below is here to report on.
+    if django.conf.settings.configured:
+        already = getattr(django.conf.settings, 'SETTINGS_MODULE', None)
+        if already != module:
+            return (f"Django is already configured with '{already}', so "
+                    f"'{module}' cannot be loaded in this process. Run "
+                    f'`remote doctor` as its own process.')
+
+    try:
+        django.setup()
+    except Exception as e:
+        return (f"Could not load the settings module '{module}': "
+                f'{type(e).__name__}: {e}')
+    return None
+
+
+# --- RENDERING --------------------------------------------------------------
+
+def render(report, color=False):
+    """The whole report as text."""
+    paint = _painter(color)
+    lines = [
+        paint(f"remote doctor  |  django-remote-framework "
+              f"{report.summary['version']}", _BOLD),
+        '',
+    ]
+    lines.extend(_render_summary(report.summary, paint))
+    lines.append('')
+
+    if not report.findings:
+        lines.append(paint('Nothing to report.', _BOLD))
+    for finding in report.findings:
+        lines.extend(_render_finding(finding, paint))
+
+    lines.append('')
+    lines.append(_render_tally(report, paint))
+    return '\n'.join(lines)
+
+
+def _painter(color):
+    if not color:
+        return lambda text, _code=None: text
+    return lambda text, code=None: f'{code}{text}{_RESET}' if code else text
+
+
+def _render_summary(summary, paint):
+    rows = [
+        ('profile', summary['profile']),
+        ('base url', summary['base_url']),
+        ('auth', summary['auth']),
+        ('tls', summary['tls']),
+        ('token', summary['token']),
+        ('signing', summary['signing']),
+        ('settings', 'django' if summary['django'] == 'configured'
+         else 'library defaults (no Django settings module)'),
+        ('dns', 'resolved' if summary['online'] else 'not used (offline)'),
+    ]
+    return [f'  {paint(label.ljust(9), _DIM)} {value}' for label, value in rows]
+
+
+def _render_finding(finding, paint):
+    label = paint(finding.level.upper().ljust(8), _COLORS[finding.level])
+    lines = [f'{label}  {paint(finding.code, _BOLD)}',
+             *_wrap(finding.summary)]
+    if finding.detail:
+        lines.extend(_wrap(finding.detail))
+    if finding.fix:
+        lines.extend(_wrap(finding.fix, first='  -> ', rest='     '))
+    lines.append('')
+    return lines
+
+
+def _wrap(text, first='  ', rest='  '):
+    return textwrap.wrap(text, width=WIDTH, initial_indent=first,
+                         subsequent_indent=rest) or [first.rstrip()]
+
+
+def _render_tally(report, paint):
+    parts = [f'{report.checked} checks']
+    for level, count, code in ((doctor.CRITICAL, report.critical,
+                                _COLORS[doctor.CRITICAL]),
+                               (doctor.WARNING, report.warnings,
+                                _COLORS[doctor.WARNING]),
+                               (doctor.NOTE, report.notes, None)):
+        if count:
+            # 'critical' is an adjective; 'criticals' is not a word.
+            noun = level if level == doctor.CRITICAL or count == 1 else level + 's'
+            parts.append(paint(f'{count} {noun}', code))
+    if len(parts) == 1:
+        parts.append(paint('all clear', _BOLD))
+    return '  |  '.join(parts)
+
+
+if __name__ == '__main__':  # pragma: no cover - exercised through __main__.py
+    sys.exit(main())

@@ -1,0 +1,1303 @@
+"""Audit the configuration and say what is unsafe, before a request proves it.
+
+Everything Phase 2 added -- profiles, address pinning, mTLS, SPIFFE, service
+tokens, HMAC signing -- is configured through about thirty settings, and the
+dangerous ones do not fail loudly. Without ``REMOTE_MODEL_SIGNING_KEY`` nothing
+is signed. Without ``REMOTE_MODEL_TOKEN_AUDIENCE`` the confused-deputy check
+never runs. A ``REMOTE_MODEL_SIGNING_KEYS`` with no middleware verifies nothing
+at all. Each of those is a security control that is present in ``settings.py``
+and absent from the running process, which is the worst combination there is:
+the team believes it is protected.
+
+So this module answers one question -- *what is configured, and what does that
+actually do?* -- as a list of findings with stable codes, an exit status, and
+no network traffic unless asked.
+
+Three rules shape it:
+
+**No secrets in the output.** A doctor report gets pasted into issues and CI
+logs. Key material is described -- its length, whether it parses -- and never
+printed.
+
+**Offline by default.** ``--online`` opts into DNS. A check that fails because
+CI cannot resolve a production hostname is a check the team turns off.
+
+**A finding names its consequence.** "TLS verification is off" is a fact; "any
+host on the path can read and rewrite every request" is the reason somebody
+acts on it.
+"""
+
+import importlib
+import os
+from urllib.parse import urlparse
+
+from .config import SETTINGS, _get_django_settings
+from .security import (
+    BLOCKED_HOSTNAMES,
+    PROFILES,
+    classify_address,
+    parse_ip_literal,
+    resolve_hostname,
+)
+
+CRITICAL = 'critical'
+WARNING = 'warning'
+NOTE = 'note'
+
+#: Worst first. Sorting by this keeps what breaks production above what is
+#: merely untidy.
+LEVEL_ORDER = {CRITICAL: 0, WARNING: 1, NOTE: 2}
+
+SIGNATURE_MIDDLEWARE = 'remote_framework.middleware.RemoteSignatureMiddleware'
+DEADLINE_MIDDLEWARE = 'remote_framework.middleware.RemoteDeadlineMiddleware'
+CONTEXT_MIDDLEWARE = 'remote_framework.middleware.RemoteContextMiddleware'
+
+#: Shortest secret this will not complain about. 32 characters is the output
+#: width of the SHA-256 the signature is built on; a shorter key is the weakest
+#: part of an otherwise sound construction.
+MIN_SECRET_LENGTH = 32
+
+#: Distinguishes "use the process's Django settings" from an explicit
+#: ``None`` meaning "there are none".
+_UNSET = object()
+
+#: Secrets that were obviously never replaced.
+PLACEHOLDER_SECRETS = frozenset({
+    'secret', 'changeme', 'change-me', 'password', 'test', 'testing',
+    'key', 'signing-key', 'your-secret-here', 'todo', 'xxx',
+})
+
+
+class Finding:
+    """One thing worth saying about the configuration.
+
+    ``code`` is stable and greppable -- it is what a team puts in an ignore
+    list -- so it does not change once released.
+    """
+
+    __slots__ = ('level', 'code', 'summary', 'detail', 'fix')
+
+    def __init__(self, level, code, summary, detail='', fix=''):
+        self.level = level
+        self.code = code
+        self.summary = summary
+        self.detail = detail
+        self.fix = fix
+
+    def as_dict(self):
+        return {'level': self.level, 'code': self.code,
+                'summary': self.summary, 'detail': self.detail, 'fix': self.fix}
+
+    def __repr__(self):
+        return f'<Finding {self.level} {self.code}>'
+
+
+CHECKS = []
+
+
+def check(func):
+    """Register a check. Each one is a generator yielding :class:`Finding`."""
+    CHECKS.append(func)
+    return func
+
+
+# --- WHAT A CHECK GETS ------------------------------------------------------
+
+class Audit:
+    """The configuration, resolved once, plus the facts several checks share.
+
+    Checks ask this object rather than ``SETTINGS`` directly, so a caller can
+    audit a settings object that is not the process's own. That is what makes
+    the whole thing testable without wrapping every case in
+    ``override_settings``.
+    """
+
+    def __init__(self, settings=None, online=False, django=_UNSET):
+        self.settings = settings if settings is not None else SETTINGS
+        self.online = online
+        #: Django's own settings -- DEBUG and MIDDLEWARE -- which are a
+        #: different source from the library's. Passing it explicitly is what
+        #: lets a caller audit a configuration that is not the running one.
+        self.django = _get_django_settings() if django is _UNSET else django
+
+    # --- READING ---
+
+    def value(self, name, default=None):
+        return self.settings.get_value(name, default)
+
+    def django_value(self, name, default=None):
+        """A plain Django setting -- ``DEBUG``, ``MIDDLEWARE``.
+
+        Returns ``default`` when Django is not configured, which is a normal
+        way to run this: auditing a settings module that has not been through
+        ``django.setup()`` still checks everything that is not Django's.
+        """
+        if self.django is None:
+            return default
+        return getattr(self.django, name, default)
+
+    # --- DERIVED ---
+
+    @property
+    def profile_name(self):
+        return self.value('REMOTE_MODEL_SECURITY_PROFILE', 'public')
+
+    @property
+    def profile(self):
+        """The resolved profile, or ``None`` when the name is not one."""
+        return PROFILES.get(self.profile_name)
+
+    @property
+    def base_url(self):
+        return self.value('REMOTE_MODEL_BASE_URL', '') or ''
+
+    @property
+    def parsed_url(self):
+        return urlparse(self.base_url) if self.base_url else None
+
+    @property
+    def auth_method(self):
+        return self.value('REMOTE_MODEL_AUTH_METHOD', 'none') or 'none'
+
+    @property
+    def client_cert(self):
+        return self.value('REMOTE_MODEL_TLS_CLIENT_CERT')
+
+    @property
+    def spiffe_required(self):
+        return bool(self.value('REMOTE_MODEL_SPIFFE_TRUST_DOMAIN')
+                    or self.value('REMOTE_MODEL_SPIFFE_ALLOWED_IDS'))
+
+    @property
+    def token_configured(self):
+        return bool(self.value('REMOTE_MODEL_TOKEN_FILE')
+                    or self.value('REMOTE_MODEL_TOKEN_SOURCE'))
+
+    @property
+    def middleware(self):
+        return tuple(self.django_value('MIDDLEWARE', ()) or ())
+
+    def has_middleware(self, dotted_path):
+        return dotted_path in self.middleware
+
+    @property
+    def requires_https(self):
+        """Whether HTTPS is mandatory, honouring an explicit override."""
+        explicit = self.value('REMOTE_MODEL_REQUIRE_HTTPS')
+        if explicit is not None:
+            return bool(explicit)
+        return bool(self.profile and self.profile.require_https)
+
+    @property
+    def safe_base_url(self):
+        """The base URL with any password blanked out.
+
+        This module's first rule is that its output is safe to paste into an
+        issue. The summary block prints the base URL, and a URL is allowed to
+        carry credentials -- so it is redacted here rather than trusted not to
+        have any.
+        """
+        parsed = self.parsed_url
+        if parsed is None or not parsed.password:
+            return self.base_url
+        host = parsed.hostname or ''
+        if parsed.port:
+            host = f'{host}:{parsed.port}'
+        return parsed._replace(
+            netloc=f'{parsed.username}:***@{host}').geturl()
+
+    def read_text(self, path, limit=64 * 1024):
+        """Read a file, or return ``None``. Never raises, never logs content."""
+        try:
+            with open(path, encoding='utf-8', errors='replace') as handle:
+                return handle.read(limit)
+        except OSError:
+            return None
+
+
+# --- PROFILE AND DESTINATION ------------------------------------------------
+
+@check
+def profile_is_known(audit):
+    if audit.profile is not None:
+        return
+    yield Finding(
+        CRITICAL, 'profile.unknown',
+        f"Security profile '{audit.profile_name}' does not exist.",
+        'Building any backend raises SecurityError, so nothing that talks to '
+        'a remote service starts at all.',
+        f"Set REMOTE_MODEL_SECURITY_PROFILE to one of: "
+        f"{', '.join(sorted(PROFILES))}.")
+
+
+@check
+def dev_profile_outside_debug(audit):
+    if audit.profile_name != 'dev':
+        return
+    debug = audit.django_value('DEBUG')
+    if debug:
+        return
+    yield Finding(
+        CRITICAL if debug is False else WARNING, 'profile.dev-in-production',
+        "The 'dev' profile is active and DEBUG is not on.",
+        "'dev' allows plain HTTP, loopback, private addresses and hosts that "
+        'do not resolve. It exists so nobody has to switch protections off '
+        'one by one on their laptop; it is not a production posture.',
+        "Use 'internal' for calls inside a private network, 'public' for the "
+        'open internet.')
+
+
+@check
+def profile_left_at_the_default(audit):
+    if audit.django is None:
+        return
+    if hasattr(audit.django, 'REMOTE_MODEL_SECURITY_PROFILE'):
+        return
+    yield Finding(
+        NOTE, 'profile.unset',
+        "No REMOTE_MODEL_SECURITY_PROFILE is set, so 'public' applies.",
+        "'public' refuses plain HTTP and every private address. That is the "
+        'safe default, and it rejects ordinary intra-cluster traffic.',
+        "Declare the posture on purpose: 'internal' for a pod network or a "
+        'VPC.')
+
+
+@check
+def base_url_is_set(audit):
+    if audit.base_url:
+        return
+    yield Finding(
+        CRITICAL, 'base-url.missing',
+        'REMOTE_MODEL_BASE_URL is empty.',
+        'HttpBackend raises ConfigurationError at construction.',
+        'Set it globally, or per model through the backend overrides.')
+
+
+@check
+def base_url_is_well_formed(audit):
+    parsed = audit.parsed_url
+    if parsed is None:
+        return
+    if not parsed.scheme or not parsed.hostname:
+        yield Finding(
+            CRITICAL, 'base-url.malformed',
+            f"REMOTE_MODEL_BASE_URL '{audit.base_url}' is not an absolute URL.",
+            'Without a scheme and a host there is nothing to validate and '
+            'nothing to connect to.',
+            'Give the full origin: https://catalog.internal/api/v1')
+    elif parsed.scheme not in ('http', 'https'):
+        yield Finding(
+            CRITICAL, 'base-url.scheme',
+            f"REMOTE_MODEL_BASE_URL uses the '{parsed.scheme}' scheme.",
+            'Only http and https reach the transport this library speaks.')
+
+
+@check
+def base_url_requires_https(audit):
+    parsed = audit.parsed_url
+    if parsed is None or parsed.scheme != 'http' or not audit.requires_https:
+        return
+    yield Finding(
+        CRITICAL, 'base-url.plain-http',
+        f"The base URL is plain HTTP and the '{audit.profile_name}' profile "
+        f'requires HTTPS.',
+        'Every request is refused before it leaves the process.',
+        "Use https://, or the 'internal' profile if a service mesh already "
+        'encrypts this hop.')
+
+
+@check
+def base_url_carries_credentials(audit):
+    parsed = audit.parsed_url
+    if parsed is None or not (parsed.username or parsed.password):
+        return
+    yield Finding(
+        WARNING, 'base-url.credentials',
+        'The base URL carries credentials in its userinfo.',
+        'A URL is the most-copied string in a system: it reaches logs, '
+        'traces, error messages and exception reports, and none of them '
+        'redact it.',
+        'Move the credentials to REMOTE_MODEL_AUTH_METHOD and its config.')
+
+
+@check
+def base_url_host_is_blocked(audit):
+    parsed = audit.parsed_url
+    if parsed is None or not parsed.hostname:
+        return
+    if parsed.hostname.lower().rstrip('.') not in BLOCKED_HOSTNAMES:
+        return
+    yield Finding(
+        CRITICAL, 'base-url.metadata-host',
+        f"The base URL points at '{parsed.hostname}', a cloud metadata "
+        f'service.',
+        'Blocked in every profile, including dev: that endpoint hands out '
+        'the instance credentials.',
+        'This is almost always an SSRF payload that reached configuration.')
+
+
+@check
+def base_url_resolves(audit):
+    """Resolve the destination and classify what comes back. Online only."""
+    parsed = audit.parsed_url
+    profile = audit.profile
+    if not audit.online or parsed is None or not parsed.hostname or not profile:
+        return
+
+    literal = parse_ip_literal(parsed.hostname)
+    try:
+        addresses = resolve_hostname(parsed.hostname, use_cache=False)
+    except Exception as e:  # reported as a finding, not raised
+        if profile.block_unresolvable:
+            yield Finding(
+                CRITICAL, 'base-url.unresolvable',
+                f"'{parsed.hostname}' does not resolve.",
+                f'{e} A destination that cannot be checked cannot be trusted, '
+                f"so the '{profile.name}' profile refuses it.",
+                'Check DNS from wherever the service actually runs.')
+        else:
+            yield Finding(
+                NOTE, 'base-url.unresolvable',
+                f"'{parsed.hostname}' does not resolve.",
+                "The 'dev' profile lets it through: a test double or a proxy "
+                'usually serves the name.')
+        return
+
+    allowed = {'private': profile.allow_private,
+               'loopback': profile.allow_loopback}
+    for address in addresses:
+        kind = classify_address(address)
+        if kind is None:
+            continue
+        if allowed.get(kind):
+            yield Finding(
+                NOTE, 'base-url.address-class',
+                f"'{parsed.hostname}' resolves to {address} ({kind}), which "
+                f"the '{profile.name}' profile allows.")
+            continue
+        yield Finding(
+            CRITICAL, 'base-url.address-refused',
+            f"'{parsed.hostname}' resolves to {address}, which is {kind}.",
+            f"The '{profile.name}' profile refuses it, so every request fails "
+            f'with SecurityError.',
+            "Use the 'internal' profile if this really is a private network."
+            if kind in ('private', 'loopback')
+            else 'No profile allows this address class.')
+
+    if literal is not None:
+        yield Finding(
+            NOTE, 'base-url.ip-literal',
+            'The base URL is an IP literal, not a name.',
+            'TLS then has to match the address against an IP SAN, which most '
+            'certificates do not carry, and the address cannot move without a '
+            'configuration change.')
+
+
+@check
+def allowed_hosts_is_open(audit):
+    if audit.value('REMOTE_MODEL_ALLOWED_HOSTS') or audit.profile_name == 'dev':
+        return
+    yield Finding(
+        NOTE, 'allowed-hosts.unset',
+        'REMOTE_MODEL_ALLOWED_HOSTS is unset, so any host that passes the '
+        'profile is a valid destination.',
+        'The profile still blocks address classes, but a URL that reaches '
+        'configuration -- or a redirect -- can name any public host.',
+        'List the services this one is allowed to call.')
+
+
+# --- IDENTITY ---------------------------------------------------------------
+
+@check
+def auth_method_exists(audit):
+    from .backends.auth import get_available_auth_methods
+    available = get_available_auth_methods()
+    if audit.auth_method in available:
+        return
+    yield Finding(
+        CRITICAL, 'auth.unknown-method',
+        f"REMOTE_MODEL_AUTH_METHOD is '{audit.auth_method}', which is not a "
+        f'registered method.',
+        'Building a backend raises AuthError.',
+        f"Choose one of: {', '.join(available)}.")
+
+
+@check
+def session_auth_is_broken(audit):
+    if audit.auth_method != 'session':
+        return
+    yield Finding(
+        CRITICAL, 'auth.session-unusable',
+        "auth_method 'session' does not work.",
+        'It builds a Django SessionStore and then asks it for `.headers`, '
+        'which raises AttributeError on the first request. A known defect, '
+        'recorded in STATE.md -- not something in this configuration.',
+        'Use token, jwt, service_token, or a client certificate.')
+
+
+@check
+def profile_requires_an_identity(audit):
+    profile = audit.profile
+    if profile is None or not profile.require_identity:
+        return
+    if audit.auth_method != 'none' or audit.client_cert:
+        return
+    yield Finding(
+        CRITICAL, 'identity.missing',
+        f"The '{profile.name}' profile requires an identity and none is "
+        f'configured.',
+        'On a private network the transport is trusted to the mesh, so the '
+        "caller's identity is the only thing separating a legitimate request "
+        'from anything else that reached the pod network. HttpBackend refuses '
+        'to build.',
+        'Set REMOTE_MODEL_AUTH_METHOD, or REMOTE_MODEL_TLS_CLIENT_CERT for '
+        'mTLS.')
+
+
+@check
+def requests_carry_no_identity(audit):
+    if audit.profile_name != 'public' or audit.auth_method != 'none':
+        return
+    if audit.client_cert or audit.value('REMOTE_MODEL_SIGNING_KEY'):
+        return
+    yield Finding(
+        NOTE, 'identity.anonymous',
+        'Requests carry no identity at all.',
+        'Correct for a genuinely public API; a mistake for anything else.')
+
+
+@check
+def identity_headers_are_trusted(audit):
+    if not audit.value('REMOTE_MODEL_TRUST_IDENTITY_HEADERS'):
+        return
+    user_header = audit.value('REMOTE_MODEL_USER_HEADER', 'X-User-Id')
+    yield Finding(
+        WARNING, 'identity.trusted-headers',
+        'REMOTE_MODEL_TRUST_IDENTITY_HEADERS is on.',
+        f'Any client that can reach this service can send `{user_header}: 1` '
+        f'and be believed. That is an impersonation primitive. It is only '
+        f'safe behind a gateway or mesh guaranteed to strip the header and '
+        f're-set it from an authenticated identity.',
+        'Turn it off unless something in front always overwrites these '
+        'headers.')
+
+
+# --- TLS --------------------------------------------------------------------
+
+@check
+def tls_verification_is_off(audit):
+    if audit.value('REMOTE_MODEL_TLS_VERIFY', True):
+        return
+    if audit.profile_name == 'dev':
+        yield Finding(
+            WARNING, 'tls.verify-off-dev',
+            "TLS verification is off under the 'dev' profile.",
+            'Allowed here, and only here. It must not follow this settings '
+            'file into another environment.')
+        return
+    yield Finding(
+        CRITICAL, 'tls.verify-off',
+        'REMOTE_MODEL_TLS_VERIFY is False.',
+        'An unverified TLS connection is encrypted to whoever answered, which '
+        'is exactly no guarantee: any host on the path can terminate it, read '
+        'every request and rewrite every response. TLSConfig refuses this '
+        "outside 'dev', so no backend will build.",
+        'Point REMOTE_MODEL_TLS_CA_BUNDLE at the CA that signed the peer, '
+        'instead of switching verification off.')
+
+
+@check
+def tls_paths_exist(audit):
+    for name, path, allow_directory in (
+        ('REMOTE_MODEL_TLS_CLIENT_CERT', audit.client_cert, False),
+        ('REMOTE_MODEL_TLS_CLIENT_KEY',
+         audit.value('REMOTE_MODEL_TLS_CLIENT_KEY'), False),
+        ('REMOTE_MODEL_TLS_CA_BUNDLE',
+         audit.value('REMOTE_MODEL_TLS_CA_BUNDLE'), True),
+    ):
+        if not path:
+            continue
+        exists = os.path.exists(path) if allow_directory else os.path.isfile(path)
+        if not exists:
+            yield Finding(
+                CRITICAL, 'tls.missing-file',
+                f"{name} points at '{path}', which does not exist.",
+                'TLSConfig checks paths at construction, so every backend '
+                'raises ConfigurationError.',
+                'Check the mount path: a projected secret appears after the '
+                'container starts.')
+        elif not os.access(path, os.R_OK):
+            yield Finding(
+                CRITICAL, 'tls.unreadable',
+                f"{name} points at '{path}', which this process cannot read.",
+                'Usually a file mode, or a mount that dropped the uid.')
+
+
+@check
+def tls_key_without_a_certificate(audit):
+    if not audit.value('REMOTE_MODEL_TLS_CLIENT_KEY') or audit.client_cert:
+        return
+    yield Finding(
+        CRITICAL, 'tls.key-without-cert',
+        'A private key is configured with no client certificate.',
+        'A key on its own presents no identity; TLSConfig refuses it.',
+        'Set REMOTE_MODEL_TLS_CLIENT_CERT as well.')
+
+
+@check
+def client_certificate_carries_its_key(audit):
+    """A cert with no key, and no key path, fails deep inside OpenSSL.
+
+    The error is ``[SSL] PEM lib``, which says nothing about the cause. Worth
+    one read of a file that is already on disk.
+    """
+    cert = audit.client_cert
+    if not cert or audit.value('REMOTE_MODEL_TLS_CLIENT_KEY'):
+        return
+    if not os.path.isfile(cert):
+        return
+    content = audit.read_text(cert)
+    if content is None:
+        return
+    if 'BEGIN CERTIFICATE' not in content:
+        yield Finding(
+            CRITICAL, 'tls.cert-not-pem',
+            f"'{cert}' does not contain a PEM certificate.",
+            'requests wants PEM. A DER file, or a symlink to something that '
+            'is no longer there, fails at handshake time.')
+    elif 'PRIVATE KEY' not in content:
+        yield Finding(
+            CRITICAL, 'tls.cert-without-key',
+            f"'{cert}' holds a certificate but no private key, and no "
+            f'REMOTE_MODEL_TLS_CLIENT_KEY is set.',
+            'The handshake fails with an OpenSSL PEM error that names nothing '
+            'useful.',
+            'Point REMOTE_MODEL_TLS_CLIENT_KEY at the key file.')
+
+
+@check
+def spiffe_without_a_client_certificate(audit):
+    if not audit.spiffe_required or audit.client_cert:
+        return
+    yield Finding(
+        WARNING, 'spiffe.one-way',
+        'A SPIFFE identity is required of the peer, but this side presents no '
+        'certificate.',
+        'Identity is one-way: this process checks who it is talking to, and '
+        'the peer cannot check back. Workload identity is normally mutual.',
+        'Set REMOTE_MODEL_TLS_CLIENT_CERT to the SVID the platform writes.')
+
+
+@check
+def spiffe_needs_verification(audit):
+    if not audit.spiffe_required or audit.value('REMOTE_MODEL_TLS_VERIFY', True):
+        return
+    yield Finding(
+        CRITICAL, 'spiffe.unverified',
+        'A SPIFFE identity is required while TLS verification is off.',
+        'The identity is read out of the peer certificate. An unverified '
+        'chain proves nothing about that certificate, so the check is '
+        'theatre: anyone can present a self-signed cert with any SPIFFE ID in '
+        'it. TLSConfig refuses the combination.',
+        'Turn verification back on, with the trust domain CA as the bundle.')
+
+
+@check
+def spiffe_ids_are_well_formed(audit):
+    from .tls import parse_spiffe_id
+    for value in audit.value('REMOTE_MODEL_SPIFFE_ALLOWED_IDS') or ():
+        if parse_spiffe_id(value) is None:
+            yield Finding(
+                CRITICAL, 'spiffe.malformed-id',
+                f"'{value}' is not a SPIFFE ID.",
+                'SpiffeVerifier compares exact strings, so an ID that cannot '
+                'be parsed never matches and every connection is refused.',
+                'The shape is spiffe://<trust domain>/<path>.')
+
+
+# --- SERVICE TOKENS ---------------------------------------------------------
+
+@check
+def token_source_is_unambiguous(audit):
+    if not (audit.value('REMOTE_MODEL_TOKEN_FILE')
+            and audit.value('REMOTE_MODEL_TOKEN_SOURCE')):
+        return
+    yield Finding(
+        CRITICAL, 'token.two-sources',
+        'Both REMOTE_MODEL_TOKEN_FILE and REMOTE_MODEL_TOKEN_SOURCE are set.',
+        'build_source() refuses rather than guessing which one wins.',
+        'Keep one.')
+
+
+@check
+def token_source_imports(audit):
+    path = audit.value('REMOTE_MODEL_TOKEN_SOURCE')
+    if not path or not isinstance(path, str):
+        return
+    error = _import_error(path)
+    if error:
+        yield Finding(
+            CRITICAL, 'token.source-unimportable',
+            f"REMOTE_MODEL_TOKEN_SOURCE '{path}' cannot be imported.",
+            error, 'Check the dotted path.')
+
+
+@check
+def token_file_is_present(audit):
+    path = audit.value('REMOTE_MODEL_TOKEN_FILE')
+    if not path:
+        return
+    if not os.path.isfile(path):
+        yield Finding(
+            CRITICAL, 'token.file-missing',
+            f"REMOTE_MODEL_TOKEN_FILE '{path}' does not exist.",
+            'FileTokenSource reads it on every fetch, so the first request '
+            'raises.',
+            'A projected Kubernetes service account token appears under '
+            '/var/run/secrets/ once the pod starts.')
+    elif not os.access(path, os.R_OK):
+        yield Finding(
+            CRITICAL, 'token.file-unreadable',
+            f"REMOTE_MODEL_TOKEN_FILE '{path}' cannot be read by this "
+            f'process.')
+
+
+@check
+def token_on_disk_is_usable(audit):
+    """Read the claims of the token that is actually there.
+
+    Only the claims, never the token. An expired token in the file is the
+    commonest cause of a service that authenticated yesterday and does not
+    today, and it is visible from here without sending a single request.
+    """
+    import time
+
+    from .tokens import ServiceToken
+
+    path = audit.value('REMOTE_MODEL_TOKEN_FILE')
+    if not path or not os.path.isfile(path):
+        return
+    raw = audit.read_text(path)
+    if raw is None:
+        return
+    raw = raw.strip()
+    if not raw:
+        yield Finding(
+            CRITICAL, 'token.file-empty',
+            f"REMOTE_MODEL_TOKEN_FILE '{path}' is empty.")
+        return
+
+    token = ServiceToken.parse(raw)
+    now = time.time()
+    if token.expires_at is None:
+        yield Finding(
+            NOTE, 'token.no-expiry',
+            'The token on disk declares no expiry.',
+            'Either it is opaque rather than a JWT, or it never expires. '
+            'Without an `exp`, TokenManager cannot refresh ahead of time: it '
+            'only replaces the token after the callee has rejected it.')
+    elif token.expired(now):
+        yield Finding(
+            CRITICAL, 'token.expired',
+            f'The token on disk expired {_duration(now - token.expires_at)} '
+            f'ago.',
+            'Every request using it is rejected by the callee.',
+            'Whatever writes this file has stopped. Check the projected '
+            'volume or the sidecar.')
+    elif token.expires_within(
+            _number(audit.value('REMOTE_MODEL_TOKEN_LEEWAY', 30.0), 30.0), now):
+        yield Finding(
+            NOTE, 'token.expiring',
+            'The token on disk is inside its refresh window.',
+            'Normal: TokenManager replaces it on the next call.')
+
+    audience = audit.value('REMOTE_MODEL_TOKEN_AUDIENCE')
+    if audience and token.audience and not token.for_audience(audience):
+        yield Finding(
+            CRITICAL, 'token.audience-mismatch',
+            f'The token on disk is minted for {list(token.audience)}, but '
+            f"REMOTE_MODEL_TOKEN_AUDIENCE is '{audience}'.",
+            'TokenManager refuses to send it, so every request raises '
+            'SecurityError before reaching the network.',
+            'One of the two is wrong -- usually the audience was copied from '
+            'another service.')
+
+
+@check
+def token_has_an_audience(audit):
+    if not audit.token_configured:
+        return
+    if audit.value('REMOTE_MODEL_TOKEN_AUDIENCE'):
+        return
+    yield Finding(
+        WARNING, 'token.no-audience',
+        'A service token is configured with no expected audience.',
+        'The audience check is what stops a confused deputy: a token minted '
+        'for the catalog service, attached to a call to billing, hands '
+        'billing a working credential it can replay against catalog. Nothing '
+        'looks wrong at either end. With no REMOTE_MODEL_TOKEN_AUDIENCE that '
+        'check never runs.',
+        "Set it to the callee's identifier, exactly as the issuer writes it "
+        'into `aud`.')
+
+
+@check
+def audience_without_a_token(audit):
+    if audit.token_configured or not audit.value('REMOTE_MODEL_TOKEN_AUDIENCE'):
+        return
+    yield Finding(
+        NOTE, 'token.audience-unused',
+        'REMOTE_MODEL_TOKEN_AUDIENCE is set but no token source is.',
+        'Nothing reads it.')
+
+
+@check
+def service_token_auth_has_a_source(audit):
+    if audit.auth_method != 'service_token' or audit.token_configured:
+        return
+    yield Finding(
+        CRITICAL, 'token.auth-without-source',
+        "REMOTE_MODEL_AUTH_METHOD is 'service_token' but neither "
+        'REMOTE_MODEL_TOKEN_FILE nor REMOTE_MODEL_TOKEN_SOURCE is set.',
+        'There is nowhere to fetch a token from.')
+
+
+@check
+def token_leeway_is_sane(audit):
+    if not audit.token_configured:
+        return
+    raw = audit.value('REMOTE_MODEL_TOKEN_LEEWAY', 30.0)
+    leeway = _number(raw, None)
+    if leeway is None:
+        yield Finding(
+            CRITICAL, 'token.leeway-invalid',
+            f'REMOTE_MODEL_TOKEN_LEEWAY is {raw!r}, which is not a number.')
+    elif leeway <= 0:
+        yield Finding(
+            WARNING, 'token.leeway-zero',
+            f'REMOTE_MODEL_TOKEN_LEEWAY is {leeway:g}.',
+            'The token is only replaced once it has already expired, so every '
+            'rotation opens a window of failures -- widened by any clock '
+            'disagreement with the issuer.',
+            'Thirty seconds is the default for a reason.')
+    elif leeway > 3600:
+        yield Finding(
+            WARNING, 'token.leeway-huge',
+            f'REMOTE_MODEL_TOKEN_LEEWAY is {_duration(leeway)}.',
+            'A leeway longer than the token lives means it counts as expiring '
+            'the moment it is issued, and every call tries to refresh.')
+
+
+# --- REQUEST SIGNING --------------------------------------------------------
+
+@check
+def signing_key_id_without_a_key(audit):
+    if audit.value('REMOTE_MODEL_SIGNING_KEY'):
+        return
+    if not audit.value('REMOTE_MODEL_SIGNING_KEY_ID'):
+        return
+    yield Finding(
+        WARNING, 'signing.key-id-without-key',
+        'REMOTE_MODEL_SIGNING_KEY_ID is set but REMOTE_MODEL_SIGNING_KEY is '
+        'not.',
+        'No signer is built and nothing is signed. The setting that is there '
+        'suggests otherwise, which is how this stays unnoticed.',
+        'Set the key, or remove the id.')
+
+
+@check
+def signing_key_is_strong(audit):
+    secret = audit.value('REMOTE_MODEL_SIGNING_KEY')
+    if not secret or not isinstance(secret, str):
+        return
+    if secret.strip().lower() in PLACEHOLDER_SECRETS:
+        yield Finding(
+            CRITICAL, 'signing.placeholder-key',
+            'REMOTE_MODEL_SIGNING_KEY is a placeholder value.',
+            'It was never replaced. Anyone can guess it, and a signature '
+            'anyone can produce authorises anyone.')
+    elif len(secret) < MIN_SECRET_LENGTH:
+        yield Finding(
+            WARNING, 'signing.short-key',
+            f'REMOTE_MODEL_SIGNING_KEY is {len(secret)} characters.',
+            f'HMAC-SHA256 is only as strong as its key. Below '
+            f'{MIN_SECRET_LENGTH} characters the key becomes the weakest part '
+            f'of an otherwise sound construction.',
+            'Generate one: python -c "import secrets; '
+            'print(secrets.token_urlsafe(32))"')
+
+
+@check
+def signing_without_a_key_id(audit):
+    if not audit.value('REMOTE_MODEL_SIGNING_KEY'):
+        return
+    if audit.value('REMOTE_MODEL_SIGNING_KEY_ID'):
+        return
+    yield Finding(
+        NOTE, 'signing.no-key-id',
+        'Requests are signed without a key id.',
+        'The callee then has to be configured with a single bare secret, so '
+        'it cannot tell its callers apart and cannot rotate one key without '
+        'stopping everyone at once.',
+        "Set REMOTE_MODEL_SIGNING_KEY_ID to this service's name.")
+
+
+@check
+def verification_keys_without_the_middleware(audit):
+    if not audit.value('REMOTE_MODEL_SIGNING_KEYS'):
+        return
+    if audit.django is None or audit.has_middleware(SIGNATURE_MIDDLEWARE):
+        return
+    yield Finding(
+        CRITICAL, 'signing.middleware-missing',
+        'REMOTE_MODEL_SIGNING_KEYS is configured but RemoteSignatureMiddleware '
+        'is not installed.',
+        'Nothing verifies anything. Unsigned requests are served exactly as '
+        'before, and the keys sitting in settings make it look as though they '
+        'are not.',
+        f"Add '{SIGNATURE_MIDDLEWARE}' near the top of MIDDLEWARE.")
+
+
+@check
+def the_middleware_without_verification_keys(audit):
+    if audit.django is None or not audit.has_middleware(SIGNATURE_MIDDLEWARE):
+        return
+    if audit.value('REMOTE_MODEL_SIGNING_KEYS'):
+        return
+    yield Finding(
+        CRITICAL, 'signing.keys-missing',
+        'RemoteSignatureMiddleware is installed with no '
+        'REMOTE_MODEL_SIGNING_KEYS.',
+        'It raises ConfigurationError at startup rather than serving '
+        'unverified traffic, so the process will not boot.',
+        'Configure the keys, or remove the middleware.')
+
+
+@check
+def the_middleware_is_high_in_the_stack(audit):
+    """It reads ``request.body``; whatever consumed the stream first wins.
+
+    Django's own middleware does not touch the body, so the concrete
+    statement worth making is about *third-party* middleware above it.
+    """
+    if audit.django is None or not audit.has_middleware(SIGNATURE_MIDDLEWARE):
+        return
+    stack = audit.middleware
+    above = [entry for entry in stack[:stack.index(SIGNATURE_MIDDLEWARE)]
+             if not entry.startswith(('django.', 'remote_framework.'))]
+    if not above:
+        return
+    yield Finding(
+        WARNING, 'signing.middleware-position',
+        f'RemoteSignatureMiddleware sits below {len(above)} third-party '
+        f'middleware.',
+        f'It verifies `request.body`. Anything above it that reads or '
+        f'rewrites the stream leaves a different body to verify, or none at '
+        f'all. Above it: {", ".join(above)}.',
+        'Move it to the top of MIDDLEWARE.')
+
+
+@check
+def signature_max_age(audit):
+    if not (audit.value('REMOTE_MODEL_SIGNING_KEYS')
+            or audit.value('REMOTE_MODEL_SIGNING_KEY')):
+        return
+    raw = audit.value('REMOTE_MODEL_SIGNATURE_MAX_AGE', 300.0)
+    max_age = _number(raw, None)
+    if max_age is None:
+        yield Finding(
+            CRITICAL, 'signing.max-age-invalid',
+            f'REMOTE_MODEL_SIGNATURE_MAX_AGE is {raw!r}, not a number.')
+    elif max_age > 900:
+        yield Finding(
+            WARNING, 'signing.max-age-long',
+            f'A captured signature stays replayable for {_duration(max_age)}.',
+            'The nonce store is the only thing refusing a replay inside that '
+            'window, and it has to hold every nonce seen for the whole of it. '
+            'A longer window is a bigger store and a longer exposure.')
+    elif max_age < 30:
+        yield Finding(
+            WARNING, 'signing.max-age-short',
+            f'REMOTE_MODEL_SIGNATURE_MAX_AGE is {_duration(max_age)}.',
+            'Clocks on two machines routinely differ by more than that. '
+            'Legitimate requests get refused, and the failure looks exactly '
+            'like a wrong key.')
+
+
+@check
+def nonce_store_is_per_process(audit):
+    if audit.django is None or not audit.has_middleware(SIGNATURE_MIDDLEWARE):
+        return
+    if audit.value('REMOTE_MODEL_SIGNATURE_NONCE_STORE'):
+        return
+    yield Finding(
+        WARNING, 'signing.nonce-store-local',
+        'Replay protection uses the default in-process nonce store.',
+        'Behind more than one worker, a replayed request that lands on a '
+        'different process has never been seen there, and is accepted. The '
+        'protection only holds for a single-process deployment.',
+        "Set REMOTE_MODEL_SIGNATURE_NONCE_STORE to "
+        "'remote_framework.signing.DjangoCacheNonceStore' with a shared cache. "
+        'Redis or memcached -- LocMemCache is per-process too.')
+
+
+@check
+def nonce_store_imports(audit):
+    path = audit.value('REMOTE_MODEL_SIGNATURE_NONCE_STORE')
+    if not path or not isinstance(path, str):
+        return
+    error = _import_error(path)
+    if error:
+        yield Finding(
+            CRITICAL, 'signing.nonce-store-unimportable',
+            f"REMOTE_MODEL_SIGNATURE_NONCE_STORE '{path}' cannot be imported.",
+            error + ' The middleware refuses to start rather than fall back '
+            'to weaker protection than was configured.')
+
+
+@check
+def every_path_requires_a_signature(audit):
+    if audit.django is None or not audit.has_middleware(SIGNATURE_MIDDLEWARE):
+        return
+    if audit.value('REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES'):
+        return
+    yield Finding(
+        NOTE, 'signing.every-path',
+        'Every path requires a signature.',
+        'Health checks, static files and anything a load balancer asks for '
+        'answer 401, because none of them can sign.',
+        'Set REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES to the service-to-'
+        "service routes, e.g. ['/api/internal/'].")
+
+
+# --- DEADLINES, RETRIES, BREAKER --------------------------------------------
+
+@check
+def deadline_without_the_middleware(audit):
+    if audit.value('REMOTE_MODEL_DEADLINE') is None:
+        return
+    if audit.django is None or audit.has_middleware(DEADLINE_MIDDLEWARE):
+        return
+    yield Finding(
+        WARNING, 'deadline.middleware-missing',
+        'REMOTE_MODEL_DEADLINE is set but RemoteDeadlineMiddleware is not '
+        'installed.',
+        'Only that middleware installs the budget, so inbound requests run '
+        'without one and the setting does nothing.',
+        f"Add '{DEADLINE_MIDDLEWARE}' to MIDDLEWARE.")
+
+
+@check
+def context_propagation_without_the_middleware(audit):
+    if not audit.value('REMOTE_MODEL_PROPAGATE_CONTEXT', True):
+        return
+    if audit.django is None or audit.has_middleware(CONTEXT_MIDDLEWARE):
+        return
+    yield Finding(
+        NOTE, 'context.middleware-missing',
+        'Context propagation is on but RemoteContextMiddleware is not '
+        'installed.',
+        'Outbound calls still carry whatever a caller sets by hand; nothing '
+        'is picked up from inbound requests automatically.')
+
+
+@check
+def worst_case_latency(audit):
+    """The number nobody computes until an incident makes them.
+
+    Retries multiply the timeout, and without a deadline nothing caps the
+    product. A worker blocked for two minutes on one call is how a slow
+    dependency becomes an outage in a service that is itself healthy.
+    """
+    timeout = _number(audit.value('REMOTE_MODEL_TIMEOUT', 30), None)
+    retries = _number(audit.value('REMOTE_MODEL_MAX_RETRIES', 3), None)
+    backoff = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF', 0.5), None)
+    ceiling = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF_MAX', 30.0), None)
+    if None in (timeout, retries, backoff, ceiling):
+        yield Finding(
+            CRITICAL, 'resilience.not-numbers',
+            'One of the timeout or retry settings is not a number.',
+            'REMOTE_MODEL_TIMEOUT, _MAX_RETRIES, _RETRY_BACKOFF and '
+            '_RETRY_BACKOFF_MAX all have to be numeric.')
+        return
+
+    retries = max(int(retries), 0)
+    attempts = retries + 1
+    # Full jitter draws from [0, base * 2**n], so the worst case is the top of
+    # that range, capped by the ceiling.
+    waiting = sum(min(backoff * (2 ** n), ceiling) for n in range(retries))
+    worst = attempts * timeout + waiting
+    deadline = _number(audit.value('REMOTE_MODEL_DEADLINE'), None)
+
+    if deadline is None:
+        yield Finding(
+            WARNING if worst > 60 else NOTE, 'resilience.worst-case',
+            f'One operation can take up to {_duration(worst)} '
+            f'({attempts} attempts of {_duration(timeout)}, plus backoff).',
+            'No REMOTE_MODEL_DEADLINE caps it, so a worker stays blocked for '
+            'the whole of it.',
+            'Set a deadline: it clamps every socket timeout and cuts retries '
+            'short once the budget is gone.')
+    elif worst > deadline:
+        yield Finding(
+            NOTE, 'resilience.retries-clipped',
+            f'The retry budget ({_duration(worst)}) is larger than the '
+            f'deadline ({_duration(deadline)}).',
+            'The deadline wins, which is the right way round -- but the later '
+            'attempts configured here will rarely run.')
+
+
+@check
+def backoff_ceiling_below_its_base(audit):
+    backoff = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF', 0.5), None)
+    ceiling = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF_MAX', 30.0), None)
+    if backoff is None or ceiling is None or ceiling >= backoff:
+        return
+    yield Finding(
+        WARNING, 'resilience.backoff-inverted',
+        f'REMOTE_MODEL_RETRY_BACKOFF_MAX ({ceiling:g}) is below '
+        f'REMOTE_MODEL_RETRY_BACKOFF ({backoff:g}).',
+        'The ceiling applies from the first retry, so the delay is a constant '
+        'and the exponential growth never happens.')
+
+
+@check
+def retries_without_a_breaker(audit):
+    if audit.value('REMOTE_MODEL_CIRCUIT_BREAKER', True):
+        return
+    retries = audit.value('REMOTE_MODEL_MAX_RETRIES', 3)
+    if not retries:
+        yield Finding(
+            NOTE, 'resilience.no-breaker',
+            'The circuit breaker is off.',
+            'Every request to a service that is down pays the full timeout.')
+        return
+    yield Finding(
+        WARNING, 'resilience.retries-without-breaker',
+        f'Retries are on ({retries}) and the circuit breaker is off.',
+        'While a dependency is down, every request pays the full timeout once '
+        'per attempt, and the retries add load to a service that is already '
+        'failing.')
+
+
+# --- TRANSPORT --------------------------------------------------------------
+
+@check
+def address_pinning_is_off(audit):
+    if audit.value('REMOTE_MODEL_PIN_ADDRESS', True):
+        return
+    yield Finding(
+        WARNING, 'transport.pinning-off',
+        'REMOTE_MODEL_PIN_ADDRESS is off.',
+        'The destination is then resolved twice: once by the validator, again '
+        'by the socket layer. A DNS answer that changes between the two -- '
+        'which whoever controls the name can arrange -- means the address '
+        'that was checked is not the address that is reached.',
+        'Leave it on unless a custom transport adapter has to own the '
+        'connection.')
+
+
+@check
+def a_proxy_is_configured(audit):
+    proxies = sorted(name for name in ('HTTPS_PROXY', 'https_proxy',
+                                       'HTTP_PROXY', 'http_proxy')
+                     if os.environ.get(name))
+    if not proxies:
+        return
+    yield Finding(
+        WARNING, 'transport.proxy',
+        f"A proxy is set in the environment ({', '.join(proxies)}).",
+        'requests builds its own connection pools for proxied traffic, so it '
+        'never reaches the pinned connection class. The address checks still '
+        'run, but the proxy resolves the name itself and connects wherever it '
+        'likes: SSRF protection is then only as good as the proxy.',
+        'Add these destinations to NO_PROXY, or drop the proxy for '
+        'service-to-service calls.')
+
+
+# --- OBSERVABILITY ----------------------------------------------------------
+
+@check
+def instrumentation_imports(audit):
+    path = audit.value('REMOTE_MODEL_INSTRUMENTATION')
+    if not path or not isinstance(path, str):
+        return
+    error = _import_error(path)
+    if error:
+        yield Finding(
+            CRITICAL, 'observability.unimportable',
+            f"REMOTE_MODEL_INSTRUMENTATION '{path}' cannot be imported.", error)
+        return
+    if 'otel' not in path.lower():
+        return
+    try:
+        importlib.import_module('opentelemetry.trace')
+    except ImportError:
+        yield Finding(
+            CRITICAL, 'observability.otel-missing',
+            'The OpenTelemetry adapter is configured but the package is not '
+            'installed.',
+            'Install the extra: pip install django-remote-framework[otel]')
+
+
+@check
+def trace_propagation_is_off(audit):
+    if audit.value('REMOTE_MODEL_PROPAGATE_TRACE', True):
+        return
+    yield Finding(
+        NOTE, 'observability.trace-off',
+        '`traceparent` is not propagated.',
+        'The callee starts a new trace, so one request crossing three '
+        'services appears as three unrelated traces.')
+
+
+# --- HELPERS ----------------------------------------------------------------
+
+def _import_error(dotted_path):
+    """Return why ``dotted_path`` cannot be imported, or ``''``."""
+    module_path, _, name = dotted_path.rpartition('.')
+    if not module_path or not name:
+        return f"'{dotted_path}' is not a dotted path."
+    try:
+        module = importlib.import_module(module_path)
+    except Exception as e:  # reported as a finding, not raised
+        return f'{type(e).__name__}: {e}'
+    if not hasattr(module, name):
+        return f"'{module_path}' has no attribute '{name}'."
+    return ''
+
+
+def _number(value, default):
+    """``float(value)``, or ``default`` when it is not a number."""
+    if isinstance(value, bool) or value is None:
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _duration(seconds):
+    """Human-sized seconds. Report numbers people can react to."""
+    seconds = float(seconds)
+    if seconds < 90:
+        return f'{seconds:g}s'
+    minutes = seconds / 60
+    if minutes < 90:
+        return f'{minutes:.0f}m'
+    hours = minutes / 60
+    if hours < 48:
+        return f'{hours:.0f}h'
+    return f'{hours / 24:.0f}d'
+
+
+# --- RUNNING ----------------------------------------------------------------
+
+class Report:
+    """The findings, plus enough context to read them."""
+
+    __slots__ = ('findings', 'checked', 'summary')
+
+    def __init__(self, findings, checked, summary):
+        self.findings = findings
+        self.checked = checked
+        self.summary = summary
+
+    def count(self, level):
+        return sum(1 for finding in self.findings if finding.level == level)
+
+    @property
+    def critical(self):
+        return self.count(CRITICAL)
+
+    @property
+    def warnings(self):
+        return self.count(WARNING)
+
+    @property
+    def notes(self):
+        return self.count(NOTE)
+
+    def codes(self):
+        return [finding.code for finding in self.findings]
+
+    def failed(self, strict=False):
+        """Whether this run should fail a build.
+
+        Warnings do not fail by default. A doctor that goes red on day one for
+        the in-process nonce store is a doctor nobody runs on day two;
+        ``--strict`` is there for teams that have cleared them.
+        """
+        if strict:
+            return bool(self.critical or self.warnings)
+        return bool(self.critical)
+
+    def as_dict(self):
+        return {
+            'summary': self.summary,
+            'checks': self.checked,
+            'counts': {CRITICAL: self.critical, WARNING: self.warnings,
+                       NOTE: self.notes},
+            'findings': [finding.as_dict() for finding in self.findings],
+        }
+
+
+def describe(audit):
+    """The configuration in one block, so a finding can be read in context."""
+    from . import __version__
+
+    tls = []
+    if audit.client_cert:
+        tls.append('client cert')
+    if audit.value('REMOTE_MODEL_TLS_CA_BUNDLE'):
+        tls.append('custom CA')
+    if not audit.value('REMOTE_MODEL_TLS_VERIFY', True):
+        tls.append('UNVERIFIED')
+    if audit.spiffe_required:
+        tls.append('SPIFFE ' + (audit.value('REMOTE_MODEL_SPIFFE_TRUST_DOMAIN')
+                                or 'by id'))
+
+    signs = bool(audit.value('REMOTE_MODEL_SIGNING_KEY'))
+    verifies = bool(audit.value('REMOTE_MODEL_SIGNING_KEYS'))
+    return {
+        'version': __version__,
+        'profile': audit.profile_name,
+        'base_url': audit.safe_base_url or '(unset)',
+        'auth': audit.auth_method,
+        'tls': ', '.join(tls) or 'defaults',
+        'token': ('file' if audit.value('REMOTE_MODEL_TOKEN_FILE')
+                  else 'source' if audit.value('REMOTE_MODEL_TOKEN_SOURCE')
+                  else 'none'),
+        'signing': ('signs and verifies' if signs and verifies
+                    else 'signs outbound' if signs
+                    else 'verifies inbound' if verifies
+                    else 'none'),
+        'django': 'configured' if audit.django is not None else 'not configured',
+        'online': audit.online,
+    }
+
+
+def run(settings=None, online=False, checks=None, django=_UNSET):
+    """Run every check and return a :class:`Report`.
+
+    ``settings`` and ``django`` are two different sources -- the library's
+    settings and Django's own -- and default to the running process's. A check
+    that raises becomes a finding instead of taking the run down with it: a
+    doctor that crashes on the first surprise tells you less than one that
+    finishes.
+    """
+    audit = Audit(settings=settings, online=online, django=django)
+    selected = CHECKS if checks is None else list(checks)
+    findings = []
+    for func in selected:
+        try:
+            findings.extend(func(audit) or ())
+        except Exception as e:  # reported as a finding, not raised
+            findings.append(Finding(
+                WARNING, 'doctor.check-failed',
+                f"The check '{func.__name__}' could not run.",
+                f'{type(e).__name__}: {e}',
+                'This is a bug in the doctor, not necessarily in the '
+                'configuration.'))
+    findings.sort(key=lambda finding: (LEVEL_ORDER[finding.level], finding.code))
+    return Report(findings, len(selected), describe(audit))
