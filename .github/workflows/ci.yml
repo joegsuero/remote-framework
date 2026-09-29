@@ -17,6 +17,11 @@ jobs:
   test:
     name: py${{ matrix.python-version }} / Django ${{ matrix.django-version }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # So a failing job can say what failed in a place that can be read
+      # without downloading the run log.
+      pull-requests: write
     strategy:
       fail-fast: false
       matrix:
@@ -83,6 +88,24 @@ jobs:
             echo
             echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: And say it on the pull request
+        # The job summary is only readable through the web UI. A comment comes
+        # back through the plain REST API, which is the difference between a
+        # matrix failure that can be diagnosed from anywhere and one that
+        # cannot.
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "**py${{ matrix.python-version }} / Django ${{ matrix.django-version }} failed**"
+            echo
+            echo '```'
+            sed -n '/short test summary info/,$p' /tmp/pytest.log | head -60
+            echo '```'
+          } > /tmp/comment.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/comment.md
 
       - name: Upload coverage
         if: matrix.python-version == '3.12' && matrix.django-version == '5.2'
