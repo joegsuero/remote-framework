@@ -15,10 +15,13 @@ deliberately moved *down* from `1.0.0`, and `CHANGELOG.md` says why.
 | `docs/GLOSARIO.md` | Every term in the code explained (HMAC, SPIFFE, nonce, deadline, cardinality…) |
 | `docs/CAMBIOS.md` | What changed commit by commit, and what it means |
 
-**Phase 3, the contract, is what comes next**: a `@service` decorator with
+**Phase 3, the contract, is under way**: a `@service` decorator with
 `Resource`/`Field` as the single source from which the server, the client,
 test fakes and the schema are generated. It is the piece that unblocks gRPC
-and protobuf, both of which are blocked by design rather than by effort.
+and protobuf, both of which are blocked by design rather than by effort. The
+first step is done: `remote_framework/contract.py` declares and validates a
+contract in memory, and nothing is derived from it yet. Its decisions are in
+`.context/decisions/ADR-004-contrato.md`.
 
 The wiki and `docs/` are in Spanish; the code, its comments and the commit
 messages are in English.
@@ -29,7 +32,7 @@ messages are in English.
 python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
 pip install -e ".[dev]"
 
-pytest -q                  # 1015 tests, about 9 seconds
+pytest -q                  # 1189 tests, about 20 seconds
 ruff check .               # must be clean
 remote doctor --settings myproject.settings   # audits a configuration
 python -m build --wheel

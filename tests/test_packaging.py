@@ -130,6 +130,7 @@ def test_requirements_file_is_utf8_readable():
     'Instrumentation', 'Span', 'TraceContext', 'set_instrumentation',
     'TLSConfig', 'SpiffeVerifier', 'ConfigurationError',
     'ServiceToken', 'TokenManager', 'RequestSigner', 'SignatureVerifier',
+    'service', 'Resource', 'Field', 'contract_of', 'ContractError',
 ])
 def test_public_names_are_reachable_from_the_root_package(name):
     assert getattr(remote_framework, name) is not None

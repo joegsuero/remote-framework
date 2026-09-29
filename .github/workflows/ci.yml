@@ -177,6 +177,7 @@ jobs:
               "remote_framework.secret",
               "remote_framework.doctor",
               "remote_framework.cli",
+              "remote_framework.contract",
           ]:
               importlib.import_module(name)
 
@@ -197,6 +198,47 @@ jobs:
           assert get_auth_class("token").__name__ == "TokenAuth"
           assert len(TraceContext.start().to_header()) == 55
           print("core imports with Django installed but unconfigured")
+          PY
+
+      - name: A contract must be declared without Django, and refuse what it cannot honour
+        # The contract is the first piece of the framework-free core. Django
+        # is installed here as a dependency, so the only proof that the
+        # contract does not use it is to make it unimportable.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import sys
+          sys.modules["django"] = None
+
+          from decimal import Decimal
+          from typing import Optional
+
+          from remote_framework import (
+              ContractError, Field, Resource, contract_of, service)
+
+          @service(name="catalogo", version="v1")
+          class Catalogo:
+              class Producto(Resource):
+                  id: int = Field(pk=True)
+                  nombre: str = Field(filterable=True)
+                  precio: Optional[Decimal] = Field(filterable=["lt", "gt"])
+
+          producto = contract_of(Catalogo).resource("Producto")
+          # Read-only unless asked, and True is equality only: the defaults
+          # are the whitelist.
+          assert producto.operations == ("list", "get"), producto.operations
+          assert producto.field("nombre").lookups == ("exact", "in")
+
+          try:
+              class Broken(Resource):
+                  id: int = Field(pk=True)
+                  precio__lt: int
+                  limit: int
+          except ContractError as exc:
+              assert len(exc.problems) == 2, exc.problems
+          else:
+              raise SystemExit("a field that cannot be filtered on was accepted")
+
+          print("a contract declares without Django, and refuses what it cannot serve")
           PY
 
       - name: A pinned connection must dial the pinned address

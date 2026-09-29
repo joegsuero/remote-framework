@@ -1,0 +1,804 @@
+"""The contract: a service declared once, from which everything else derives.
+
+Today the contract between two services is implicit. Filters travel as query
+parameters, and they only mean something if the server is DRF with
+``dj-url-filter``; nothing states which fields exist, which of them may be
+filtered or with which lookups, and nothing can tell a compatible change from
+a breaking one. This module is where the contract becomes an artefact::
+
+    @service(name='catalogo', version='v1')
+    class Catalogo:
+
+        class Producto(Resource, operations=['list', 'get', 'create']):
+            id: int = Field(pk=True)
+            nombre: str = Field(max_length=100, filterable=True, searchable=True)
+            precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
+            stock: Optional[int] = Field(filterable=['gt', 'isnull'])
+            # `coste` is not declared, so it is not in the contract: nobody
+            # can read it, filter on it or order by it.
+
+    contract_of(Catalogo)            # -> ServiceSpec
+
+There are two layers. ``Resource`` and ``Field`` are the syntax a person
+writes. ``ServiceSpec``, ``ResourceSpec`` and ``FieldSpec`` are the contract
+itself: frozen, comparable, and constructible with no class behind them,
+because an imported OpenAPI document and a contract diff both need contracts
+that no Python declaration produced. Every spec validates itself on
+construction, so a contract obeys the same rules whatever it came from.
+
+Everything is checked when the declaration is imported, and every problem in
+one declaration is reported at once. Nothing is derived from a contract yet:
+no server, no client, no schema, no fakes.
+
+This module imports nothing from Django, on purpose. The contract is the first
+piece of the framework-free core described in ``docs/ANALISIS_PRODUCTO.md``
+section 9.
+"""
+
+import datetime
+import decimal
+import inspect
+import re
+import sys
+import types
+import typing
+import uuid
+from dataclasses import dataclass
+
+from .exceptions import ContractError
+
+# --- THE VOCABULARY ---------------------------------------------------------
+
+#: The types a field may carry. Closed on purpose: each one has a single JSON
+#: form, an OpenAPI type and a protobuf equivalent, so a contract that uses it
+#: can always be served, faked and exported. A type outside this list would be
+#: found to be unexportable only on the day somebody tried to export it.
+SCALAR_TYPES = (bool, int, float, decimal.Decimal, str,
+                datetime.date, datetime.datetime, uuid.UUID)
+
+#: What a primary key may be. It has to identify one record exactly, inside a
+#: URL: a float cannot do that reliably, and a date or a boolean is not an
+#: identity.
+PK_TYPES = (int, str, uuid.UUID)
+
+_TYPE_NAMES = {
+    bool: 'bool', int: 'int', float: 'float', decimal.Decimal: 'Decimal',
+    str: 'str', datetime.date: 'date', datetime.datetime: 'datetime',
+    uuid.UUID: 'UUID',
+}
+
+#: Every lookup a contract may allow, in the order specs keep them. The list is
+#: what the in-memory fake can honour: a lookup the server serves and the fake
+#: cannot reproduce gives tests that pass against behaviour production lacks.
+LOOKUPS = ('exact', 'in', 'gt', 'gte', 'lt', 'lte',
+           'contains', 'icontains', 'startswith', 'endswith', 'isnull')
+
+#: What ``filterable=True`` means. Equality only: a range or a text lookup is
+#: a way to learn a value one question at a time -- ``startswith`` on a hash is
+#: an oracle for the hash -- so each one has to be asked for by name.
+EQUALITY_LOOKUPS = ('exact', 'in')
+
+_RANGE_LOOKUPS = ('gt', 'gte', 'lt', 'lte')
+_TEXT_LOOKUPS = ('contains', 'icontains', 'startswith', 'endswith')
+
+#: The lookups each type admits; ``isnull`` is added for a nullable field and
+#: only for one. Text has no range lookups: they are rare, and they compare by
+#: collation, which the database decides and a fake cannot reproduce. Ordering
+#: by text has the same problem and is allowed anyway, because refusing it
+#: would refuse the most common ordering there is.
+LOOKUPS_BY_TYPE = {
+    bool: EQUALITY_LOOKUPS,
+    int: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    float: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    decimal.Decimal: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    str: EQUALITY_LOOKUPS + _TEXT_LOOKUPS,
+    datetime.date: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    datetime.datetime: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    uuid.UUID: EQUALITY_LOOKUPS,
+}
+
+#: What a client may do to a resource. ``update`` covers both a full and a
+#: partial update, since ``save(update_fields=...)`` sends a PATCH.
+OPERATIONS = ('list', 'get', 'create', 'update', 'delete')
+
+#: Reading is the default and writing is opt-in: the whitelist the fields
+#: follow, applied to verbs. A default of "everything" would give each resource
+#: served from a contract a ``delete`` that nobody asked for.
+DEFAULT_OPERATIONS = ('list', 'get')
+
+#: Field names a contract cannot use, and why. The first six share the query
+#: string with the filters (see ``HttpBackend._build_query_params``) or name a
+#: parameter DRF reads from it, so a field under one of them could never be
+#: filtered on unambiguously. The last two are already taken by the query API.
+RESERVED_FIELD_NAMES = {
+    'limit': 'pagination travels under it, in the same query string as the '
+             'filters',
+    'offset': 'pagination travels under it, in the same query string as the '
+              'filters',
+    'ordering': 'the requested ordering travels under it',
+    'search': "DRF's SearchFilter reads the search term from it",
+    'format': 'DRF reads it to choose the response format',
+    'exclude': 'exclude__<lookup> is how a negated filter travels',
+    'pk': 'the query layer reads it as an alias for the primary key',
+    'objects': 'the client attaches its manager under that name',
+}
+
+#: An ASCII identifier. Python accepts ``año`` as a name; protobuf, most code
+#: generators and plenty of HTTP tooling do not, and a contract has to survive
+#: all of them.
+_IDENTIFIER = re.compile(r'[A-Za-z][A-Za-z0-9_]*')
+#: A service name becomes a URL segment and a protobuf package, which admits
+#: no hyphen and, by convention, no capital letters.
+_SERVICE_NAME = re.compile(r'[a-z][a-z0-9_]*')
+#: The major version alone, without leading zeros so that ``v1`` and ``v01``
+#: cannot be two versions of one service.
+_VERSION = re.compile(r'v(0|[1-9][0-9]*)')
+
+_UNION_TYPES = (typing.Union,) + (
+    (types.UnionType,) if hasattr(types, 'UnionType') else ())
+
+#: Attributes a resource may carry besides its fields. Methods have an obvious
+#: meaning on a record type; anything else in the class body does not, yet.
+_METHOD_TYPES = (types.FunctionType, property, staticmethod, classmethod)
+
+_UNSET = object()
+
+
+def _type_name(value):
+    if isinstance(value, type) and value in _TYPE_NAMES:
+        return _TYPE_NAMES[value]
+    # A generic alias such as list[int] pretends to be a class on 3.9 and 3.10,
+    # and would print as plain "list".
+    if typing.get_origin(value) is None and isinstance(value, type):
+        return value.__qualname__
+    return repr(value)
+
+
+def _is_collection(value):
+    return isinstance(value, (list, tuple, set, frozenset))
+
+
+def _canonical(values, order):
+    """``values`` as a tuple in ``order``, so equal sets make equal specs."""
+    return tuple(item for item in order if item in values)
+
+
+# --- VALIDATION SHARED BY THE SPECS AND THE CLASS SYNTAX ----------------------
+
+
+def _field_name_problems(name):
+    if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+        if isinstance(name, str) and name.startswith('_'):
+            return [f"{name!r}: a name beginning with an underscore is "
+                    f"private in Python and cannot be part of a contract"]
+        return [f"{name!r} is not an ASCII identifier, which protobuf, code "
+                f"generators and plenty of HTTP tooling require. "
+                f"Transliterate it (año -> anio)"]
+
+    problems = []
+    if '__' in name:
+        problems.append(
+            f"{name}: '__' separates a field from its lookup (precio__lt), so "
+            f"a name containing it could never be filtered on unambiguously")
+    if name.endswith('_'):
+        problems.append(
+            f"{name}: a trailing underscore runs into the lookup separator "
+            f"({name}__lt reads as {name[:-1]} with the lookup '_lt')")
+    if name in RESERVED_FIELD_NAMES:
+        problems.append(f"{name} is reserved: {RESERVED_FIELD_NAMES[name]}. "
+                        f"Rename the field")
+    return problems
+
+
+def _resource_name_problems(name):
+    if isinstance(name, str) and _IDENTIFIER.fullmatch(name):
+        return []
+    return [f"resource name {name!r} is not an ASCII identifier starting with "
+            f"a letter: it becomes a protobuf message and part of a URL"]
+
+
+def _operations(operations):
+    """Return ``(canonical operations, problems)``."""
+    if not _is_collection(operations):
+        return (), [f"operations takes a list such as ['list', 'get'], not "
+                    f"{operations!r}"]
+
+    problems = [f"{operation!r} is not an operation. A resource can allow "
+                f"{', '.join(OPERATIONS)}"
+                for operation in operations if operation not in OPERATIONS]
+    if not operations:
+        problems.append(
+            "operations is empty: a resource nobody may read or write has "
+            "nothing to serve. Leave it out for the default, "
+            f"{list(DEFAULT_OPERATIONS)}")
+    return _canonical(operations, OPERATIONS), problems
+
+
+def _pk_count_problems(count):
+    if count == 1:
+        return []
+    if count == 0:
+        return ["it has no primary key: nothing could fetch, update or delete "
+                "one of its records. Mark the identifying field with "
+                "Field(pk=True)"]
+    return [f"it declares {count} primary keys; a record is addressed by "
+            f"exactly one"]
+
+
+def _flag_problems(name, **flags):
+    return [f"{name}: {option} must be True or False, not {value!r}"
+            for option, value in flags.items() if not isinstance(value, bool)]
+
+
+# --- THE CONTRACT -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    """One field of a resource, as the contract states it.
+
+    ``type`` is one of :data:`SCALAR_TYPES`; ``nullable`` says whether the value
+    may be null. ``lookups`` is always a tuple in the order of :data:`LOOKUPS`,
+    whatever order it was given in, so two specs allowing the same lookups
+    compare and print the same.
+    """
+
+    name: str
+    type: type
+    nullable: bool = False
+    pk: bool = False
+    #: The filter lookups a client may use. Exclusion is governed by the same
+    #: list: otherwise ``exclude`` would reopen what the list closes.
+    lookups: tuple = ()
+    searchable: bool = False
+    orderable: bool = False
+    max_length: typing.Optional[int] = None
+
+    def __post_init__(self):
+        problems = self._problems()
+        if problems:
+            raise ContractError(f'field {self.name!r}', problems)
+        object.__setattr__(self, 'lookups',
+                           _canonical(self.lookups, LOOKUPS))
+
+    def _problems(self):
+        name = self.name
+        problems = _field_name_problems(name)
+        problems += _flag_problems(name, nullable=self.nullable, pk=self.pk,
+                                   searchable=self.searchable,
+                                   orderable=self.orderable)
+
+        if self.type not in SCALAR_TYPES:
+            problems.append(_unsupported_type(name, self.type))
+            # Every rule below depends on the type.
+            return problems
+        type_name = _type_name(self.type)
+
+        if self.pk is True:
+            if self.type not in PK_TYPES:
+                problems.append(
+                    f"{name}: a primary key must be int, str or UUID, not "
+                    f"{type_name}: it has to identify one record exactly, in "
+                    f"a URL")
+            if self.nullable is True:
+                problems.append(
+                    f"{name}: a primary key cannot be Optional: a record "
+                    f"without an identity cannot be fetched, updated or "
+                    f"deleted")
+
+        problems += self._lookup_problems(type_name)
+
+        if self.searchable is True and self.type is not str:
+            problems.append(
+                f"{name}: only text can be searchable, since search is a "
+                f"case-insensitive substring match. For {type_name}, list "
+                f"the lookups in filterable")
+
+        if self.max_length is not None:
+            if self.type is not str:
+                problems.append(f"{name}: max_length only applies to str, "
+                                f"not {type_name}")
+            elif (isinstance(self.max_length, bool)
+                  or not isinstance(self.max_length, int)
+                  or self.max_length < 1):
+                problems.append(f"{name}: max_length must be a positive "
+                                f"integer, not {self.max_length!r}")
+        return problems
+
+    def _lookup_problems(self, type_name):
+        name = self.name
+        if not _is_collection(self.lookups):
+            return [f"{name}: lookups must be a list of lookup names, not "
+                    f"{self.lookups!r}"]
+
+        allowed = LOOKUPS_BY_TYPE[self.type]
+        if self.nullable is True:
+            allowed += ('isnull',)
+
+        problems = []
+        for lookup in self.lookups:
+            if lookup not in LOOKUPS:
+                problems.append(
+                    f"{name}: {lookup!r} is not a lookup a contract can "
+                    f"allow. The ones it can: {', '.join(LOOKUPS)}")
+            elif lookup == 'isnull' and self.nullable is not True:
+                problems.append(
+                    f"{name}: 'isnull' on a field that is never null would "
+                    f"always give the same answer. Declare it "
+                    f"Optional[{type_name}] if it can be null, or drop the "
+                    f"lookup")
+            elif lookup not in allowed:
+                problems.append(
+                    f"{name}: {lookup!r} does not apply to {type_name}, "
+                    f"which admits {', '.join(allowed)}")
+        return problems
+
+
+@dataclass(frozen=True)
+class ResourceSpec:
+    """A record type in a service, and what a client may do with it.
+
+    ``fields`` keeps declaration order; ``operations`` is a tuple in the order
+    of :data:`OPERATIONS`.
+    """
+
+    name: str
+    fields: tuple
+    operations: tuple = DEFAULT_OPERATIONS
+
+    def __post_init__(self):
+        fields = tuple(self.fields) if _is_collection(self.fields) else None
+        operations, problems = _operations(self.operations)
+        problems = _resource_name_problems(self.name) + problems
+
+        if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
+            problems.append('fields must be a list of FieldSpec')
+        else:
+            problems += _pk_count_problems(sum(f.pk for f in fields))
+            names = [f.name for f in fields]
+            problems += [f"field {name!r} is declared more than once"
+                         for name in sorted({n for n in names
+                                             if names.count(n) > 1})]
+
+        if problems:
+            raise ContractError(f'resource {self.name!r}', problems)
+        object.__setattr__(self, 'fields', fields)
+        object.__setattr__(self, 'operations', operations)
+
+    @property
+    def pk(self):
+        """The field that identifies a record."""
+        return next(f for f in self.fields if f.pk)
+
+    def field(self, name):
+        for candidate in self.fields:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(
+            f"{self.name} has no field {name!r}; it has "
+            f"{', '.join(f.name for f in self.fields)}")
+
+
+@dataclass(frozen=True)
+class ServiceSpec:
+    """A named, versioned service and the resources it serves."""
+
+    name: str
+    version: str
+    resources: tuple
+
+    def __post_init__(self):
+        resources = (tuple(self.resources) if _is_collection(self.resources)
+                     else self.resources)
+        problems = (_service_identity_problems(self.name, self.version)
+                    + _service_resource_problems(resources))
+        if problems:
+            raise ContractError(f'service {self.name!r}', problems)
+        object.__setattr__(self, 'resources', resources)
+
+    def resource(self, name):
+        for candidate in self.resources:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(
+            f"service {self.name} {self.version} has no resource {name!r}; it "
+            f"has {', '.join(r.name for r in self.resources)}")
+
+
+def _service_identity_problems(name, version):
+    problems = []
+    if name is None:
+        problems.append("the service has no name: "
+                        "@service(name='catalogo', version='v1')")
+    elif not (isinstance(name, str) and _SERVICE_NAME.fullmatch(name)):
+        problems.append(
+            f"service name {name!r}: it becomes a URL segment and a protobuf "
+            f"package, so it has to be lowercase ASCII letters, digits and "
+            f"underscores, starting with a letter (catalogo, order_history)")
+
+    if version is None:
+        problems.append("the service has no version: "
+                        "@service(name='catalogo', version='v1')")
+    elif not (isinstance(version, str) and _VERSION.fullmatch(version)):
+        problems.append(
+            f"version {version!r}: a version is the major number alone -- v1, "
+            f"v2 -- because it becomes /v1/ in a URL and catalogo.v1 as a "
+            f"protobuf package. A compatible change keeps the version; a "
+            f"breaking one takes the next")
+    return problems
+
+
+def _service_resource_problems(resources):
+    if not (isinstance(resources, tuple)
+            and all(isinstance(r, ResourceSpec) for r in resources)):
+        return ['resources must be a list of ResourceSpec']
+    if not resources:
+        return ["it declares no resources, so it has nothing to serve"]
+
+    problems = []
+    seen = {}
+    for resource in resources:
+        key = resource.name.lower()
+        if key not in seen:
+            seen[key] = resource.name
+        elif seen[key] == resource.name:
+            problems.append(f"resource {resource.name} is declared more "
+                            f"than once")
+        else:
+            problems.append(
+                f"{seen[key]} and {resource.name} differ only in case: a URL "
+                f"derived from one would serve the other")
+    return problems
+
+
+def _unsupported_type(name, value):
+    if isinstance(value, Field):
+        return (f"{name}: the annotation resolved to the field itself, which "
+                f"happens when a field shares its name with its type "
+                f"(date: date = Field()). Refer to the type some other way, "
+                f"such as through its module: import datetime; "
+                f"date: datetime.date")
+    supported = ', '.join(_TYPE_NAMES[t] for t in SCALAR_TYPES)
+    return (f"{name}: {_type_name(value)} is not a type a contract can carry. "
+            f"Each field needs one JSON form, an OpenAPI type and a protobuf "
+            f"type, which {supported} have, alone or as Optional[...]. "
+            f"Relations, lists, enums and free-form dicts are not part of the "
+            f"contract yet")
+
+
+# --- THE SYNTAX -------------------------------------------------------------
+
+
+class Field:
+    """The options of one attribute of a :class:`Resource`.
+
+    Only the options: the type comes from the annotation, so that one place
+    says what a field holds, and nullability is ``Optional[...]`` in that same
+    annotation for the same reason::
+
+        precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
+
+    ``filterable=True`` allows ``exact`` and ``in``; any other lookup has to be
+    named. Everything is keyword-only, so a misspelt option is a ``TypeError``
+    on the line that has it rather than a capability quietly left off.
+    """
+
+    __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length')
+
+    _DEFAULTS = {'pk': False, 'filterable': False, 'searchable': False,
+                 'orderable': False, 'max_length': None}
+
+    def __init__(self, *, pk=False, filterable=False, searchable=False,
+                 orderable=False, max_length=None):
+        # Stored as written and validated with the type, which is not known
+        # until the resource that holds this field is complete.
+        self.pk = pk
+        self.filterable = filterable
+        self.searchable = searchable
+        self.orderable = orderable
+        self.max_length = max_length
+
+    def __repr__(self):
+        options = ', '.join(f'{option}={getattr(self, option)!r}'
+                            for option, default in self._DEFAULTS.items()
+                            if getattr(self, option) != default)
+        return f'Field({options})'
+
+
+class Resource:
+    """A record type in a contract, and what a client may do with it.
+
+    Declared inside the class decorated with :func:`service`::
+
+        class Producto(Resource, operations=['list', 'get', 'create']):
+            id: int = Field(pk=True)
+            nombre: str = Field(max_length=100, filterable=True)
+
+    Every annotated attribute is a field, and ``Field(...)`` gives it options.
+    ``operations`` defaults to ``['list', 'get']``: writing is opt-in.
+
+    A resource is a declaration, not a record, and it has no instances yet.
+    """
+
+    def __init_subclass__(cls, *, operations=DEFAULT_OPERATIONS):
+        super().__init_subclass__()
+        cls.__remote_contract__ = _resource_from_class(cls, operations)
+
+    def __new__(cls, *args, **kwargs):
+        raise TypeError(
+            f"{cls.__qualname__} is a declaration in a contract, not a "
+            f"record: the contract does not build instances yet. Records come "
+            f"from a RemoteModel")
+
+
+def _own_annotations(cls):
+    # From the class itself: on Python 3.9, `cls.__annotations__` falls
+    # through to a base class's when the class declares none of its own.
+    if hasattr(inspect, 'get_annotations'):
+        return dict(inspect.get_annotations(cls))
+    return dict(cls.__dict__.get('__annotations__', {}))
+
+
+def _resolve(cls, name, annotation):
+    """Evaluate one annotation the way ``typing.get_type_hints`` would.
+
+    One at a time, through a class holding nothing else, so that one
+    annotation that cannot be evaluated is reported against its own field
+    rather than hiding every other problem in the class. The probe shares the
+    resource's module, which is where the names in the annotation live.
+    """
+    probe = type(cls.__name__, (), {'__annotations__': {name: annotation},
+                                    '__module__': cls.__module__})
+    return typing.get_type_hints(probe, include_extras=True)[name]
+
+
+def _split_optional(annotation):
+    """Return ``(type, nullable)``; ``type`` is ``None`` for any other union."""
+    if typing.get_origin(annotation) not in _UNION_TYPES:
+        return annotation, False
+    members = typing.get_args(annotation)
+    others = [member for member in members if member is not type(None)]
+    if len(members) == 2 and len(others) == 1:
+        return others[0], True
+    return None, False
+
+
+def _field_from_declaration(cls, name, annotation, declared):
+    """Return ``(FieldSpec or None, problems)`` for one annotated attribute."""
+    try:
+        resolved = _resolve(cls, name, annotation)
+    except Exception as error:
+        problem = (f"{name}: its annotation {annotation!r} could not be "
+                   f"evaluated ({type(error).__name__}: {error})")
+        if (sys.version_info < (3, 10) and isinstance(annotation, str)
+                and '|' in annotation):
+            problem += ". Python 3.9 cannot evaluate X | None: write Optional[X]"
+        # Without a type nothing else about the field can be checked, but its
+        # name can.
+        return None, _field_name_problems(name) + [problem]
+
+    field_type, nullable = _split_optional(resolved)
+    if field_type is None:
+        return None, _field_name_problems(name) + [
+            f"{name}: {_type_name(resolved)} has no single wire form. The "
+            f"only union a contract takes is Optional[X]"]
+
+    problems = []
+    filterable = declared.filterable
+    if filterable is True:
+        lookups = EQUALITY_LOOKUPS
+    elif filterable is False:
+        lookups = ()
+    elif _is_collection(filterable):
+        lookups = tuple(filterable)
+    else:
+        problem = (f"{name}: filterable takes True, False or a list of lookups "
+                   f"such as ['lt', 'gt'], not {filterable!r}")
+        if isinstance(filterable, str):
+            problem += f". Did you mean [{filterable!r}]?"
+        problems.append(problem)
+        # Checked as not filterable, so the field's other problems are still
+        # reported alongside this one.
+        lookups = ()
+
+    try:
+        spec = FieldSpec(name=name, type=field_type, nullable=nullable,
+                         pk=declared.pk, lookups=lookups,
+                         searchable=declared.searchable,
+                         orderable=declared.orderable,
+                         max_length=declared.max_length)
+    except ContractError as error:
+        return None, list(error.problems) + problems
+    if problems:
+        return None, problems
+    return spec, []
+
+
+def _stray_attribute_problem(attr, value):
+    """Why a non-field attribute has no place in a resource, or ``None``.
+
+    Values are never echoed: a constant that does not belong in a contract
+    may well be a key that does not belong in an error message either.
+    """
+    if isinstance(value, _METHOD_TYPES):
+        return None
+    if isinstance(value, Field):
+        return (f"{attr} = Field(...) has no annotation, so it has no type. "
+                f"Write {attr}: <type> = Field(...)")
+    if attr == 'operations':
+        return ("operations is set in the class body, where it would be a "
+                "field. It goes in the class header: "
+                "class X(Resource, operations=['list', 'get'])")
+    if isinstance(value, type):
+        return (f"{attr}: a resource takes no nested classes. A Django-style "
+                f"`class Meta` means nothing here, and would be ignored; "
+                f"operations go in the class header, "
+                f"class X(Resource, operations=[...])")
+    return (f"{attr} = <{type(value).__name__}> has no annotation. A resource "
+            f"holds fields and methods only: annotate it if it is a field, or "
+            f"move it out of the class")
+
+
+def _resource_from_class(cls, operations):
+    problems = []
+    if cls.__bases__ != (Resource,):
+        bases = ', '.join(base.__qualname__ for base in cls.__bases__)
+        problems.append(
+            f"it inherits from {bases}; a resource derives from Resource alone. "
+            f"Inherited fields would tie one contract to another class, so "
+            f"declare each resource's fields in full")
+    problems += _resource_name_problems(cls.__name__)
+
+    annotations = _own_annotations(cls)
+    for attr, value in cls.__dict__.items():
+        # Underscored attributes are Python's or the author's private ones.
+        if attr.startswith('_') or attr in annotations:
+            continue
+        problem = _stray_attribute_problem(attr, value)
+        if problem:
+            problems.append(problem)
+
+    fields = []
+    declared_pks = 0
+    for name, annotation in annotations.items():
+        declared = cls.__dict__.get(name, _UNSET)
+        if declared is _UNSET:
+            declared = Field()
+        elif not isinstance(declared, Field):
+            problems.append(
+                f"{name} has a plain default ({type(declared).__name__}); "
+                f"defaults are not part of a contract yet. Write "
+                f"{name}: <type> = Field(...), or leave the value off")
+            continue
+
+        # Counted from the declaration, not from the specs that were built:
+        # a primary key with a bad option is still the primary key, and
+        # reporting it as missing as well would send the reader looking for
+        # the wrong problem.
+        declared_pks += declared.pk is True
+        spec, field_problems = _field_from_declaration(
+            cls, name, annotation, declared)
+        problems += field_problems
+        if spec is not None:
+            fields.append(spec)
+
+    canonical_operations, operation_problems = _operations(operations)
+    problems += operation_problems
+    problems += _pk_count_problems(declared_pks)
+
+    if problems:
+        raise ContractError(cls.__qualname__, problems)
+    return ResourceSpec(name=cls.__name__, fields=tuple(fields),
+                        operations=canonical_operations)
+
+
+def service(_cls=None, *, name=None, version=None):
+    """Declare a service: a name, a major version and the resources it serves.
+
+    ::
+
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource):
+                ...
+
+    Returns the class unchanged, so ``Catalogo.Producto`` is still there; the
+    contract is what :func:`contract_of` returns. The class holds resources and
+    nothing else, and each resource belongs to one service only.
+    """
+    if _cls is not None:
+        raise TypeError(
+            "@service takes its name and version as keywords: "
+            "@service(name='catalogo', version='v1')")
+
+    def decorate(cls):
+        _declare_service(cls, name, version)
+        return cls
+
+    return decorate
+
+
+def _declare_service(cls, name, version):
+    if not isinstance(cls, type):
+        raise TypeError(f"@service decorates a class, not a "
+                        f"{type(cls).__name__}")
+    if issubclass(cls, Resource):
+        raise ContractError(f'@service {cls.__qualname__}', [
+            "a resource cannot also be a service: put the resource inside "
+            "the class the decorator is on"])
+
+    problems = []
+    if '__remote_contract__' in cls.__dict__:
+        problems.append("it is already a service; decorate it once")
+    if cls.__bases__ != (object,):
+        bases = ', '.join(base.__qualname__ for base in cls.__bases__)
+        problems.append(
+            f"it inherits from {bases}. A service would silently leave out "
+            f"every resource it inherited, so it declares its own in full; a "
+            f"new version is a new declaration")
+
+    resources = []
+    classes = []
+    refused = 0
+    for attr, value in cls.__dict__.items():
+        if attr.startswith('_'):
+            continue
+        if not (isinstance(value, type) and issubclass(value, Resource)
+                and value is not Resource):
+            kind = ('a method' if isinstance(value, _METHOD_TYPES)
+                    else f'<{type(value).__name__}>')
+            problems.append(
+                f"{attr} is not a resource ({kind}). A service holds "
+                f"resources and nothing else, for now: move it out of the "
+                f"class")
+            continue
+        owner = value.__dict__.get('__remote_service__')
+        if attr != value.__name__:
+            refused += 1
+            problems.append(
+                f"{attr} holds the resource {value.__name__}. A resource is "
+                f"served under its own name, so an alias would rename it on "
+                f"the wire without saying so. Call the attribute "
+                f"{value.__name__}")
+        elif owner is not None and owner is not cls:
+            refused += 1
+            problems.append(
+                f"{attr} already belongs to {owner.__qualname__}. A resource "
+                f"is served by one service; declare it again in this one")
+        else:
+            resources.append(value.__dict__['__remote_contract__'])
+            classes.append(value)
+
+    problems += _service_identity_problems(name, version)
+    # A service whose every resource was refused above is not also a service
+    # "with no resources": that would send the reader after a second problem
+    # that is only the first one again.
+    if resources or not refused:
+        problems += _service_resource_problems(tuple(resources))
+
+    if problems:
+        raise ContractError(f'@service {cls.__qualname__}', problems)
+
+    spec = ServiceSpec(name=name, version=version, resources=tuple(resources))
+    # Nothing is bound until everything has passed: a declaration that failed
+    # must not leave its resources claimed by a service that does not exist.
+    for resource_class in classes:
+        resource_class.__remote_service__ = cls
+    cls.__remote_contract__ = spec
+
+
+def contract_of(declaration):
+    """The contract a declaration produced.
+
+    A :class:`ServiceSpec` for a class decorated with :func:`service`, and a
+    :class:`ResourceSpec` for a :class:`Resource`. Read from the class itself:
+    subclassing a service does not make the subclass one.
+    """
+    spec = None
+    if isinstance(declaration, type):
+        spec = declaration.__dict__.get('__remote_contract__')
+    if spec is None:
+        raise TypeError(
+            f"{declaration!r} is not a contract. Decorate the class with "
+            f"@service(name=..., version=...), or pass a Resource")
+    return spec

@@ -43,6 +43,22 @@ class SecurityError(RemoteModelException):
     """Security policy violation (HTTPS enforcement, disallowed hosts, SSRF)."""
 
 
+class ContractError(RemoteModelException):
+    """A contract declaration that cannot be honoured.
+
+    Raised when the declaration is imported, never while serving: a contract
+    that could not be served, faked or exported has to fail where it is
+    written. It carries every problem found in one declaration, because each
+    round of fix-and-reimport costs a restart.
+    """
+
+    def __init__(self, subject, problems):
+        self.subject = subject
+        self.problems = tuple(problems)
+        listing = '\n'.join(f'  - {problem}' for problem in self.problems)
+        super().__init__(f'{subject} is not a valid contract:\n{listing}')
+
+
 # --- THE SERVICE ANSWERED ---------------------------------------------------
 
 

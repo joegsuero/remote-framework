@@ -217,6 +217,38 @@ what they are.
 
 ### Added
 
+- **The contract, in memory** (`remote_framework.contract`) — the first step of
+  Phase 3. A service is declared once, with `@service(name=..., version=...)`
+  around `Resource` classes whose annotated attributes are fields and whose
+  `Field(...)` gives them options: `pk`, `filterable`, `searchable`,
+  `orderable`, `max_length`. `contract_of()` returns the contract as frozen,
+  comparable, hashable specs (`ServiceSpec`, `ResourceSpec`, `FieldSpec`)
+  that validate themselves, so a contract built with no class behind it --
+  from an OpenAPI document, for a diff -- obeys the same rules. Nothing is
+  derived from it yet: no server, client, schema or fakes.
+  It is a whitelist in every direction. `filterable=True` allows `exact` and
+  `in` only; range and text lookups must be named, and are checked against the
+  field's type (`isnull` only on an `Optional` field). A resource is read-only
+  unless its class header says otherwise
+  (`class Producto(Resource, operations=['list', 'get', 'create'])`). Types
+  come from a closed vocabulary -- `bool`, `int`, `float`, `Decimal`, `str`,
+  `date`, `datetime`, `UUID`, alone or `Optional` -- because each has one JSON
+  form, an OpenAPI type and a protobuf equivalent; relations, lists, enums and
+  dicts are refused for now.
+  A declaration is checked when it is imported, and every problem in it is
+  reported at once as a `ContractError`. It refuses field names containing
+  `__` or ending in `_` (they would split wrongly at the lookup separator),
+  non-ASCII names, and names that share the query string with the filters
+  (`limit`, `offset`, `ordering`, `search`, `format`, `exclude`) or are taken
+  (`pk`, `objects`); a primary key that is missing, doubled, nullable or not
+  `int`/`str`/`UUID`; a `Field` with no annotation, a plain default, a stray
+  constant or a Django-style `class Meta`, rather than ignoring them; resource
+  inheritance, a service that inherits from another class (it would silently
+  drop the parent's resources), a resource under an alias, and a resource
+  claimed by two services. Rejected values are named by type, never echoed.
+  The module imports nothing from Django: a test proves it declares a service
+  with `django` made unimportable. The decisions are recorded in
+  `.context/decisions/ADR-004-contrato.md`.
 - **Secret providers** (`remote_framework.secret`). A setting that holds key
   material can now hold a reference to it -- `EnvSecret`, `FileSecret`,
   `VaultSecret` (KV v1/v2 over Vault's HTTP API, no client library) or

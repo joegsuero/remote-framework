@@ -13,6 +13,12 @@ __all__ = [
     'RemoteQuerySet',
     'MockBackend',
     'mock_remote_model',
+    # The contract
+    'service',
+    'Resource',
+    'Field',
+    'contract_of',
+    'ContractError',
     # Deadlines
     'deadline',
     'Deadline',
@@ -60,7 +66,7 @@ _EXCEPTION_NAMES = frozenset(
     name for name in __all__
     if name.startswith('Remote') or name in (
         'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError',
-        'ConfigurationError')
+        'ConfigurationError', 'ContractError')
 ) - {'RemoteModel', 'RemoteManager', 'RemoteQuerySet'}
 
 
@@ -82,6 +88,9 @@ def __getattr__(name):
     if name in ('MockBackend', 'mock_remote_model'):
         from . import testing
         return getattr(testing, name)
+    if name in ('service', 'Resource', 'Field', 'contract_of'):
+        from . import contract
+        return getattr(contract, name)
     if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded'):
         from . import deadlines
         return getattr(deadlines, name)
