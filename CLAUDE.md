@@ -73,9 +73,15 @@ python -m build --wheel
    from the `package` job in `.github/workflows/ci.yml`. That job has caught a
    circular import and a missing subpackage that the local suite could not
    see.
-4. Update, in the same commit: `CHANGELOG.md`, `TODO.md`,
-   `.context/state/STATE.md`, the relevant `.context/logic/<flow>.md`,
-   `.context/maps/FILEMAP.md` and `docs/CAMBIOS.md`.
+4. Update, in the same commit: `CHANGELOG.md` (the facts), `TODO.md`,
+   `.context/state/STATE.md` (bump `ultima_sincronizacion` -- a test fails if
+   the library changed and it did not), the relevant
+   `.context/logic/<flow>.md`, and `docs/CAMBIOS.md` (what it means).
+   `tests/test_wiki.py` enforces what can be enforced: every module named by a
+   flow document, every flow document in the index and carrying frontmatter,
+   every new module with a docstring, and the state file no older than the
+   code. Documentation that cannot be checked eventually lies, which is why
+   there is no hand-maintained file map.
 
 **Never run `git checkout -- <file>` to undo work in progress.** It silently
 destroyed uncommitted work once in this repository. Copy the file aside
