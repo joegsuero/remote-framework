@@ -55,7 +55,34 @@ jobs:
           python -c "import django; print('Django', django.get_version())"
 
       - name: Test
-        run: pytest --cov=remote_framework --cov-report=term-missing --cov-report=xml
+        # Kept in a file so the next step can report what failed. `pipefail`
+        # because the exit code that matters is pytest's, not `tee`'s.
+        run: |
+          set -o pipefail
+          pytest -rf --cov=remote_framework --cov-report=term-missing --cov-report=xml | tee /tmp/pytest.log
+
+      - name: Say what failed, in the job summary
+        # The run log lives on a host that is not reachable from everywhere,
+        # and the check annotations only ever say "exit code 1" -- which is
+        # how a matrix failure ends up undiagnosable from a bad network. The
+        # job summary comes back through the API like any other field.
+        if: failure()
+        run: |
+          {
+            echo "### py${{ matrix.python-version }} / Django ${{ matrix.django-version }}"
+            echo
+            echo '```'
+            sed -n '/short test summary info/,$p' /tmp/pytest.log
+            echo '```'
+            echo
+            echo '<details><summary>The last 200 lines</summary>'
+            echo
+            echo '```'
+            tail -n 200 /tmp/pytest.log
+            echo '```'
+            echo
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload coverage
         if: matrix.python-version == '3.12' && matrix.django-version == '5.2'
