@@ -14,7 +14,7 @@ import datetime
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 #: Long enough that nobody has to think about it, short enough to be obviously
 #: a test artefact.
@@ -46,8 +46,27 @@ class Authority:
             .not_valid_after(now + VALIDITY)
             .add_extension(x509.BasicConstraints(ca=True, path_length=None),
                            critical=True)
+            .add_extension(x509.KeyUsage(
+                digital_signature=True, content_commitment=False,
+                key_encipherment=False, data_encipherment=False,
+                key_agreement=False, key_cert_sign=True, crl_sign=True,
+                encipher_only=False, decipher_only=False), critical=True)
+            # A key identifier is not decoration. OpenSSL 3.5 refuses a chain
+            # whose leaf does not say which key signed it
+            # (`X509_V_ERR_MISSING_AUTHORITY_KEY_IDENTIFIER`), so a CA without
+            # a subject key identifier cannot issue anything that verifies
+            # there. It cost thirteen mTLS tests on the runners while passing
+            # locally against an older OpenSSL.
+            .add_extension(
+                x509.SubjectKeyIdentifier.from_public_key(
+                    self.key.public_key()), critical=False)
             .sign(self.key, hashes.SHA256())
         )
+
+    @property
+    def subject_key_identifier(self):
+        return self.certificate.extensions.get_extension_for_class(
+            x509.SubjectKeyIdentifier).value
 
     def issue(self, common_name, dns_names=(), spiffe_id=None):
         """Issue a leaf certificate. Returns ``(key, certificate)``.
@@ -72,6 +91,24 @@ class Authority:
             .not_valid_after(now + VALIDITY)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None),
                            critical=True)
+            .add_extension(x509.KeyUsage(
+                digital_signature=True, content_commitment=False,
+                key_encipherment=False, data_encipherment=False,
+                key_agreement=False, key_cert_sign=False, crl_sign=False,
+                encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([
+                ExtendedKeyUsageOID.SERVER_AUTH,
+                ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+            .add_extension(
+                x509.SubjectKeyIdentifier.from_public_key(key.public_key()),
+                critical=False)
+            # Points at the CA's subject key identifier: this is the extension
+            # whose absence OpenSSL 3.5 rejects outright.
+            .add_extension(
+                x509.AuthorityKeyIdentifier
+                .from_issuer_subject_key_identifier(
+                    self.subject_key_identifier),
+                critical=False)
         )
         if alt_names:
             builder = builder.add_extension(

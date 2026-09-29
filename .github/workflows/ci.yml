@@ -64,7 +64,9 @@ jobs:
         # because the exit code that matters is pytest's, not `tee`'s.
         run: |
           set -o pipefail
-          pytest -rf --cov=remote_framework --cov-report=term-missing --cov-report=xml | tee /tmp/pytest.log
+          # `--timeout-method=thread` dumps every thread's stack, which is
+          # the only way to find out where a job that hangs was hanging.
+          pytest -rf --timeout=120 --timeout-method=thread --cov=remote_framework --cov-report=term-missing --cov-report=xml | tee /tmp/pytest.log
 
       - name: Say what failed, in the job summary
         # The run log lives on a host that is not reachable from everywhere,
