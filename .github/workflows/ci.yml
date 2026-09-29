@@ -111,10 +111,16 @@ jobs:
 
       - name: Upload coverage
         if: matrix.python-version == '3.12' && matrix.django-version == '5.2'
+        # A coverage artefact is a convenience, not a check. When the account's
+        # artifact storage quota is full the upload fails, and a green suite
+        # was reported as a failed build because of it.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: coverage
           path: coverage.xml
+          # Nobody reads last month's coverage, and storage is finite.
+          retention-days: 7
 
   lint:
     name: ruff
