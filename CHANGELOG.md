@@ -15,6 +15,11 @@ what they are.
 
 ### Fixed
 
+- **A `Decimal` reaches the server exactly.** The request encoder turned it
+  into a float, which holds about 17 significant digits:
+  `Decimal('1234567890.1234567891')` was stored by a DRF `DecimalField` as
+  `1234567890.1234567000`, with no error. It now travels as a string, which is
+  how DRF sends one back and what its `DecimalField` reads exactly.
 - **Four filters no longer return the wrong rows against the library's own
   server.** The client and `RemoteFrameworkMixin` with `dj-url-filter` read the
   query string differently, and where they disagreed the answer was quietly

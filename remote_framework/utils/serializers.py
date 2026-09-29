@@ -16,9 +16,12 @@ class RemoteModelJSONEncoder(DjangoJSONEncoder):
         if isinstance(obj, models.Model):
             return obj.pk
 
-        # Manejar Decimal
+        # As a string, which is how DRF sends a Decimal back and what its
+        # DecimalField reads exactly. A float kept about 17 significant
+        # digits: Decimal('1234567890.1234567891') was stored by the server as
+        # 1234567890.1234567000, without an error.
         if isinstance(obj, Decimal):
-            return float(obj)
+            return str(obj)
 
         # Manejar fechas y horas
         if isinstance(obj, (datetime.date, datetime.time)):
