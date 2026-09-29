@@ -790,7 +790,9 @@ Being clear about the edges saves you from finding them in production.
 - **Not a generic REST client.** The filter syntax the client emits
   (`price__lt=100`) is what the DRF mixin on the other end understands. This
   integrates *your* Python services with each other, not arbitrary third-party
-  APIs. Use their official SDKs for those.
+  APIs. Use their official SDKs for those. Sequences travel comma-separated
+  (`sku__in=a,b`), so a value containing a comma cannot go in an `__in`: it
+  is refused with `InvalidFilter` rather than split by the server.
 - **Not a replacement for a service mesh.** Network-level retries, traffic
   policy and L7 routing belong there if you already run one. This library does
   mTLS because a client has to hold its own key either way, not because it

@@ -2,6 +2,7 @@ from remote_framework.backends.auth.exceptions import AuthError
 
 from .deadlines import DeadlineExceeded
 from .exceptions import (
+    InvalidFilter,
     MultipleObjectsReturned,
     ObjectDoesNotExist,
     RemoteAPIError,
@@ -10,8 +11,10 @@ from .exceptions import (
 from .resilience import CircuitOpen
 
 REPR_OUTPUT_SIZE = 20
+# InvalidFilter is here so that it is re-raised as it is: a mistake in the
+# query must not be reported as a connection failure.
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError,
-                     CircuitOpen, DeadlineExceeded)
+                     CircuitOpen, DeadlineExceeded, InvalidFilter)
 
 
 class RemoteQuerySet:

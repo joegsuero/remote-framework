@@ -18,6 +18,7 @@ from ..deadlines import (
     remaining_time,
 )
 from ..exceptions import (
+    InvalidFilter,
     RemoteAPIError,
     RemoteConnectionError,
     RemoteRateLimited,
@@ -31,6 +32,7 @@ from ..observability import (
     Span,
     get_instrumentation,
 )
+from ..querystring import MatchesNothing, encode_filters
 from ..resilience import (
     CircuitOpen,
     NullCircuitBreaker,
@@ -49,7 +51,7 @@ logger = logging.getLogger('remote_framework.http')
 
 REQUESTS_CONNECTION_EXCEPTIONS = (Timeout, ConnectionError, RequestException)
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, SecurityError,
-                     CircuitOpen, DeadlineExceeded)
+                     CircuitOpen, DeadlineExceeded, InvalidFilter)
 
 #: Failures that retrying cannot fix, and that must reach the caller intact.
 NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen,
@@ -269,8 +271,12 @@ class HttpBackend(BaseBackend):
     def list(self, model, filters=None, limit=None, offset=None, ordering=None):
         """List resources with filtering, pagination and ordering support."""
         try:
-            url = self._build_url(model)
             params = self._build_query_params(filters, limit, offset, ordering)
+        except MatchesNothing:
+            return {'results': [], 'count': 0}
+
+        try:
+            url = self._build_url(model)
             response = self._request_with_retry('GET', url, params=params)
             data = self._handle_response(response, f"LIST {model.__name__}")
 
@@ -429,18 +435,11 @@ class HttpBackend(BaseBackend):
         return params
 
     def _normalize_filters(self, filters):
-        """Normalize filters for query parameters format (e.g., bool/None to string)."""
-        normalized = {}
-        for key, value in filters.items():
-            if value is True:
-                value = 'true'
-            elif value is False:
-                value = 'false'
-            elif value is None:
-                value = 'null'
-            # Keep original key (DRF-style lookups like field__gt)
-            normalized[key] = value
-        return normalized
+        """Encode filters the way the server's filter backend reads them.
+
+        See :mod:`remote_framework.querystring` for what each rule prevents.
+        """
+        return encode_filters(filters)
 
     def _validate_model_config(self, model):
         """Ensure the model has a remote endpoint configured."""

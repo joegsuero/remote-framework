@@ -169,6 +169,19 @@ class TestExclusionFiltering:
         assert self._excludes_for(
             {'exclude__password__startswith': 'pbkdf2'}) == {}
 
+    @pytest.mark.parametrize('param, raw, expected', [
+        ('exclude__username__in', 'ana,bea', ['ana', 'bea']),
+        ('exclude__username__range', 'a,m', ['a', 'm']),
+        ('exclude__is_active__in', 'true,false', [True, False]),
+    ])
+    def test_a_sequence_is_split_as_the_inclusion_path_splits_it(
+            self, param, raw, expected):
+        # Passed through whole, exclude(username__in='ana,bea') iterates the
+        # string character by character and excludes nothing.
+        lookup = param[len('exclude__'):]
+
+        assert self._excludes_for({param: raw}) == {lookup: expected}
+
     def test_non_exclusion_params_are_ignored_here(self):
         assert self._excludes_for({'username': 'bob', 'limit': '10'}) == {}
 

@@ -12,6 +12,8 @@ from django.utils.functional import cached_property
 from rest_framework import filters
 from rest_framework.pagination import LimitOffsetPagination
 
+from .querystring import SEQUENCE_LOOKUPS, SEQUENCE_SEPARATOR
+
 try:
     from url_filter.integrations.drf import DjangoFilterBackend
 except ImportError:  # pragma: no cover - depends on optional extras
@@ -187,12 +189,26 @@ class RemoteFrameworkMixin:
                 # an unrecognised query parameter.
                 continue
 
-            exclude_params[lookup] = self._normalize_value(value)
+            exclude_params[lookup] = self._exclusion_value(lookup, value)
 
         if exclude_params:
             queryset = queryset.exclude(**exclude_params)
 
         return queryset
+
+    @classmethod
+    def _exclusion_value(cls, lookup, value):
+        """The value of one ``exclude__`` parameter, read as the ORM needs it.
+
+        dj-url-filter splits ``in`` and ``range`` on commas on the inclusion
+        path, and this path has to do the same. Handed ``'1,2'`` as it came,
+        ``exclude(id__in='1,2')`` iterates the string character by character
+        and excludes nothing.
+        """
+        if lookup.rsplit('__', 1)[-1] in SEQUENCE_LOOKUPS:
+            return [cls._normalize_value(part)
+                    for part in value.split(SEQUENCE_SEPARATOR)]
+        return cls._normalize_value(value)
 
     @staticmethod
     def _normalize_value(value):

@@ -47,6 +47,7 @@ __all__ = [
     'ObjectDoesNotExist',
     'MultipleObjectsReturned',
     'SecurityError',
+    'InvalidFilter',
     # The service answered with an error
     'RemoteAPIError',
     'RemoteValidationError',
@@ -66,7 +67,7 @@ _EXCEPTION_NAMES = frozenset(
     name for name in __all__
     if name.startswith('Remote') or name in (
         'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError',
-        'ConfigurationError', 'ContractError')
+        'ConfigurationError', 'ContractError', 'InvalidFilter')
 ) - {'RemoteModel', 'RemoteManager', 'RemoteQuerySet'}
 
 

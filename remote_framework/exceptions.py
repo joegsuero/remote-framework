@@ -43,6 +43,15 @@ class SecurityError(RemoteModelException):
     """Security policy violation (HTTPS enforcement, disallowed hosts, SSRF)."""
 
 
+class InvalidFilter(RemoteModelException, ValueError):
+    """A filter that cannot be put on the wire as it was written.
+
+    A ``ValueError``, as the ORM's own refusal of ``x__gt=None`` is, and passed
+    through every layer untouched: it is a mistake in the query, and reported
+    as a connection failure it would send the reader to the network.
+    """
+
+
 class ContractError(RemoteModelException):
     """A contract declaration that cannot be honoured.
 

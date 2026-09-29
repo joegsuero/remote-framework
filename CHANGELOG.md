@@ -15,6 +15,28 @@ what they are.
 
 ### Fixed
 
+- **Four filters no longer return the wrong rows against the library's own
+  server.** The client and `RemoteFrameworkMixin` with `dj-url-filter` read the
+  query string differently, and where they disagreed the answer was quietly
+  wrong rather than an error:
+  `.filter(id__in=[1, 2])` went out as `id__in=1&id__in=2`, and the server kept
+  the last value, returning only the rows matching 2 (the README's own
+  `sku__in=[...]` example did this); `.filter(id__in=[])` went out as no
+  parameter at all and returned every row; `.filter(last_login=None)` went out
+  as `last_login=null`, compared with the text `null` or dropped as invalid,
+  where the ORM means `IS NULL`; and on the server, `.exclude(id__in=[...])`
+  handed the ORM the comma-joined string, which it iterated character by
+  character, excluding nothing. The encoding now lives in
+  `remote_framework.querystring`: sequences travel comma-separated, equality
+  with `None` travels as `__isnull=true`, an empty `in` is answered empty
+  without a request, and the server's exclusion path splits `in` and `range`
+  as the inclusion path does. What cannot be encoded is refused with the new
+  `InvalidFilter` (a `ValueError`, like the ORM's own refusal): `None` with
+  any lookup but `exact`/`iexact`, and a value containing a comma inside a
+  sequence, which the server would split. `InvalidFilter` passes through every
+  layer as itself instead of being reported as a `RemoteConnectionError`.
+  A new end-to-end test runs `Model.objects` against the real mixin over a
+  real table, and compares each answer with the local ORM's.
 - **A refreshed credential is now the one that gets retried.** Authentication
   was applied once, before the retry loop. A request-level header wins over a
   session one, so after a 401 the backend refreshed the credential and then
