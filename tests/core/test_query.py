@@ -1,6 +1,4 @@
 import pytest
-from remote_framework.query import RemoteQuerySet
-from tests.models import FakeProduct
 
 
 class TestQuerySetFilter:

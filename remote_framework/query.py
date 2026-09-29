@@ -1,15 +1,17 @@
 from remote_framework.backends.auth.exceptions import AuthError
-# Assuming this is still used for fallback logic
-from .backends import get_backend
+
+from .deadlines import DeadlineExceeded
 from .exceptions import (
     MultipleObjectsReturned,
     ObjectDoesNotExist,
-    RemoteConnectionError,
     RemoteAPIError,
+    RemoteConnectionError,
 )
+from .resilience import CircuitOpen
 
 REPR_OUTPUT_SIZE = 20
-REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError)
+REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError,
+                     CircuitOpen, DeadlineExceeded)
 
 
 class RemoteQuerySet:
@@ -19,7 +21,8 @@ class RemoteQuerySet:
         self.model = model
         self._cached_raw = None
         self._cached_count = None
-        self._backend = backend  # Expecting backend from RemoteManager
+        # Built lazily: a queryset created without a backend still works.
+        self._backend_obj = backend
 
         # Query parameters
         self._filters = {}
@@ -32,23 +35,26 @@ class RemoteQuerySet:
         self._values_list_flat = False
         self._raw_mode = False
 
+    @property
+    def _backend(self):
+        """The backend for this queryset, built on first use if not injected."""
+        if self._backend_obj is None:
+            self._backend_obj = self._initialize_backend()
+        return self._backend_obj
+
     def _initialize_backend(self, backend=None):
-        """Initializes backend (only used for robustness/testing fallback)."""
-        if backend:
+        """Return ``backend``, or build one from the model configuration."""
+        if backend is not None:
             return backend
 
-        # Fallback logic (redundant if Manager is always used)
+        # Fallback for querysets built without going through RemoteManager.
+        from .manager import build_backend_for_model
         try:
-            Model = self.model
-            backend_class = get_backend('http')
-            return backend_class(
-                auth_method=getattr(Model, 'remote_auth_method', None),
-                auth_config=getattr(Model, 'remote_auth_config', {}),
-                timeout=getattr(Model, 'remote_timeout', None),
-                max_retries=getattr(Model, 'remote_max_retries', None)
-            )
+            return build_backend_for_model(self.model)
         except Exception as e:
-            raise RemoteConnectionError(f"Failed to initialize backend: {e}")
+            raise RemoteConnectionError(
+                f"Failed to initialize backend for {self.model.__name__}: {e}"
+            ) from e
 
     # === CHAINABLE METHODS ===
 
@@ -94,20 +100,23 @@ class RemoteQuerySet:
 
     def get(self, **kwargs):
         """Get exactly one matching object."""
+        queryset = self.filter(**kwargs) if kwargs else self
         try:
-            queryset = self.filter(**kwargs) if kwargs else self
             results = list(queryset[:2])
-            if not results:
-                raise ObjectDoesNotExist(
-                    f"{self.model._meta.object_name} matching query does not exist.")
-            if len(results) > 1:
-                raise MultipleObjectsReturned(
-                    f"get() returned more than one {self.model._meta.object_name}")
-            return results[0]
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
-            raise RemoteConnectionError(f"Failed to retrieve object: {e}")
+            raise RemoteConnectionError(f"Failed to retrieve object: {e}") from e
+
+        # Raised outside the try block: a lookup that legitimately matched
+        # nothing is not a connection failure, and must not be reported as one.
+        if not results:
+            raise ObjectDoesNotExist(
+                f"{self.model._meta.object_name} matching query does not exist.")
+        if len(results) > 1:
+            raise MultipleObjectsReturned(
+                f"get() returned more than one {self.model._meta.object_name}")
+        return results[0]
 
     def first(self):
         """Return first object or None."""
@@ -305,7 +314,9 @@ class RemoteQuerySet:
 
     def _clone(self):
         """Create exact copy of current queryset."""
-        clone = self.__class__(self.model, self._backend)
+        # Pass the stored backend, not the property, so cloning an unevaluated
+        # queryset does not force a backend to be built.
+        clone = self.__class__(self.model, self._backend_obj)
         clone._filters = self._filters.copy()
         clone._excludes = self._excludes.copy()
         clone._limit = self._limit
@@ -428,12 +439,21 @@ class RemoteQuerySet:
             raise RemoteConnectionError(f"Failed to access element: {e}")
 
     def __len__(self):
-        """Return number of elements in QuerySet."""
-        return self.count()
+        """Return the number of *fetched* elements, evaluating and caching once.
+
+        Matches Django: ``len(qs)`` evaluates the queryset. It is deliberately
+        not ``count()`` -- that would fire a second request every time, and
+        would disagree with ``len(list(qs))`` whenever a limit is in play.
+        Use ``.count()`` for the total reported by the remote service.
+        """
+        return len(self._fetch_raw())
 
     def __bool__(self):
-        """Return True if QuerySet contains elements."""
-        return self.exists()
+        """Return True if the QuerySet has results, evaluating and caching once.
+
+        Use ``.exists()`` when you want the cheap limit-1 probe instead.
+        """
+        return bool(self._fetch_raw())
 
     # Repr is left as-is, it's clear and robust in its error handling
     def __repr__(self):
@@ -441,7 +461,7 @@ class RemoteQuerySet:
             data = list(self[: REPR_OUTPUT_SIZE + 1])
             if len(data) > REPR_OUTPUT_SIZE:
                 data[-1] = "...(remaining elements truncated)..."
-            return "<%s %r>" % (self.__class__.__name__, data)
+            return f"<{self.__class__.__name__} {data!r}>"
         except REMOTE_EXCEPTIONS as e:
             return f"<RemoteQuerySet: {self.model.__name__} [Error: {type(e).__name__}]>"
         except Exception as e:

@@ -1,5 +1,5 @@
+from ...config import SETTINGS
 from .base import BaseAuth
-from django.conf import settings
 
 
 class TokenAuth(BaseAuth):
@@ -14,7 +14,7 @@ class TokenAuth(BaseAuth):
 
         if not self.token:
             # Intentar obtener de settings
-            self.token = getattr(settings, 'REMOTE_MODEL_API_TOKEN', None)
+            self.token = SETTINGS.get_value('REMOTE_MODEL_API_TOKEN', None)
 
     def get_headers(self):
         if self.token:

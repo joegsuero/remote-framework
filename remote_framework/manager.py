@@ -1,39 +1,130 @@
+import threading
+from collections import OrderedDict
+
 from django.db import models
-from .query import RemoteQuerySet
-from .backends import get_backend
+
+from .backends import build_backend
+from .backends.exceptions import BackendError
+from .config import SETTINGS
+from .context import current_context
 from .exceptions import RemoteConnectionError
+from .query import RemoteQuerySet
+
+#: How many differently-configured backends one model keeps alive at once.
+#: Each holds a `requests.Session` and its connection pool, so this is a real
+#: resource, not just a dict.
+DEFAULT_BACKEND_CACHE_SIZE = 32
+
+#: Model attributes that override the global backend configuration.
+_MODEL_BACKEND_CONFIG = (
+    ('remote_auth_method', 'auth_method'),
+    ('remote_auth_config', 'auth_config'),
+    ('remote_timeout', 'timeout'),
+    ('remote_max_retries', 'max_retries'),
+    ('remote_base_url', 'base_url'),
+)
+
+
+def build_backend_for_model(model, overrides=None):
+    """Build a backend instance configured from ``model``'s remote attributes.
+
+    Precedence, narrowest first: the current request context's ``backend``
+    overrides, then the model's ``remote_*`` attributes, then settings. The
+    context wins because it is the only one that knows which tenant is being
+    served right now.
+
+    Per-model ``remote_backend`` wins over the ``REMOTE_MODEL_BACKEND`` setting,
+    which in turn wins over the ``http`` default.
+    """
+    kwargs = {}
+    for model_attr, backend_kwarg in _MODEL_BACKEND_CONFIG:
+        value = getattr(model, model_attr, None)
+        if value is not None:
+            kwargs[backend_kwarg] = value
+    kwargs.update(overrides or {})
+
+    backend_name = getattr(model, 'remote_backend', None)
+    return build_backend(backend_name, **kwargs)
 
 
 class RemoteManager(models.Manager):
-    """Manager using RemoteQuerySet and handling cached backend instance."""
+    """Manager using RemoteQuerySet, holding backends keyed by request context.
 
-    def _initialize_backend(self):
+    Django instantiates a manager once per model per process, so a single
+    cached backend is shared by every thread and every request. That is right
+    when configuration is global -- one connection pool, reused -- and wrong
+    the moment it varies per request, because then one tenant's token goes out
+    on another tenant's request.
+
+    The cache is therefore keyed by what the current context says about backend
+    construction. With no overrides in play the key is constant and this is the
+    single cached backend it always was.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._backends = OrderedDict()
+        self._backends_lock = threading.Lock()
+        self._backend_override = None
+
+    def _initialize_backend(self, overrides=None):
         """Creates and returns the backend instance."""
         try:
-            # Fetch config from the model class
-            Model = self.model
-            auth_method = getattr(Model, 'remote_auth_method', None)
-            auth_config = getattr(Model, 'remote_auth_config', {})
-            timeout = getattr(Model, 'remote_timeout', None)
-            max_retries = getattr(Model, 'remote_max_retries', None)
+            return build_backend_for_model(self.model, overrides)
+        except BackendError as e:
+            raise RemoteConnectionError(
+                f"Failed to initialize backend for {self.model.__name__}: {e}"
+            ) from e
 
-            # Assuming 'http' is the default backend type
-            backend_class = get_backend('http')
+    @property
+    def _cache_size(self):
+        return SETTINGS.get_value('REMOTE_MODEL_BACKEND_CACHE_SIZE',
+                                  DEFAULT_BACKEND_CACHE_SIZE)
 
-            return backend_class(
-                auth_method=auth_method,
-                auth_config=auth_config,
-                timeout=timeout,
-                max_retries=max_retries
-            )
-        except Exception as e:
-            raise RemoteConnectionError(f"Failed to initialize backend: {e}")
+    def set_backend(self, backend):
+        """Use ``backend`` for every context, ignoring the cache.
+
+        The supported way to inject a double -- what ``mock_remote_model``
+        uses. Pass ``None`` to go back to building normally.
+        """
+        self._backend_override = backend
 
     def get_backend(self):
-        """Returns the backend instance (creates and caches on first call)."""
-        if not hasattr(self, '_cached_backend'):
-            self._cached_backend = self._initialize_backend()
-        return self._cached_backend
+        """The backend for the current context, built and cached on first use."""
+        if self._backend_override is not None:
+            return self._backend_override
+
+        context = current_context()
+        key = context.backend_key()
+
+        with self._backends_lock:
+            backend = self._backends.get(key)
+            if backend is not None:
+                self._backends.move_to_end(key)
+                return backend
+
+        # Built outside the lock: constructing a backend can do real work
+        # (an auth handshake), and holding the lock through it would serialise
+        # every thread in the process behind one slow tenant.
+        backend = self._initialize_backend(dict(context.backend))
+
+        with self._backends_lock:
+            existing = self._backends.setdefault(key, backend)
+            self._backends.move_to_end(key)
+            while len(self._backends) > self._cache_size:
+                # Least recently used. The evicted backend's session closes
+                # when the last reference to it goes.
+                self._backends.popitem(last=False)
+            return existing
+
+    def reset_backend(self):
+        """Drop every cached backend and any override, so the next call rebuilds.
+
+        Needed whenever configuration changes at runtime -- notably in tests.
+        """
+        self._backend_override = None
+        with self._backends_lock:
+            self._backends.clear()
 
     def get_queryset(self):
         """Django hook to get the base QuerySet instance."""

@@ -2,6 +2,7 @@
 Pytest configuration and shared fixtures for remote_framework tests.
 """
 import os
+
 import django
 import pytest
 
@@ -9,12 +10,48 @@ import pytest
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'tests.settings')
 django.setup()
 
-from remote_framework.testing import MockBackend, mock_remote_model
+from remote_framework.context import reset_context, set_context
+from remote_framework.deadlines import reset_deadline, set_deadline
+from remote_framework.observability import (
+    reset_instrumentation,
+    reset_trace,
+    set_trace,
+)
 from remote_framework.query import RemoteQuerySet
-from tests.models import FakeProduct, SAMPLE_PRODUCTS
-
+from remote_framework.resilience import reset_shared_breaker
+from remote_framework.security import clear_dns_cache
+from remote_framework.testing import MockBackend, mock_remote_model
+from tests.models import SAMPLE_PRODUCTS, FakeProduct
 
 # --- Fixtures ---
+
+
+@pytest.fixture(autouse=True)
+def isolated_process_state():
+    """Reset the process-wide caches around every test.
+
+    The circuit breaker and the DNS cache are deliberately shared across
+    backends within a process, which is right in production and poison in a
+    test suite: one test's failures would trip the circuit for the next. The
+    deadline and the request context are per-context rather than per-process,
+    but a test that sets one without unwinding it would leak the same way. The
+    instrumentation sink is resolved once and memoised, so a test that installs
+    a spy would keep it for the rest of the session.
+    """
+    reset_shared_breaker()
+    clear_dns_cache()
+    reset_instrumentation()
+    deadline_token = set_deadline(None)
+    context_token = set_context(None)
+    trace_token = set_trace(None)
+    yield
+    reset_trace(trace_token)
+    reset_context(context_token)
+    reset_deadline(deadline_token)
+    reset_instrumentation()
+    reset_shared_breaker()
+    clear_dns_cache()
+
 
 @pytest.fixture
 def mock_backend():

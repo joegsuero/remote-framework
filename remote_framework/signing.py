@@ -1,0 +1,325 @@
+"""HMAC request signing, and the replay protection that makes it worth doing.
+
+A token says who is calling. A signature says that *this* request is the one
+they made: nothing between here and there rewrote the body, changed the method
+or moved it to a different path. On a network where TLS terminates at an
+ingress and the last hop is plain HTTP, that is a different guarantee from the
+one mTLS gives, and the two compose.
+
+A signature alone is not enough, because a signature is replayable: anyone who
+captures a valid signed request can send it again, unchanged, and it will
+verify. So every signature carries a timestamp and a nonce, and the verifier
+refuses anything old or anything it has already seen. Signing without both is
+the mistake this module exists to not make.
+
+**The signed material.** Method, path with query string, timestamp, nonce and
+a hash of the body -- joined with newlines under a version marker, so the
+scheme can change without ambiguity about which one produced a given
+signature. Signing happens on the *prepared* request, because that is the only
+place where the query string and the body are what will actually be sent.
+
+**The host is not signed.** A caller sees a URL, a server sees a ``Host``
+header, and every proxy in between is entitled to rewrite it, so signing it
+would produce failures nobody can debug. The consequence is worth stating: a
+signing key authorises requests to whoever holds it, so a key belongs to
+exactly one pair of services. Sharing one key across three services lets any
+of them replay the others' traffic.
+"""
+
+import base64
+import hashlib
+import hmac
+import logging
+import os
+import threading
+import time
+
+from .exceptions import ConfigurationError, SecurityError
+from .secret import is_ref, reveal
+
+logger = logging.getLogger('remote_framework.signing')
+
+#: Version marker for the canonical string. Bump it if the material changes.
+SCHEME = 'remote-framework-v1'
+
+SIGNATURE_HEADER = 'X-Signature'
+TIMESTAMP_HEADER = 'X-Signature-Timestamp'
+NONCE_HEADER = 'X-Signature-Nonce'
+KEY_ID_HEADER = 'X-Signature-Key-Id'
+
+#: How old a signature may be. Long enough for a slow request and a clock that
+#: disagrees by a few seconds; short enough that a captured request stops
+#: being useful quickly.
+DEFAULT_MAX_AGE = 300.0
+
+#: How far into the future a timestamp may be. Clocks drift in both
+#: directions, and refusing a request because the caller's clock is two
+#: seconds fast is an outage nobody can diagnose.
+DEFAULT_FUTURE_TOLERANCE = 60.0
+
+
+def _body_bytes(body):
+    """The request body as bytes, for hashing."""
+    if body is None:
+        return b''
+    if isinstance(body, bytes):
+        return body
+    if isinstance(body, str):
+        return body.encode('utf-8')
+    raise ConfigurationError(
+        f'Cannot sign a request whose body is {type(body).__name__}. '
+        f'Signing needs the bytes that will be sent, so a streamed or '
+        f'file-like body cannot be signed.'
+    )
+
+
+def canonical_request(method, path, timestamp, nonce, body):
+    """The exact bytes a signature covers.
+
+    Every component is fixed-shape or hashed, so no two different requests can
+    produce the same string: a newline cannot appear in a method, a URL path,
+    a timestamp, a nonce, or a hex digest.
+    """
+    digest = hashlib.sha256(_body_bytes(body)).hexdigest()
+    return '\n'.join((
+        SCHEME,
+        method.upper(),
+        path,
+        str(timestamp),
+        nonce,
+        digest,
+    )).encode('utf-8')
+
+
+def _secret_bytes(secret):
+    return secret.encode('utf-8') if isinstance(secret, str) else secret
+
+
+def sign(secret, method, path, timestamp, nonce, body):
+    """The hex signature for one request."""
+    return hmac.new(
+        _secret_bytes(secret),
+        canonical_request(method, path, timestamp, nonce, body),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def new_nonce():
+    """A value that will not repeat. 128 bits, url-safe."""
+    return base64.urlsafe_b64encode(os.urandom(16)).rstrip(b'=').decode()
+
+
+# --- THE CALLING SIDE -------------------------------------------------------
+
+class RequestSigner:
+    """Signs outbound requests. A ``requests`` auth hook.
+
+    It is installed on ``session.auth`` rather than added as a header by the
+    auth method, because the query string and the body are only final once
+    ``requests`` has prepared the request -- ``params={...}`` does not appear
+    in the URL this library builds, and signing a path without them would sign
+    something other than what is sent.
+    """
+
+    def __init__(self, secret, key_id=None, clock=None):
+        # Resolved once here so a missing or unreadable secret fails while the
+        # backend is being built. The reference itself is what is kept: it is
+        # resolved again per request, through its cache, so a rotated key is
+        # picked up without rebuilding anything.
+        if not secret or not reveal(secret):
+            raise ConfigurationError(
+                'Request signing needs a shared secret. Set '
+                'REMOTE_MODEL_SIGNING_KEY, or leave signing off.')
+        self._secret = secret
+        self.key_id = key_id
+        self._clock = clock or time.time
+
+    @property
+    def secret(self):
+        return reveal(self._secret)
+
+    def __repr__(self):
+        source = self._secret if is_ref(self._secret) else 'a literal secret'
+        return f'<RequestSigner key_id={self.key_id!r} from {source}>'
+
+    def headers_for(self, method, path, body):
+        """The signature headers for one request."""
+        timestamp = int(self._clock())
+        nonce = new_nonce()
+        headers = {
+            SIGNATURE_HEADER: f'v1={sign(self.secret, method, path, timestamp, nonce, body)}',
+            TIMESTAMP_HEADER: str(timestamp),
+            NONCE_HEADER: nonce,
+        }
+        if self.key_id:
+            headers[KEY_ID_HEADER] = self.key_id
+        return headers
+
+    def __call__(self, request):
+        request.headers.update(
+            self.headers_for(request.method, request.path_url, request.body))
+        return request
+
+
+# --- REMEMBERING WHAT HAS BEEN SEEN -----------------------------------------
+
+class NonceStore:
+    """In-memory record of nonces already accepted.
+
+    Bounded and pruned, so a long-running process does not grow one entry per
+    request forever.
+
+    **It is per process.** Behind several workers, a replay that lands on a
+    different worker than the original is not seen as one, which turns the
+    replay window from "never" into "within ``max_age``, once per worker".
+    Use :class:`DjangoCacheNonceStore` where that matters -- it is one line of
+    configuration and the check becomes shared.
+    """
+
+    def __init__(self, max_entries=100_000, clock=None):
+        self._seen = {}
+        self._lock = threading.Lock()
+        self._max_entries = max_entries
+        self._clock = clock or time.monotonic
+
+    def add_if_new(self, nonce, ttl):
+        """Record ``nonce``. ``False`` means it had been seen already."""
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            if self._seen.get(nonce, 0) > now:
+                return False
+            if len(self._seen) >= self._max_entries:
+                # Refusing is the safe direction: accepting past the bound
+                # would mean forgetting nonces and letting replays through
+                # exactly when the process is busiest.
+                raise SecurityError(
+                    'The replay-protection store is full. Lower '
+                    'REMOTE_MODEL_SIGNATURE_MAX_AGE or use a shared store.')
+            self._seen[nonce] = now + ttl
+            return True
+
+    def _prune(self, now):
+        if len(self._seen) < self._max_entries // 2:
+            return
+        self._seen = {nonce: expires for nonce, expires in self._seen.items()
+                      if expires > now}
+
+
+class DjangoCacheNonceStore:
+    """Replay protection shared across processes, via Django's cache.
+
+    ``cache.add`` is a single atomic operation that fails when the key is
+    already there, which is exactly the question being asked. It is only as
+    good as the backend behind it: LocMemCache is per process and buys
+    nothing, while Redis or Memcached makes the check genuinely shared.
+    """
+
+    def __init__(self, prefix='remote_framework:nonce:', cache=None):
+        self.prefix = prefix
+        self._cache = cache
+
+    @property
+    def cache(self):
+        if self._cache is not None:
+            return self._cache
+        from django.core.cache import cache
+        return cache
+
+    def add_if_new(self, nonce, ttl):
+        return bool(self.cache.add(f'{self.prefix}{nonce}', 1, int(ttl) + 1))
+
+
+# --- THE ANSWERING SIDE -----------------------------------------------------
+
+class SignatureVerifier:
+    """Checks an inbound signature, its age, and whether it is a repeat."""
+
+    def __init__(self, keys, max_age=DEFAULT_MAX_AGE,
+                 future_tolerance=DEFAULT_FUTURE_TOLERANCE, nonce_store=None,
+                 clock=None):
+        if isinstance(keys, (str, bytes)) or is_ref(keys):
+            keys = {None: keys}
+        if not keys:
+            raise ConfigurationError(
+                'A signature verifier needs at least one key. Set '
+                'REMOTE_MODEL_SIGNING_KEYS to a mapping of key id to secret.')
+        # Every key is read once now, so an unreadable one stops the service
+        # at startup instead of refusing that caller's traffic at 3am. The
+        # references are kept and resolved per request, for rotation.
+        for key_id, secret in keys.items():
+            if not reveal(secret):
+                raise ConfigurationError(
+                    f'The signing key for {key_id!r} is empty.')
+        self.keys = keys
+        self.max_age = max_age
+        self.future_tolerance = future_tolerance
+        self.nonce_store = nonce_store if nonce_store is not None else NonceStore()
+        self._clock = clock or time.time
+
+    def verify(self, method, path, headers, body):
+        """Raise :class:`SecurityError` unless the request is signed and fresh.
+
+        Returns the key id that signed it, so the caller can be identified by
+        the key it holds.
+        """
+        signature = headers.get(SIGNATURE_HEADER)
+        timestamp = headers.get(TIMESTAMP_HEADER)
+        nonce = headers.get(NONCE_HEADER)
+        if not (signature and timestamp and nonce):
+            raise SecurityError(
+                'The request is not signed: '
+                f'{SIGNATURE_HEADER}, {TIMESTAMP_HEADER} and {NONCE_HEADER} '
+                'are all required.')
+
+        key_id = headers.get(KEY_ID_HEADER)
+        secret = self._secret_for(key_id)
+        age = self._age_of(timestamp)
+        expected = sign(secret, method, path, timestamp, nonce, body)
+
+        if not hmac.compare_digest(f'v1={expected}', signature):
+            # Constant time, and the message says nothing about how close it
+            # was: a verifier that leaks that is an oracle.
+            raise SecurityError('The request signature does not match.')
+
+        # The nonce is recorded only after the signature checks out. Doing it
+        # first would let anyone fill the store with unsigned garbage.
+        ttl = self.max_age + self.future_tolerance
+        if not self.nonce_store.add_if_new(nonce, ttl):
+            raise SecurityError(
+                'This request has already been seen. A valid signature stays '
+                'valid, so replaying one is refused by the nonce, not by the '
+                'signature.')
+
+        logger.debug('Verified a signed request from key %r, %.1fs old',
+                     key_id, age)
+        return key_id
+
+    # --- INTERNALS ---
+
+    def _secret_for(self, key_id):
+        try:
+            return reveal(self.keys[key_id])
+        except KeyError:
+            raise SecurityError(
+                f"No signing key is configured for key id {key_id!r}."
+            ) from None
+
+    def _age_of(self, timestamp):
+        try:
+            signed_at = float(timestamp)
+        except (TypeError, ValueError):
+            raise SecurityError(
+                f'{TIMESTAMP_HEADER} is not a number.') from None
+
+        age = self._clock() - signed_at
+        if age > self.max_age:
+            raise SecurityError(
+                f'The signature is {age:.0f}s old and the limit is '
+                f'{self.max_age:.0f}s. An old signature is still a valid '
+                f'signature, which is why age is checked separately.')
+        if -age > self.future_tolerance:
+            raise SecurityError(
+                f'The signature is dated {-age:.0f}s in the future, beyond '
+                f'the {self.future_tolerance:.0f}s tolerated for clock drift.')
+        return age

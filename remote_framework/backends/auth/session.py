@@ -1,6 +1,5 @@
-import requests
-from django.conf import settings
 from django.contrib.sessions.backends.db import SessionStore
+
 from .base import BaseAuth
 
 

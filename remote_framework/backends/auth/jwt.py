@@ -1,8 +1,25 @@
-import jwt
 import time
-from django.conf import settings
-from .exceptions import AuthError
+
+from ...config import SETTINGS
 from .base import BaseAuth
+from .exceptions import AuthError
+
+
+def _require_jwt():
+    """Import PyJWT on demand.
+
+    PyJWT is an optional dependency: importing it at module level would make
+    every install of the library carry it, even the ones that never touch JWT
+    auth. Install it with ``pip install django-remote-framework[jwt]``.
+    """
+    try:
+        import jwt
+    except ImportError as e:  # pragma: no cover - depends on the environment
+        raise AuthError(
+            "JWT authentication requires PyJWT. "
+            "Install it with: pip install django-remote-framework[jwt]"
+        ) from e
+    return jwt
 
 
 class JWTAuth(BaseAuth):
@@ -11,7 +28,7 @@ class JWTAuth(BaseAuth):
     """
 
     def __init__(self, token=None, secret_key=None, algorithm='HS256',
-                 refresh_url=None, login_url=None, username=None, 
+                 refresh_url=None, login_url=None, username=None,
                  password=None, **kwargs):
         super().__init__(**kwargs)
         self.token = token or self.config.get('token')
@@ -25,11 +42,9 @@ class JWTAuth(BaseAuth):
 
         # Configuración por defecto desde settings
         if not self.secret_key:
-            self.secret_key = getattr(
-                settings, 'REMOTE_MODEL_JWT_SECRET_KEY', None)
+            self.secret_key = SETTINGS.get_value('REMOTE_MODEL_JWT_SECRET_KEY', None)
         if not self.refresh_url:
-            self.refresh_url = getattr(
-                settings, 'REMOTE_MODEL_JWT_REFRESH_URL', None)
+            self.refresh_url = SETTINGS.get_value('REMOTE_MODEL_JWT_REFRESH_URL', None)
 
     def get_headers(self):
         token = self._get_valid_token()
@@ -66,6 +81,7 @@ class JWTAuth(BaseAuth):
         """
         Verificar si el token JWT ha expirado
         """
+        jwt = _require_jwt()
         try:
             # Decodificar sin verificar para obtener payload
             payload = jwt.decode(token, options={"verify_signature": False})
@@ -119,7 +135,8 @@ class JWTAuth(BaseAuth):
         payload = payload.copy()
         payload['exp'] = time.time() + expires_in
 
-        return jwt.encode(payload, self.secret_key, algorithm=self.algorithm)
+        return _require_jwt().encode(
+            payload, self.secret_key, algorithm=self.algorithm)
 
     def decode_token(self, token):
         """
@@ -129,18 +146,19 @@ class JWTAuth(BaseAuth):
             raise AuthError(
                 "Se requiere secret_key para decodificar tokens JWT")
 
-        return jwt.decode(token, self.secret_key, algorithms=[self.algorithm])
+        return _require_jwt().decode(
+            token, self.secret_key, algorithms=[self.algorithm])
 
     def refresh_auth(self):
         """
-        Refrescar la autenticación. 
+        Refrescar la autenticación.
         Si no hay token, intenta un login. Si hay, hace un refresh.
         """
         if not self.token:
             if self.login_url and self.username and self.password:
                 return self._perform_login()
             raise AuthError("No hay token inicial ni credenciales para login.")
-        
+
         return self._refresh_token()
 
     def _perform_login(self):

@@ -1,0 +1,429 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  test:
+    name: py${{ matrix.python-version }} / Django ${{ matrix.django-version }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # So a failing job can say what failed in a place that can be read
+      # without downloading the run log.
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        django-version: ["4.2", "5.0", "5.1", "5.2"]
+        exclude:
+          # Django 5.x dropped Python 3.9; Django 4.2 predates Python 3.13.
+          - python-version: "3.9"
+            django-version: "5.0"
+          - python-version: "3.9"
+            django-version: "5.1"
+          - python-version: "3.9"
+            django-version: "5.2"
+          - python-version: "3.13"
+            django-version: "4.2"
+          - python-version: "3.13"
+            django-version: "5.0"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "Django~=${{ matrix.django-version }}.0"
+          python -m pip install -e ".[server,jwt,test]"
+
+      - name: Pin Django (the extras must not upgrade it)
+        run: |
+          python -m pip install "Django~=${{ matrix.django-version }}.0"
+          python -c "import django; print('Django', django.get_version())"
+
+      - name: Test
+        # Kept in a file so the next step can report what failed. `pipefail`
+        # because the exit code that matters is pytest's, not `tee`'s.
+        run: |
+          set -o pipefail
+          # `--timeout-method=thread` dumps every thread's stack, which is
+          # the only way to find out where a job that hangs was hanging.
+          pytest -rf --timeout=120 --timeout-method=thread --cov=remote_framework --cov-report=term-missing --cov-report=xml | tee /tmp/pytest.log
+
+      - name: Say what failed, in the job summary
+        # The run log lives on a host that is not reachable from everywhere,
+        # and the check annotations only ever say "exit code 1" -- which is
+        # how a matrix failure ends up undiagnosable from a bad network. The
+        # job summary comes back through the API like any other field.
+        if: failure()
+        run: |
+          {
+            echo "### py${{ matrix.python-version }} / Django ${{ matrix.django-version }}"
+            echo
+            echo '```'
+            sed -n '/short test summary info/,$p' /tmp/pytest.log
+            echo '```'
+            echo
+            echo '<details><summary>The last 200 lines</summary>'
+            echo
+            echo '```'
+            tail -n 200 /tmp/pytest.log
+            echo '```'
+            echo
+            echo '</details>'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: And say it on the pull request
+        # The job summary is only readable through the web UI. A comment comes
+        # back through the plain REST API, which is the difference between a
+        # matrix failure that can be diagnosed from anywhere and one that
+        # cannot.
+        if: failure() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          {
+            echo "**py${{ matrix.python-version }} / Django ${{ matrix.django-version }} failed**"
+            echo
+            echo '```'
+            sed -n '/short test summary info/,$p' /tmp/pytest.log | head -60
+            echo '```'
+          } > /tmp/comment.md
+          gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/comment.md
+
+      - name: Upload coverage
+        if: matrix.python-version == '3.12' && matrix.django-version == '5.2'
+        # A coverage artefact is a convenience, not a check. When the account's
+        # artifact storage quota is full the upload fails, and a green suite
+        # was reported as a failed build because of it.
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.xml
+          # Nobody reads last month's coverage, and storage is finite.
+          retention-days: 7
+
+  lint:
+    name: ruff
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install --upgrade pip && python -m pip install ruff
+      - run: ruff check .
+
+  package:
+    name: wheel installs clean
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          python -m twine check dist/*
+
+      - name: Install the wheel into a clean environment and import everything
+        # This is the check that would have caught the published package that
+        # shipped none of its own subpackages.
+        run: |
+          python -m venv /tmp/clean
+          /tmp/clean/bin/python -m pip install --upgrade pip
+          /tmp/clean/bin/python -m pip install dist/*.whl
+          /tmp/clean/bin/python - <<'PY'
+          import importlib
+          import remote_framework
+
+          for name in [
+              "remote_framework.backends",
+              "remote_framework.backends.auth",
+              "remote_framework.utils",
+              "remote_framework.security",
+              "remote_framework.config",
+              "remote_framework.testing",
+              "remote_framework.observability",
+              "remote_framework.middleware",
+              "remote_framework.transport",
+              "remote_framework.tls",
+              "remote_framework.tokens",
+              "remote_framework.signing",
+              "remote_framework.secret",
+              "remote_framework.doctor",
+              "remote_framework.cli",
+          ]:
+              importlib.import_module(name)
+
+          print("version:", remote_framework.__version__)
+          print("all subpackages import from a clean install")
+          PY
+
+      - name: The core must import without Django configured
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          from remote_framework.config import SETTINGS
+          from remote_framework.backends import get_available_backends
+          from remote_framework.backends.auth import get_auth_class
+          from remote_framework.observability import TraceContext
+
+          assert SETTINGS.get_value("REMOTE_MODEL_TIMEOUT") == 30
+          assert "http" in get_available_backends()
+          assert get_auth_class("token").__name__ == "TokenAuth"
+          assert len(TraceContext.start().to_header()) == 55
+          print("core imports with Django installed but unconfigured")
+          PY
+
+      - name: A pinned connection must dial the pinned address
+        # The pin is the difference between checking a name and connecting to
+        # what was checked. If the urllib3 internals it rests on ever move,
+        # this fails here rather than silently reopening the rebinding window.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import socket
+
+          from remote_framework.transport import (
+              _PinnedHTTPConnection, pinned_to)
+
+          # A listening socket is enough: the kernel completes the handshake
+          # from the backlog, so nothing has to call accept().
+          listener = socket.socket()
+          listener.bind(("127.0.0.1", 0))
+          listener.listen(1)
+          port = listener.getsockname()[1]
+
+          # Reserved by RFC 2606: this name cannot resolve, so the connection
+          # can only succeed by using the pin.
+          conn = _PinnedHTTPConnection("pinned.invalid", port=port, timeout=2)
+          with pinned_to("pinned.invalid", ["127.0.0.1"]):
+              sock = conn._new_conn()
+          assert sock.getpeername()[0] == "127.0.0.1"
+          assert conn.host == "pinned.invalid", conn.host
+          sock.close()
+          listener.close()
+          print("the connection went to the pinned address, host intact")
+          PY
+
+      - name: TLS posture must be checked before a socket is opened
+        # Reading a SPIFFE ID out of a peer certificate uses nothing beyond
+        # the standard library's `ssl`, so none of this may depend on
+        # `cryptography` being installed -- it is not, here.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import importlib
+
+          try:
+              importlib.import_module("cryptography")
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("cryptography was pulled in as a hard dependency")
+
+          from remote_framework.exceptions import SecurityError
+          from remote_framework.security import PROFILES
+          from remote_framework.tls import TLSConfig, spiffe_ids_of
+
+          identity = "spiffe://prod.example/ns/default/sa/catalog"
+          assert spiffe_ids_of(
+              {"subjectAltName": (("URI", identity),)}) == (identity,)
+          # An unverified peer has no identity: `getpeercert()` is empty.
+          assert spiffe_ids_of({}) == ()
+
+          try:
+              TLSConfig(verify=False, profile=PROFILES["internal"])
+          except SecurityError as exc:
+              assert "REMOTE_MODEL_TLS_CA_BUNDLE" in str(exc), exc
+          else:
+              raise SystemExit("unverified TLS was accepted outside dev")
+
+          try:
+              TLSConfig(client_cert="/nonexistent/svid.pem")
+          except Exception as exc:
+              assert "/nonexistent/svid.pem" in str(exc), exc
+          else:
+              raise SystemExit("a missing certificate path was accepted")
+
+          print("TLS misconfiguration fails at construction, and says why")
+          PY
+
+      - name: A signature must not be usable twice, and a token must know its audience
+        # Both are refusals, and a refusal that silently stops happening is
+        # the failure mode worth catching in a clean install.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import base64
+          import json
+          import time
+
+          from remote_framework.exceptions import SecurityError
+          from remote_framework.signing import RequestSigner, SignatureVerifier
+          from remote_framework.tokens import CallableTokenSource, TokenManager
+
+          signer = RequestSigner("shared-secret", key_id="orders")
+          headers = signer.headers_for("POST", "/api/x?p=1", b'{"a": 1}')
+          verifier = SignatureVerifier({"orders": "shared-secret"})
+          assert verifier.verify(
+              "POST", "/api/x?p=1", headers, b'{"a": 1}') == "orders"
+
+          try:
+              verifier.verify("POST", "/api/x?p=1", headers, b'{"a": 1}')
+          except SecurityError as exc:
+              assert "already been seen" in str(exc), exc
+          else:
+              raise SystemExit("a signed request was accepted twice")
+
+          try:
+              verifier.verify("POST", "/api/x?p=1", headers, b'{"a": 2}')
+          except SecurityError:
+              pass
+          else:
+              raise SystemExit("a tampered body verified")
+
+          def segment(payload):
+              raw = json.dumps(payload).encode()
+              return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+          token = ".".join([segment({"alg": "HS256"}),
+                            segment({"aud": "billing",
+                                     "exp": time.time() + 300}),
+                            "sig"])
+          manager = TokenManager(CallableTokenSource(lambda: token),
+                                 audience="catalog")
+          try:
+              manager.current()
+          except SecurityError as exc:
+              assert "minted for billing" in str(exc), exc
+          else:
+              raise SystemExit("a token for another audience was sent")
+
+          print("replays and misdirected tokens are refused")
+          PY
+
+      - name: A secret reference rotates, never prints its value, and boto3 stays optional
+        # A reference that leaked its value, or a signer that froze the key it
+        # was built with, would both pass every test that only checks the
+        # happy path. These are the two properties that make it worth having.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import importlib
+          import os
+
+          try:
+              importlib.import_module("boto3")
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("boto3 was pulled in as a hard dependency")
+
+          from remote_framework.config import RemoteSettings
+          from remote_framework.exceptions import ConfigurationError
+          from remote_framework.secret import AWSSecret, EnvSecret
+          from remote_framework.signing import RequestSigner, SignatureVerifier
+
+          os.environ["ORDERS_KEY"] = "first-key-value"
+          ref = EnvSecret("ORDERS_KEY")
+          settings = RemoteSettings(REMOTE_MODEL_SIGNING_KEY=ref)
+          assert settings.get_value("REMOTE_MODEL_SIGNING_KEY") == "first-key-value"
+          assert settings.get_raw("REMOTE_MODEL_SIGNING_KEY") is ref
+          assert "first-key-value" not in repr(ref) + str(ref)
+
+          signer = RequestSigner(ref, key_id="orders")
+          os.environ["ORDERS_KEY"] = "second-key-value"
+          headers = signer.headers_for("GET", "/x", b"")
+          verifier = SignatureVerifier({"orders": "second-key-value"})
+          assert verifier.verify("GET", "/x", headers, b"") == "orders"
+
+          try:
+              AWSSecret("prod/orders").resolve()
+          except ConfigurationError as exc:
+              assert "django-remote-framework[aws]" in str(exc), exc
+          else:
+              raise SystemExit("an AWS secret resolved without boto3")
+
+          print("references resolve, rotate, and never print their value")
+          PY
+
+      - name: The remote command is installed and answers
+        run: |
+          set +e
+          /tmp/clean/bin/remote doctor --json > /tmp/doctor.json
+          code=$?
+          set -e
+          # No settings module: the library defaults have no base URL, which
+          # is critical, so the command must say so and exit 1.
+          test "$code" = "1"
+          /tmp/clean/bin/python - <<'PY'
+          import json
+          report = json.load(open("/tmp/doctor.json"))
+          assert "base-url.missing" in [f["code"] for f in report["findings"]]
+          print("remote doctor ran from the console script and exited 1")
+          PY
+
+      - name: PyJWT must stay optional
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import importlib
+          try:
+              importlib.import_module("jwt")
+          except ImportError:
+              print("PyJWT absent, and the package still imports")
+          else:
+              raise SystemExit("PyJWT was pulled in as a hard dependency")
+          PY
+
+      - name: OpenTelemetry must stay optional
+        # The default sink propagates trace context and drops the rest, which
+        # is what makes telemetry optional without making the call sites
+        # conditional. If the API ever becomes a hard dependency, this fails.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import importlib
+          try:
+              importlib.import_module("opentelemetry")
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("OpenTelemetry was pulled in as a hard dependency")
+
+          from remote_framework.observability import get_instrumentation
+          headers = {}
+          with get_instrumentation().start_span("check"):
+              get_instrumentation().inject(headers)
+          assert "traceparent" in headers, headers
+
+          # The adapter module imports fine; it is *constructing* it that
+          # needs the package, and the error has to say how to get it.
+          from remote_framework.otel import OpenTelemetryInstrumentation
+          try:
+              OpenTelemetryInstrumentation()
+          except ImportError as exc:
+              assert "django-remote-framework[otel]" in str(exc), exc
+              print("the adapter is absent, and it says how to install it")
+          else:
+              raise SystemExit("OpenTelemetryInstrumentation built without OTel")
+          PY

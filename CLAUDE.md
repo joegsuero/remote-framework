@@ -1,0 +1,109 @@
+# Working on django-remote-framework
+
+Consume other services' REST APIs through the Django ORM you already know.
+Python 3.9–3.13, Django 4.2–5.2. Version `0.4.0`, alpha — the number was
+deliberately moved *down* from `1.0.0`, and `CHANGELOG.md` says why.
+
+## Read these first
+
+| File | What it is |
+|:--|:--|
+| `.context/state/STATE.md` | Where the project stands: last task, next steps, open defects, technical debt |
+| `TODO.md` | The roadmap, in order. Phases 0, 1 and 2 are done |
+| `docs/ANALISIS_PRODUCTO.md` | The product analysis this work follows. §7 specifies Phase 3, §8 is the roadmap, §11 is what the project deliberately declines |
+| `.context/INDEX.md` | Map of the wiki: one `logic/*.md` per flow, explaining **why** each decision is what it is |
+| `docs/GLOSARIO.md` | Every term in the code explained (HMAC, SPIFFE, nonce, deadline, cardinality…) |
+| `docs/CAMBIOS.md` | What changed commit by commit, and what it means |
+
+**Phase 3, the contract, is what comes next**: a `@service` decorator with
+`Resource`/`Field` as the single source from which the server, the client,
+test fakes and the schema are generated. It is the piece that unblocks gRPC
+and protobuf, both of which are blocked by design rather than by effort.
+
+The wiki and `docs/` are in Spanish; the code, its comments and the commit
+messages are in English.
+
+## Commands
+
+```bash
+python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
+pip install -e ".[dev]"
+
+pytest -q                  # 1015 tests, about 9 seconds
+ruff check .               # must be clean
+remote doctor --settings myproject.settings   # audits a configuration
+python -m build --wheel
+```
+
+## How this codebase is written
+
+- **Comments say why, not what.** Every non-obvious decision has its reason
+  beside it, and the reason is usually a failure that would otherwise be
+  invisible. Match that density; do not narrate the code.
+- **Error messages name the consequence and the fix**, not just the fact.
+  "TLS verification is off" is a fact; "any host on the path can read and
+  rewrite every request" is why somebody acts on it.
+- **A security control fails loudly or not at all.** Nothing degrades
+  silently: `RemoteSignatureMiddleware` with no keys refuses to start rather
+  than serve unverified traffic. Where the library cannot detect its own
+  absence, `remote doctor` asks the question instead.
+- **Secrets never reach a log, a `repr`, an exception or a report.** See
+  `remote_framework/secret.py` and the `TestNothingLeaks` classes.
+- No type hints yet, and `mypy` is not in CI — do not add them piecemeal.
+- Line length 100. Ruff rules `E,F,W,I,UP,B,C4`. `ruff format` has
+  deliberately not been run: it would touch every file and deserves its own
+  commit, separate from any behaviour change.
+- One module, one test file of the same name. `tests/core/` is unit-level,
+  `tests/integration/` uses real sockets, real TLS handshakes and real Django
+  requests.
+- Test names are sentences stating the property
+  (`test_a_failed_signature_does_not_burn_the_nonce`). When a case is subtle,
+  a comment says why it matters.
+
+## The bar a change has to clear
+
+1. `ruff check .` clean and the whole suite green. Run it twice if anything
+   is time- or order-dependent.
+2. **Mutation-test any subtle guarantee**: break the code on purpose, confirm
+   the specific test fails, restore the file byte for byte. A green test that
+   would stay green with the feature removed proves nothing. Several real
+   defects here were found this way.
+3. Anything touching packaging, imports or optional dependencies: build the
+   wheel, install it into a genuinely clean virtualenv, and run the snippets
+   from the `package` job in `.github/workflows/ci.yml`. That job has caught a
+   circular import and a missing subpackage that the local suite could not
+   see.
+4. Update, in the same commit: `CHANGELOG.md`, `TODO.md`,
+   `.context/state/STATE.md`, the relevant `.context/logic/<flow>.md`,
+   `.context/maps/FILEMAP.md` and `docs/CAMBIOS.md`.
+
+**Never run `git checkout -- <file>` to undo work in progress.** It silently
+destroyed uncommitted work once in this repository. Copy the file aside
+instead, and restore from the copy.
+
+## Known defects and traps
+
+- `auth_method='session'` does not work at all: `SessionAuth.get_session()`
+  returns a Django `SessionStore` and the backend treats it as a
+  `requests.Session`, so it raises `AttributeError: 'SessionStore' object has
+  no attribute 'headers'` before the first request. `remote doctor` reports it
+  as critical (`auth.session-unusable`). It needs redesigning or removing —
+  that decision is still open.
+- The default nonce store is per-process, so behind several workers a replay
+  landing on another worker is not seen as one. `DjangoCacheNonceStore` with a
+  shared cache fixes it, but has to be configured.
+- Auth-method credentials (`token`, `basic`, `jwt`, `oauth2`) are resolved
+  once, when the backend is built. Only request signing picks up a rotated
+  secret without a restart.
+- Traffic that leaves through a proxy is not address-pinned: the proxy
+  resolves the name itself.
+- The deadline, the request context, the trace and the address pin all live in
+  `contextvar`s, which a `ThreadPoolExecutor`, Celery or RQ do not inherit.
+- `ProtobufBackend` is still a stub, and cannot be finished under the current
+  REST-shaped abstraction. It needs the Phase 3 contract first.
+
+## Reporting back
+
+The maintainer writes in Spanish; reply in Spanish. Say what was verified and
+what was not. If tests fail, show the output. If something is still broken,
+say so plainly rather than describing the part that worked.

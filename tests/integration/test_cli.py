@@ -1,0 +1,289 @@
+"""The `remote` command: what it prints, and what it exits with.
+
+The exit code is the part that has to be right. `remote doctor` is meant to
+gate a deploy, so "1 when something is critical, 0 otherwise" is its contract
+with a pipeline -- and the only way to know the packaging, the entry point and
+the Django bootstrap all agree is to run it as a process, which is what the
+last class does.
+"""
+import json
+import subprocess
+import sys
+import textwrap
+from types import SimpleNamespace
+
+import pytest
+
+from remote_framework import doctor
+from remote_framework.cli import main, render
+from remote_framework.config import RemoteSettings
+
+CLEAN_SETTINGS = """
+SECRET_KEY = 'not-a-secret-in-a-test'
+DEBUG = False
+INSTALLED_APPS = []
+MIDDLEWARE = [
+    'remote_framework.middleware.RemoteDeadlineMiddleware',
+    'remote_framework.middleware.RemoteContextMiddleware',
+]
+REMOTE_MODEL_SECURITY_PROFILE = 'public'
+REMOTE_MODEL_BASE_URL = 'https://catalog.example.com/api/v1'
+REMOTE_MODEL_ALLOWED_HOSTS = ['catalog.example.com']
+REMOTE_MODEL_AUTH_METHOD = 'token'
+REMOTE_MODEL_DEADLINE = 5.0
+"""
+
+BROKEN_SETTINGS = CLEAN_SETTINGS + """
+REMOTE_MODEL_TLS_VERIFY = False
+"""
+
+
+@pytest.fixture(autouse=True)
+def keep_the_environment(monkeypatch):
+    """`_setup_django` writes DJANGO_SETTINGS_MODULE. Undo it after each test."""
+    monkeypatch.setenv('DJANGO_SETTINGS_MODULE', 'tests.settings')
+
+
+def settings_module(tmp_path, body, name='projsettings'):
+    path = tmp_path / f'{name}.py'
+    path.write_text(textwrap.dedent(body), encoding='utf-8')
+    return path
+
+
+class TestTheCommandItself:
+    def test_no_subcommand_prints_help_and_fails(self, capsys):
+        assert main([]) == 2
+        assert 'doctor' in capsys.readouterr().out
+
+    def test_doctor_reports_and_fails_on_a_critical_finding(self, capsys):
+        # tests/settings.py runs the 'dev' profile with DEBUG off, which is
+        # exactly what the doctor is supposed to refuse.
+        code = main(['doctor', '--no-color'])
+        out = capsys.readouterr().out
+
+        assert code == 1
+        assert 'remote doctor' in out
+        assert 'profile.dev-in-production' in out
+
+    def test_ci_can_skip_reading_secrets(self, capsys, settings, monkeypatch):
+        from remote_framework.secret import EnvSecret
+        monkeypatch.delenv('NOT_IN_CI', raising=False)
+        settings.REMOTE_MODEL_SIGNING_KEY = EnvSecret('NOT_IN_CI')
+
+        main(['doctor', '--json'])
+        read = json.loads(capsys.readouterr().out)
+        main(['doctor', '--json', '--no-read-secrets'])
+        skipped = json.loads(capsys.readouterr().out)
+
+        assert 'secret.unreadable' in [f['code'] for f in read['findings']]
+        assert 'secret.unreadable' not in [f['code'] for f in skipped['findings']]
+
+    def test_json_output_is_json(self, capsys):
+        main(['doctor', '--json'])
+
+        payload = json.loads(capsys.readouterr().out)
+        assert payload['checks'] == len(doctor.CHECKS)
+        assert payload['counts']['critical'] >= 1
+
+    def test_it_refuses_to_audit_settings_it_was_not_asked_about(self,
+                                                                  capsys):
+        # Django reads its settings module once. In a process where that has
+        # already happened, --settings cannot take effect -- and a report
+        # describing the wrong configuration is worse than no report.
+        code = main(['doctor', '--settings', 'some.other.settings'])
+        error = capsys.readouterr().err
+
+        assert code == 2
+        assert 'some.other.settings' in error
+        assert 'tests.settings' in error
+
+
+class TestWhichSettingsAreLoaded:
+    """The guard against auditing the wrong settings must see the right ones.
+
+    `override_settings` -- and pytest-django's `settings` fixture -- wrap the
+    loaded settings in a UserSettingsHolder, which declares
+    `SETTINGS_MODULE = None` as a class attribute. The first version of the
+    guard read that and refused to audit the very settings that were loaded.
+    """
+
+    def test_a_settings_module(self):
+        from remote_framework.cli import _loaded_settings_module
+        loaded = SimpleNamespace(SETTINGS_MODULE='proj.settings')
+
+        assert _loaded_settings_module(
+            SimpleNamespace(_wrapped=loaded)) == 'proj.settings'
+
+    def test_the_same_module_under_an_override(self):
+        from django.conf import UserSettingsHolder
+
+        from remote_framework.cli import _loaded_settings_module
+        loaded = SimpleNamespace(SETTINGS_MODULE='proj.settings')
+
+        assert _loaded_settings_module(SimpleNamespace(
+            _wrapped=UserSettingsHolder(loaded))) == 'proj.settings'
+
+    def test_configured_by_hand_there_is_no_module(self):
+        from django.conf import UserSettingsHolder, global_settings
+
+        from remote_framework.cli import _loaded_settings_module
+
+        assert _loaded_settings_module(SimpleNamespace(
+            _wrapped=UserSettingsHolder(global_settings))) is None
+
+    def test_an_overridden_setting_is_still_audited(self, capsys, settings):
+        settings.REMOTE_MODEL_TIMEOUT = 7
+
+        code = main(['doctor', '--json'])
+
+        assert code != 2, capsys.readouterr().err
+        assert json.loads(capsys.readouterr().out)['checks']
+
+
+class TestRendering:
+    def test_a_clean_report_says_so(self):
+        text = render(doctor.Report([], 12, _summary()))
+
+        assert 'Nothing to report.' in text
+        assert 'all clear' in text
+
+    def test_a_finding_shows_its_code_level_and_fix(self):
+        report = doctor.Report(
+            [doctor.Finding(doctor.CRITICAL, 'tls.verify-off',
+                            'Verification is off.', 'Anyone can read this.',
+                            'Set a CA bundle.')],
+            12, _summary())
+
+        text = render(report)
+
+        assert 'CRITICAL' in text
+        assert 'tls.verify-off' in text
+        assert 'Anyone can read this.' in text
+        assert '-> Set a CA bundle.' in text
+
+    def test_colour_is_opt_in(self):
+        report = doctor.Report(
+            [doctor.Finding(doctor.WARNING, 'a.b', 'Something.')],
+            1, _summary())
+
+        assert '\033[' not in render(report, color=False)
+        assert '\033[' in render(report, color=True)
+
+    def test_the_tally_does_not_say_criticals(self):
+        report = doctor.Report(
+            [doctor.Finding(doctor.CRITICAL, 'a.b', 'One.'),
+             doctor.Finding(doctor.CRITICAL, 'c.d', 'Two.'),
+             doctor.Finding(doctor.NOTE, 'e.f', 'Three.')],
+            3, _summary())
+
+        text = render(report)
+
+        assert '2 critical' in text
+        assert 'criticals' not in text
+        assert '1 note' in text and '1 notes' not in text
+
+    def test_the_summary_names_which_settings_were_read(self):
+        summary = _summary()
+        summary['django'] = 'not configured'
+
+        assert 'library defaults' in render(doctor.Report([], 1, summary))
+
+    def test_output_survives_a_console_that_cannot_encode_it(self,
+                                                              monkeypatch):
+        # A Windows console is cp1252, and a finding quotes hostnames and
+        # paths verbatim. Losing a character beats losing the report.
+        from remote_framework.cli import _write
+
+        class Cp1252Stdout:
+            encoding = 'cp1252'
+
+            def __init__(self):
+                self.written = ''
+
+            def write(self, text):
+                text.encode('cp1252')
+                self.written += text
+
+            def flush(self):
+                pass
+
+        stdout = Cp1252Stdout()
+        monkeypatch.setattr(sys, 'stdout', stdout)
+
+        _write('a destination named → here')
+
+        assert 'a destination named' in stdout.written
+        assert 'here' in stdout.written
+
+
+class TestAsAProcess:
+    """Packaging, entry point and Django bootstrap, exercised together."""
+
+    @staticmethod
+    def run(tmp_path, body, *args):
+        settings_module(tmp_path, body)
+        return subprocess.run(
+            [sys.executable, '-m', 'remote_framework', 'doctor',
+             '--settings', 'projsettings', '--no-color', *args],
+            capture_output=True, text=True, cwd=str(tmp_path),
+            env=_child_env(), timeout=60)
+
+    def test_a_clean_configuration_exits_zero(self, tmp_path):
+        result = self.run(tmp_path, CLEAN_SETTINGS)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert 'catalog.example.com' in result.stdout
+
+    def test_a_critical_finding_exits_one(self, tmp_path):
+        result = self.run(tmp_path, BROKEN_SETTINGS)
+
+        assert result.returncode == 1
+        assert 'tls.verify-off' in result.stdout
+
+    def test_a_settings_module_that_does_not_exist_is_a_usage_error(
+            self, tmp_path):
+        result = subprocess.run(
+            [sys.executable, '-m', 'remote_framework', 'doctor',
+             '--settings', 'no.such.settings'],
+            capture_output=True, text=True, cwd=str(tmp_path),
+            env=_child_env(), timeout=60)
+
+        assert result.returncode == 2
+        assert 'no.such.settings' in result.stderr
+        # Not "Django is not installed": that would send whoever ran this
+        # looking in entirely the wrong place.
+        assert 'not installed' not in result.stderr
+
+    def test_strict_fails_on_warnings_too(self, tmp_path):
+        body = CLEAN_SETTINGS + '\nREMOTE_MODEL_PIN_ADDRESS = False\n'
+
+        assert self.run(tmp_path, body).returncode == 0
+        assert self.run(tmp_path, body, '--strict').returncode == 1
+
+
+def _summary():
+    from remote_framework.doctor import Audit, describe
+    return describe(Audit(settings=RemoteSettings(), django=None))
+
+
+def _child_env():
+    """The parent environment, minus anything that would pick the settings.
+
+    The subprocess is given `--settings` and must use it; inheriting
+    DJANGO_SETTINGS_MODULE from the test run would silently audit the wrong
+    configuration and every assertion here would still pass.
+    """
+    import os
+
+    env = dict(os.environ)
+    env.pop('DJANGO_SETTINGS_MODULE', None)
+    for name in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'):
+        env.pop(name, None)
+    env['PYTHONPATH'] = str(_repo_root())
+    return env
+
+
+def _repo_root():
+    import pathlib
+
+    return pathlib.Path(__file__).resolve().parents[2]

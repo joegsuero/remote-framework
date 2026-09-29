@@ -1,5 +1,6 @@
 """Tests for MockBackend and backend utilities."""
 import pytest
+
 from remote_framework.testing import MockBackend
 
 
@@ -7,7 +8,7 @@ class TestMockBackend:
     """Tests for the MockBackend in-memory store."""
 
     def setup_method(self):
-        from tests.conftest import FakeProduct, SAMPLE_PRODUCTS
+        from tests.conftest import SAMPLE_PRODUCTS, FakeProduct
         self.backend = MockBackend()
         self.backend.seed('FakeProduct', SAMPLE_PRODUCTS)
         self.model = FakeProduct
@@ -117,7 +118,7 @@ class TestMockBackendFilters:
     """Tests for filter lookups in MockBackend."""
 
     def setup_method(self):
-        from tests.conftest import FakeProduct, SAMPLE_PRODUCTS
+        from tests.conftest import SAMPLE_PRODUCTS, FakeProduct
         self.backend = MockBackend()
         self.backend.seed('FakeProduct', SAMPLE_PRODUCTS)
         self.model = FakeProduct

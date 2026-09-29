@@ -1,51 +1,96 @@
-from django.conf import settings
+"""Backend registry.
+
+Two entry points, deliberately separate:
+
+- :func:`get_backend_class` resolves a name to a class and never instantiates.
+- :func:`build_backend` resolves the name *and* builds a configured instance.
+
+Conflating the two is what broke ``Model.objects`` before: callers received an
+instance from the factory and then called it as if it were a class.
+"""
+
+import importlib
+
+from ..config import SETTINGS
 from .exceptions import BackendError
 from .http import HttpBackend
 from .protobuf import ProtobufBackend
 
+#: Registry mapping a backend name to either a class or a dotted import path.
 _BACKENDS = {
     'http': HttpBackend,
     'protobuf': ProtobufBackend,
-    'graphql': '.graphql.GraphQLBackend',
 }
+
+DEFAULT_BACKEND = 'http'
+
+
+def _resolve_backend_name(backend_name=None):
+    if backend_name is None:
+        backend_name = SETTINGS.get_value(
+            'REMOTE_MODEL_BACKEND', DEFAULT_BACKEND) or DEFAULT_BACKEND
+    return backend_name
+
+
+def get_backend_class(backend_name=None):
+    """Return the backend *class* registered under ``backend_name``.
+
+    Does not instantiate anything. Use :func:`build_backend` for that.
+    """
+    backend_name = _resolve_backend_name(backend_name)
+
+    if backend_name not in _BACKENDS:
+        raise BackendError(
+            f"Backend '{backend_name}' is not available. "
+            f"Available backends: {list(_BACKENDS.keys())}"
+        )
+
+    backend_class = _BACKENDS[backend_name]
+
+    if isinstance(backend_class, str):
+        module_path, class_name = backend_class.rsplit('.', 1)
+        try:
+            module = importlib.import_module(module_path)
+            backend_class = getattr(module, class_name)
+        except (ImportError, AttributeError) as e:
+            raise BackendError(
+                f"Could not import backend '{backend_name}' "
+                f"from '{_BACKENDS[backend_name]}': {e}"
+            ) from e
+        # Cache the resolved class so the import happens only once.
+        _BACKENDS[backend_name] = backend_class
+
+    return backend_class
+
+
+def build_backend(backend_name=None, **kwargs):
+    """Resolve ``backend_name`` and return a configured backend *instance*."""
+    backend_class = get_backend_class(backend_name)
+    try:
+        return backend_class(**kwargs)
+    except BackendError:
+        raise
+    except Exception as e:
+        raise BackendError(
+            f"Error initializing backend "
+            f"'{_resolve_backend_name(backend_name)}': {e}"
+        ) from e
 
 
 def get_backend(backend_name=None, **kwargs):
-    """
-    Factory function para obtener el backend configurado
-    """
-    if backend_name is None:
-        backend_name = getattr(settings, 'REMOTE_MODEL_BACKEND', 'http')
+    """Deprecated alias for :func:`build_backend`.
 
-    if backend_name not in _BACKENDS:
-        raise BackendError(f"Backend '{backend_name}' no está disponible. "
-                           f"Backends disponibles: {list(_BACKENDS.keys())}")
-
-    backend_class = _BACKENDS[backend_name]
-    try:
-        if isinstance(backend_class, str):
-            import importlib
-            module_path, class_name = backend_class.rsplit('.', 1)
-            module = importlib.import_module(module_path)
-            backend_class = getattr(module, class_name)
-        return backend_class(**kwargs)
-    except ImportError as e:
-        raise BackendError(
-            f"No se pudo importar el backend '{backend_name}': {e}")
-    except Exception as e:
-        raise BackendError(
-            f"Error inicializando backend '{backend_name}': {e}")
+    Kept so existing code keeps working; new code should say which of the two
+    operations it wants.
+    """
+    return build_backend(backend_name, **kwargs)
 
 
-def register_backend(name, class_path):
-    """
-    Registrar un backend personalizado
-    """
-    _BACKENDS[name] = class_path
+def register_backend(name, backend):
+    """Register a custom backend by class or by dotted import path."""
+    _BACKENDS[name] = backend
 
 
 def get_available_backends():
-    """
-    Listar backends disponibles
-    """
+    """List the registered backend names."""
     return list(_BACKENDS.keys())

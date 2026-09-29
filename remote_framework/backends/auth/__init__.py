@@ -1,62 +1,104 @@
-from django.conf import settings
-from django.utils.module_loading import import_string
+"""Authentication method registry.
 
-from .exceptions import AuthError
+Concrete auth classes are imported on demand, not at package import time.
+That keeps optional dependencies optional: ``jwt`` auth needs PyJWT and
+``session`` auth needs ``django.contrib.sessions``, and neither should be
+required by an install that only ever uses token auth.
+"""
+
+import importlib
+
+from ...config import SETTINGS
 from .base import BaseAuth
-from .session import SessionAuth
-from .token import TokenAuth
-from .basic import BasicAuth
-from .jwt import JWTAuth
-from .oauth import OAuth2Auth
+from .exceptions import AuthError
 
 _AUTH_METHODS = {
     'session': '.session.SessionAuth',
     'token': '.token.TokenAuth',
     'basic': '.basic.BasicAuth',
     'jwt': '.jwt.JWTAuth',
+    'service_token': '.service_token.ServiceTokenAuth',
     'oauth2': '.oauth.OAuth2Auth',
     'none': '.base.NoAuth',
 }
 
+#: Lazily re-exported names, so ``from ...auth import TokenAuth`` keeps working
+#: without importing every auth module up front.
+_LAZY_EXPORTS = {
+    'SessionAuth': '.session',
+    'TokenAuth': '.token',
+    'BasicAuth': '.basic',
+    'JWTAuth': '.jwt',
+    'ServiceTokenAuth': '.service_token',
+    'OAuth2Auth': '.oauth',
+    'NoAuth': '.base',
+}
 
-def get_auth_method(method_name=None, **kwargs):
-    """
-    Factory function para obtener el método de autenticación configurado
-    """
+
+def _import_string(dotted_path):
+    """Import ``module.Class`` from a dotted path, absolute or package-relative."""
+    if dotted_path.startswith('.'):
+        module_path, class_name = dotted_path.rsplit('.', 1)
+        module = importlib.import_module(module_path, package=__package__)
+    else:
+        module_path, class_name = dotted_path.rsplit('.', 1)
+        module = importlib.import_module(module_path)
+    return getattr(module, class_name)
+
+
+def get_auth_class(method_name=None):
+    """Return the auth *class* registered under ``method_name``."""
     if method_name is None:
-        method_name = getattr(settings, 'REMOTE_MODEL_AUTH_METHOD', 'none')
+        method_name = SETTINGS.get_value('REMOTE_MODEL_AUTH_METHOD', 'none')
 
     if method_name not in _AUTH_METHODS:
-        raise AuthError(f"Método de autenticación '{method_name}' no disponible. "
-                        f"Métodos disponibles: {list(_AUTH_METHODS.keys())}")
-
-    auth_path = _AUTH_METHODS[method_name]
+        raise AuthError(
+            f"Authentication method '{method_name}' is not available. "
+            f"Available methods: {list(_AUTH_METHODS.keys())}"
+        )
 
     try:
-        if auth_path.startswith('.'):
-            # Método built-in
-            auth_class = import_string(f"{__package__}{auth_path}")
-        else:
-            # Método personalizado
-            auth_class = import_string(auth_path)
-
-        return auth_class(**kwargs)
-    except ImportError as e:
+        return _import_string(_AUTH_METHODS[method_name])
+    except (ImportError, AttributeError) as e:
         raise AuthError(
-            f"No se pudo importar el método de auth '{method_name}': {e}")
+            f"Could not import auth method '{method_name}': {e}") from e
+
+
+def get_auth_method(method_name=None, **kwargs):
+    """Return a configured auth *instance* for ``method_name``."""
+    auth_class = get_auth_class(method_name)
+    try:
+        return auth_class(**kwargs)
+    except AuthError:
+        raise
     except Exception as e:
-        raise AuthError(f"Error inicializando auth '{method_name}': {e}")
+        raise AuthError(
+            f"Error initializing auth '{method_name}': {e}") from e
 
 
 def register_auth_method(name, class_path):
-    """
-    Registrar un método de autenticación personalizado
-    """
+    """Register a custom authentication method by dotted import path."""
     _AUTH_METHODS[name] = class_path
 
 
 def get_available_auth_methods():
-    """
-    Listar métodos de autenticación disponibles
-    """
+    """List the registered authentication method names."""
     return list(_AUTH_METHODS.keys())
+
+
+def __getattr__(name):
+    """PEP 562 lazy attribute access for the concrete auth classes."""
+    if name in _LAZY_EXPORTS:
+        module = importlib.import_module(_LAZY_EXPORTS[name], package=__package__)
+        value = getattr(module, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = [
+    'AuthError', 'BaseAuth',
+    'get_auth_class', 'get_auth_method',
+    'register_auth_method', 'get_available_auth_methods',
+    *_LAZY_EXPORTS,
+]

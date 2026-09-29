@@ -1,8 +1,8 @@
 import time
-from django.conf import settings
 
-from .exceptions import AuthError
+from ...config import SETTINGS
 from .base import BaseAuth
+from .exceptions import AuthError
 
 
 class OAuth2Auth(BaseAuth):
@@ -23,14 +23,11 @@ class OAuth2Auth(BaseAuth):
 
         # Configuración desde settings
         if not self.client_id:
-            self.client_id = getattr(
-                settings, 'REMOTE_MODEL_OAUTH_CLIENT_ID', None)
+            self.client_id = SETTINGS.get_value('REMOTE_MODEL_OAUTH_CLIENT_ID', None)
         if not self.client_secret:
-            self.client_secret = getattr(
-                settings, 'REMOTE_MODEL_OAUTH_CLIENT_SECRET', None)
+            self.client_secret = SETTINGS.get_value('REMOTE_MODEL_OAUTH_CLIENT_SECRET', None)
         if not self.token_url:
-            self.token_url = getattr(
-                settings, 'REMOTE_MODEL_OAUTH_TOKEN_URL', None)
+            self.token_url = SETTINGS.get_value('REMOTE_MODEL_OAUTH_TOKEN_URL', None)
 
     def get_headers(self):
         token = self._get_valid_access_token()
