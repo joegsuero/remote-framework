@@ -819,7 +819,7 @@ socket changes that.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.
 
-See [docs/ANALISIS_PRODUCTO.md](../docs/ANALISIS_PRODUCTO.md) for the full
+See [docs/ANALISIS_PRODUCTO.md](docs/ANALISIS_PRODUCTO.md) for the full
 analysis this roadmap comes from.
 
 ---
