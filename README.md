@@ -209,6 +209,30 @@ exposing every column.
 
 Requires the `server` extra.
 
+### Serving a contract
+
+A service declared with `@service` (see the roadmap below) can be served
+directly, with no ViewSet to write:
+
+```python
+from remote_framework.server import serve
+
+urlpatterns = [
+    path("api/", include(serve(Catalogo, Producto=Producto.objects.all()))),
+]
+```
+
+It serves the operations the contract declares and answers 405 to the rest,
+and it reads the query string exactly as the contract declares it: an
+undeclared, repeated or ill-typed filter is a 400 naming what can be used,
+never silently ignored. Every record is checked against the contract before
+it is sent; one that breaks it is a 500 and a log line, not an answer a
+client would misread. `serve()` refuses to start on a model it could not
+honour -- a column that admits NULL for a field the contract says is never
+null, a column longer than the contract's `max_length` -- rather than failing
+on the first request. Early days: the client is still a `RemoteModel` you
+declare by hand.
+
 ---
 
 ## Configuration
@@ -823,9 +847,10 @@ socket changes that.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.
    Started: a contract can be declared with `@service`, validated, exported
-   with `remote export --openapi`, read back from that document, and checked
-   in CI with `remote contract diff`, which fails on a breaking change within
-   a version. Nothing else is generated from it yet.
+   with `remote export --openapi`, read back from that document, checked in
+   CI with `remote contract diff`, which fails on a breaking change within a
+   version, and served with `serve()`. The client and the test fakes are not
+   generated from it yet.
 
 See [docs/ANALISIS_PRODUCTO.md](docs/ANALISIS_PRODUCTO.md) for the full
 analysis this roadmap comes from.

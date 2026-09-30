@@ -1,0 +1,25 @@
+"""Models the generated server serves in tests.
+
+Managed, unlike the remote models in ``tests/models.py``: the server reads
+and writes a real table. No migrations, so the test database creates the
+table directly.
+"""
+from django.db import models
+
+
+class Producto(models.Model):
+    sku = models.CharField(max_length=20, unique=True)
+    nombre = models.CharField(max_length=100)
+    precio = models.DecimalField(max_digits=20, decimal_places=10)
+    stock = models.IntegerField(null=True, blank=True)
+    activo = models.BooleanField(default=True)
+    ratio = models.FloatField(default=0)
+    alta = models.DateTimeField()
+    caduca = models.DateField(null=True, blank=True)
+    lote = models.UUIDField(null=True, blank=True)
+    # Not in the contract: never sent, never filterable.
+    coste = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    notas = models.TextField(blank=True, default='')
+
+    class Meta:
+        app_label = 'serverapp'

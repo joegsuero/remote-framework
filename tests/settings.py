@@ -7,6 +7,8 @@ SECRET_KEY = 'test-secret-key-for-remote-framework'
 INSTALLED_APPS = [
     'django.contrib.contenttypes',
     'django.contrib.auth',
+    # A real table for the server generated from a contract to serve.
+    'tests.serverapp',
 ]
 
 DATABASES = {

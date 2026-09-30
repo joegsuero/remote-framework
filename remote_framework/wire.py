@@ -1,0 +1,118 @@
+"""What a record looks like on the wire, and how to check one.
+
+The binding (``.context/decisions/ADR-005-openapi.md``) gives each contract
+type one JSON form: a ``Decimal`` is a string of digits, a ``datetime`` is RFC
+3339 with its offset, a nullable field may be ``null`` and no other may. The
+generated server checks every record against it before sending it, so a
+record that breaks the contract is caught by the side that produced it, and
+not by a client far away that misreads it.
+
+Problems name the field and what is wrong with it, never the value: a record
+can carry anything, and these messages end up in logs.
+"""
+
+import datetime
+import decimal
+import uuid
+
+
+def record_problems(resource, record):
+    """Why ``record`` breaks ``resource``'s contract; empty when it does not.
+
+    Fields the contract does not declare are not checked: the answer is open
+    to fields added later (ADR-005, rule 5).
+    """
+    if not isinstance(record, dict):
+        return ['the record is not a JSON object']
+
+    problems = []
+    for field in resource.fields:
+        if field.name not in record:
+            problems.append(f'{field.name}: missing, and every declared field '
+                            f'is in every answer')
+            continue
+        value = record[field.name]
+        if value is None:
+            if not field.nullable:
+                problems.append(f'{field.name}: null, and the contract says it '
+                                f'never is')
+            continue
+        problem = _CHECKS[field.type](field, value)
+        if problem:
+            problems.append(f'{field.name}: {problem}')
+    return problems
+
+
+def _boolean(field, value):
+    if not isinstance(value, bool):
+        return 'not a boolean'
+
+
+def _integer(field, value):
+    # bool is an int in Python and not in JSON.
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 'not an integer'
+
+
+def _number(field, value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 'not a number'
+
+
+def _decimal(field, value):
+    if not isinstance(value, str):
+        return ('not a string: a decimal travels as a string of digits, which '
+                'a JSON number would round')
+    try:
+        parsed = decimal.Decimal(value)
+    except decimal.InvalidOperation:
+        return 'not a decimal number'
+    if not parsed.is_finite():
+        return 'not a finite decimal number'
+
+
+def _text(field, value):
+    if not isinstance(value, str):
+        return 'not a string'
+    if field.max_length is not None and len(value) > field.max_length:
+        return f'longer than its max_length of {field.max_length}'
+
+
+def _date(field, value):
+    try:
+        datetime.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return 'not a date in YYYY-MM-DD form'
+
+
+def _datetime(field, value):
+    if not isinstance(value, str):
+        return 'not an RFC 3339 date-time'
+    # `fromisoformat` reads a trailing Z only from Python 3.11.
+    text = value[:-1] + '+00:00' if value.endswith(('Z', 'z')) else value
+    try:
+        parsed = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        return 'not an RFC 3339 date-time'
+    if parsed.tzinfo is None:
+        return ('a date-time with no offset: RFC 3339 requires one, and a '
+                'reader would have to guess the time zone')
+
+
+def _uuid(field, value):
+    try:
+        uuid.UUID(value)
+    except (AttributeError, TypeError, ValueError):
+        return 'not a UUID'
+
+
+_CHECKS = {
+    bool: _boolean,
+    int: _integer,
+    float: _number,
+    decimal.Decimal: _decimal,
+    str: _text,
+    datetime.date: _date,
+    datetime.datetime: _datetime,
+    uuid.UUID: _uuid,
+}

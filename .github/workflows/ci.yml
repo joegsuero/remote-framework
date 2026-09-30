@@ -181,6 +181,7 @@ jobs:
               "remote_framework.querystring",
               "remote_framework.openapi",
               "remote_framework.contract_diff",
+              "remote_framework.wire",
           ]:
               importlib.import_module(name)
 
@@ -477,6 +478,20 @@ jobs:
           report = json.load(open("/tmp/doctor.json"))
           assert "base-url.missing" in [f["code"] for f in report["findings"]]
           print("remote doctor ran from the console script and exited 1")
+          PY
+
+      - name: The contract server says which extra it needs
+        # Django REST framework is the `server` extra, and it is not installed
+        # here. The import has to say how to get it, not just what is missing.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          try:
+              import remote_framework.server  # noqa: F401
+          except ImportError as exc:
+              assert "django-remote-framework[server]" in str(exc), exc
+              print("the server is absent, and it says how to install it")
+          else:
+              raise SystemExit("remote_framework.server imported without DRF")
           PY
 
       - name: PyJWT must stay optional

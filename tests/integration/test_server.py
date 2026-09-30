@@ -1,0 +1,443 @@
+"""The server generated from a contract, over a real table, through Django.
+
+Requests go through the URL resolver, DRF and the ORM as they would in
+production; only the socket is missing. What is checked, in order of how much
+a mistake would cost: that it serves what the contract says and nothing else
+(operations, fields, filters), that a record breaking the contract is never
+sent, and that a configuration it could not honour refuses to start.
+"""
+import datetime
+import types
+import uuid
+from decimal import Decimal
+from typing import Optional
+
+import pytest
+from django.core.exceptions import ImproperlyConfigured
+from django.urls import include, path
+
+from remote_framework import Field, Resource, service
+from remote_framework.server import serve
+from tests.serverapp.models import Producto
+
+EVERYTHING = ['list', 'get', 'create', 'update', 'delete']
+COLLECTION = '/api/v1/productos/'
+
+
+def catalogo(operations=EVERYTHING):
+    @service(name='catalogo', version='v1')
+    class Catalogo:
+        class Producto(Resource, operations=operations):
+            id: int = Field(pk=True, filterable=['in'])
+            sku: str = Field(max_length=20, filterable=True)
+            nombre: str = Field(max_length=100, filterable=['icontains'],
+                                searchable=True, orderable=True)
+            precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
+            stock: Optional[int] = Field(filterable=['gt', 'isnull'])
+            activo: bool = Field(filterable=True)
+            ratio: float
+            alta: datetime.datetime = Field(filterable=['gte'])
+            caduca: Optional[datetime.date]
+            lote: Optional[uuid.UUID]
+
+    return Catalogo
+
+
+def moment(days):
+    return (datetime.datetime(2024, 1, 1, 10, 0, tzinfo=datetime.timezone.utc)
+            + datetime.timedelta(days=days))
+
+
+@pytest.fixture
+def mount(settings, db, client):
+    """Serve a contract at /api/ and hand back the test client."""
+    settings.USE_TZ = True
+
+    def serving(contract=None, **querysets):
+        urls = types.ModuleType('served_urls')
+        urls.urlpatterns = [path('api/', include(serve(
+            contract or catalogo(),
+            **(querysets or {'Producto': Producto.objects.all()}))))]
+        settings.ROOT_URLCONF = urls
+        return client
+
+    return serving
+
+
+@pytest.fixture
+def rows(mount):
+    return [
+        Producto.objects.create(
+            sku='A-1', nombre='Tornillo', precio=Decimal('9.99'), stock=10,
+            activo=True, ratio=0.5, alta=moment(0)),
+        Producto.objects.create(
+            # Fifteen significant digits: SQLite keeps a DecimalField as a
+            # REAL, and would round a longer one before the server saw it.
+            sku='A-2', nombre='Tuerca', precio=Decimal('12345.1234567891'),
+            stock=None, activo=False, ratio=1.0, alta=moment(1),
+            caduca=datetime.date(2025, 1, 1), lote=uuid.UUID(int=5)),
+        Producto.objects.create(
+            sku='B-1', nombre='Arandela grande', precio=Decimal('0.5'),
+            stock=0, activo=True, ratio=2.0, alta=moment(2)),
+    ]
+
+
+def skus(response):
+    assert response.status_code == 200, response.content
+    return [record['sku'] for record in response.json()['results']]
+
+
+def item(record):
+    return f'{COLLECTION}{record.pk}/'
+
+
+class TestItServesTheContract:
+    def test_list_is_a_page_even_without_a_limit(self, mount, rows):
+        body = mount().get(COLLECTION).json()
+
+        assert (body['count'], body['next'], body['previous']) == (3, None, None)
+        assert [r['sku'] for r in body['results']] == ['A-1', 'A-2', 'B-1']
+
+    def test_a_limit_pages_and_zero_counts(self, mount, rows):
+        client = mount()
+
+        page = client.get(COLLECTION, {'limit': 2}).json()
+        count = client.get(COLLECTION, {'limit': 0}).json()
+
+        assert [r['sku'] for r in page['results']] == ['A-1', 'A-2']
+        assert 'offset=2' in page['next']
+        assert count == {'count': 3, 'next': None, 'previous': None,
+                         'results': []}
+
+    def test_an_offset_without_a_limit_skips_and_still_counts_all(self, mount,
+                                                                   rows):
+        body = mount().get(COLLECTION, {'offset': 1}).json()
+
+        assert body['count'] == 3
+        assert [r['sku'] for r in body['results']] == ['A-2', 'B-1']
+
+    @pytest.mark.parametrize('value', ['-1', 'many', '1.5'])
+    def test_a_limit_that_is_not_a_whole_number_is_a_400(self, mount, rows,
+                                                         value):
+        response = mount().get(COLLECTION, {'limit': value})
+
+        assert response.status_code == 400
+        assert 'limit' in response.json()
+
+    def test_only_the_declared_fields_are_sent(self, mount, rows):
+        (record, *_) = mount().get(COLLECTION).json()['results']
+
+        assert set(record) == {'id', 'sku', 'nombre', 'precio', 'stock',
+                               'activo', 'ratio', 'alta', 'caduca', 'lote'}
+
+    def test_types_travel_as_the_binding_writes_them(self, mount, rows):
+        record = mount().get(item(rows[1])).json()
+
+        assert Decimal(record['precio']) == Decimal('12345.1234567891')
+        assert isinstance(record['precio'], str)
+        # In the project's TIME_ZONE, with its offset: the same instant.
+        sent = datetime.datetime.fromisoformat(
+            record['alta'].replace('Z', '+00:00'))
+        assert sent.tzinfo is not None and sent == moment(1)
+        assert (record['caduca'], record['lote']) == ('2025-01-01',
+                                                      str(uuid.UUID(int=5)))
+
+    def test_the_binding_wins_over_the_projects_drf_settings(self, mount,
+                                                              rows, settings):
+        # A project may render its own API's decimals as numbers and its
+        # dates its own way; a contract's wire form is not its to change.
+        settings.REST_FRAMEWORK = {'COERCE_DECIMAL_TO_STRING': False,
+                                   'DATETIME_FORMAT': '%d/%m/%Y %H:%M',
+                                   'DATE_FORMAT': '%d/%m/%Y'}
+
+        record = mount().get(item(rows[1])).json()
+
+        assert isinstance(record['precio'], str)
+        assert record['caduca'] == '2025-01-01'
+        assert datetime.datetime.fromisoformat(
+            record['alta'].replace('Z', '+00:00')) == moment(1)
+
+    def test_a_record_is_addressed_by_its_key(self, mount, rows):
+        client = mount()
+
+        assert client.get(item(rows[0])).json()['sku'] == 'A-1'
+        missing = client.get(f'{COLLECTION}999999/')
+        assert missing.status_code == 404
+        assert 'detail' in missing.json()
+
+    def test_a_text_key_is_the_path(self, mount, rows):
+        @service(name='almacen', version='v2')
+        class Almacen:
+            class Producto(Resource):
+                sku: str = Field(pk=True, max_length=20)
+                nombre: str = Field(max_length=100)
+
+        response = mount(Almacen).get('/api/v2/productos/A-2/')
+
+        assert response.json() == {'sku': 'A-2', 'nombre': 'Tuerca'}
+
+    def test_create_stores_exactly_what_was_sent(self, mount):
+        response = mount().post(COLLECTION, {
+            'sku': 'C-1', 'nombre': 'Clavo', 'precio': '12345.1234567891',
+            'stock': None, 'activo': True, 'ratio': 1.5,
+            'alta': '2024-03-01T00:00:00Z', 'caduca': None, 'lote': None,
+        }, content_type='application/json')
+
+        assert response.status_code == 201, response.content
+        stored = Producto.objects.get(sku='C-1')
+        assert stored.precio == Decimal('12345.1234567891')
+        assert response.json()['id'] == stored.pk
+
+    def test_a_refused_payload_is_a_400_by_field(self, mount, rows):
+        response = mount().post(COLLECTION, {'sku': 'A-1'},
+                                content_type='application/json')
+
+        assert response.status_code == 400
+        assert {'sku', 'nombre', 'precio'} <= set(response.json())
+
+    def test_patch_changes_what_it_names(self, mount, rows):
+        response = mount().patch(item(rows[0]), {'stock': 5},
+                                 content_type='application/json')
+
+        assert response.status_code == 200, response.content
+        assert Producto.objects.get(pk=rows[0].pk).stock == 5
+
+    def test_delete_is_a_204(self, mount, rows):
+        response = mount().delete(item(rows[2]))
+
+        assert response.status_code == 204
+        assert not Producto.objects.filter(pk=rows[2].pk).exists()
+
+    @pytest.mark.parametrize('method, target', [
+        ('post', 'collection'), ('put', 'item'), ('patch', 'item'),
+        ('delete', 'item'),
+    ])
+    def test_an_operation_the_contract_does_not_declare_is_a_405(
+            self, mount, rows, method, target):
+        client = mount(catalogo(['list', 'get']))
+        url = COLLECTION if target == 'collection' else item(rows[0])
+
+        response = getattr(client, method)(url, {},
+                                           content_type='application/json')
+
+        assert response.status_code == 405
+
+    def test_without_an_item_operation_there_is_no_item_path(self, mount,
+                                                             rows):
+        client = mount(catalogo(['list', 'create']))
+
+        assert client.get(item(rows[0])).status_code == 404
+
+    def test_a_body_that_is_not_json_is_refused(self, mount):
+        response = mount().post(COLLECTION, {'sku': 'C-2'})   # form-encoded
+
+        assert response.status_code == 415
+
+
+class TestTheQueryString:
+    @pytest.mark.parametrize('params, orm', [
+        ({'sku': 'A-1'}, {'sku': 'A-1'}),
+        ({'nombre__icontains': 'TUER'}, {'nombre__icontains': 'tuer'}),
+        ({'precio__lt': '10'}, {'precio__lt': Decimal('10')}),
+        ({'precio__gt': '1'}, {'precio__gt': Decimal('1')}),
+        ({'stock__isnull': 'true'}, {'stock__isnull': True}),
+        ({'stock__gt': '0'}, {'stock__gt': 0}),
+        ({'activo': 'false'}, {'activo': False}),
+        ({'alta__gte': '2024-01-02T10:00:00Z'}, {'alta__gte': moment(1)}),
+    ], ids=lambda value: str(value))
+    def test_each_declared_lookup_filters_as_the_orm_does(self, mount, rows,
+                                                         params, orm):
+        expected = list(Producto.objects.filter(**orm).order_by('pk')
+                        .values_list('sku', flat=True))
+
+        assert skus(mount().get(COLLECTION, params)) == expected
+
+    def test_in_is_one_comma_separated_parameter(self, mount, rows):
+        ids = f'{rows[0].pk},{rows[2].pk}'
+
+        assert skus(mount().get(COLLECTION, {'id__in': ids})) == ['A-1', 'B-1']
+
+    def test_each_exclusion_leaves_out_its_own(self, mount, rows):
+        response = mount().get(COLLECTION, {'exclude__activo': 'false',
+                                            'exclude__sku': 'B-1'})
+
+        assert skus(response) == ['A-1']
+
+    @pytest.mark.parametrize('name', ['coste', 'precio__gte', 'nombre',
+                                      'sku__icontains', 'notas__icontains',
+                                      'exclude__coste'])
+    def test_an_undeclared_parameter_is_a_400_not_ignored(self, mount, rows,
+                                                         name):
+        # Ignored, it would look exactly like a filter that matched: the
+        # mixin behaves that way, and the answer is quietly wrong.
+        response = mount().get(COLLECTION, {name: '1'})
+
+        assert response.status_code == 400
+        (message,) = response.json()[name]
+        assert 'refused rather than ignored' in message
+        assert 'id__in' in message and 'ordering' in message
+
+    def test_a_parameter_sent_twice_is_a_400(self, mount, rows):
+        response = mount().get(COLLECTION, {'sku': ['A-1', 'A-2']})
+
+        assert response.status_code == 400
+        assert 'more than once' in response.json()['sku'][0]
+
+    @pytest.mark.parametrize('name, value', [
+        ('stock__gt', 'many'), ('precio__lt', 'NaN'), ('activo', 'yes'),
+        ('alta__gte', 'yesterday'), ('id__in', '1,x'), ('stock__isnull', '1'),
+    ])
+    def test_a_value_of_the_wrong_type_is_a_400(self, mount, rows, name,
+                                               value):
+        response = mount().get(COLLECTION, {name: value})
+
+        assert response.status_code == 400, response.content
+        assert name in response.json()
+
+    def test_ordering_by_a_declared_field(self, mount, rows):
+        response = mount().get(COLLECTION, {'ordering': '-precio'})
+
+        assert skus(response) == ['A-2', 'A-1', 'B-1']
+
+    @pytest.mark.parametrize('value', ['sku', '--precio', 'coste'])
+    def test_ordering_by_anything_else_is_a_400(self, mount, rows, value):
+        response = mount().get(COLLECTION, {'ordering': value})
+
+        assert response.status_code == 400
+        assert 'it can be ordered by nombre, precio' in response.json()[
+            'ordering'][0]
+
+    def test_search_needs_every_word_in_some_searched_field(self, mount,
+                                                           rows):
+        client = mount()
+
+        assert skus(client.get(COLLECTION, {'search': 'torn'})) == ['A-1']
+        assert skus(client.get(COLLECTION, {'search': 'grande arandela'})) == [
+            'B-1']
+        assert skus(client.get(COLLECTION, {'search': 'grande tornillo'})) == []
+
+    def test_searching_what_is_not_searchable_is_a_400(self, mount, rows):
+        @service(name='almacen', version='v1')
+        class Almacen:
+            class Producto(Resource):
+                id: int = Field(pk=True)
+
+        response = mount(Almacen).get(COLLECTION, {'search': 'x'})
+
+        assert response.status_code == 400
+
+    def test_without_ordering_records_come_in_key_order(self, mount, rows):
+        assert skus(mount().get(COLLECTION)) == ['A-1', 'A-2', 'B-1']
+
+
+class TestARecordThatBreaksTheContractIsNeverSent:
+    @pytest.fixture
+    def too_long(self, rows):
+        # SQLite does not enforce a CharField's length; plenty of real data
+        # arrives by routes that skip the model's validation too.
+        return Producto.objects.create(
+            sku='X-1', nombre='secreto ' * 20, precio=Decimal('1'),
+            activo=True, alta=moment(3))
+
+    @pytest.mark.parametrize('url', ['collection', 'item'])
+    def test_it_is_a_500_and_a_log_line_without_the_value(
+            self, mount, too_long, caplog, url):
+        target = COLLECTION if url == 'collection' else item(too_long)
+
+        with caplog.at_level('ERROR', logger='remote_framework.server'):
+            response = mount().get(target)
+
+        assert response.status_code == 500
+        assert 'breaks its own contract' in response.json()['detail']
+        (line,) = [r.getMessage() for r in caplog.records
+                   if r.name == 'remote_framework.server']
+        assert 'Producto' in line and str(too_long.pk) in line
+        assert 'nombre: longer than its max_length of 100' in line
+        assert 'secreto' not in line
+
+
+class TestItRefusesToStartWhatItCannotHonour:
+    def problems(self, contract, **querysets):
+        with pytest.raises(ImproperlyConfigured) as caught:
+            serve(contract, **querysets)
+        return str(caught.value)
+
+    def one_field(self, annotation, option=None):
+        """A contract whose one field besides the key is ``annotation``."""
+        namespace = {'__annotations__': {'id': int, 'campo': annotation},
+                     'id': Field(pk=True)}
+        if option is not None:
+            namespace['campo'] = option
+
+        resource = type('Producto', (Resource,), namespace)
+        return service(name='catalogo', version='v1')(
+            type('Catalogo', (), {'Producto': resource}))
+
+    def test_every_resource_needs_a_queryset(self, settings):
+        settings.USE_TZ = True
+
+        assert 'Producto: no queryset' in self.problems(catalogo())
+
+    def test_a_queryset_for_no_resource_is_a_typo(self, settings):
+        settings.USE_TZ = True
+
+        assert 'Productos: no resource of catalogo v1' in self.problems(
+            catalogo(), Producto=Producto.objects.all(),
+            Productos=Producto.objects.all())
+
+    @pytest.mark.parametrize('name, annotation, option, expected', [
+        ('peso', float, None, 'Producto has no field peso'),
+        ('sku', int, None, 'the contract says int, and Producto.sku is a '
+                           'CharField, which holds str'),
+        ('ratio', Decimal, None, 'Producto.ratio is a FloatField, which holds '
+                                 'float'),
+        ('stock', int, None, 'the column admits NULL'),
+        ('nombre', str, Field(max_length=50), 'holds up to 100 characters'),
+        ('notas', str, Field(max_length=500), 'holds any number of characters'),
+    ], ids=['missing', 'text as int', 'float as Decimal', 'NULL column',
+            'shorter length', 'unbounded text'])
+    def test_a_field_the_model_cannot_serve(self, name, annotation, option,
+                                           expected):
+        namespace = {'__annotations__': {'id': int, name: annotation},
+                     'id': Field(pk=True)}
+        if option is not None:
+            namespace[name] = option
+        resource = type('Producto', (Resource,), namespace)
+        contract = service(name='catalogo', version='v1')(
+            type('Catalogo', (), {'Producto': resource}))
+
+        assert expected in self.problems(contract,
+                                         Producto=Producto.objects.all())
+
+    def test_a_key_that_is_not_unique_is_refused(self):
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource):
+                nombre: str = Field(pk=True, max_length=100)
+
+        assert 'one URL could name several rows' in self.problems(
+            Catalogo, Producto=Producto.objects.all())
+
+    def test_datetimes_need_use_tz(self, settings):
+        settings.USE_TZ = False
+
+        assert 'Set USE_TZ=True' in self.problems(
+            catalogo(), Producto=Producto.objects.all())
+
+    def test_every_problem_is_reported_at_once(self, settings):
+        settings.USE_TZ = False
+
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource):
+                id: int = Field(pk=True)
+                peso: float
+                alta: datetime.datetime
+
+        message = self.problems(Catalogo, Producto=Producto.objects.all(),
+                                Otro=Producto.objects.all())
+        assert message.count('\n  - ') == 3
+
+    def test_a_resource_is_not_a_service(self):
+        with pytest.raises(ImproperlyConfigured, match='is a resource'):
+            serve(catalogo().Producto, Producto=Producto.objects.all())

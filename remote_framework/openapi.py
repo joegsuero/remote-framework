@@ -105,6 +105,24 @@ def _item_path(version, resource_name, pk_name):
     return f'{_collection_path(version, resource_name)}{{{pk_name}}}/'
 
 
+def filter_parameters(resource):
+    """Every filter parameter of ``list``: name -> ``(field, lookup, negated)``.
+
+    The one list both ends use: the export declares exactly these, and the
+    generated server accepts exactly these. ``exact`` is the bare field name;
+    each lookup has an ``exclude__`` twin, since the whitelist governs both.
+    """
+    parameters = {}
+    for field in resource.fields:
+        for negated in (False, True):
+            for lookup in field.lookups:
+                name = field.name if lookup == 'exact' else f'{field.name}__{lookup}'
+                if negated:
+                    name = EXCLUDE_PREFIX + name
+                parameters[name] = (field, lookup, negated)
+    return parameters
+
+
 def to_openapi(service):
     """The OpenAPI 3.1 document for a :class:`~remote_framework.contract.ServiceSpec`.
 
@@ -316,27 +334,24 @@ def _list_parameters(resource):
         parameter['x-remote-search-fields'] = searchable
         parameters.append(parameter)
 
-    for field in resource.fields:
-        for prefix, verb in (('', 'Records'), (EXCLUDE_PREFIX, 'Leaves out records')):
-            for lookup in field.lookups:
-                parameters.append(_filter_parameter(field, lookup, prefix, verb))
+    for name, (field, lookup, negated) in filter_parameters(resource).items():
+        parameters.append(_filter_parameter(name, field, lookup, negated))
     return parameters
 
 
-def _filter_parameter(field, lookup, prefix, verb):
-    name = field.name if lookup == 'exact' else f'{field.name}__{lookup}'
+def _filter_parameter(name, field, lookup, negated):
+    verb = 'Leaves out records' if negated else 'Records'
     description = f'{verb} whose {field.name} {_LOOKUP_DESCRIPTIONS[lookup]}.'
     if lookup == 'isnull':
-        return _query(prefix + name, {'type': 'boolean'}, description)
+        return _query(name, {'type': 'boolean'}, description)
     if lookup == 'in':
         # Comma-separated, never a repeated key: the server keeps only the
         # last of those.
-        return _query(prefix + name,
+        return _query(name,
                       {'type': 'array', 'minItems': 1,
                        'items': _value_schema(field, nullable=False)},
                       description, style='form', explode=False)
-    return _query(prefix + name, _value_schema(field, nullable=False),
-                  description)
+    return _query(name, _value_schema(field, nullable=False), description)
 
 
 def _query(name, schema, description, **serialization):

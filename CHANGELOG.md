@@ -262,6 +262,32 @@ what they are.
 
 ### Added
 
+- **A DRF server generated from the contract** (`remote_framework.server`):
+  `urlpatterns = [path('api/', include(serve(Catalogo,
+  Producto=Producto.objects.all())))]`. Each resource is served where the
+  binding puts it, with the operations it declares and a 405 for the rest.
+  The query string of `list` is read exactly as the exported document
+  declares it -- both use `openapi.filter_parameters()` -- so the per-lookup
+  whitelist the contract promises is finally enforced; an undeclared,
+  repeated or ill-typed parameter is a 400 naming what can be used, where the
+  mixin ignores an unknown one and a filter nobody applied looks like an
+  empty result. `dj-url-filter` is not used. Every answer to `list` is a page;
+  without a `limit` it holds every row, since the client does not follow
+  `next` yet. **Output validation:** every record is checked against the
+  contract before it is sent (`remote_framework.wire`), and one that breaks
+  it is a 500 plus a log line naming the resource, the record and the field,
+  never the value. The wire form wins over the project's DRF settings: a
+  `Decimal` is a string and dates are ISO 8601 whatever
+  `COERCE_DECIMAL_TO_STRING` or `DATETIME_FORMAT` say. What a write requires,
+  and a `Decimal`'s precision, come from the model. `serve()` refuses to start
+  on anything it could not honour -- a missing queryset, a field that is not a
+  model column of a compatible type, a NULL column for a field that is never
+  null, a column longer than the contract's `max_length`, a key that is not
+  unique, date-times without `USE_TZ` -- all reported at once. Without Django
+  REST framework the import names the `server` extra. The library's own
+  client, pointed at a generated server, gets the local ORM's answer for
+  every query of the oracle test. Decisions in
+  `.context/decisions/ADR-008-servidor.md`.
 - **`remote contract diff OLD NEW`: failing CI on a breaking change**
   (`remote_framework.contract_diff`). It compares two versions of a contract
   -- each an exported `.json` or a `module:Class` -- and sorts every difference

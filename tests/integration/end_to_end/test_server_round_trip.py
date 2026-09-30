@@ -1,28 +1,35 @@
-"""The client against the library's own server, over a real table.
+"""The client against the library's own servers, over a real table.
 
 Every other test checks one side against a stand-in for the other, and that is
 how four filters shipped returning the wrong rows: the client put a shape on
 the wire that the stand-in accepted and dj-url-filter read differently. Here
-the URL the client builds is handed to a real DRF view with
-``RemoteFrameworkMixin`` over ``auth.User``, and the answer is compared with
-what the local ORM gives for the same expression.
+the URL the client builds is handed to a real server over ``auth.User`` --
+both of them: the ``RemoteFrameworkMixin`` view, and the server generated
+from a contract by ``serve()`` -- and the answer is compared with what the
+local ORM gives for the same expression.
 
 The local ORM is the oracle: ``RemoteUser.objects`` has to mean what
 ``User.objects`` means.
 """
 import datetime
 import re
+import types
+from typing import Optional
 
 import pytest
 import responses
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.test import Client
+from django.urls import include, path
 from django.utils import timezone
 from rest_framework import serializers, viewsets
 from rest_framework.test import APIRequestFactory
 
+from remote_framework import Field, Resource, service
 from remote_framework.exceptions import InvalidFilter, RemoteConnectionError
 from remote_framework.mixins import RemoteFrameworkMixin
+from remote_framework.server import serve
 from tests.models import RemoteUser
 
 USERS_URL = f"{settings.REMOTE_MODEL_BASE_URL}/users/"
@@ -49,9 +56,54 @@ class UserViewSet(RemoteFrameworkMixin, viewsets.ReadOnlyModelViewSet):
     remote_fields = ['id', 'username', 'is_staff', 'last_login', 'date_joined']
 
 
-@pytest.fixture
-def wire(db):
-    """Serve ``auth.User`` through the mixin, behind the mocked HTTP layer."""
+@service(name='cuentas', version='v1')
+class Cuentas:
+    """``auth.User`` as a contract, declaring every filter the queries use."""
+
+    class User(Resource):
+        id: int = Field(pk=True)
+        username: str = Field(max_length=150,
+                              filterable=['exact', 'in', 'icontains'])
+        is_staff: bool = Field(filterable=True)
+        last_login: Optional[datetime.datetime] = Field(filterable=['isnull'])
+        date_joined: datetime.datetime = Field(filterable=['gt'],
+                                               orderable=True)
+
+
+def mixin_server():
+    view = UserViewSet.as_view({'get': 'list'})
+    factory = APIRequestFactory()
+
+    def answer(request):
+        response = view(factory.get(request.path_url))
+        response.render()
+        return response.status_code, response.content
+
+    return answer
+
+
+def contract_server(settings):
+    # Mounted where the client looks: base_url ends in /api/v1, and the
+    # binding serves User at v1/users/.
+    urls = types.ModuleType('contract_urls')
+    urls.urlpatterns = [path('api/', include(
+        serve(Cuentas, User=User.objects.all())))]
+    settings.ROOT_URLCONF = urls
+    client = Client()
+
+    def answer(request):
+        response = client.get(request.path_url)
+        return response.status_code, response.content
+
+    return answer
+
+
+@pytest.fixture(params=['mixin', 'contract'])
+def wire(request, db, settings):
+    """Serve ``auth.User``, behind the mocked HTTP layer, from each server."""
+    if request.param == 'contract':
+        # The contract sends date-times with their offset, which needs it.
+        settings.USE_TZ = True
     User.objects.create(username='ana', is_staff=True, last_login=moment(0),
                         date_joined=moment(0))
     User.objects.create(username='bea', last_login=None, date_joined=moment(1))
@@ -59,19 +111,17 @@ def wire(db):
                         date_joined=moment(2))
     User.objects.create(username='dora', last_login=None, date_joined=moment(3))
 
-    view = UserViewSet.as_view({'get': 'list'})
-    factory = APIRequestFactory()
+    answer = (contract_server(settings) if request.param == 'contract'
+              else mixin_server())
 
-    def serve(request):
-        response = view(factory.get(request.path_url))
-        response.render()
-        return (response.status_code, {'Content-Type': 'application/json'},
-                response.content)
+    def reply(outgoing):
+        status, content = answer(outgoing)
+        return status, {'Content-Type': 'application/json'}, content
 
     RemoteUser.objects.reset_backend()
     with responses.RequestsMock(assert_all_requests_are_fired=False) as mock:
         mock.add_callback(responses.GET, re.compile(re.escape(USERS_URL)),
-                          callback=serve)
+                          callback=reply)
         yield mock
     RemoteUser.objects.reset_backend()
 
