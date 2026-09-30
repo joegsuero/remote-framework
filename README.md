@@ -792,7 +792,9 @@ Being clear about the edges saves you from finding them in production.
   integrates *your* Python services with each other, not arbitrary third-party
   APIs. Use their official SDKs for those. Sequences travel comma-separated
   (`sku__in=a,b`), so a value containing a comma cannot go in an `__in`: it
-  is refused with `InvalidFilter` rather than split by the server.
+  is refused with `InvalidFilter` rather than split by the server. For the
+  same reason `exclude(a=..., b=...)` in one call -- in the ORM, "not both at
+  once" -- is refused; chained `.exclude()` calls each exclude their own.
 - **Not a replacement for a service mesh.** Network-level retries, traffic
   policy and L7 routing belong there if you already run one. This library does
   mTLS because a client has to hold its own key either way, not because it

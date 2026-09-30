@@ -17,6 +17,23 @@ REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError,
                      CircuitOpen, DeadlineExceeded, InvalidFilter)
 
 
+def _add_conditions(conditions, new, method):
+    """Add ``new`` to ``conditions``, refusing to replace one that is there.
+
+    The ORM keeps both of ``.filter(x__gt=1).filter(x__gt=5)``. The wire
+    carries one value per parameter, so the second used to replace the first
+    in this dict, and the answer ignored a condition the caller had asked for.
+    """
+    for key, value in new.items():
+        if key in conditions and conditions[key] != value:
+            raise InvalidFilter(
+                f"{method}({key}=...) is already on this queryset with another "
+                f"value. The ORM would apply both; the wire carries one value "
+                f"per filter, so the second would silently replace the first. "
+                f"Combine them into one condition")
+        conditions[key] = value
+
+
 class RemoteQuerySet:
     """QuerySet for remote models mimicking Django ORM over HTTP APIs."""
 
@@ -68,17 +85,30 @@ class RemoteQuerySet:
     def filter(self, **kwargs):
         """Return new QuerySet with matching objects."""
         clone = self._clone()
-        clone._filters.update(kwargs)
+        _add_conditions(clone._filters, kwargs, 'filter')
         return clone
 
     def exclude(self, **kwargs):
         """Return new QuerySet with non-matching objects.
 
-        Exclusion filters are sent to the backend prefixed with 'exclude__'
-        so the API can handle negation.
+        Exclusion filters are sent to the backend prefixed with 'exclude__',
+        one parameter per condition, and each leaves out the records matching
+        it: chained ``.exclude(a=...).exclude(b=...)``, as in the ORM.
+
+        ``exclude(a=..., b=...)`` in one call means something else in the ORM
+        -- leave out the records matching both at once -- and the wire has no
+        way to say "not all of these", so it is refused rather than sent with
+        the other meaning.
         """
+        if len(kwargs) > 1:
+            raise InvalidFilter(
+                f"exclude({', '.join(f'{key}=...' for key in kwargs)}) leaves "
+                f"out only the records matching all of them at once, and the "
+                f"wire cannot say that: each exclude__ parameter is excluded "
+                f"on its own. To leave out records matching any of them, chain "
+                f"the calls: exclude({next(iter(kwargs))}=...).exclude(...)")
         clone = self._clone()
-        clone._excludes.update(kwargs)
+        _add_conditions(clone._excludes, kwargs, 'exclude')
         return clone
 
     def order_by(self, *fields):

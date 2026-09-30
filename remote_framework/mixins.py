@@ -229,8 +229,12 @@ class RemoteFrameworkMixin:
 
             exclude_params[lookup] = self._exclusion_value(lookup, value)
 
-        if exclude_params:
-            queryset = queryset.exclude(**exclude_params)
+        # One exclude() per parameter: each leaves out the records matching it,
+        # which is what chained .exclude() calls mean on the client. A single
+        # exclude(**all) would leave out only the records matching all of them
+        # at once, and `.exclude(a).exclude(b)` came back with neither removed.
+        for lookup, value in exclude_params.items():
+            queryset = queryset.exclude(**{lookup: value})
 
         return queryset
 

@@ -1,5 +1,7 @@
 import pytest
 
+from remote_framework.exceptions import InvalidFilter
+
 
 class TestQuerySetFilter:
     """Tests for filter() and chaining."""
@@ -61,6 +63,38 @@ class TestQuerySetExclude:
         )
         assert len(results) == 1
         assert results[0].name == 'Gadget'
+
+
+class TestConditionsAreNeverLost:
+    """What the wire cannot carry is refused, not quietly dropped."""
+
+    def test_a_second_value_for_the_same_filter_is_refused(self, queryset):
+        # The ORM applies both; the second used to replace the first, and
+        # the answer ignored a condition that had been asked for.
+        with pytest.raises(InvalidFilter, match='silently replace the first'):
+            queryset.filter(price__gt=5).filter(price__gt=20)
+
+    def test_the_same_value_twice_is_the_same_condition(self, queryset):
+        once = list(queryset.filter(category='tools'))
+
+        assert list(queryset.filter(category='tools').filter(
+            category='tools')) == once
+
+    def test_chained_excludes_each_leave_out_their_own(self, queryset):
+        results = list(queryset.exclude(category='tools').exclude(stock=0))
+
+        assert [r.category for r in results] and all(
+            r.category != 'tools' and r.stock != 0 for r in results)
+
+    def test_one_exclude_with_several_conditions_is_refused(self, queryset):
+        # In the ORM it leaves out records matching all of them at once;
+        # the wire can only exclude each condition on its own.
+        with pytest.raises(InvalidFilter, match='chain'):
+            queryset.exclude(category='tools', stock=0)
+
+    def test_a_second_value_for_the_same_exclusion_is_refused(self, queryset):
+        with pytest.raises(InvalidFilter):
+            queryset.exclude(category='tools').exclude(category='misc')
 
 
 class TestQuerySetRetrieval:

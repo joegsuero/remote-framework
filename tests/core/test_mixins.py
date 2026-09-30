@@ -143,9 +143,11 @@ class _ExclusionView(RemoteFrameworkMixin, _PassthroughBase):
 class _RecordingQuerySet:
     def __init__(self):
         self.excluded = {}
+        self.calls = []
 
     def exclude(self, **kwargs):
         self.excluded.update(kwargs)
+        self.calls.append(kwargs)
         return self
 
 
@@ -187,6 +189,18 @@ class TestExclusionFiltering:
         lookup = param[len('exclude__'):]
 
         assert self._excludes_for({param: raw}) == {lookup: expected}
+
+    def test_each_exclusion_is_applied_on_its_own(self):
+        # One exclude(**both) leaves out only the records matching both at
+        # once; chained .exclude() on the client means leaving out each.
+        view = _ExclusionView()
+        view.request = self._FakeRequest({'exclude__username': 'bob',
+                                          'exclude__is_active': 'false'})
+        queryset = _RecordingQuerySet()
+
+        view.filter_queryset(queryset)
+
+        assert queryset.calls == [{'username': 'bob'}, {'is_active': False}]
 
     def test_non_exclusion_params_are_ignored_here(self):
         assert self._excludes_for({'username': 'bob', 'limit': '10'}) == {}

@@ -37,7 +37,7 @@ messages are in English.
 python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
 pip install -e ".[dev]"
 
-pytest -q                  # 1389 tests, about 20 seconds
+pytest -q                  # 1397 tests, about 20 seconds
 ruff check .               # must be clean
 remote doctor --settings myproject.settings   # audits a configuration
 python -m build --wheel

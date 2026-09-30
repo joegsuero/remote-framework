@@ -15,6 +15,16 @@ what they are.
 
 ### Fixed
 
+- **Chained `.exclude()` and repeated `.filter()` no longer lose a
+  condition.** `.exclude(a=...).exclude(b=...)` against `RemoteFrameworkMixin`
+  left out neither: the mixin applied every `exclude__` parameter in one
+  `exclude(**all)`, which leaves out only the records matching all of them at
+  once. It now applies each on its own, which is what chained calls mean. And
+  `.filter(x__gt=5).filter(x__gt=1)` kept only the last value, since the
+  queryset stored conditions in a dict. The wire cannot carry either of the
+  two remaining cases, so both are now refused with `InvalidFilter`: a second
+  value for a filter already on the queryset, and `.exclude(a=..., b=...)` in
+  one call, which in the ORM means "not both at once".
 - **`count()` no longer downloads the table to count it.** It sends `limit=0`,
   which DRF's `LimitOffsetPagination` reads as no limit at all, so
   `RemoteFrameworkMixin` answered every row and the client counted them: the

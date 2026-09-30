@@ -97,6 +97,11 @@ QUERIES = {
     'chained': lambda qs: qs.filter(last_login=None).exclude(
         username__in=['dora']),
     'ordering': lambda qs: qs.order_by('-date_joined'),
+    # Each leaves out its own; one exclude(**both) left out neither.
+    'chained excludes': lambda qs: qs.exclude(is_staff=True).exclude(
+        username__in=['bea']),
+    'the same filter twice': lambda qs: qs.filter(is_staff=False).filter(
+        is_staff=False),
     'slice': lambda qs: qs[:2],
 }
 
