@@ -178,6 +178,8 @@ jobs:
               "remote_framework.doctor",
               "remote_framework.cli",
               "remote_framework.contract",
+              "remote_framework.querystring",
+              "remote_framework.openapi",
           ]:
               importlib.import_module(name)
 
@@ -239,6 +241,38 @@ jobs:
               raise SystemExit("a field that cannot be filtered on was accepted")
 
           print("a contract declares without Django, and refuses what it cannot serve")
+          PY
+
+      - name: The installed command exports a contract from the working directory
+        # The console script, unlike `python -m`, does not put the working
+        # directory on the path, and that is where a project's contracts are.
+        run: |
+          mkdir -p /tmp/project
+          cat > /tmp/project/shop_contracts.py <<'PY'
+          from decimal import Decimal
+
+          from remote_framework import Field, Resource, service
+
+
+          @service(name="catalogo", version="v1")
+          class Catalogo:
+              class Producto(Resource):
+                  id: int = Field(pk=True, filterable=["in"])
+                  precio: Decimal = Field(filterable=["lt"])
+          PY
+          cd /tmp/project
+          /tmp/clean/bin/remote export --openapi shop_contracts:Catalogo -o openapi.json
+          /tmp/clean/bin/python - <<'PY'
+          import json
+
+          document = json.load(open("openapi.json", encoding="utf-8"))
+          assert document["openapi"] == "3.1.0", document["openapi"]
+          producto = document["components"]["schemas"]["Producto"]
+          assert producto["properties"]["precio"]["type"] == "string"
+          names = [p["name"] for p in
+                   document["paths"]["/v1/productos/"]["get"]["parameters"]]
+          assert "id__in" in names and "exclude__precio__lt" in names, names
+          print("remote export wrote the contract as OpenAPI 3.1")
           PY
 
       - name: A pinned connection must dial the pinned address

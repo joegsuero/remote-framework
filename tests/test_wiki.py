@@ -186,7 +186,15 @@ class TestTheStateIsNotOlderThanTheCode:
         return datetime.date.fromisoformat(match.group(1))
 
     def test_it_declares_when_it_was_last_true(self):
-        assert self.declared_date() <= datetime.date.today()
+        # Not `date.today()`: inside the suite that is TIME_ZONE's date, since
+        # django.setup() sets TZ (America/Chicago by default), and for five
+        # hours after midnight UTC it is yesterday there. The state file and
+        # the commit are dated where their author was. No time zone is more
+        # than a day ahead of UTC.
+        latest_possible = (datetime.datetime.now(datetime.timezone.utc)
+                           + datetime.timedelta(days=1)).date()
+
+        assert self.declared_date() <= latest_possible
 
     def test_the_library_has_not_changed_since(self):
         last_touched = git('log', '-1', '--format=%cs', '--', 'remote_framework')

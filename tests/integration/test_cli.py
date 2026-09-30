@@ -6,7 +6,9 @@ with a pipeline -- and the only way to know the packaging, the entry point and
 the Django bootstrap all agree is to run it as a process, which is what the
 last class does.
 """
+import importlib
 import json
+import pathlib
 import subprocess
 import sys
 import textwrap
@@ -17,6 +19,8 @@ import pytest
 from remote_framework import doctor
 from remote_framework.cli import main, render
 from remote_framework.config import RemoteSettings
+from remote_framework.contract import contract_of
+from remote_framework.openapi import dumps, to_openapi
 
 CLEAN_SETTINGS = """
 SECRET_KEY = 'not-a-secret-in-a-test'
@@ -259,6 +263,144 @@ class TestAsAProcess:
 
         assert self.run(tmp_path, body).returncode == 0
         assert self.run(tmp_path, body, '--strict').returncode == 1
+
+
+CONTRACT = """
+from decimal import Decimal
+
+from remote_framework import Field, Resource, service
+
+
+@service(name='catalogo', version='v1')
+class Catalogo:
+    class Producto(Resource):
+        id: int = Field(pk=True)
+        precio: Decimal = Field(filterable=['lt'])
+
+
+class NotAContract:
+    pass
+"""
+
+
+class TestExport:
+    @pytest.fixture
+    def contract(self, tmp_path, monkeypatch):
+        """Write a module into a project directory and make it the cwd.
+
+        The command puts the working directory on the path, as it has to for
+        the console script; the path and the module cache are put back after.
+        """
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, 'path', list(sys.path))
+        written = []
+
+        def write(body):
+            name = f'contracts_{len(written)}_{tmp_path.name}'
+            (tmp_path / f'{name}.py').write_text(textwrap.dedent(body),
+                                                 encoding='utf-8')
+            importlib.invalidate_caches()
+            written.append(name)
+            return name
+
+        yield write
+        for name in written:
+            sys.modules.pop(name, None)
+
+    def test_it_writes_the_openapi_document_of_a_service(self, contract,
+                                                          capsys):
+        name = contract(CONTRACT)
+
+        code = main(['export', '--openapi', f'{name}:Catalogo'])
+
+        assert code == 0
+        spec = contract_of(sys.modules[name].Catalogo)
+        assert json.loads(capsys.readouterr().out) == to_openapi(spec)
+
+    def test_a_file_gets_exactly_the_text_and_line_endings_of_dumps(
+            self, contract, tmp_path):
+        # The committed file is compared byte for byte in CI; a Windows
+        # machine writing \r\n would make it differ on every run.
+        name = contract(CONTRACT)
+        target = tmp_path / 'openapi.json'
+
+        code = main(['export', '--openapi', f'{name}:Catalogo', '-o',
+                     str(target)])
+
+        assert code == 0
+        spec = contract_of(sys.modules[name].Catalogo)
+        assert target.read_bytes() == dumps(spec).encode('utf-8')
+
+    def test_an_invalid_contract_exits_1_with_every_problem(self, contract,
+                                                           capsys):
+        name = contract(CONTRACT.replace("        precio: Decimal",
+                                         "        limit: int\n"
+                                         "        offset: int\n"
+                                         "        precio: Decimal"))
+
+        code = main(['export', '--openapi', f'{name}:Catalogo'])
+
+        err = capsys.readouterr().err
+        assert code == 1
+        assert 'limit is reserved' in err and 'offset is reserved' in err
+
+    @pytest.mark.parametrize('target, message', [
+        ('no_such_contracts:Catalogo', "Cannot import 'no_such_contracts'"),
+        ('catalogo', 'module:Class'),
+        (':Catalogo', 'module:Class'),
+    ])
+    def test_a_target_that_is_not_there_is_a_usage_error(self, contract,
+                                                         capsys, target,
+                                                         message):
+        assert main(['export', '--openapi', target]) == 2
+        assert message in capsys.readouterr().err
+
+    @pytest.mark.parametrize('attribute, message', [
+        ('Nope', 'has no Nope'),
+        ('Catalogo.Producto', 'is a resource'),
+        ('NotAContract', 'is not a contract'),
+    ])
+    def test_something_that_is_not_a_service_is_a_usage_error(
+            self, contract, capsys, attribute, message):
+        name = contract(CONTRACT)
+
+        assert main(['export', '--openapi', f'{name}:{attribute}']) == 2
+        assert message in capsys.readouterr().err
+
+    def test_a_missing_import_inside_the_target_is_not_blamed_on_it(
+            self, contract):
+        # "Cannot import contracts_0" would send the reader to the path, when
+        # the traceback would send them to the line that is wrong.
+        name = contract('import no_such_dependency_anywhere\n' + CONTRACT)
+
+        with pytest.raises(ModuleNotFoundError,
+                           match='no_such_dependency_anywhere'):
+            main(['export', '--openapi', f'{name}:Catalogo'])
+
+    def test_a_format_has_to_be_chosen(self):
+        with pytest.raises(SystemExit) as caught:
+            main(['export', 'contracts:Catalogo'])
+
+        assert caught.value.code == 2
+
+    def test_the_console_script_imports_from_the_working_directory(
+            self, tmp_path):
+        # `python -m` puts the working directory on the path; the installed
+        # `remote` script does not, and that is how people will run this.
+        script = pathlib.Path(sys.executable).with_name('remote')
+        if not script.exists():
+            pytest.skip('no `remote` console script next to this interpreter')
+        (tmp_path / 'shop_contracts.py').write_text(textwrap.dedent(CONTRACT),
+                                                    encoding='utf-8')
+
+        result = subprocess.run(
+            [str(script), 'export', '--openapi', 'shop_contracts:Catalogo'],
+            capture_output=True, text=True, cwd=str(tmp_path),
+            env=_child_env(), timeout=60)
+
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)['info'] == {'title': 'catalogo',
+                                                     'version': 'v1'}
 
 
 def _summary():

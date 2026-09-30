@@ -1,8 +1,8 @@
 """``remote`` -- the command line side of the library.
 
-Today it has one subcommand, ``doctor``. The roadmap adds ``inspect``,
-``export`` and ``contract diff`` once the contract layer lands, which is why
-this is a dispatcher and not a single script.
+Two subcommands today: ``doctor`` audits a configuration, and ``export``
+writes a contract's schema. The roadmap adds ``inspect`` and
+``contract diff``, which is why this is a dispatcher and not a single script.
 
 ``doctor`` reads a Django settings module, so it needs one: ``--settings``, or
 ``DJANGO_SETTINGS_MODULE`` in the environment. With neither it still runs,
@@ -12,6 +12,7 @@ your project, so the header always names which one it read.
 """
 
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -77,6 +78,26 @@ def _build_parser():
         help='never emit ANSI colour')
     audit.set_defaults(handler=_doctor_command)
 
+    export = subcommands.add_parser(
+        'export',
+        help="write a contract's schema",
+        description=(
+            'Write the schema of a service declared with @service. TARGET is '
+            'the decorated class as module:Class, imported from the working '
+            'directory. The output is the same, byte for byte, for the same '
+            'contract, so it can be committed and its diff reviewed.'))
+    export.add_argument(
+        'target', metavar='TARGET',
+        help='the service class, such as contracts.catalogo:Catalogo')
+    formats = export.add_mutually_exclusive_group(required=True)
+    formats.add_argument(
+        '--openapi', action='store_const', const='openapi', dest='format',
+        help='OpenAPI 3.1, as JSON')
+    export.add_argument(
+        '-o', '--output', metavar='FILE',
+        help='write to FILE instead of standard output')
+    export.set_defaults(handler=_export_command)
+
     return parser
 
 
@@ -95,6 +116,89 @@ def _doctor_command(args):
         _write(render(report, color=color))
 
     return 1 if report.failed(strict=args.strict) else 0
+
+
+def _export_command(args):
+    from . import openapi
+    from .contract import ServiceSpec, contract_of
+    from .exceptions import ContractError
+
+    try:
+        target = _import_target(args.target)
+    except ContractError as error:
+        # The contract was imported and refused itself: the declaration is
+        # wrong, not the command line.
+        print(error, file=sys.stderr)
+        return 1
+    except LookupError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+    try:
+        spec = contract_of(target)
+    except TypeError as error:
+        print(error, file=sys.stderr)
+        return 2
+    if not isinstance(spec, ServiceSpec):
+        print(f'{args.target} is a resource. Export the service that holds '
+              f'it, the class decorated with @service.', file=sys.stderr)
+        return 2
+
+    text = openapi.dumps(spec)
+    if args.output:
+        # Written as UTF-8 with \n line endings everywhere, so the file a
+        # Windows machine commits is the file a Linux CI compares it with.
+        with open(args.output, 'w', encoding='utf-8', newline='\n') as out:
+            out.write(text)
+    else:
+        _write(text.rstrip('\n'))
+    return 0
+
+
+def _import_target(target):
+    """Import ``module:Attribute`` and return the attribute.
+
+    Raises ``LookupError`` with a message for whoever typed it when the
+    module or the attribute is not there.
+    """
+    module_name, colon, attribute = target.partition(':')
+    if not colon or not module_name or not attribute:
+        raise LookupError(
+            f"{target!r} is not a target. Name the class as module:Class, "
+            f"such as contracts.catalogo:Catalogo")
+
+    _make_working_directory_importable()
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as error:
+        # Only when it is the target itself that is missing. A module the
+        # target imports being missing is a bug in the target, and its
+        # traceback says more than this message could.
+        missing = error.name or ''
+        if not (module_name == missing
+                or module_name.startswith(missing + '.')):
+            raise
+        raise LookupError(
+            f"Cannot import {module_name!r} from {os.getcwd()}: {error}. "
+            f"Run the command from the directory the module is importable "
+            f"from") from None
+
+    value = module
+    for part in attribute.split('.'):
+        try:
+            value = getattr(value, part)
+        except AttributeError:
+            raise LookupError(
+                f'{module_name} has no {attribute}') from None
+    return value
+
+
+def _make_working_directory_importable():
+    # The `remote` console script runs with its own directory first on the
+    # path, not the working directory, which is where a project's modules
+    # live. `python -m` would put it there; the script has to do it itself.
+    if '' not in sys.path and os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
 
 
 def _write(text):
@@ -125,8 +229,7 @@ def _setup_django(settings_module=None):
     module = os.environ['DJANGO_SETTINGS_MODULE']
     # The settings module usually lives in the project directory, which is the
     # working directory but not necessarily on the path.
-    if '' not in sys.path and os.getcwd() not in sys.path:
-        sys.path.insert(0, os.getcwd())
+    _make_working_directory_importable()
 
     # Two separate try blocks on purpose: `django.setup()` raises
     # ModuleNotFoundError -- an ImportError -- when the *settings* module is

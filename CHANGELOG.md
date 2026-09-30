@@ -244,6 +244,25 @@ what they are.
 
 ### Added
 
+- **`remote export --openapi`: the contract as an OpenAPI 3.1 document**
+  (`remote_framework.openapi`). It writes down the REST binding -- how a
+  contract travels over HTTP -- in the form code generators, gateways and API
+  catalogues read, and it is the specification the server generated from a
+  contract will have to meet. Paths are `/v1/productos/` and
+  `/v1/productos/{id}/`, the rule `RemoteModel` already uses for an endpoint;
+  `list` answers a page; each allowed lookup is a query parameter, with an
+  `exclude__` twin, and `in` is one comma-separated parameter; a `Decimal` is a
+  string, a `datetime` is RFC 3339 with its offset, a nullable field is
+  `[type, "null"]`. Answers require every declared field and stay open to
+  fields added later; writes require nothing the contract does not say. The
+  same contract gives the same bytes, so the file can be committed and diffed.
+  The command imports `module:Class` from the working directory (which the
+  console script, unlike `python -m`, does not put on the path) and exits 1
+  for an invalid contract and 2 for a usage error. Tests check the document
+  with the reference validator (`openapi-spec-validator`, a new test
+  dependency), against every parameter the client's encoder can send, and
+  against a record serialised by DRF. The rules and why are in
+  `.context/decisions/ADR-005-openapi.md`.
 - **The contract, in memory** (`remote_framework.contract`) — the first step of
   Phase 3. A service is declared once, with `@service(name=..., version=...)`
   around `Resource` classes whose annotated attributes are fields and whose

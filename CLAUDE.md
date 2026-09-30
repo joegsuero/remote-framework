@@ -19,9 +19,11 @@ deliberately moved *down* from `1.0.0`, and `CHANGELOG.md` says why.
 `Resource`/`Field` as the single source from which the server, the client,
 test fakes and the schema are generated. It is the piece that unblocks gRPC
 and protobuf, both of which are blocked by design rather than by effort. The
-first step is done: `remote_framework/contract.py` declares and validates a
-contract in memory, and nothing is derived from it yet. Its decisions are in
-`.context/decisions/ADR-004-contrato.md`.
+contract is declared and validated in memory (`remote_framework/contract.py`,
+decisions in `.context/decisions/ADR-004-contrato.md`) and exported as OpenAPI
+3.1 by `remote export --openapi` (`remote_framework/openapi.py`, whose REST
+binding is `.context/decisions/ADR-005-openapi.md`). Server, client and fakes
+are not generated from it yet.
 
 The wiki and `docs/` are in Spanish; the code, its comments and the commit
 messages are in English.
@@ -32,7 +34,7 @@ messages are in English.
 python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
 pip install -e ".[dev]"
 
-pytest -q                  # 1244 tests, about 20 seconds
+pytest -q                  # 1304 tests, about 20 seconds
 ruff check .               # must be clean
 remote doctor --settings myproject.settings   # audits a configuration
 python -m build --wheel
@@ -70,7 +72,10 @@ python -m build --wheel
 2. **Mutation-test any subtle guarantee**: break the code on purpose, confirm
    the specific test fails, restore the file byte for byte. A green test that
    would stay green with the feature removed proves nothing. Several real
-   defects here were found this way.
+   defects here were found this way. Run the mutated tests with
+   `PYTHONDONTWRITEBYTECODE=1`, or delete `__pycache__` after restoring: a
+   `.pyc` records the source's mtime in whole seconds, so a mutation of the
+   same size restored within the same second keeps running from the cache.
 3. Anything touching packaging, imports or optional dependencies: build the
    wheel, install it into a genuinely clean virtualenv, and run the snippets
    from the `package` job in `.github/workflows/ci.yml`. That job has caught a

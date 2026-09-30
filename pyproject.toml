@@ -79,6 +79,9 @@ test = [
     # handshake. Not a runtime dependency: reading a SPIFFE ID out of a peer
     # certificate needs nothing beyond the standard library's `ssl`.
     "cryptography>=42",
+    # The reference validator decides whether an exported contract is valid
+    # OpenAPI 3.1. A hand-written check would only confirm what it assumed.
+    "openapi-spec-validator>=0.7",
 ]
 lint = [
     "ruff>=0.6",
