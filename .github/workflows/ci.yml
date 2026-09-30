@@ -180,6 +180,7 @@ jobs:
               "remote_framework.contract",
               "remote_framework.querystring",
               "remote_framework.openapi",
+              "remote_framework.contract_diff",
           ]:
               importlib.import_module(name)
 
@@ -243,7 +244,7 @@ jobs:
           print("a contract declares without Django, and refuses what it cannot serve")
           PY
 
-      - name: The installed command exports a contract from the working directory
+      - name: The installed command exports a contract, reads it back, and gates a breaking change
         # The console script, unlike `python -m`, does not put the working
         # directory on the path, and that is where a project's contracts are.
         run: |
@@ -282,6 +283,16 @@ jobs:
               assert loads(exported.read()) == contract_of(shop_contracts.Catalogo)
           print("remote export wrote the contract as OpenAPI 3.1, and it reads back")
           PY
+
+          # The gate itself: nothing changed exits 0, a removed field exits 1.
+          /tmp/clean/bin/remote contract diff openapi.json shop_contracts:Catalogo
+          sed '/precio: Decimal/d' shop_contracts.py > shop_contracts_next.py
+          set +e
+          /tmp/clean/bin/remote contract diff openapi.json shop_contracts_next:Catalogo
+          code=$?
+          set -e
+          test "$code" = "1"
+          echo "remote contract diff exited 1 on a removed field"
 
       - name: A pinned connection must dial the pinned address
         # The pin is the difference between checking a name and connecting to

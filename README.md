@@ -821,8 +821,9 @@ socket changes that.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.
    Started: a contract can be declared with `@service`, validated, exported
-   with `remote export --openapi`, and read back from that document. Nothing
-   else is generated from it yet.
+   with `remote export --openapi`, read back from that document, and checked
+   in CI with `remote contract diff`, which fails on a breaking change within
+   a version. Nothing else is generated from it yet.
 
 See [docs/ANALISIS_PRODUCTO.md](docs/ANALISIS_PRODUCTO.md) for the full
 analysis this roadmap comes from.

@@ -1,0 +1,257 @@
+"""What a change to a contract breaks, for a client built against the old one.
+
+The verdicts are the product here: a diff that calls a breaking change
+compatible lets it through CI, and one that calls a compatible change breaking
+teaches everyone to bump the version for nothing, after which the version
+means nothing. So each rule is pinned on its own, and the ones that depend on
+whether the resource accepts writes are pinned both ways.
+"""
+import random
+import uuid
+from decimal import Decimal
+
+import pytest
+
+from remote_framework.contract import FieldSpec, ResourceSpec, ServiceSpec
+from remote_framework.contract_diff import BREAKING, COMPATIBLE, diff
+from tests.contracts import random_service
+
+READ_ONLY = ('list', 'get')
+WRITABLE = ('list', 'get', 'create', 'update')
+
+
+def field(name, field_type=int, **options):
+    return FieldSpec(name=name, type=field_type, **options)
+
+
+def producto(*fields, operations=READ_ONLY, pk=None):
+    return ResourceSpec(name='Producto', operations=operations,
+                        fields=(pk or field('id', pk=True),) + fields)
+
+
+def catalogo(*resources, version='v1'):
+    return ServiceSpec(name='catalogo', version=version, resources=resources)
+
+
+def verdicts(old, new):
+    """(kind, where, the part of the sentence before the colon) per change."""
+    return [(c.kind, c.where, c.what.split(':')[0])
+            for c in diff(old, new).changes]
+
+
+def only_verdict(old, new):
+    (verdict,) = verdicts(old, new)
+    return verdict
+
+
+class TestWhatBreaks:
+    def test_removing_a_resource(self):
+        old = catalogo(producto(), ResourceSpec(
+            name='Categoria', fields=[field('slug', str, pk=True)]))
+
+        assert only_verdict(old, catalogo(producto())) == (
+            BREAKING, 'Categoria', 'was removed')
+
+    def test_removing_an_operation(self):
+        old = catalogo(producto(operations=('list', 'get', 'delete')))
+
+        assert only_verdict(old, catalogo(producto())) == (
+            BREAKING, 'Producto', 'no longer allows delete')
+
+    def test_removing_a_field(self):
+        old = catalogo(producto(field('coste', Decimal)))
+
+        assert only_verdict(old, catalogo(producto())) == (
+            BREAKING, 'Producto.coste', 'was removed')
+
+    def test_changing_a_type_and_nothing_else_is_said_about_the_field(self):
+        # Lookups and lengths compared across types would only add noise to
+        # the one thing the reader needs: the type changed.
+        old = catalogo(producto(field('precio', float, lookups=['lt'],
+                                      orderable=True)))
+        new = catalogo(producto(field('precio', Decimal, lookups=['gt'])))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto.precio', 'changed from float to Decimal')
+
+    def test_letting_a_field_be_null(self):
+        old = catalogo(producto(field('stock')))
+        new = catalogo(producto(field('stock', nullable=True)))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto.stock', 'can now be null')
+
+    def test_identifying_records_by_another_field(self):
+        old = catalogo(ResourceSpec(name='Producto', fields=[
+            field('id', pk=True), field('sku', str)]))
+        new = catalogo(ResourceSpec(name='Producto', fields=[
+            field('id'), field('sku', str, pk=True)]))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto', 'is identified by sku instead of id')
+
+    def test_removing_a_lookup(self):
+        old = catalogo(producto(field('precio', lookups=['lt', 'gt'])))
+        new = catalogo(producto(field('precio', lookups=['gt'])))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto.precio', 'can no longer be filtered with lt')
+
+    def test_no_longer_searching_a_field(self):
+        old = catalogo(producto(field('nombre', str, searchable=True)))
+        new = catalogo(producto(field('nombre', str)))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto.nombre', 'is no longer searched')
+
+    def test_no_longer_ordering_by_a_field(self):
+        old = catalogo(producto(field('precio', orderable=True)))
+        new = catalogo(producto(field('precio')))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto.precio', 'can no longer be ordered by')
+
+    @pytest.mark.parametrize('before, after', [(100, 50), (None, 50)])
+    def test_a_shorter_max_length_on_a_resource_that_accepts_writes(
+            self, before, after):
+        old = catalogo(producto(field('nombre', str, max_length=before),
+                                operations=WRITABLE))
+        new = catalogo(producto(field('nombre', str, max_length=after),
+                                operations=WRITABLE))
+
+        kind, where, what = only_verdict(old, new)
+        assert (kind, where) == (BREAKING, 'Producto.nombre')
+        assert what.startswith('accepts at most 50 characters instead of')
+
+    def test_refusing_null_on_a_resource_that_accepts_writes(self):
+        old = catalogo(producto(field('stock', nullable=True),
+                                operations=WRITABLE))
+        new = catalogo(producto(field('stock'), operations=WRITABLE))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto.stock', 'can no longer be null')
+
+
+class TestWhatDoesNot:
+    def test_the_same_contract_has_no_changes(self):
+        spec = catalogo(producto(field('precio', Decimal, lookups=['lt'])))
+
+        assert diff(spec, spec).changes == ()
+
+    @pytest.mark.parametrize('old, new, expected', [
+        (catalogo(producto()),
+         catalogo(producto(), ResourceSpec(name='Categoria', fields=[
+             field('slug', str, pk=True)])),
+         (COMPATIBLE, 'Categoria', 'was added')),
+        (catalogo(producto()),
+         catalogo(producto(operations=('list', 'get', 'delete'))),
+         (COMPATIBLE, 'Producto', 'now allows delete')),
+        (catalogo(producto()),
+         catalogo(producto(field('lote', uuid.UUID))),
+         (COMPATIBLE, 'Producto.lote', 'was added')),
+        (catalogo(producto(field('precio'))),
+         catalogo(producto(field('precio', lookups=['lt']))),
+         (COMPATIBLE, 'Producto.precio', 'can now be filtered with lt')),
+        (catalogo(producto(field('nombre', str))),
+         catalogo(producto(field('nombre', str, searchable=True))),
+         (COMPATIBLE, 'Producto.nombre', 'is searched now')),
+        (catalogo(producto(field('precio'))),
+         catalogo(producto(field('precio', orderable=True))),
+         (COMPATIBLE, 'Producto.precio', 'can be ordered by now')),
+    ], ids=['resource', 'operation', 'field', 'lookup', 'search', 'ordering'])
+    def test_adding_anything(self, old, new, expected):
+        assert only_verdict(old, new) == expected
+
+    @pytest.mark.parametrize('before, after', [(50, 100), (50, None)])
+    def test_a_longer_max_length(self, before, after):
+        old = catalogo(producto(field('nombre', str, max_length=before),
+                                operations=WRITABLE))
+        new = catalogo(producto(field('nombre', str, max_length=after),
+                                operations=WRITABLE))
+
+        assert only_verdict(old, new)[0] == COMPATIBLE
+
+    def test_tightening_a_resource_nobody_writes_to(self):
+        # A shorter limit or a refused null only matters to a writer; on a
+        # read-only resource the answers just became narrower.
+        old = catalogo(producto(field('nombre', str, max_length=100),
+                                field('stock', nullable=True)))
+        new = catalogo(producto(field('nombre', str, max_length=50),
+                                field('stock')))
+
+        assert [kind for kind, _, _ in verdicts(old, new)] == [
+            COMPATIBLE, COMPATIBLE]
+
+    def test_reordering_fields_is_not_a_change(self):
+        old = catalogo(producto(field('a'), field('b')))
+        new = catalogo(producto(field('b'), field('a')))
+
+        assert diff(old, new).changes == ()
+
+
+class TestVersions:
+    breaking_pair = (catalogo(producto(field('coste'))), catalogo(producto()))
+
+    def test_a_breaking_change_within_a_version_fails(self):
+        assert diff(*self.breaking_pair).fails
+
+    def test_the_same_change_in_a_new_version_does_not_fail(self):
+        old, new = self.breaking_pair
+        result = diff(old, catalogo(*new.resources, version='v2'))
+
+        assert result.breaking and result.new_version and not result.fails
+
+    def test_a_compatible_change_never_fails(self):
+        assert not diff(catalogo(producto()),
+                        catalogo(producto(field('lote')))).fails
+
+    def test_two_different_services_cannot_be_compared(self):
+        other = ServiceSpec(name='tienda', version='v1',
+                            resources=[producto()])
+
+        with pytest.raises(ValueError, match='different services'):
+            diff(catalogo(producto()), other)
+
+    def test_the_new_side_cannot_be_the_older_one(self):
+        with pytest.raises(ValueError, match='old first'):
+            diff(catalogo(producto(), version='v3'),
+                 catalogo(producto(), version='v2'))
+
+    def test_as_dict_says_everything_a_ci_step_needs(self):
+        result = diff(*self.breaking_pair).as_dict()
+
+        assert result == {
+            'service': 'catalogo', 'old_version': 'v1', 'new_version': 'v1',
+            'fails': True,
+            'changes': [{'kind': BREAKING, 'where': 'Producto.coste',
+                         'what': result['changes'][0]['what']}],
+        }
+
+
+class TestAsAProperty:
+    """Over contracts drawn at random, not only the ones above."""
+
+    def test_nothing_changes_between_a_contract_and_itself(self):
+        rng = random.Random(7)
+        for attempt in range(100):
+            spec = random_service(rng)
+
+            assert diff(spec, spec).changes == (), attempt
+
+    def test_removing_any_field_breaks_and_adding_it_back_does_not(self):
+        rng = random.Random(8)
+        for attempt in range(100):
+            spec = random_service(rng)
+            resource = spec.resources[0]
+            dropped = next((f for f in resource.fields if not f.pk), None)
+            if dropped is None:
+                continue
+            smaller = ServiceSpec(
+                name=spec.name, version=spec.version,
+                resources=[ResourceSpec(
+                    name=resource.name, operations=resource.operations,
+                    fields=[f for f in resource.fields if f is not dropped])]
+                + list(spec.resources[1:]))
+
+            assert diff(spec, smaller).fails, attempt
+            assert not diff(smaller, spec).fails, attempt

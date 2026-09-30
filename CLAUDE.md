@@ -23,7 +23,9 @@ contract is declared and validated in memory (`remote_framework/contract.py`,
 decisions in `.context/decisions/ADR-004-contrato.md`) and exported as OpenAPI
 3.1 by `remote export --openapi` (`remote_framework/openapi.py`, whose REST
 binding is `.context/decisions/ADR-005-openapi.md`), which `from_openapi` reads
-back into the same contract (`.context/decisions/ADR-006-importar-openapi.md`).
+back into the same contract (`.context/decisions/ADR-006-importar-openapi.md`),
+and `remote contract diff` fails CI on a breaking change within a version
+(`remote_framework/contract_diff.py`, `.context/decisions/ADR-007-cambios-incompatibles.md`).
 Server, client and fakes are not generated from it yet.
 
 The wiki and `docs/` are in Spanish; the code, its comments and the commit
@@ -35,7 +37,7 @@ messages are in English.
 python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
 pip install -e ".[dev]"
 
-pytest -q                  # 1345 tests, about 20 seconds
+pytest -q                  # 1389 tests, about 20 seconds
 ruff check .               # must be clean
 remote doctor --settings myproject.settings   # audits a configuration
 python -m build --wheel

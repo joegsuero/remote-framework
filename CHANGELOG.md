@@ -252,6 +252,21 @@ what they are.
 
 ### Added
 
+- **`remote contract diff OLD NEW`: failing CI on a breaking change**
+  (`remote_framework.contract_diff`). It compares two versions of a contract
+  -- each an exported `.json` or a `module:Class` -- and sorts every difference
+  into breaking or compatible for a client built against the old one. Removing
+  a resource, an operation, a field, a lookup, a search or an ordering breaks
+  it, and so does changing a type, letting a field become null or identifying
+  records by another field; a shorter `max_length` and a field that no longer
+  takes null break only a resource that accepts writes. Adding or loosening
+  anything is compatible. A breaking change within one version exits 1 and
+  says what to do (undo it, or publish the next version and keep serving this
+  one); in a new major version the same changes are expected and exit 0.
+  Anything that prevents comparing -- an invalid contract, an unreadable
+  document, two different services, versions the wrong way round -- exits 2,
+  so that 1 only ever means a breaking change. `--json` for tooling. The rules
+  and why are in `.context/decisions/ADR-007-cambios-incompatibles.md`.
 - **Reading an exported document back into its contract**
   (`remote_framework.openapi.from_openapi`, `loads`). Exact:
   `from_openapi(to_openapi(spec)) == spec` for every valid contract, which the

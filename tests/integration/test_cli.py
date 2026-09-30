@@ -283,30 +283,31 @@ class NotAContract:
 """
 
 
+@pytest.fixture
+def contract(tmp_path, monkeypatch):
+    """Write a module into a project directory and make it the cwd.
+
+    The command puts the working directory on the path, as it has to for
+    the console script; the path and the module cache are put back after.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, 'path', list(sys.path))
+    written = []
+
+    def write(body):
+        name = f'contracts_{len(written)}_{tmp_path.name}'
+        (tmp_path / f'{name}.py').write_text(textwrap.dedent(body),
+                                             encoding='utf-8')
+        importlib.invalidate_caches()
+        written.append(name)
+        return name
+
+    yield write
+    for name in written:
+        sys.modules.pop(name, None)
+
+
 class TestExport:
-    @pytest.fixture
-    def contract(self, tmp_path, monkeypatch):
-        """Write a module into a project directory and make it the cwd.
-
-        The command puts the working directory on the path, as it has to for
-        the console script; the path and the module cache are put back after.
-        """
-        monkeypatch.chdir(tmp_path)
-        monkeypatch.setattr(sys, 'path', list(sys.path))
-        written = []
-
-        def write(body):
-            name = f'contracts_{len(written)}_{tmp_path.name}'
-            (tmp_path / f'{name}.py').write_text(textwrap.dedent(body),
-                                                 encoding='utf-8')
-            importlib.invalidate_caches()
-            written.append(name)
-            return name
-
-        yield write
-        for name in written:
-            sys.modules.pop(name, None)
-
     def test_it_writes_the_openapi_document_of_a_service(self, contract,
                                                           capsys):
         name = contract(CONTRACT)
@@ -401,6 +402,132 @@ class TestExport:
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout)['info'] == {'title': 'catalogo',
                                                      'version': 'v1'}
+
+
+class TestContractDiff:
+    """`remote contract diff`: the exit code is what CI acts on."""
+
+    def exported(self, contract, tmp_path, body=CONTRACT):
+        name = contract(body)
+        target = tmp_path / f'{name}.json'
+        assert main(['export', '--openapi', f'{name}:Catalogo', '-o',
+                     str(target)]) == 0
+        return str(target)
+
+    def test_a_breaking_change_within_a_version_exits_1(self, contract,
+                                                        tmp_path, capsys):
+        old = self.exported(contract, tmp_path)
+        new = contract(CONTRACT.replace(
+            "        precio: Decimal = Field(filterable=['lt'])\n", ''))
+        capsys.readouterr()
+
+        code = main(['contract', 'diff', old, f'{new}:Catalogo'])
+
+        out = capsys.readouterr().out
+        assert code == 1
+        assert 'BREAKING    Producto.precio' in out
+        assert 'publish the contract as v2' in out
+
+    def test_a_compatible_change_exits_0(self, contract, tmp_path, capsys):
+        old = self.exported(contract, tmp_path)
+        new = contract(CONTRACT.replace("filterable=['lt']",
+                                        "filterable=['lt', 'gt']"))
+
+        assert main(['contract', 'diff', old, f'{new}:Catalogo']) == 0
+        assert 'Nothing breaks.' in capsys.readouterr().out
+
+    def test_a_breaking_change_in_a_new_version_exits_0(self, contract,
+                                                        tmp_path, capsys):
+        old = self.exported(contract, tmp_path)
+        new = contract(CONTRACT.replace("version='v1'", "version='v2'").replace(
+            "        precio: Decimal = Field(filterable=['lt'])\n", ''))
+
+        assert main(['contract', 'diff', old, f'{new}:Catalogo']) == 0
+        assert 'its breaking changes are expected' in capsys.readouterr().out
+
+    def test_an_export_against_its_own_declaration_has_no_changes(
+            self, contract, tmp_path, capsys):
+        # The CI loop: export, commit, and later compare the commit with
+        # the declaration. With nothing changed it has to be silent.
+        old = self.exported(contract, tmp_path)
+        name = pathlib.Path(old).stem
+
+        assert main(['contract', 'diff', old, f'{name}:Catalogo']) == 0
+        assert 'No changes.' in capsys.readouterr().out
+
+    def test_json_output_is_json(self, contract, tmp_path, capsys):
+        old = self.exported(contract, tmp_path)
+        new = contract(CONTRACT.replace(
+            "        precio: Decimal = Field(filterable=['lt'])\n", ''))
+        capsys.readouterr()
+
+        assert main(['contract', 'diff', old, f'{new}:Catalogo',
+                     '--json']) == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report['fails'] is True
+        assert report['changes'][0]['where'] == 'Producto.precio'
+
+    @pytest.mark.parametrize('breakage, message', [
+        (lambda text: text.replace("name='catalogo'", "name='tienda'"),
+         'different services'),
+        (lambda text: text.replace("version='v1'", "version='v0'"),
+         'old first'),
+        (lambda text: text.replace("        precio: Decimal",
+                                   "        limit: int\n        precio: Decimal"),
+         'limit is reserved'),
+    ], ids=['another service', 'an older version', 'an invalid contract'])
+    def test_what_cannot_be_compared_exits_2_not_1(self, contract, tmp_path,
+                                                   capsys, breakage, message):
+        # 1 means "a breaking change" to CI. Nothing was compared here, and
+        # failing as if something had been would send the reader after a
+        # change that does not exist.
+        old = self.exported(contract, tmp_path)
+        new = contract(breakage(CONTRACT))
+        capsys.readouterr()
+
+        assert main(['contract', 'diff', old, f'{new}:Catalogo']) == 2
+        assert message in capsys.readouterr().err
+
+    @pytest.mark.parametrize('content, message', [
+        ('not json', 'is not JSON'),
+        ('{"openapi": "3.1.0", "info": {"title": "catalogo", '
+         '"version": "v1"}}', 'no x-remote-binding'),
+    ])
+    def test_an_unreadable_document_exits_2(self, contract, tmp_path, capsys,
+                                            content, message):
+        document = tmp_path / 'old.json'
+        document.write_text(content, encoding='utf-8')
+        name = contract(CONTRACT)
+
+        assert main(['contract', 'diff', str(document), f'{name}:Catalogo']) == 2
+        assert message in capsys.readouterr().err
+
+    def test_a_missing_file_exits_2(self, contract, tmp_path, capsys):
+        name = contract(CONTRACT)
+
+        assert main(['contract', 'diff', str(tmp_path / 'gone.json'),
+                     f'{name}:Catalogo']) == 2
+        assert 'Cannot read' in capsys.readouterr().err
+
+    def test_contract_alone_prints_help_and_exits_2(self, capsys):
+        assert main(['contract']) == 2
+        assert 'diff' in capsys.readouterr().out
+
+    def test_as_a_process_the_exit_code_reaches_the_shell(self, tmp_path):
+        (tmp_path / 'before.py').write_text(textwrap.dedent(CONTRACT),
+                                            encoding='utf-8')
+        (tmp_path / 'after.py').write_text(textwrap.dedent(CONTRACT.replace(
+            "        precio: Decimal = Field(filterable=['lt'])\n", '')),
+            encoding='utf-8')
+
+        result = subprocess.run(
+            [sys.executable, '-m', 'remote_framework', 'contract', 'diff',
+             'before:Catalogo', 'after:Catalogo'],
+            capture_output=True, text=True, cwd=str(tmp_path),
+            env=_child_env(), timeout=60)
+
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert 'Producto.precio' in result.stdout
 
 
 def _summary():

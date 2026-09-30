@@ -1,0 +1,211 @@
+"""What changed between two versions of a contract, and what it breaks.
+
+A contract is only worth versioning if a breaking change cannot slip into the
+same version unnoticed. This module compares two contracts --
+typically the ``openapi.json`` committed last time against the declaration as
+it stands -- and sorts every difference into breaking or compatible, from the
+side that cannot be redeployed at will: a client built against the old
+contract, talking to a server that now serves the new one.
+
+- Removing anything a client can use breaks it: a resource, an operation, a
+  field, a lookup, a search, an ordering. So does changing a type, letting a
+  field become null, or identifying records by another field.
+- Tightening what a write accepts -- a shorter ``max_length``, a field that no
+  longer takes null -- breaks only a resource that accepts writes.
+- Adding anything, or loosening it, is compatible.
+
+Within one version a breaking change fails; that is what ``remote contract
+diff`` exits 1 for in CI. Across a new major version the same changes are
+expected, and are reported without failing.
+"""
+
+from dataclasses import dataclass
+
+from .contract import _TYPE_NAMES
+
+BREAKING = 'breaking'
+COMPATIBLE = 'compatible'
+
+_WRITES = ('create', 'update')
+
+
+@dataclass(frozen=True)
+class Change:
+    """One difference: whether it breaks clients, where, and what it does."""
+
+    kind: str
+    where: str
+    what: str
+
+    @property
+    def breaking(self):
+        return self.kind == BREAKING
+
+
+@dataclass(frozen=True)
+class Diff:
+    """Every difference between two versions of one service."""
+
+    old: object
+    new: object
+    changes: tuple
+
+    @property
+    def breaking(self):
+        return tuple(change for change in self.changes if change.breaking)
+
+    @property
+    def compatible(self):
+        return tuple(change for change in self.changes if not change.breaking)
+
+    @property
+    def new_version(self):
+        return self.new.version != self.old.version
+
+    @property
+    def fails(self):
+        """A breaking change the version does not announce."""
+        return bool(self.breaking) and not self.new_version
+
+    def as_dict(self):
+        return {
+            'service': self.new.name,
+            'old_version': self.old.version,
+            'new_version': self.new.version,
+            'fails': self.fails,
+            'changes': [{'kind': c.kind, 'where': c.where, 'what': c.what}
+                        for c in self.changes],
+        }
+
+
+def diff(old, new):
+    """Compare two versions of a contract, both ``ServiceSpec``.
+
+    Raises ``ValueError`` when they cannot be compared at all: two different
+    services, or a new side older than the old one.
+    """
+    if old.name != new.name:
+        raise ValueError(
+            f"{old.name!r} and {new.name!r} are different services; a diff "
+            f"compares two versions of the same one")
+    if _major(new.version) < _major(old.version):
+        raise ValueError(
+            f"the new side is {new.version} and the old one {old.version}: "
+            f"the arguments are the wrong way round, old first")
+
+    changes = []
+    old_resources = {r.name: r for r in old.resources}
+    new_resources = {r.name: r for r in new.resources}
+    for name, before in old_resources.items():
+        after = new_resources.get(name)
+        if after is None:
+            changes.append(Change(
+                BREAKING, name,
+                'was removed: a client that reads or writes it finds nothing '
+                'there'))
+        else:
+            changes += _resource_changes(before, after)
+    changes += [Change(COMPATIBLE, name, 'was added')
+                for name in new_resources if name not in old_resources]
+    return Diff(old=old, new=new, changes=tuple(changes))
+
+
+def _major(version):
+    return int(version[1:])
+
+
+def _resource_changes(old, new):
+    name = new.name
+    changes = []
+    changes += [Change(BREAKING, name,
+                       f'no longer allows {op}: a client that calls it is '
+                       f'refused')
+                for op in old.operations if op not in new.operations]
+    changes += [Change(COMPATIBLE, name, f'now allows {op}')
+                for op in new.operations if op not in old.operations]
+
+    if old.pk.name != new.pk.name:
+        changes.append(Change(
+            BREAKING, name,
+            f'is identified by {new.pk.name} instead of {old.pk.name}: the URL '
+            f'of every record changes'))
+
+    writable = any(op in new.operations for op in _WRITES)
+    old_fields = {f.name: f for f in old.fields}
+    new_fields = {f.name: f for f in new.fields}
+    for field_name, before in old_fields.items():
+        where = f'{name}.{field_name}'
+        after = new_fields.get(field_name)
+        if after is None:
+            changes.append(Change(
+                BREAKING, where,
+                'was removed: a client that reads it finds it missing, and '
+                'one that filters, searches or orders by it is refused'))
+        else:
+            changes += _field_changes(where, before, after, writable)
+    changes += [Change(COMPATIBLE, f'{name}.{field_name}', 'was added')
+                for field_name in new_fields if field_name not in old_fields]
+    return changes
+
+
+def _field_changes(where, old, new, writable):
+    if old.type is not new.type:
+        # Lookups and lengths are then compared across types, which says
+        # nothing a reader can use: the type change is the news.
+        before, after = _TYPE_NAMES[old.type], _TYPE_NAMES[new.type]
+        return [Change(BREAKING, where,
+                       f'changed from {before} to {after}: a client still '
+                       f'reads and sends {before}')]
+
+    changes = []
+    if new.nullable and not old.nullable:
+        changes.append(Change(
+            BREAKING, where,
+            'can now be null: a client that counts on a value breaks on the '
+            'first null'))
+    elif old.nullable and not new.nullable:
+        changes.append(
+            Change(BREAKING, where,
+                   'can no longer be null: a client that writes null to it is '
+                   'refused')
+            if writable else
+            Change(COMPATIBLE, where, 'is never null now'))
+
+    changes += [Change(BREAKING, where,
+                       f'can no longer be filtered with {lookup}: a client '
+                       f'that filters that way is refused')
+                for lookup in old.lookups if lookup not in new.lookups]
+    changes += [Change(COMPATIBLE, where, f'can now be filtered with {lookup}')
+                for lookup in new.lookups if lookup not in old.lookups]
+
+    if old.searchable and not new.searchable:
+        changes.append(Change(
+            BREAKING, where,
+            'is no longer searched: a search stops finding records by it'))
+    elif new.searchable and not old.searchable:
+        changes.append(Change(COMPATIBLE, where, 'is searched now'))
+
+    if old.orderable and not new.orderable:
+        changes.append(Change(
+            BREAKING, where,
+            'can no longer be ordered by: a client that orders by it is '
+            'refused'))
+    elif new.orderable and not old.orderable:
+        changes.append(Change(COMPATIBLE, where, 'can be ordered by now'))
+
+    changes += _length_changes(where, old.max_length, new.max_length, writable)
+    return changes
+
+
+def _length_changes(where, old, new, writable):
+    if old == new:
+        return []
+    limit = {None: 'any length'}
+    before = limit.get(old, f'at most {old} characters')
+    after = limit.get(new, f'at most {new} characters')
+    tighter = new is not None and (old is None or new < old)
+    if tighter and writable:
+        return [Change(BREAKING, where,
+                       f'accepts {after} instead of {before}: a longer value '
+                       f'that was valid is refused')]
+    return [Change(COMPATIBLE, where, f'accepts {after} instead of {before}')]

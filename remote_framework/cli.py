@@ -1,8 +1,9 @@
 """``remote`` -- the command line side of the library.
 
-Two subcommands today: ``doctor`` audits a configuration, and ``export``
-writes a contract's schema. The roadmap adds ``inspect`` and
-``contract diff``, which is why this is a dispatcher and not a single script.
+Three subcommands today: ``doctor`` audits a configuration, ``export`` writes
+a contract's schema, and ``contract diff`` fails on a breaking change. The
+roadmap adds ``inspect``, which is why this is a dispatcher and not a single
+script.
 
 ``doctor`` reads a Django settings module, so it needs one: ``--settings``, or
 ``DJANGO_SETTINGS_MODULE`` in the environment. With neither it still runs,
@@ -98,6 +99,32 @@ def _build_parser():
         help='write to FILE instead of standard output')
     export.set_defaults(handler=_export_command)
 
+    contract = subcommands.add_parser(
+        'contract', help='work with contracts declared with @service',
+        description='Work with contracts declared with @service.')
+    contract.set_defaults(handler=lambda args: _usage(contract))
+    contract_commands = contract.add_subparsers(dest='contract_command')
+    compare = contract_commands.add_parser(
+        'diff',
+        help='compare two versions of a contract, failing on a breaking change',
+        description=(
+            'Compare two versions of a contract and sort every difference into '
+            'breaking or compatible, for a client built against OLD. Exits 1 '
+            'on a breaking change within one version, which is what a CI step '
+            'wants; across a new major version breaking changes are expected '
+            'and reported without failing. Exits 2 when the two cannot be '
+            'compared.'))
+    compare.add_argument(
+        'old', metavar='OLD',
+        help='the contract as it was: an exported .json, or module:Class')
+    compare.add_argument(
+        'new', metavar='NEW',
+        help='the contract as it is: module:Class, or an exported .json')
+    compare.add_argument(
+        '--json', action='store_true', dest='as_json',
+        help='machine-readable output')
+    compare.set_defaults(handler=_contract_diff_command)
+
     return parser
 
 
@@ -118,13 +145,17 @@ def _doctor_command(args):
     return 1 if report.failed(strict=args.strict) else 0
 
 
+def _usage(parser):
+    parser.print_help()
+    return 2
+
+
 def _export_command(args):
     from . import openapi
-    from .contract import ServiceSpec, contract_of
     from .exceptions import ContractError
 
     try:
-        target = _import_target(args.target)
+        spec = _service_from_target(args.target)
     except ContractError as error:
         # The contract was imported and refused itself: the declaration is
         # wrong, not the command line.
@@ -132,16 +163,6 @@ def _export_command(args):
         return 1
     except LookupError as error:
         print(error, file=sys.stderr)
-        return 2
-
-    try:
-        spec = contract_of(target)
-    except TypeError as error:
-        print(error, file=sys.stderr)
-        return 2
-    if not isinstance(spec, ServiceSpec):
-        print(f'{args.target} is a resource. Export the service that holds '
-              f'it, the class decorated with @service.', file=sys.stderr)
         return 2
 
     text = openapi.dumps(spec)
@@ -153,6 +174,103 @@ def _export_command(args):
     else:
         _write(text.rstrip('\n'))
     return 0
+
+
+def _contract_diff_command(args):
+    from .contract_diff import diff
+    from .exceptions import ContractError
+
+    try:
+        old = _contract_from(args.old)
+        new = _contract_from(args.new)
+        result = diff(old, new)
+    except (ContractError, LookupError, ValueError) as error:
+        # 2, not 1, even for a contract that refuses itself: in CI, 1 has to
+        # mean "a breaking change", and nothing was compared here.
+        print(error, file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        _write(json.dumps(result.as_dict(), indent=2))
+    else:
+        _write(render_diff(result))
+    return 1 if result.fails else 0
+
+
+def render_diff(result):
+    """The diff as text for a terminal or a CI log."""
+    old, new = result.old, result.new
+    lines = [f'{new.name} {old.version} -> {new.version}: '
+             f'{_count(len(result.breaking), "breaking change")}, '
+             f'{len(result.compatible)} compatible', '']
+    for change in result.changes:
+        label = 'BREAKING' if change.breaking else 'compatible'
+        lines.append(f'  {label:<11} {change.where}')
+        lines += _wrap(change.what, first=' ' * 14, rest=' ' * 14)
+    if result.changes:
+        lines.append('')
+
+    if result.fails:
+        following = f'v{int(old.version[1:]) + 1}'
+        lines += _wrap(
+            f'Breaking changes within {old.version}: every client built '
+            f'against {old.version} breaks when this is deployed. Undo them, '
+            f'or publish the contract as {following} and keep serving '
+            f'{old.version} until its clients have moved.', first='', rest='')
+    elif result.breaking:
+        lines += _wrap(
+            f'{new.version} is a new version, so its breaking changes are '
+            f'expected. Clients of {old.version} need it served until they '
+            f'move.', first='', rest='')
+    elif result.new_version:
+        lines += _wrap(
+            f'{new.version} breaks nothing in {old.version}. A compatible '
+            f'change can keep the version, and clients only move when they '
+            f'have to.', first='', rest='')
+    elif not result.changes:
+        lines.append('No changes.')
+    else:
+        lines.append('Nothing breaks.')
+    return '\n'.join(lines)
+
+
+def _count(number, noun):
+    return f'{number} {noun}' + ('' if number == 1 else 's')
+
+
+def _contract_from(target):
+    """A ServiceSpec from an exported .json file or from module:Class."""
+    from . import openapi
+
+    if target.endswith('.json') or os.path.isfile(target):
+        try:
+            with open(target, encoding='utf-8') as source:
+                text = source.read()
+        except OSError as error:
+            raise LookupError(f'Cannot read {target}: {error.strerror}') from None
+        try:
+            return openapi.loads(text)
+        except json.JSONDecodeError as error:
+            raise LookupError(f'{target} is not JSON: {error}') from None
+    return _service_from_target(target)
+
+
+def _service_from_target(target):
+    """Import module:Class and return its ServiceSpec.
+
+    ``LookupError`` for a target that does not name a service; a contract that
+    refuses itself raises its own ``ContractError``.
+    """
+    from .contract import ServiceSpec, contract_of
+
+    try:
+        spec = contract_of(_import_target(target))
+    except TypeError as error:
+        raise LookupError(str(error)) from None
+    if not isinstance(spec, ServiceSpec):
+        raise LookupError(f'{target} is a resource. Name the service that '
+                          f'holds it, the class decorated with @service.')
+    return spec
 
 
 def _import_target(target):
