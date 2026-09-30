@@ -111,6 +111,21 @@ def test_the_remote_orm_answers_what_the_local_one_does(wire, name):
     assert remote == local
 
 
+@pytest.mark.parametrize('query', [
+    lambda qs: qs,
+    lambda qs: qs.filter(last_login=None),
+    lambda qs: qs.exclude(username__in=['ana']),
+], ids=['everything', 'filtered', 'excluded'])
+def test_count_asks_for_the_number_and_not_the_rows(wire, query):
+    # count() sends limit=0, which DRF on its own reads as "no limit": the
+    # count came out right, after downloading the whole table.
+    assert query(RemoteUser.objects.all()).count() == (
+        query(User.objects.all()).count())
+
+    (call,) = wire.calls
+    assert call.response.json()['results'] == []
+
+
 def test_an_empty_in_is_answered_without_asking(wire):
     # Sent, it would be no parameter at all, and the server would answer with
     # every row.

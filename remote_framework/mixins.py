@@ -33,6 +33,44 @@ SENSITIVE_FIELD_FRAGMENTS = (
 ALWAYS_EXCLUDED_FIELDS = ('id', 'pk')
 
 
+class RemoteLimitOffsetPagination(LimitOffsetPagination):
+    """``LimitOffsetPagination`` in which ``limit=0`` asks for the count alone.
+
+    ``RemoteQuerySet.count()`` sends ``limit=0``. DRF reads a limit that is not
+    positive as no limit at all and answers every row, unpaginated, so counting
+    a table meant downloading it. The count came out right, which is why
+    nobody noticed.
+
+    Without a ``limit`` the answer is still every row, unpaginated. Paging it
+    by default would be safer for the server, but the client does not follow
+    ``next`` yet, so it would silently receive the first page as the whole.
+    """
+
+    def get_limit(self, request):
+        if self._asks_for_the_count(request):
+            return 0
+        return super().get_limit(request)
+
+    def get_next_link(self):
+        # An empty page has nothing after it. The parent's link would point
+        # back at this very request, and a client following it would loop.
+        if self.limit == 0:
+            return None
+        return super().get_next_link()
+
+    def get_previous_link(self):
+        if self.limit == 0:
+            return None
+        return super().get_previous_link()
+
+    def _asks_for_the_count(self, request):
+        value = request.query_params.get(self.limit_query_param)
+        try:
+            return value is not None and int(value) == 0
+        except ValueError:
+            return False
+
+
 def _is_sensitive(field_name):
     lowered = field_name.lower()
     return any(fragment in lowered for fragment in SENSITIVE_FIELD_FRAGMENTS)
@@ -55,10 +93,10 @@ class RemoteFrameworkMixin:
     Features:
     - Explicit whitelist for filtering, searching and ordering.
     - Exclusion filters via the ``exclude__`` prefix in query parameters.
-    - Standardised LimitOffset pagination.
+    - LimitOffset pagination, where ``limit=0`` answers the count alone.
     """
 
-    pagination_class = LimitOffsetPagination
+    pagination_class = RemoteLimitOffsetPagination
 
     #: The whitelist. Every capability below falls back to it.
     remote_fields = None

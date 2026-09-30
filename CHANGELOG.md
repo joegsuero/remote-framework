@@ -15,6 +15,14 @@ what they are.
 
 ### Fixed
 
+- **`count()` no longer downloads the table to count it.** It sends `limit=0`,
+  which DRF's `LimitOffsetPagination` reads as no limit at all, so
+  `RemoteFrameworkMixin` answered every row and the client counted them: the
+  right number, at the cost of the whole table. The mixin now paginates with
+  `RemoteLimitOffsetPagination`, where `limit=0` answers the count alone with
+  no rows and no `next` link (DRF's would point back at the same request).
+  Without a `limit` the answer is still every row: the client does not follow
+  `next` yet, so paging by default would truncate silently.
 - **A `Decimal` reaches the server exactly.** The request encoder turned it
   into a float, which holds about 17 significant digits:
   `Decimal('1234567890.1234567891')` was stored by a DRF `DecimalField` as

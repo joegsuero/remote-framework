@@ -16,7 +16,13 @@ viewsets = pytest.importorskip(
     reason='server extra not installed (pip install -e ".[server]")',
 )
 
-from remote_framework.mixins import RemoteFrameworkMixin  # noqa: E402
+from rest_framework.request import Request  # noqa: E402
+from rest_framework.test import APIRequestFactory  # noqa: E402
+
+from remote_framework.mixins import (  # noqa: E402
+    RemoteFrameworkMixin,
+    RemoteLimitOffsetPagination,
+)
 
 
 class Undeclared(RemoteFrameworkMixin, viewsets.ModelViewSet):
@@ -192,3 +198,41 @@ class TestExclusionFiltering:
     ])
     def test_query_string_values_are_normalised(self, raw, expected):
         assert RemoteFrameworkMixin._normalize_value(raw) == expected
+
+
+class TestPagination:
+    """``limit=0`` is what ``count()`` sends, and has to cost a count."""
+
+    ROWS = list(range(1, 6))
+
+    def paginate(self, query):
+        paginator = RemoteLimitOffsetPagination()
+        request = Request(APIRequestFactory().get(f'/items/?{query}'))
+        page = paginator.paginate_queryset(self.ROWS, request)
+        if page is None:
+            return None, None
+        return page, paginator.get_paginated_response(page).data
+
+    def test_the_mixin_uses_it(self):
+        assert RemoteFrameworkMixin.pagination_class is RemoteLimitOffsetPagination
+
+    @pytest.mark.parametrize('query', ['limit=0', 'limit=00', 'limit=0&offset=2'])
+    def test_a_zero_limit_answers_the_count_and_no_rows(self, query):
+        # DRF on its own reads limit=0 as "no limit" and sends every row.
+        page, body = self.paginate(query)
+
+        assert page == []
+        assert body == {'count': 5, 'next': None, 'previous': None,
+                        'results': []}
+
+    def test_any_other_limit_pages_as_before(self):
+        page, body = self.paginate('limit=2&offset=1')
+
+        assert page == [2, 3]
+        assert 'offset=3' in body['next'] and body['previous'] is not None
+
+    def test_no_limit_still_answers_every_row(self):
+        # Paging by default would truncate silently: the client does not
+        # follow `next` yet.
+        assert self.paginate('') == (None, None)
+
