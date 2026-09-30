@@ -820,9 +820,9 @@ socket changes that.
    requests, secret providers and `remote doctor`.
 3. **Contract** — a declared contract as the source of truth, generating the
    server, the client, the test fakes and the schema from one definition.
-   Started: a contract can be declared with `@service`, validated, and
-   exported with `remote export --openapi`. Nothing else is generated from it
-   yet.
+   Started: a contract can be declared with `@service`, validated, exported
+   with `remote export --openapi`, and read back from that document. Nothing
+   else is generated from it yet.
 
 See [docs/ANALISIS_PRODUCTO.md](docs/ANALISIS_PRODUCTO.md) for the full
 analysis this roadmap comes from.

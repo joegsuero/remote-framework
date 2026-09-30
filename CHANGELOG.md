@@ -252,6 +252,26 @@ what they are.
 
 ### Added
 
+- **Reading an exported document back into its contract**
+  (`remote_framework.openapi.from_openapi`, `loads`). Exact:
+  `from_openapi(to_openapi(spec)) == spec` for every valid contract, which the
+  tests check on 300 contracts drawn at random over every type, lookup,
+  capability and subset of operations. Prose (descriptions, summaries,
+  operation ids, tags) is not read, so it can be edited by hand; everything
+  that is contract has to follow the binding, and every place that does not is
+  reported at once, as a `ContractError` naming where in the document. Only
+  documents written under the binding (`x-remote-binding: 1`) are read: a
+  foreign document with other paths or pagination would become a contract
+  describing a service the client cannot talk to, and the contract cannot yet
+  express those differences. This is what `remote contract diff` will compare
+  a committed export with. Decisions in
+  `.context/decisions/ADR-006-importar-openapi.md`.
+  Two changes make the import exact. The exported resource schema names its
+  primary key (`x-remote-primary-key`), which was only implied by the item
+  path, and a resource with neither `get`, `update` nor `delete` has none.
+  And **a contract now refuses a filterable, searchable or orderable field on
+  a resource without `list`**: those only ever apply to `list`, so they were
+  promises nothing could keep, and ones an export could not carry.
 - **`remote export --openapi`: the contract as an OpenAPI 3.1 document**
   (`remote_framework.openapi`). It writes down the REST binding -- how a
   contract travels over HTTP -- in the form code generators, gateways and API

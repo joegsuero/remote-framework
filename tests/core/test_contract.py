@@ -696,6 +696,32 @@ class TestOperations:
 
         assert "a list such as ['list', 'get']" in only_problem(caught)
 
+    @pytest.mark.parametrize('option, reported', [
+        ({'filterable': True}, 'filterable'),
+        ({'searchable': True}, 'searchable'),
+        ({'orderable': True}, 'orderable'),
+        ({'filterable': ['icontains'], 'orderable': True},
+         'filterable and orderable'),
+    ])
+    def test_a_capability_on_a_resource_that_cannot_be_listed_is_refused(
+            self, option, reported):
+        # Filters, search and ordering only apply to list. Without it they
+        # promise what nothing serves, and an export could not carry them.
+        with pytest.raises(ContractError) as caught:
+            class Producto(Resource, operations=['get', 'create']):
+                id: int = Field(pk=True)
+                nombre: str = Field(**option)
+
+        assert only_problem(caught).startswith(
+            f"nombre is {reported}, but the resource does not allow 'list'")
+
+    def test_the_same_holds_for_a_spec_built_by_hand(self):
+        with pytest.raises(ContractError) as caught:
+            ResourceSpec(name='Producto', operations=['get'], fields=[
+                FieldSpec(name='id', type=int, pk=True, lookups=['exact'])])
+
+        assert "does not allow 'list'" in only_problem(caught)
+
     def test_a_misspelt_class_keyword_is_a_type_error(self):
         with pytest.raises(TypeError, match='operation'):
             class Producto(Resource, operation=['list']):

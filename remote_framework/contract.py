@@ -225,6 +225,29 @@ def _pk_count_problems(count):
             f"exactly one"]
 
 
+def _unlisted_capability_problems(fields, operations):
+    """Filtering, searching and ordering on a resource that cannot be listed.
+
+    They only ever apply to ``list``, so without it they are promises nothing
+    can keep -- and an exported document, which only describes them as
+    parameters of ``list``, could not carry them either.
+    """
+    if 'list' in operations:
+        return []
+    problems = []
+    for field in fields:
+        capabilities = [name for name, on in (('filterable', field.lookups),
+                                              ('searchable', field.searchable),
+                                              ('orderable', field.orderable))
+                        if on]
+        if capabilities:
+            problems.append(
+                f"{field.name} is {' and '.join(capabilities)}, but the "
+                f"resource does not allow 'list', the only operation those "
+                f"apply to. Add 'list' to its operations, or drop the option")
+    return problems
+
+
 def _flag_problems(name, **flags):
     return [f"{name}: {option} must be True or False, not {value!r}"
             for option, value in flags.items() if not isinstance(value, bool)]
@@ -355,6 +378,7 @@ class ResourceSpec:
             problems.append('fields must be a list of FieldSpec')
         else:
             problems += _pk_count_problems(sum(f.pk for f in fields))
+            problems += _unlisted_capability_problems(fields, operations)
             names = [f.name for f in fields]
             problems += [f"field {name!r} is declared more than once"
                          for name in sorted({n for n in names
@@ -685,6 +709,8 @@ def _resource_from_class(cls, operations):
     canonical_operations, operation_problems = _operations(operations)
     problems += operation_problems
     problems += _pk_count_problems(declared_pks)
+    if not operation_problems:
+        problems += _unlisted_capability_problems(fields, canonical_operations)
 
     if problems:
         raise ContractError(cls.__qualname__, problems)

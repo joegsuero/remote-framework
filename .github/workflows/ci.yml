@@ -272,7 +272,15 @@ jobs:
           names = [p["name"] for p in
                    document["paths"]["/v1/productos/"]["get"]["parameters"]]
           assert "id__in" in names and "exclude__precio__lt" in names, names
-          print("remote export wrote the contract as OpenAPI 3.1")
+
+          # And the document reads back as the very contract it came from.
+          import shop_contracts
+          from remote_framework import contract_of
+          from remote_framework.openapi import loads
+
+          with open("openapi.json", encoding="utf-8") as exported:
+              assert loads(exported.read()) == contract_of(shop_contracts.Catalogo)
+          print("remote export wrote the contract as OpenAPI 3.1, and it reads back")
           PY
 
       - name: A pinned connection must dial the pinned address

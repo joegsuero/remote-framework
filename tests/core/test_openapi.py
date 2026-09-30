@@ -1,4 +1,4 @@
-"""A contract written as OpenAPI 3.1: valid, faithful to the wire, and stable.
+"""A contract written as OpenAPI 3.1, and read back.
 
 Three properties, in order of how badly their absence would hurt. The document
 has to be valid, or no tool reads it; the reference validator decides, not a
@@ -7,9 +7,16 @@ the client sends and the shapes DRF emits, checked against the client's own
 encoder and a real DRF serializer rather than restated. And it has to come out
 the same, byte for byte, for the same contract, or a committed export produces
 a diff on every run and nobody reads them any more.
+
+Reading a document back has one property that matters above the rest: what
+was exported comes back as the same contract, for every contract, not for the
+three somebody thought of. The rest of the import is refusals, each naming
+the place in the document and the rule it breaks.
 """
+import copy
 import datetime
 import json
+import random
 import subprocess
 import sys
 import textwrap
@@ -24,18 +31,26 @@ from rest_framework import serializers
 
 from remote_framework.contract import (
     LOOKUPS_BY_TYPE,
+    OPERATIONS,
+    PK_TYPES,
     SCALAR_TYPES,
     Field,
+    FieldSpec,
     Resource,
+    ResourceSpec,
+    ServiceSpec,
     contract_of,
     service,
 )
+from remote_framework.exceptions import ContractError
 from remote_framework.openapi import (
     BINDING_VERSION,
     TYPE_SCHEMAS,
     collection_path,
     dumps,
+    from_openapi,
     item_path,
+    loads,
     to_openapi,
 )
 from remote_framework.querystring import encode_filters
@@ -384,3 +399,257 @@ def test_it_exports_with_django_unimportable():
                             capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
+
+
+# --- READING A DOCUMENT BACK --------------------------------------------------
+
+
+def draw_field(rng, name, field_type, listable, pk=False):
+    nullable = not pk and rng.random() < 0.3
+    allowed = LOOKUPS_BY_TYPE[field_type] + (('isnull',) if nullable else ())
+    return FieldSpec(
+        name=name, type=field_type, nullable=nullable, pk=pk,
+        lookups=(rng.sample(allowed, rng.randint(0, len(allowed)))
+                 if listable else ()),
+        searchable=listable and field_type is str and rng.random() < 0.4,
+        orderable=listable and rng.random() < 0.4,
+        max_length=(rng.randint(1, 500)
+                    if field_type is str and rng.random() < 0.5 else None))
+
+
+def random_service(rng):
+    """A valid contract drawn at random: any type, nullability, lookup,
+    capability and subset of operations the contract admits."""
+    resources = []
+    for index in range(rng.randint(1, 3)):
+        operations = rng.sample(OPERATIONS, rng.randint(1, len(OPERATIONS)))
+        listable = 'list' in operations
+        pk = draw_field(rng, rng.choice(['id', 'slug', 'codigo']),
+                        rng.choice(PK_TYPES), listable, pk=True)
+        fields = [draw_field(rng, f'campo{n}', rng.choice(SCALAR_TYPES),
+                             listable) for n in range(rng.randint(0, 6))]
+        fields.insert(rng.randint(0, len(fields)), pk)
+        resources.append(ResourceSpec(name=f'Recurso{index}', fields=fields,
+                                      operations=operations))
+    return ServiceSpec(name='servicio', version=f'v{rng.randint(0, 12)}',
+                       resources=resources)
+
+
+def edited(change):
+    """The catalogo document, changed by hand."""
+    document = copy.deepcopy(to_openapi(catalogo()))
+    change(document)
+    return document
+
+
+def listing(document):
+    return document['paths']['/v1/productos/']['get']['parameters']
+
+
+def parameter(document, name):
+    return next(p for p in listing(document) if p['name'] == name)
+
+
+def problems_importing(document):
+    with pytest.raises(ContractError) as caught:
+        from_openapi(document)
+    return caught.value.problems
+
+
+def the_problem(document):
+    problems = problems_importing(document)
+    assert len(problems) == 1, problems
+    return problems[0]
+
+
+class TestWhatWasExportedComesBack:
+    def test_every_contract_comes_back_unchanged(self):
+        # Not three contracts somebody thought of: three hundred drawn from
+        # everything the contract admits. The seed is fixed, so a failure
+        # names an attempt that can be replayed.
+        rng = random.Random(20260930)
+        for attempt in range(300):
+            spec = random_service(rng)
+
+            assert from_openapi(to_openapi(spec)) == spec, attempt
+
+    def test_what_is_drawn_at_random_is_valid_openapi_too(self):
+        rng = random.Random(1)
+        for _ in range(20):
+            validate(to_openapi(random_service(rng)))
+
+    def test_through_json_text_as_well(self):
+        assert loads(dumps(catalogo())) == catalogo()
+
+    def test_a_resource_with_no_item_path_keeps_its_primary_key(self):
+        # With neither get, update nor delete there is no /{pk}/ path; the
+        # schema has to say which field is the identity.
+        spec = ServiceSpec(name='eventos', version='v1', resources=[
+            ResourceSpec(name='Evento', operations=['create'], fields=[
+                FieldSpec(name='uid', type=uuid.UUID, pk=True),
+                FieldSpec(name='cuando', type=datetime.datetime)])])
+
+        assert from_openapi(to_openapi(spec)).resource('Evento').pk.name == 'uid'
+
+    def test_prose_is_not_contract(self):
+        def rewrite(document):
+            document['info']['description'] = 'Written by a person.'
+            document['tags'] = []
+            for item in document['paths'].values():
+                for operation in item.values():
+                    if isinstance(operation, dict):
+                        operation['summary'] = 'Something else.'
+                        operation['operationId'] = 'renamed'
+            for p in listing(document):
+                p['description'] = 'Reworded.'
+
+        assert from_openapi(edited(rewrite)) == catalogo()
+
+
+class TestOnlyTheBindingIsRead:
+    def test_a_document_not_written_under_it_is_refused_saying_why(self):
+        problem = the_problem(edited(lambda d: d.pop('x-remote-binding')))
+
+        assert 'no x-remote-binding' in problem
+        assert 'a service the client cannot talk to' in problem
+
+    def test_another_binding_is_refused(self):
+        problem = the_problem(edited(lambda d: d.update({'x-remote-binding': 2})))
+
+        assert 'written under binding 2' in problem
+
+    def test_another_openapi_version_is_refused(self):
+        assert "OpenAPI '3.0.3'" in the_problem(
+            edited(lambda d: d.update({'openapi': '3.0.3'})))
+
+    def test_something_that_is_not_a_document_is_refused(self):
+        assert 'OpenAPI None' in the_problem([])
+
+    def test_a_missing_version_is_the_only_problem_reported(self):
+        # Every path is checked against the version; without one, each path
+        # would look misplaced and the cause would be buried under them.
+        problem = the_problem(edited(lambda d: d['info'].pop('version')))
+
+        assert problem.startswith('info: the service has no version')
+
+
+class TestEachRuleIsChecked:
+    def test_a_path_somewhere_else_is_refused(self):
+        def move(document):
+            document['paths']['/api/productos/'] = document['paths'].pop(
+                '/v1/productos/')
+
+        assert the_problem(edited(move)).startswith(
+            'path /api/productos/: not where binding 1 serves')
+
+    def test_update_is_put_and_patch_together(self):
+        def drop_patch(document):
+            del document['paths']['/v1/productos/{id}/']['patch']
+
+        assert 'update is both PUT and PATCH' in the_problem(edited(drop_patch))
+
+    def test_an_operation_the_binding_does_not_serve_is_refused(self):
+        def post_to_an_item(document):
+            item = document['paths']['/v1/productos/{id}/']
+            item['post'] = item['put']
+
+        assert the_problem(edited(post_to_an_item)).startswith(
+            'POST /v1/productos/{id}/: binding 1 serves no operation there')
+
+    def test_in_as_repeated_keys_is_refused(self):
+        # The server keeps the last of repeated keys; a client generated from
+        # such a document would get the wrong rows.
+        def explode(document):
+            parameter(document, 'id__in')['explode'] = True
+            parameter(document, 'exclude__id__in')['explode'] = True
+
+        problems = problems_importing(edited(explode))
+
+        assert len(problems) == 2
+        assert all('one comma-separated parameter' in p for p in problems)
+
+    def test_a_filter_without_its_exclude_twin_is_refused(self):
+        def drop_twin(document):
+            document['paths']['/v1/productos/']['get']['parameters'] = [
+                p for p in listing(document) if p['name'] != 'exclude__precio__lt']
+
+        assert the_problem(edited(drop_twin)).startswith(
+            'Producto.precio: its filters and their exclude__ twins differ')
+
+    @pytest.mark.parametrize('name', ['precio__like', 'nombre__exact',
+                                      'coste', 'coste__gt'])
+    def test_a_parameter_that_names_no_field_and_lookup_is_refused(self, name):
+        def add(document):
+            listing(document).append({'name': name, 'in': 'query',
+                                      'schema': {'type': 'string'}})
+
+        assert the_problem(edited(add)).endswith(
+            'names no field and lookup of this resource')
+
+    def test_an_ordering_one_way_only_is_refused(self):
+        def one_way(document):
+            parameter(document, 'ordering')['schema']['items']['enum'].remove(
+                '-precio')
+
+        assert 'precio can be ordered one way only' in the_problem(
+            edited(one_way))
+
+    def test_a_search_that_does_not_say_what_it_covers_is_refused(self):
+        def unnamed(document):
+            del parameter(document, 'search')['x-remote-search-fields']
+
+        assert 'x-remote-search-fields has to list' in the_problem(
+            edited(unnamed))
+
+    def test_a_type_outside_the_contract_is_refused(self):
+        def nest(document):
+            document['components']['schemas']['Producto']['properties'][
+                'ratio'] = {'type': 'object'}
+
+        assert the_problem(edited(nest)).startswith(
+            "schema Producto.ratio: type 'object' with format None")
+
+    def test_the_primary_key_has_to_be_named(self):
+        def forget(document):
+            del document['components']['schemas']['Categoria'][
+                'x-remote-primary-key']
+
+        problems = problems_importing(edited(forget))
+
+        assert any(p.startswith('schema Categoria: x-remote-primary-key')
+                   for p in problems), problems
+
+    def test_every_property_has_to_be_required(self):
+        def loosen(document):
+            document['components']['schemas']['Producto']['required'].remove(
+                'ratio')
+
+        assert 'every property has to be required' in the_problem(
+            edited(loosen))
+
+    def test_a_resource_no_path_serves_is_refused(self):
+        def unserve(document):
+            del document['paths']['/v1/categorias/']
+            del document['paths']['/v1/categorias/{slug}/']
+
+        assert the_problem(edited(unserve)).startswith(
+            'schema Categoria: no path serves it')
+
+    def test_the_contracts_own_rules_still_apply(self):
+        def lengthen(document):
+            document['components']['schemas']['Producto']['properties'][
+                'precio']['maxLength'] = 10
+
+        assert the_problem(edited(lengthen)) == (
+            'schema Producto: precio: max_length only applies to str, '
+            'not Decimal')
+
+    def test_every_problem_is_reported_at_once(self):
+        def break_three_things(document):
+            parameter(document, 'ordering')['schema']['items']['enum'].remove(
+                '-precio')
+            del parameter(document, 'search')['x-remote-search-fields']
+            del document['paths']['/v1/productos/{id}/']['patch']
+
+        assert len(problems_importing(edited(break_three_things))) == 3
+
