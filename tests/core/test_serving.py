@@ -200,3 +200,23 @@ def test_a_create_through_the_door_takes_the_contract_default():
     status, body, _ = call(app(), 'POST', '/v1/piezas/', {'nombre': 'tuerca'})
 
     assert status == 201 and body['precio'] == '0'
+
+
+class TestADeprecatedVersion:
+    def test_it_answers_with_deprecation_and_sunset(self):
+        @service(name='taller', version='v1', deprecated='use v2', sunset='2027-06-30')
+        class Viejo:
+            class Pieza(Resource):
+                id: int = Field(pk=True)
+
+        application = ContractApp(Viejo, {'Pieza': MemoryStore(
+            contract_of(Viejo).resource('Pieza'))}, anonymous=True)
+        _, _, headers = call(application, 'GET', '/v1/piezas/')
+
+        assert headers['Deprecation'] == 'true'
+        assert headers['Sunset'] == 'Wed, 30 Jun 2027 00:00:00 GMT'
+
+    def test_a_current_version_says_nothing(self):
+        _, _, headers = call(app(), 'GET', '/v1/piezas/')
+
+        assert 'Deprecation' not in headers

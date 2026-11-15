@@ -10,7 +10,9 @@ address pinned and the peer verified.
 """
 
 import logging
-from urllib.parse import urljoin
+import threading
+import warnings
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -51,6 +53,33 @@ logger = logging.getLogger('remote_framework.http')
 #: Longest error-response excerpt copied into an exception message. Bodies end
 #: up in logs and in Sentry, and can carry PII or secrets.
 MAX_ERROR_BODY_CHARS = 500
+
+
+_DEPRECATIONS_SEEN = set()
+_DEPRECATIONS_LOCK = threading.Lock()
+
+
+def _warn_if_deprecated(response):
+    """Say once per process and host that a service answers as deprecated.
+
+    The server's ``Deprecation`` header is the one way a client in production
+    learns that the version it calls is going away; read and dropped, it
+    would first be noticed the day ``Sunset`` arrives.
+    """
+    headers = getattr(response, 'headers', None) or {}
+    if not headers.get('deprecation'):
+        return
+    host = urlsplit(str(getattr(response, 'url', ''))).netloc
+    with _DEPRECATIONS_LOCK:
+        if host in _DEPRECATIONS_SEEN:
+            return
+        _DEPRECATIONS_SEEN.add(host)
+    sunset = headers.get('sunset')
+    message = (f'{host} answers as a deprecated version of its contract'
+               + (f', and may stop answering after {sunset}' if sunset else '')
+               + '. Move to its successor; the exported contract says which.')
+    logger.warning(message)
+    warnings.warn(message, DeprecationWarning, stacklevel=3)
 
 
 class HttpBackend(RequestPolicy, BaseBackend):
@@ -500,6 +529,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
     def _handle_response(self, response, operation):
         """Handle HTTP response with proper error handling."""
+        _warn_if_deprecated(response)
 
         if response.status_code == 204:
             return True  # No Content, success

@@ -31,6 +31,7 @@ The transport, the policy and the binding are the HTTP backend's. A fake
 
 import types
 import uuid
+import warnings
 
 from .binding.rest import parse_value
 from .codec import to_json
@@ -84,6 +85,22 @@ class _ResourceModel:
         return None
 
 
+_WARNED = set()
+
+
+def _warn_deprecated(resource, names):
+    """Say once per process that a deprecated field is still being used."""
+    for name in names:
+        try:
+            spec = resource.field(name)
+        except KeyError:
+            continue
+        if spec.deprecated and (resource.name, name) not in _WARNED:
+            _WARNED.add((resource.name, name))
+            warnings.warn(f'{resource.name}.{name} is deprecated: {spec.deprecated}',
+                          DeprecationWarning, stacklevel=4)
+
+
 class ContractQuerySet(RemoteQuerySet):
     """A queryset that knows what the contract allows, and checks it first."""
 
@@ -101,6 +118,9 @@ class ContractQuerySet(RemoteQuerySet):
         except MatchesNothing:
             return        # answered empty without a request; nothing to check
         declared = filter_parameters(resource)
+        _warn_deprecated(resource, [declared[name][0].name for name in encoded
+                                    if name in declared]
+                         + [name.lstrip('-') for name in self._ordering])
         refused = sorted(name for name in encoded if name not in declared)
         orderable = {spec.name for spec in resource.fields if spec.orderable}
         disordered = [name for name in self._ordering if name.lstrip('-') not in orderable]
@@ -146,11 +166,13 @@ class ResourceClient:
 
     def create(self, **values):
         self._require('create')
+        _warn_deprecated(self.resource, values)
         return self._backend.create(self._model, values)
 
     def update(self, pk, **values):
         """Change the named fields of one record (a PATCH)."""
         self._require('update')
+        _warn_deprecated(self.resource, values)
         return self._backend.patch(self._model, pk, values)
 
     def delete(self, pk):

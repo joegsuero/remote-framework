@@ -157,12 +157,21 @@ def to_openapi(service):
 
     return {
         'openapi': OPENAPI_VERSION,
-        'info': {'title': service.name, 'version': service.version},
+        'info': _info(service),
         'x-remote-binding': BINDING_VERSION,
         'tags': [{'name': resource.name} for resource in service.resources],
         'paths': paths,
         'components': {'schemas': schemas},
     }
+
+
+def _info(service):
+    info = {'title': service.name, 'version': service.version}
+    if service.deprecated is not None:
+        info['x-remote-deprecated'] = service.deprecated
+    if service.sunset is not None:
+        info['x-remote-sunset'] = service.sunset
+    return info
 
 
 def dumps(service):
@@ -178,6 +187,10 @@ def _value_schema(field, nullable=None):
     if nullable is None:
         nullable = field.nullable
     schema = _item_schema(field)
+    deprecation = {} if field.deprecated is None else {
+        # `deprecated` is what OpenAPI tools show; the reason, which they
+        # have nowhere to put, travels beside it.
+        'deprecated': True, 'x-remote-deprecated': field.deprecated}
     if field.many:
         schema = {'type': 'array', 'items': schema}
     elif nullable and field.choices:
@@ -186,6 +199,7 @@ def _value_schema(field, nullable=None):
         schema['enum'] = schema['enum'] + [None]
     if nullable:
         schema['type'] = [schema['type'], 'null']
+    schema.update(deprecation)
     return schema
 
 
@@ -541,6 +555,8 @@ class _Reader:
         info = info if isinstance(info, dict) else {}
         self.name = info.get('title')
         self.version = info.get('version')
+        self.deprecated = info.get('x-remote-deprecated')
+        self.sunset = info.get('x-remote-sunset')
 
     def service(self):
         self._refuse_other_rules()
@@ -558,7 +574,8 @@ class _Reader:
         if not self.problems:
             try:
                 return ServiceSpec(name=self.name, version=self.version,
-                                   resources=[r for r in resources if r])
+                                   resources=[r for r in resources if r],
+                                   deprecated=self.deprecated, sunset=self.sunset)
             except ContractError as error:
                 self.problems += error.problems
         raise ContractError(f'OpenAPI document {self.name!r}', self.problems)
@@ -847,7 +864,7 @@ class _Reader:
                 searchable=name in searchable, orderable=name in orderable,
                 max_length=item.get('maxLength'), read_only=read_only,
                 default=default, choices=choices, many=many,
-                ref=item.get('x-remote-ref'))
+                ref=item.get('x-remote-ref'), deprecated=schema.get('x-remote-deprecated'))
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None

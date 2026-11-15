@@ -1336,3 +1336,45 @@ class TestItIsPurePython:
 
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == 'ok'
+
+
+class TestDeprecation:
+    """Task 2.9: fields and versions on their way out."""
+
+    def test_a_field_carries_why_and_what_instead(self):
+        class Producto(Resource):
+            id: int = Field(pk=True)
+            coste: int = Field(deprecated='use precio_neto')
+
+        assert contract_of(Producto).field('coste').deprecated == 'use precio_neto'
+
+    @pytest.mark.parametrize('option, expected', [
+        (Field(deprecated=True), 'deprecated takes the reason'),
+        (Field(pk=True, deprecated='x'), 'cannot be deprecated'),
+    ])
+    def test_what_a_deprecation_cannot_be(self, option, expected):
+        with pytest.raises(ContractError, match=expected):
+            type('Producto', (Resource,), {
+                '__annotations__': {'id': int, 'otro': int} if not option.pk
+                else {'otro': int}, **({'id': Field(pk=True)} if not option.pk else {}),
+                'otro': option})
+
+    def test_a_version_can_be_deprecated_with_a_sunset(self):
+        @service(name='tienda', version='v1', deprecated='use v2', sunset='2027-06-30')
+        class Tienda:
+            class Producto(Resource):
+                id: int = Field(pk=True)
+
+        assert (contract_of(Tienda).deprecated, contract_of(Tienda).sunset) == (
+            'use v2', '2027-06-30')
+
+    @pytest.mark.parametrize('options, expected', [
+        ({'sunset': '2027-06-30'}, 'end of a deprecated version'),
+        ({'deprecated': 'use v2', 'sunset': '30/06/2027'}, 'YYYY-MM-DD'),
+    ])
+    def test_a_sunset_needs_a_deprecation_and_a_date(self, options, expected):
+        with pytest.raises(ContractError, match=expected):
+            @service(name='tienda', version='v1', **options)
+            class Tienda:
+                class Producto(Resource):
+                    id: int = Field(pk=True)

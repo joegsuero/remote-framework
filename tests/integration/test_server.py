@@ -684,3 +684,16 @@ class TestReferences:
         with pytest.raises(ImproperlyConfigured, match='points at a'):
             from tests.serverapp.models import Categoria
             serve(Tienda, Categoria=Categoria.objects.all(), Producto=Producto.objects.all())
+
+
+def test_a_deprecated_version_answers_with_its_headers_through_drf(mount, rows):
+    @service(name='catalogo', version='v1', deprecated='use v2', sunset='2027-06-30')
+    class Viejo:
+        class Producto(Resource):
+            id: int = Field(pk=True)
+            sku: str = Field(max_length=20)
+
+    response = mount(Viejo).get(COLLECTION)
+
+    assert response['Deprecation'] == 'true'
+    assert response['Sunset'] == 'Wed, 30 Jun 2027 00:00:00 GMT'

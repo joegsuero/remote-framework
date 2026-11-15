@@ -59,6 +59,8 @@ def draw_field(rng, name, field_type, listable, pk=False, writable=True):
         value = choices[0] if choices else DEFAULTS[field_type]
         extra['default'] = (None if nullable and rng.random() < 0.3
                             else (value, value) if many else value)
+    if not pk and rng.random() < 0.1:
+        extra['deprecated'] = 'use otro campo'
     return FieldSpec(
         read_only=read_only, choices=choices, many=many, **extra,
         name=name, type=field_type, nullable=nullable, pk=pk,
@@ -107,5 +109,7 @@ def random_service(rng):
         resources.append(ResourceSpec(name=f'Recurso{index}', fields=fields,
                                       operations=operations, actions=actions, **pages))
         targets.setdefault(pk.type, []).append(f'Recurso{index}')
+    deprecation = ({'deprecated': 'use v99', 'sunset': '2030-01-31'}
+                   if rng.random() < 0.2 else {})
     return ServiceSpec(name='servicio', version=f'v{rng.randint(0, 12)}',
-                       resources=resources)
+                       resources=resources, **deprecation)

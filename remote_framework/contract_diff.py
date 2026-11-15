@@ -18,7 +18,9 @@ contract, talking to a server that now serves the new one.
 
 Within one version a breaking change fails; that is what ``remote contract
 diff`` exits 1 for in CI. Across a new major version the same changes are
-expected, and are reported without failing.
+expected, and are reported without failing -- with one exception: removing a
+field that was never deprecated fails even then (ADR-019). Deprecating it first
+is what tells the clients of the old version to stop using it.
 """
 
 from dataclasses import dataclass
@@ -38,6 +40,8 @@ class Change:
     kind: str
     where: str
     what: str
+    #: A removal with no deprecation before it: fails whatever the version.
+    unannounced: bool = False
 
     @property
     def breaking(self):
@@ -66,7 +70,10 @@ class Diff:
 
     @property
     def fails(self):
-        """A breaking change the version does not announce."""
+        """A breaking change the version does not announce, or a removal
+        nothing announced."""
+        if any(change.unannounced for change in self.changes):
+            return True
         return bool(self.breaking) and not self.new_version
 
     def as_dict(self):
@@ -109,6 +116,9 @@ def diff(old, new):
             changes += _resource_changes(before, after)
     changes += [Change(COMPATIBLE, name, 'was added')
                 for name in new_resources if name not in old_resources]
+    if new.deprecated and not old.deprecated:
+        changes.append(Change(COMPATIBLE, f'{new.name} {new.version}',
+                              f'is deprecated now: {new.deprecated}'))
     return Diff(old=old, new=new, changes=tuple(changes))
 
 
@@ -146,7 +156,11 @@ def _resource_changes(old, new):
             changes.append(Change(
                 BREAKING, where,
                 'was removed: a client that reads it finds it missing, and '
-                'one that filters, searches or orders by it is refused'))
+                'one that filters, searches or orders by it is refused'
+                + ('' if before.deprecated else
+                   '. It was never deprecated: deprecate it first, in a version '
+                   'its clients run, and remove it in a later one'),
+                unannounced=before.deprecated is None))
         else:
             changes += _field_changes(where, before, after, writable)
             changes += _write_changes(where, before, after, writable, creates)
@@ -178,6 +192,10 @@ def _field_changes(where, old, new, writable):
                        'is one value now: a client still reads and sends a list')]
 
     changes = _choice_changes(where, old, new)
+    if new.deprecated and not old.deprecated:
+        changes.append(Change(COMPATIBLE, where, f'is deprecated now: {new.deprecated}'))
+    elif old.deprecated and not new.deprecated:
+        changes.append(Change(COMPATIBLE, where, 'is no longer deprecated'))
     if old.ref != new.ref:
         if old.ref is not None and new.ref is not None:
             changes.append(Change(

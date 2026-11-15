@@ -142,6 +142,24 @@ def _scalar_from_wire(spec, value):
     return parsed
 
 
+def deprecation_headers(service):
+    """The headers a deprecated version answers with: ``Deprecation`` and ``Sunset``.
+
+    ``Deprecation: true`` is the form of the IETF draft most tooling reads;
+    RFC 9745 wants the date it happened, which the contract does not record.
+    ``Sunset`` is RFC 8594's, as an HTTP-date.
+    """
+    if service.deprecated is None:
+        return []
+    headers = [('Deprecation', 'true')]
+    if service.sunset is not None:
+        from email.utils import format_datetime
+        day = datetime.datetime.combine(datetime.date.fromisoformat(service.sunset),
+                                        datetime.time(), tzinfo=datetime.timezone.utc)
+        headers.append(('Sunset', format_datetime(day, usegmt=True)))
+    return headers
+
+
 # --- THE STORE PROTOCOL -------------------------------------------------------
 
 class Store:

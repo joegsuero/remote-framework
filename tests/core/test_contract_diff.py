@@ -348,10 +348,35 @@ class TestVersions:
         assert diff(*self.breaking_pair).fails
 
     def test_the_same_change_in_a_new_version_does_not_fail(self):
+        # Changing a type, here, rather than removing a field: removals have
+        # their own rule, below.
+        old = catalogo(producto(field('coste')))
+        new = catalogo(producto(field('coste', str)), version='v2')
+        result = diff(old, new)
+
+        assert result.breaking and result.new_version and not result.fails
+
+    def test_removing_a_deprecated_field_in_a_new_version_does_not_fail(self):
+        old = catalogo(producto(field('coste', deprecated='use precio_neto')))
+        result = diff(old, catalogo(producto(), version='v2'))
+
+        assert result.breaking and not result.fails
+
+    def test_removing_a_field_nobody_deprecated_fails_even_in_a_new_version(self):
+        # ADR-019: the clients of v1 were never told; deprecating it in a
+        # version they run is what tells them.
         old, new = self.breaking_pair
         result = diff(old, catalogo(*new.resources, version='v2'))
 
-        assert result.breaking and result.new_version and not result.fails
+        assert result.fails
+        assert 'never deprecated' in result.changes[0].what
+
+    def test_deprecating_a_field_is_compatible(self):
+        old = catalogo(producto(field('coste')))
+        new = catalogo(producto(field('coste', deprecated='use precio_neto')))
+
+        assert only_verdict(old, new) == (COMPATIBLE, 'Producto.coste',
+                                          'is deprecated now')
 
     def test_a_compatible_change_never_fails(self):
         assert not diff(catalogo(producto()),

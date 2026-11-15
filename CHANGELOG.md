@@ -341,6 +341,16 @@ what they are.
 
 ### Added
 
+- **Deprecation (ADR-019).** `Field(deprecated='use x')` travels in OpenAPI
+  (`deprecated: true` plus the reason) and makes the generated client warn
+  once per process when the field is filtered, ordered or written.
+  `@service(..., deprecated=..., sunset='YYYY-MM-DD')` makes the doors and
+  `serve()` answer with `Deprecation: true` and an RFC 8594 `Sunset`, and the
+  HTTP backend logs and warns once per host when it sees them. **`remote
+  contract diff` now fails on removing a field that was never deprecated,
+  even across a major version**; deprecating it first is what makes the
+  removal pass.
+
 - **Actions: operations that are not CRUD (ADR-018).** `@action(idempotent=...)`
   on a method of a resource declares `POST .../{pk}/<name>/`; its annotated
   parameters are the body and it returns the record or nothing. A server

@@ -46,7 +46,14 @@ from .context import (
 from .contract import ServiceSpec, contract_of
 from .deadlines import DEADLINE_HEADER, Deadline, deadline, parse_deadline_header
 from .exceptions import ConfigurationError, SecurityError
-from .handler import ContractViolation, HandlerError, InvalidInput, NotFound, ResourceHandler
+from .handler import (
+    ContractViolation,
+    HandlerError,
+    InvalidInput,
+    NotFound,
+    ResourceHandler,
+    deprecation_headers,
+)
 from .observability import get_instrumentation
 from .openapi import collection_path
 
@@ -238,6 +245,7 @@ class ContractApp:
         header = _setting('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
         if header:
             response.headers.append((header, context.correlation_id))
+        response.headers.extend(deprecation_headers(self.spec))
         return response
 
     def _route(self, request):

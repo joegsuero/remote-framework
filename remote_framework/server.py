@@ -75,6 +75,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     NotFound,
     ResourceHandler,
     Store,
+    deprecation_headers,
     to_wire,
 )
 from .openapi import collection_path
@@ -126,7 +127,7 @@ def serve(service, actions=None, **querysets):
     for resource in spec.resources:
         try:
             viewset = _viewset(resource, querysets[resource.name],
-                               (actions or {}).get(resource.name))
+                               (actions or {}).get(resource.name), spec)
         except ConfigurationError as error:
             raise ImproperlyConfigured(str(error))
         route = collection_path(spec, resource).lstrip('/')
@@ -433,10 +434,17 @@ class _ContractViewSet(viewsets.ViewSet):
     """
 
     contract_handler = None
+    contract_service = None
     # JSON both ways: the binding is JSON, and a browsable HTML page or a
     # form-encoded body is not something a client of it sends or reads.
     renderer_classes = [JSONRenderer]
     parser_classes = [JSONParser]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        for name, value in deprecation_headers(self.contract_service):
+            response[name] = value
+        return response
 
     def _key(self, kwargs):
         return kwargs[self.contract_handler.resource.pk.name]
@@ -492,7 +500,7 @@ def _link(url, limit, offset):
     return replace_query_param(url, 'offset', offset)
 
 
-def _viewset(resource, queryset, actions=None):
+def _viewset(resource, queryset, actions=None, service=None):
     handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions)
     return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),
-                {'contract_handler': handler})
+                {'contract_handler': handler, 'contract_service': service})

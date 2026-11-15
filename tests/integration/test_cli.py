@@ -438,9 +438,14 @@ class TestContractDiff:
 
     def test_a_breaking_change_in_a_new_version_exits_0(self, contract,
                                                         tmp_path, capsys):
-        old = self.exported(contract, tmp_path)
-        new = contract(CONTRACT.replace("version='v1'", "version='v2'").replace(
-            "        precio: Decimal = Field(filterable=['lt'])\n", ''))
+        # The field was deprecated in v1, so v2 may drop it (ADR-019).
+        deprecated = CONTRACT.replace(
+            "precio: Decimal = Field(filterable=['lt'])",
+            "precio: Decimal = Field(filterable=['lt'], deprecated='use neto')")
+        old = self.exported(contract, tmp_path, body=deprecated)
+        new = contract(deprecated.replace("version='v1'", "version='v2'").replace(
+            "        precio: Decimal = Field(filterable=['lt'], deprecated='use neto')\n",
+            ''))
 
         assert main(['contract', 'diff', old, f'{new}:Catalogo']) == 0
         assert 'its breaking changes are expected' in capsys.readouterr().out

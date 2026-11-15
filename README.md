@@ -296,6 +296,15 @@ and refuses to start without one. The generated client calls
 `catalogo.Pedido.cancelar(7, motivo="...")`, with an `Idempotency-Key` only
 when the action is idempotent -- which is what lets it be retried.
 
+### Deprecation
+
+`Field(deprecated="use precio_neto")` marks a field on its way out; the
+generated client warns once when it is used, and `remote contract diff` fails
+on removing a field that was never deprecated -- even across a major version.
+`@service(name=..., version="v1", deprecated="use v2", sunset="2027-06-30")`
+makes every answer carry `Deprecation` and `Sunset`, and the HTTP client warns
+once per host when it sees them.
+
 ### The client a contract generates
 
 ```python

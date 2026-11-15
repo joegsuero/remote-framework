@@ -191,3 +191,52 @@ def test_a_script_with_no_django_installed_queries_a_real_server():
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == 'ok'
+
+
+class TestDeprecation:
+    def test_using_a_deprecated_field_warns_once(self):
+        import warnings
+
+        from remote_framework.client import _WARNED
+
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Producto(Resource, operations=['list', 'create']):
+                id: int = Field(pk=True)
+                coste: int = Field(filterable=True, deprecated='use precio_neto')
+
+        _WARNED.clear()
+        remote = fake(Tienda).client()
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter('always')
+            list(remote.Producto.objects.filter(coste=1))
+            list(remote.Producto.objects.filter(coste=2))
+
+        messages = [str(w.message) for w in caught if w.category is DeprecationWarning]
+        assert messages == ['Producto.coste is deprecated: use precio_neto']
+
+
+def test_a_deprecated_server_is_reported_once_per_host(monkeypatch, caplog):
+    import ipaddress
+    import warnings
+
+    import responses as responses_lib
+
+    from remote_framework.backends import http
+    from remote_framework.backends.http import HttpBackend
+    from tests.models import FakeProduct
+
+    monkeypatch.setattr('remote_framework.security.resolve_hostname',
+                        lambda hostname, use_cache=True: [ipaddress.ip_address('93.184.216.34')])
+    http._DEPRECATIONS_SEEN.clear()
+    with responses_lib.RequestsMock() as wire, warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter('always')
+        wire.add(responses_lib.GET, 'https://viejo.test/api/products/',
+                 json={'count': 0, 'results': []},
+                 headers={'Deprecation': 'true', 'Sunset': 'Wed, 30 Jun 2027 00:00:00 GMT'})
+        backend = HttpBackend(base_url='https://viejo.test/api', max_retries=0)
+        backend.list(FakeProduct)
+        backend.list(FakeProduct)
+
+    found = [w for w in caught if w.category is DeprecationWarning]
+    assert len(found) == 1 and '2027' in str(found[0].message)

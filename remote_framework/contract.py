@@ -348,6 +348,15 @@ def _action_problems(actions, field_names):
     return problems
 
 
+def _deprecation_problems(name, message):
+    if message is None:
+        return []
+    if not (isinstance(message, str) and message.strip()):
+        return [f"{name}: deprecated takes the reason and what to use instead, "
+                f"as text: deprecated='use precio_neto'"]
+    return []
+
+
 def _flag_problems(name, **flags):
     return [f"{name}: {option} must be True or False, not {value!r}"
             for option, value in flags.items() if not isinstance(value, bool)]
@@ -390,6 +399,10 @@ class FieldSpec:
     #: The resource of the same service whose key this field holds, or
     #: ``None``. ``type`` is then that key's type, which the service checks.
     ref: typing.Optional[str] = None
+    #: Why the field is on its way out, and what to use instead; ``None`` when
+    #: it is not. Removing a field that was never deprecated fails
+    #: ``contract diff`` even across a major version (ADR-019).
+    deprecated: typing.Optional[str] = None
 
     def __post_init__(self):
         if self.read_only is None:
@@ -450,6 +463,10 @@ class FieldSpec:
         problems += self._choice_problems(type_name)
         problems += self._many_problems()
         problems += self._ref_problems(type_name)
+        problems += _deprecation_problems(name, self.deprecated)
+        if self.deprecated is not None and self.pk is True:
+            problems.append(f"{name}: a primary key cannot be deprecated: every "
+                            f"record is addressed by it until the resource goes")
 
         if self.searchable is True and self.type is not str:
             problems.append(
@@ -746,12 +763,20 @@ class ServiceSpec:
     name: str
     version: str
     resources: tuple
+    #: Why this version is on its way out and what replaces it, or ``None``.
+    #: Served, it answers with the ``Deprecation`` header (ADR-019).
+    deprecated: typing.Optional[str] = None
+    #: The date (``YYYY-MM-DD``) after which this version may stop answering,
+    #: sent as the ``Sunset`` header (RFC 8594). Only with ``deprecated``.
+    sunset: typing.Optional[str] = None
 
     def __post_init__(self):
         resources = (tuple(self.resources) if _is_collection(self.resources)
                      else self.resources)
         problems = (_service_identity_problems(self.name, self.version)
-                    + _service_resource_problems(resources))
+                    + _service_resource_problems(resources)
+                    + _deprecation_problems('the service', self.deprecated)
+                    + _sunset_problems(self.deprecated, self.sunset))
         if problems:
             raise ContractError(f'service {self.name!r}', problems)
         object.__setattr__(self, 'resources', resources)
@@ -763,6 +788,20 @@ class ServiceSpec:
         raise KeyError(
             f"service {self.name} {self.version} has no resource {name!r}; it "
             f"has {', '.join(r.name for r in self.resources)}")
+
+
+def _sunset_problems(deprecated, sunset):
+    if sunset is None:
+        return []
+    problems = []
+    if deprecated is None:
+        problems.append("sunset is the end of a deprecated version: give "
+                        "deprecated= the reason and what replaces it too")
+    try:
+        datetime.date.fromisoformat(sunset)
+    except (TypeError, ValueError):
+        problems.append(f"sunset is a date, YYYY-MM-DD, not {sunset!r}")
+    return problems
 
 
 def _service_identity_problems(name, version):
@@ -868,15 +907,15 @@ class Field:
     """
 
     __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length',
-                 'read_only', 'default', 'ref')
+                 'read_only', 'default', 'ref', 'deprecated')
 
     _DEFAULTS = {'pk': False, 'filterable': False, 'searchable': False,
                  'orderable': False, 'max_length': None, 'read_only': None,
-                 'default': NO_DEFAULT, 'ref': None}
+                 'default': NO_DEFAULT, 'ref': None, 'deprecated': None}
 
     def __init__(self, *, pk=False, filterable=False, searchable=False,
                  orderable=False, max_length=None, read_only=None,
-                 default=NO_DEFAULT, ref=None):
+                 default=NO_DEFAULT, ref=None, deprecated=None):
         # Stored as written and validated with the type, which is not known
         # until the resource that holds this field is complete.
         self.pk = pk
@@ -887,6 +926,7 @@ class Field:
         self.read_only = read_only
         self.default = default
         self.ref = ref
+        self.deprecated = deprecated
 
     def __repr__(self):
         options = ', '.join(f'{option}={getattr(self, option)!r}'
@@ -1071,7 +1111,7 @@ def _field_from_declaration(cls, name, annotation, declared):
                          max_length=declared.max_length,
                          read_only=declared.read_only,
                          default=declared.default, choices=choices, many=many,
-                         ref=declared.ref)
+                         ref=declared.ref, deprecated=declared.deprecated)
     except ContractError as error:
         return None, list(error.problems) + problems
     if problems:
@@ -1219,7 +1259,7 @@ def _action_returns(cls, attr, function, signature):
     return None
 
 
-def service(_cls=None, *, name=None, version=None):
+def service(_cls=None, *, name=None, version=None, deprecated=None, sunset=None):
     """Declare a service: a name, a major version and the resources it serves.
 
     ::
@@ -1239,13 +1279,13 @@ def service(_cls=None, *, name=None, version=None):
             "@service(name='catalogo', version='v1')")
 
     def decorate(cls):
-        _declare_service(cls, name, version)
+        _declare_service(cls, name, version, deprecated, sunset)
         return cls
 
     return decorate
 
 
-def _declare_service(cls, name, version):
+def _declare_service(cls, name, version, deprecated=None, sunset=None):
     if not isinstance(cls, type):
         raise TypeError(f"@service decorates a class, not a "
                         f"{type(cls).__name__}")
@@ -1297,6 +1337,8 @@ def _declare_service(cls, name, version):
             classes.append(value)
 
     problems += _service_identity_problems(name, version)
+    problems += _deprecation_problems('the service', deprecated)
+    problems += _sunset_problems(deprecated, sunset)
     # A service whose every resource was refused above is not also a service
     # "with no resources": that would send the reader after a second problem
     # that is only the first one again.
@@ -1306,7 +1348,8 @@ def _declare_service(cls, name, version):
     if problems:
         raise ContractError(f'@service {cls.__qualname__}', problems)
 
-    spec = ServiceSpec(name=name, version=version, resources=tuple(resources))
+    spec = ServiceSpec(name=name, version=version, resources=tuple(resources),
+                       deprecated=deprecated, sunset=sunset)
     # Nothing is bound until everything has passed: a declaration that failed
     # must not leave its resources claimed by a service that does not exist.
     for resource_class in classes:
