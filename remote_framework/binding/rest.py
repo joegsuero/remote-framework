@@ -10,12 +10,24 @@ Nothing here validates a destination. That is the transport's caller's job
 (``HttpBackend``), and it has to happen on the URL that is actually sent.
 """
 
+import datetime
+import decimal
+import uuid
+from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
-from ..querystring import EXCLUDE_PREFIX, MatchesNothing, encode_filters
+from ..contract import _TYPE_NAMES
+from ..openapi import filter_parameters
+from ..querystring import (
+    EXCLUDE_PREFIX,
+    SEQUENCE_SEPARATOR,
+    MatchesNothing,
+    encode_filters,
+)
 
 __all__ = ['EXCLUDE_PREFIX', 'MatchesNothing', 'collection_url', 'item_url',
-           'list_params', 'page']
+           'list_params', 'page', 'Condition', 'Query', 'QueryRefused',
+           'parse_list', 'parse_value']
 
 
 def collection_url(base_url, endpoint):
@@ -64,3 +76,198 @@ def page(data):
     elif isinstance(data, list):
         return data, len(data)
     return [], 0
+
+
+# --- THE OTHER DIRECTION: A SERVER READING A LIST REQUEST ---------------------
+#
+# What follows is the inverse of ``list_params``, for a server serving a
+# contract. Both directions live in this module so that one test can send a
+# query through both and demand it back unchanged (``tests/core/
+# test_binding_rest.py``): the five silent-loss bugs ADR-005 recounts were all
+# places where the two sides read the wire differently.
+
+#: Query parameters that are not filters: pagination, and DRF's format switch.
+NOT_FILTERS = frozenset({'limit', 'offset', 'format'})
+
+
+class QueryRefused(ValueError):
+    """A list request the contract does not allow; ``errors`` maps parameter -> messages."""
+
+    def __init__(self, errors):
+        super().__init__('; '.join(f'{k}: {" ".join(v)}' for k, v in errors.items()))
+        self.errors = errors
+
+
+@dataclass(frozen=True)
+class Condition:
+    """One filter: ``field`` ``lookup`` ``value``, or its negation."""
+
+    field: str
+    lookup: str
+    negated: bool
+    value: object
+
+
+@dataclass(frozen=True)
+class Query:
+    """A ``list`` request, read and checked against the contract.
+
+    ``limit`` and ``offset`` are as the client sent them (``None`` when it did
+    not); the handler applies the contract's page sizes. ``ordering`` always
+    ends with the primary key, so that pages never shuffle rows between them.
+    """
+
+    conditions: tuple = ()
+    search: tuple = ()
+    ordering: tuple = ()
+    limit: object = None
+    offset: int = 0
+    searched_fields: tuple = field(default=())
+
+
+def parse_list(resource, parameters):
+    """Read a list request: ``parameters`` is ``[(name, [values...]), ...]``.
+
+    Anything the contract does not declare is refused, never ignored: a
+    filter nobody applied looks exactly like an empty result. Raises
+    :class:`QueryRefused` with every problem at once.
+    """
+    # The exporter's own list of parameters: the server accepts exactly what
+    # the document declares.
+    declared = filter_parameters(resource)
+    errors = {}
+    conditions, search, ordering = [], (), None
+    limit, offset = None, 0
+    for name, values in parameters:
+        if len(values) > 1:
+            errors[name] = ['sent more than once. A parameter carries one value; '
+                            'a sequence goes comma-separated in one parameter']
+            continue
+        value = values[0]
+        try:
+            if name == 'limit':
+                limit = _whole_number(value)
+            elif name == 'offset':
+                offset = _whole_number(value)
+            elif name in NOT_FILTERS:
+                continue
+            elif name == 'ordering':
+                ordering = _ordering(resource, value)
+            elif name == 'search':
+                search = _search_terms(resource, value)
+            elif name in declared:
+                spec, lookup, negated = declared[name]
+                conditions.append(Condition(spec.name, lookup, negated,
+                                            _parse(spec, lookup, value)))
+            else:
+                errors[name] = [_unknown(resource, declared)]
+        except ValueError as error:
+            errors[name] = [str(error)]
+    if errors:
+        raise QueryRefused(errors)
+
+    ordering = list(ordering or ())
+    if resource.pk.name not in {name.lstrip('-') for name in ordering}:
+        ordering.append(resource.pk.name)
+    return Query(conditions=tuple(conditions), search=search,
+                 ordering=tuple(ordering), limit=limit, offset=offset,
+                 searched_fields=tuple(f.name for f in resource.fields
+                                       if f.searchable))
+
+
+def parse_value(spec, text):
+    """A value of ``spec``'s type from its text in a URL, or ``ValueError``."""
+    return _value(spec, text)
+
+
+def _whole_number(text):
+    if not text.isdigit():
+        raise ValueError('has to be a whole number, 0 or more')
+    return int(text)
+
+
+def _unknown(resource, parameters):
+    offered = sorted(parameters)
+    if any(spec.orderable for spec in resource.fields):
+        offered.append('ordering')
+    if any(spec.searchable for spec in resource.fields):
+        offered.append('search')
+    if not offered:
+        return (f'not a parameter of {resource.name}, which takes no filters. '
+                f'It was refused rather than ignored, so that a filter nobody '
+                f'applied is not mistaken for an empty result')
+    return (f"not a parameter of {resource.name}, which takes "
+            f"{', '.join(offered)}. It was refused rather than ignored, so that "
+            f"a filter nobody applied is not mistaken for an empty result")
+
+
+def _ordering(resource, value):
+    orderable = [spec.name for spec in resource.fields if spec.orderable]
+    names = [part.strip() for part in value.split(',') if part.strip()]
+    refused = [name for name in names if name.lstrip('-') not in orderable
+               or name.startswith('--')]
+    if refused:
+        allowed = ', '.join(orderable) if orderable else 'nothing'
+        raise ValueError(f"cannot order {resource.name} by {', '.join(refused)}; "
+                         f"it can be ordered by {allowed}, each with an "
+                         f"optional - to reverse it")
+    return names
+
+
+def _search_terms(resource, value):
+    if not any(spec.searchable for spec in resource.fields):
+        raise ValueError(f'{resource.name} is not searchable')
+    # As DRF's SearchFilter: every word has to appear in some searched field.
+    return tuple(value.split())
+
+
+def _parse(spec, lookup, text):
+    if lookup == 'isnull':
+        return _boolean(text)
+    if lookup == 'in':
+        return tuple(_value(spec, part) for part in text.split(SEQUENCE_SEPARATOR))
+    return _value(spec, text)
+
+
+def _boolean(text):
+    lowered = text.lower()
+    if lowered not in ('true', 'false'):
+        raise ValueError('not a boolean: send true or false')
+    return lowered == 'true'
+
+
+def _datetime(text):
+    # `fromisoformat` reads a trailing Z only from Python 3.11.
+    if text.endswith(('Z', 'z')):
+        text = text[:-1] + '+00:00'
+    return datetime.datetime.fromisoformat(text)
+
+
+def _date(text):
+    return datetime.date.fromisoformat(text)
+
+
+_PARSERS = {
+    bool: _boolean,
+    int: int,
+    float: float,
+    decimal.Decimal: decimal.Decimal,
+    str: str,
+    datetime.date: _date,
+    datetime.datetime: _datetime,
+    uuid.UUID: uuid.UUID,
+}
+
+
+def _value(spec, text):
+    try:
+        parsed = _PARSERS[spec.type](text)
+    except (ValueError, ArithmeticError, TypeError):
+        parsed = None
+    # NaN and infinities parse, and then fail in the database instead.
+    if isinstance(parsed, (float, decimal.Decimal)) and not (
+            parsed == parsed and abs(parsed) != float('inf')):
+        parsed = None
+    if parsed is None:
+        raise ValueError(f'not a valid {_TYPE_NAMES[spec.type]}')
+    return parsed

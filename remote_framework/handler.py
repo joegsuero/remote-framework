@@ -1,0 +1,470 @@
+"""Serving a contract without a web framework: the handler and its stores.
+
+A :class:`ResourceHandler` is everything a server for one resource decides that
+is not HTTP and not storage: what a list request may ask (read by the REST
+binding into a :class:`~remote_framework.binding.rest.Query`), how big a page
+is, what a write must carry and what it may not (ADR-011), what each value
+looks like on the wire, and that no record breaking the contract is ever sent.
+It takes and returns plain Python: decoded JSON in, JSON-ready dicts out.
+
+Storage is a :class:`Store`, a five-method protocol, so the same handler
+serves a Django table (``remote_framework.server.DjangoStore``), an in-memory
+list (:class:`MemoryStore`, which is what the generated fakes run on), or
+anything else. A web framework adapter -- DRF today, ASGI and WSGI next --
+only turns a request into one of these calls and the result into a response.
+ADR-013 has the reasoning.
+"""
+
+import datetime
+import decimal
+import itertools
+import logging
+import threading
+import uuid
+
+from .binding.rest import Query, parse_value
+from .exceptions import ConfigurationError
+from .wire import record_problems
+
+logger = logging.getLogger('remote_framework.server')
+
+
+# --- WHAT A HANDLER RAISES ----------------------------------------------------
+
+class HandlerError(Exception):
+    """Something a server answers with an error status. ``status`` is the HTTP one."""
+
+    status = 500
+
+
+class NotFound(HandlerError):
+    """No record has that key."""
+
+    status = 404
+
+
+class InvalidInput(HandlerError):
+    """A request the contract refuses; ``errors`` maps a field or parameter to messages."""
+
+    status = 400
+
+    def __init__(self, errors):
+        super().__init__('; '.join(f'{k}: {" ".join(v)}' for k, v in errors.items()))
+        self.errors = errors
+
+
+class ContractViolation(HandlerError):
+    """The service produced a record that breaks its own contract, and did not send it.
+
+    A 500: the fault is the server's, and sending the record would only move
+    the failure to a client that cannot see why. Details go to the log, never
+    the values.
+    """
+
+    status = 500
+
+
+# --- WIRE FORMS ---------------------------------------------------------------
+
+def to_wire(spec, value):
+    """A stored value in its JSON form (ADR-005 §4)."""
+    if value is None:
+        return None
+    if spec.type is decimal.Decimal:
+        return str(value)
+    if spec.type is datetime.datetime:
+        # A trailing Z rather than +00:00 for UTC: the form DRF writes, so a
+        # client cannot tell which server answered.
+        text = value.isoformat()
+        return text[:-6] + 'Z' if text.endswith('+00:00') else text
+    if spec.type in (datetime.date, uuid.UUID):
+        return value.isoformat() if spec.type is datetime.date else str(value)
+    return value
+
+
+def _from_wire(spec, value):
+    """A value received in a request body, as the stored Python type, or ValueError."""
+    kind = spec.type
+    if kind is bool:
+        if not isinstance(value, bool):
+            raise ValueError('not a boolean')
+        return value
+    if kind is int:
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError('not an integer')
+        return value
+    if kind is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError('not a number')
+        return float(value)
+    if kind is str:
+        if not isinstance(value, str):
+            raise ValueError('not a string')
+        if spec.max_length is not None and len(value) > spec.max_length:
+            raise ValueError(f'longer than its max_length of {spec.max_length}')
+        return value
+    if kind is decimal.Decimal and isinstance(value, (int, float)) \
+            and not isinstance(value, bool):
+        # Accepted as DRF accepts it, through its text so a float's binary
+        # expansion is not what gets stored.
+        value = repr(value)
+    if not isinstance(value, str):
+        raise ValueError(f'not a valid {kind.__name__}')
+    parsed = parse_value(spec, value)
+    if kind is datetime.datetime and parsed.tzinfo is None:
+        raise ValueError('a date-time with no offset: RFC 3339 requires one')
+    return parsed
+
+
+# --- THE STORE PROTOCOL -------------------------------------------------------
+
+class Store:
+    """Where a handler keeps records. Records are dicts of contract field -> value.
+
+    ``list(query, limit, offset)`` returns ``(records, count)``; ``count`` is
+    the number matching before the page is cut. ``get``, ``update`` and
+    ``delete`` return ``None`` / ``False`` for a key no record has. Values are
+    Python values of the contract's types. Uniqueness a store enforces is
+    reported as :class:`InvalidInput`, not as an exception of its own.
+    """
+
+    def list(self, query, limit, offset):  # pragma: no cover - protocol
+        raise NotImplementedError
+
+    def get(self, pk):  # pragma: no cover - protocol
+        raise NotImplementedError
+
+    def create(self, values):  # pragma: no cover - protocol
+        raise NotImplementedError
+
+    def update(self, pk, values):  # pragma: no cover - protocol
+        raise NotImplementedError
+
+    def delete(self, pk):  # pragma: no cover - protocol
+        raise NotImplementedError
+
+    def check(self, values, pk=None):
+        """What the store would refuse in ``values`` -- a duplicate key, a
+        unique column already holding the value -- as ``{field: [messages]}``.
+
+        Asked before the write, so that a client hears about every problem at
+        once rather than one per attempt. ``pk`` is the record being updated,
+        ``None`` for a create.
+        """
+        return {}
+
+
+# --- THE HANDLER --------------------------------------------------------------
+
+class Page:
+    """One page of a list: wire records, the total, and where the next page starts."""
+
+    __slots__ = ('records', 'count', 'limit', 'offset')
+
+    def __init__(self, records, count, limit, offset):
+        self.records, self.count, self.limit, self.offset = records, count, limit, offset
+
+    @property
+    def has_next(self):
+        return self.limit > 0 and self.offset + len(self.records) < self.count
+
+    @property
+    def has_previous(self):
+        return self.limit > 0 and self.offset > 0
+
+
+class ResourceHandler:
+    """Serve one resource of a contract over a :class:`Store`."""
+
+    def __init__(self, resource, store):
+        self.resource = resource
+        self.store = store
+
+    # --- reading ---
+
+    def list(self, query):
+        """A :class:`Page` for ``query``, cut to the contract's page sizes."""
+        if 'list' not in self.resource.operations:
+            raise HandlerError(f"{self.resource.name} does not allow 'list'")
+        limit = (self.resource.page_size if query.limit is None
+                 else min(query.limit, self.resource.max_page_size))
+        records, count = self.store.list(query, limit, query.offset)
+        return Page([self._out(record) for record in records], count, limit,
+                    query.offset)
+
+    def get(self, pk_text):
+        record = self.store.get(self._pk(pk_text))
+        if record is None:
+            raise NotFound(self._not_found())
+        return self._out(record)
+
+    # --- writing ---
+
+    def create(self, body):
+        values = self._in(body, creating=True, partial=False, pk=None)
+        return self._out(self.store.create(values))
+
+    def update(self, pk_text, body, partial=False):
+        pk = self._pk(pk_text)
+        values = self._in(body, creating=False, partial=partial, pk=pk)
+        record = self.store.update(pk, values)
+        if record is None:
+            raise NotFound(self._not_found())
+        return self._out(record)
+
+    def delete(self, pk_text):
+        if not self.store.delete(self._pk(pk_text)):
+            raise NotFound(self._not_found())
+
+    # --- the rules ---
+
+    def _pk(self, text):
+        """The key from its text in a URL; one that cannot be a key names no record."""
+        if isinstance(text, self.resource.pk.type) and not isinstance(text, bool):
+            return text
+        try:
+            return parse_value(self.resource.pk, str(text))
+        except ValueError:
+            raise NotFound(self._not_found())
+
+    def _not_found(self):
+        return f'No {self.resource.name} has that {self.resource.pk.name}.'
+
+    def _in(self, body, creating, partial, pk):
+        """What a write stores, from its body. ADR-011, field by field.
+
+        Read-only fields are ignored rather than refused: hand-written clients
+        send every field they have, and the value is not stored either way.
+        Fields the contract does not declare are ignored for the same reason.
+        """
+        if not isinstance(body, dict):
+            raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
+        errors, values = {}, {}
+        for spec in self.resource.fields:
+            if spec.read_only or (spec.pk and not creating):
+                continue    # a body cannot move a record to another key
+            if spec.name not in body:
+                if partial:
+                    continue
+                if spec.has_default:
+                    values[spec.name] = spec.default
+                elif spec.nullable:
+                    values[spec.name] = None
+                else:
+                    errors[spec.name] = ['required: the contract says a write '
+                                         'carries it']
+                continue
+            value = body[spec.name]
+            if value is None:
+                if spec.nullable:
+                    values[spec.name] = None
+                else:
+                    errors[spec.name] = ['may not be null']
+                continue
+            try:
+                values[spec.name] = _from_wire(spec, value)
+            except ValueError as error:
+                errors[spec.name] = [str(error)]
+        # Only the values that passed: a store asked about a value of the
+        # wrong type would raise instead of answering.
+        for name, messages in self.store.check(values, pk).items():
+            errors.setdefault(name, []).extend(messages)
+        if errors:
+            raise InvalidInput(errors)
+        return values
+
+    def _out(self, record):
+        """A stored record as it goes on the wire, or ContractViolation."""
+        wire = {spec.name: to_wire(spec, record.get(spec.name))
+                for spec in self.resource.fields}
+        problems = record_problems(self.resource, wire)
+        if problems:
+            logger.error('%s %r breaks the contract, so it was not sent: %s',
+                         self.resource.name, record.get(self.resource.pk.name),
+                         '; '.join(problems))
+            raise ContractViolation(
+                'The service produced a record that breaks its own contract, '
+                'and did not send it. The details are in its log.')
+        return wire
+
+
+# --- AN IN-MEMORY STORE -------------------------------------------------------
+
+def _matches(record, condition):
+    value = record.get(condition.field)
+    lookup, wanted = condition.lookup, condition.value
+    if lookup == 'isnull':
+        result = (value is None) is wanted
+    elif value is None:
+        # NULL matches no comparison -- and its negation keeps the row. That
+        # is the ORM's meaning, not SQL's: Django writes exclude(stock__gt=2)
+        # as NOT (stock > 2 AND stock IS NOT NULL), so a NULL stock is not
+        # excluded. Three-valued logic would drop it, and the fake would
+        # answer fewer rows than production.
+        result = False
+    elif lookup == 'exact':
+        result = value == wanted
+    elif lookup == 'in':
+        result = value in wanted
+    elif lookup == 'gt':
+        result = value > wanted
+    elif lookup == 'gte':
+        result = value >= wanted
+    elif lookup == 'lt':
+        result = value < wanted
+    elif lookup == 'lte':
+        result = value <= wanted
+    elif lookup == 'contains':
+        result = wanted in value
+    elif lookup == 'icontains':
+        result = wanted.casefold() in value.casefold()
+    elif lookup == 'startswith':
+        result = value.startswith(wanted)
+    elif lookup == 'endswith':
+        result = value.endswith(wanted)
+    else:
+        # The contract's lookups are closed (ADR-004 §4); one arriving here is
+        # a bug, and must not quietly become `exact` as MockBackend's did.
+        raise ConfigurationError(f'MemoryStore cannot apply the lookup {lookup!r}')
+    return not result if condition.negated else result
+
+
+def _searched(record, query):
+    return all(any(term.casefold() in str(record.get(name) or '').casefold()
+                   for name in query.searched_fields)
+               for term in query.search)
+
+
+class _Reverse:
+    """Wraps a sort key so that it orders backwards."""
+
+    __slots__ = ('key',)
+
+    def __init__(self, key):
+        self.key = key
+
+    def __lt__(self, other):
+        return other.key < self.key
+
+    def __eq__(self, other):
+        return self.key == other.key
+
+
+def _sort_key(ordering):
+    def key(record):
+        parts = []
+        for name in ordering:
+            value = record.get(name.lstrip('-'))
+            # NULLs first ascending, as SQLite and MySQL order them.
+            part = (value is not None, value)
+            parts.append(_Reverse(part) if name.startswith('-') else part)
+        return parts
+    return key
+
+
+class MemoryStore(Store):
+    """Records in a list, behind a lock. The store the generated fakes run on.
+
+    It applies exactly the contract's lookups and nothing else, and assigns
+    keys the way a database would: an increasing integer, or a random UUID.
+    A read-only field that is never null -- a creation date -- has to come
+    from somewhere: ``generate`` maps its name to a callable, called on each
+    create, as a database default would be.
+    """
+
+    def __init__(self, resource, records=(), generate=None):
+        pk = resource.pk
+        problems = []
+        if pk.read_only and pk.type is str:
+            problems.append(
+                f'{resource.name}.{pk.name}: the contract says the server '
+                f'assigns it, and a text key has no next value to assign. '
+                f'Declare it Field(pk=True, read_only=False)')
+        self.generate = dict(generate or {})
+        if 'create' in resource.operations:
+            problems += [
+                f'{resource.name}.{spec.name}: read-only and never null, so the '
+                f'server has to fill it on every create. Pass '
+                f'generate={{{spec.name!r}: callable}}'
+                for spec in resource.fields
+                if spec.read_only and not spec.pk and not spec.nullable
+                and spec.name not in self.generate]
+        if problems:
+            raise ConfigurationError('; '.join(problems))
+        self.resource = resource
+        self._lock = threading.Lock()
+        self._records = []
+        self._ids = itertools.count(1)
+        for record in records:
+            self._insert(dict(record))
+
+    def _insert(self, values):
+        pk = self.resource.pk
+        if values.get(pk.name) is None:
+            values[pk.name] = (uuid.uuid4() if pk.type is uuid.UUID
+                               else next(self._ids))
+        elif pk.type is int:
+            # Keep the counter ahead of keys that were given explicitly.
+            self._ids = itertools.count(max(values[pk.name] + 1, next(self._ids)))
+        if self._find(values[pk.name]) is not None:
+            raise InvalidInput({pk.name: ['a record with this key already exists']})
+        record = {spec.name: values.get(spec.name) for spec in self.resource.fields}
+        self._records.append(record)
+        return dict(record)
+
+    def _find(self, pk):
+        name = self.resource.pk.name
+        return next((r for r in self._records if r[name] == pk), None)
+
+    def check(self, values, pk=None):
+        key = values.get(self.resource.pk.name)
+        with self._lock:
+            if key is not None and key != pk and self._find(key) is not None:
+                return {self.resource.pk.name: ['a record with this key already exists']}
+        return {}
+
+    def list(self, query, limit, offset):
+        with self._lock:
+            found = [r for r in self._records
+                     if all(_matches(r, c) for c in query.conditions)
+                     and _searched(r, query)]
+        found.sort(key=_sort_key(query.ordering))
+        page = [] if limit == 0 else found[offset:offset + limit]
+        return [dict(r) for r in page], len(found)
+
+    def get(self, pk):
+        with self._lock:
+            record = self._find(pk)
+            return dict(record) if record is not None else None
+
+    def create(self, values):
+        values = dict(values)
+        for name, make in self.generate.items():
+            values[name] = make()
+        with self._lock:
+            return self._insert(values)
+
+    def update(self, pk, values):
+        with self._lock:
+            record = self._find(pk)
+            if record is None:
+                return None
+            record.update(values)
+            return dict(record)
+
+    def delete(self, pk):
+        with self._lock:
+            record = self._find(pk)
+            if record is None:
+                return False
+            self._records.remove(record)
+            return True
+
+    def records(self):
+        """Every record, for a test to look at."""
+        with self._lock:
+            return [dict(r) for r in self._records]
+
+
+__all__ = ['ContractViolation', 'HandlerError', 'InvalidInput', 'MemoryStore',
+           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'to_wire']

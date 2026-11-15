@@ -17,8 +17,8 @@ and none other: anything else is a 405. What this adds over
   string is a 400 that names what can be used. The mixin ignores an unknown
   parameter, which is how a filter nobody applied looks exactly like an empty
   result. dj-url-filter is not used at all.
-- **Every answer to ``list`` is a page**, ``{count, next, previous,
-  results}``; without a ``limit`` it holds every row.
+- **Every answer to ``list`` is a page** of the contract's size,
+  ``{count, next, previous, results}`` (ADR-012).
 - **Output validation.** Every record is checked against the contract before
   it leaves. One that breaks it -- a column longer than the contract says, a
   NULL the contract says never happens -- is a 500 and a log line naming the
@@ -26,9 +26,14 @@ and none other: anything else is a 405. What this adds over
   that makes a client misread data. A security control fails loudly or not at
   all, and so does a contract.
 
-What a write requires comes from the model, since the contract does not say
-yet: an ``AutoField`` is read-only, a field without a default is required.
-Decimal precision comes from the model field too.
+What a write requires comes from the contract (ADR-011). Everything that is
+not HTTP and not storage -- reading the query string, page sizes, what a
+write must carry, wire forms, output validation -- is the framework-free
+:class:`~remote_framework.handler.ResourceHandler`; this module adds a
+:class:`DjangoStore` over a queryset and a DRF ``ViewSet`` that turns requests
+into handler calls, so the project's authentication, permissions and
+throttling still apply (ADR-013). A decimal goes out at the scale of its
+column.
 
 ``serve()`` checks everything it can when it is called, not on the first
 request: every resource has a queryset, and every field is a model field of a
@@ -46,26 +51,31 @@ import uuid
 try:
     from django.conf import settings
     from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
+    from django.core.exceptions import ValidationError as DjangoValidationError
     from django.db.models import Q
     from django.urls import path
-    from django.utils.dateparse import parse_date, parse_datetime
-    from rest_framework import mixins, serializers, viewsets
-    from rest_framework.exceptions import APIException, ValidationError
-    from rest_framework.fields import empty
-    from rest_framework.filters import BaseFilterBackend
+    from rest_framework import viewsets
     from rest_framework.parsers import JSONParser
     from rest_framework.renderers import JSONRenderer
+    from rest_framework.response import Response
+    from rest_framework.utils.urls import remove_query_param, replace_query_param
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.server serves contracts with Django and Django REST "
         "framework, and one of them is not installed. Install the server extra: "
         "pip install 'django-remote-framework[server]'") from error
 
+from .binding.rest import QueryRefused, parse_list
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
-from .mixins import RemoteLimitOffsetPagination
-from .openapi import collection_path, filter_parameters
-from .querystring import SEQUENCE_SEPARATOR
-from .wire import record_problems
+from .handler import (  # noqa: F401 -- ContractViolation re-exported
+    ContractViolation,
+    HandlerError,
+    InvalidInput,
+    NotFound,
+    ResourceHandler,
+    Store,
+)
+from .openapi import collection_path
 
 logger = logging.getLogger('remote_framework.server')
 
@@ -84,18 +94,6 @@ MODEL_FIELD_TYPES = {
     'DateTimeField': datetime.datetime,
     'UUIDField': uuid.UUID,
 }
-
-#: Query parameters that are not filters: pagination, read by the paginator,
-#: and DRF's format override.
-NOT_FILTERS = frozenset({'limit', 'offset', 'format'})
-
-_OPERATION_MIXINS = (
-    ('list', mixins.ListModelMixin),
-    ('create', mixins.CreateModelMixin),
-    ('get', mixins.RetrieveModelMixin),
-    ('update', mixins.UpdateModelMixin),
-    ('delete', mixins.DestroyModelMixin),
-)
 
 _PATH_CONVERTERS = {int: 'int', uuid.UUID: 'uuid', str: 'str'}
 
@@ -267,263 +265,157 @@ def _write_problems(resource, field, model):
     return problems
 
 
-# --- THE VIEWS -----------------------------------------------------------------
+# --- STORAGE: A DJANGO QUERYSET -------------------------------------------------
 
 
-class ContractViolation(APIException):
-    """The service produced a record that breaks its own contract.
+class DjangoStore(Store):
+    """A :class:`~remote_framework.handler.Store` over a Django queryset.
 
-    A 500 on purpose: the fault is the server's, and sending the record would
-    only move the failure to a client that cannot see why. The details go to
-    the log; the answer says only where to look.
+    Each condition is applied as its own ``filter()`` or ``exclude()``, which
+    is what chained calls mean in the ORM: ``exclude(a=1).exclude(b=2)`` leaves
+    out either, where ``exclude(a=1, b=2)`` would only leave out both.
     """
 
-    status_code = 500
-    default_detail = ('The service produced a record that breaks its own '
-                      'contract, and did not send it. The details are in its '
-                      'log.')
-    default_code = 'contract_violation'
+    def __init__(self, resource, queryset):
+        self.resource = resource
+        self.queryset = queryset
+        self.model = queryset.model
+
+    def _record(self, instance):
+        return {spec.name: getattr(instance, spec.name)
+                for spec in self.resource.fields}
+
+    def _one(self, pk):
+        return self.queryset.all().filter(**{self.resource.pk.name: pk}).first()
+
+    def list(self, query, limit, offset):
+        rows = self.queryset.all()
+        for condition in query.conditions:
+            value = (list(condition.value) if condition.lookup == 'in'
+                     else condition.value)
+            keyword = {f'{condition.field}__{condition.lookup}': value}
+            rows = rows.exclude(**keyword) if condition.negated else rows.filter(**keyword)
+        for term in query.search:
+            either = Q()
+            for name in query.searched_fields:
+                either |= Q(**{f'{name}__icontains': term})
+            rows = rows.filter(either)
+        rows = rows.order_by(*query.ordering)
+        count = rows.count()
+        page = [] if limit == 0 else rows[offset:offset + limit]
+        return [self._record(instance) for instance in page], count
+
+    def get(self, pk):
+        instance = self._one(pk)
+        return None if instance is None else self._record(instance)
+
+    def create(self, values):
+        instance = self.model(**values)
+        self._save(instance)
+        return self._record(instance)
+
+    def update(self, pk, values):
+        instance = self._one(pk)
+        if instance is None:
+            return None
+        for name, value in values.items():
+            setattr(instance, name, value)
+        self._save(instance)
+        return self._record(instance)
+
+    def delete(self, pk):
+        instance = self._one(pk)
+        if instance is None:
+            return False
+        instance.delete()
+        return True
+
+    def check(self, values, pk=None):
+        # Uniqueness is a refusal of the request, not a server error: asked
+        # before saving, as DRF's validators did, and answered with a 400.
+        instance = self._one(pk) if pk is not None else None
+        if instance is None:
+            instance = self.model()
+        for name, value in values.items():
+            setattr(instance, name, value)
+        unchecked = [f.name for f in self.model._meta.fields if f.name not in values]
+        try:
+            instance.validate_unique(exclude=unchecked)
+        except DjangoValidationError as error:
+            return {name: [str(m) for m in messages]
+                    for name, messages in error.message_dict.items()}
+        return {}
+
+    def _save(self, instance):
+        instance.save()
 
 
-class _ContractSerializer(serializers.ModelSerializer):
-    contract_resource = None
-
-    def get_fields(self):
-        """The model's fields, with what a write requires taken from the contract.
-
-        Set on the built fields rather than through ``extra_kwargs``, where DRF
-        drops or rejects some combinations depending on what the model says
-        (a falsy default beside a model default asserts). The model no longer
-        has a say: that is the point of ADR-011.
-        """
-        fields = super().get_fields()
-        updating = self.instance is not None
-        for spec in self.contract_resource.fields:
-            field = fields[spec.name]
-            # The key travels in the URL of an update; a body cannot move a
-            # record to another identity.
-            if spec.read_only or (spec.pk and updating):
-                field.read_only, field.required, field.default = True, False, empty
-            elif spec.has_default:
-                field.read_only, field.required, field.default = False, False, spec.default
-                field.allow_null = spec.nullable
-            elif spec.nullable:
-                # Omitted means null, as the contract says, whatever default
-                # the column has.
-                field.read_only, field.required, field.default = False, False, None
-                field.allow_null = True
-            else:
-                field.read_only, field.required, field.default = False, True, empty
-        return fields
-
-    def to_representation(self, instance):
-        data = super().to_representation(instance)
-        problems = record_problems(self.contract_resource, data)
-        if problems:
-            logger.error(
-                '%s %r breaks the contract, so it was not sent: %s',
-                self.contract_resource.name,
-                getattr(instance, 'pk', None), '; '.join(problems))
-            raise ContractViolation()
-        return data
+# --- THE VIEWS: A DRF SHELL OVER THE HANDLER -------------------------------------
 
 
-def _serializer(resource, model):
-    extra_kwargs = {}
-    for field in resource.fields:
-        if field.type is decimal.Decimal:
-            # A string whatever COERCE_DECIMAL_TO_STRING says: as a JSON
-            # number it would reach most clients as a float.
-            extra_kwargs[field.name] = {'coerce_to_string': True}
-        elif field.type in (datetime.date, datetime.datetime):
-            # Whatever DATE(TIME)_FORMAT the project sets for its own API.
-            extra_kwargs[field.name] = {'format': 'iso-8601'}
-    meta = type('Meta', (), {'model': model,
-                             'fields': [field.name for field in resource.fields],
-                             'extra_kwargs': extra_kwargs})
-    return type(f'{resource.name}ContractSerializer', (_ContractSerializer,),
-                {'Meta': meta, 'contract_resource': resource})
+class _ContractViewSet(viewsets.ViewSet):
+    """Turns a DRF request into a handler call, and the result into a response.
+
+    A ``ViewSet`` and not a bare view so that the project's ``REST_FRAMEWORK``
+    authentication, permissions and throttling apply unchanged (ADR-008).
+    """
+
+    contract_handler = None
+    # JSON both ways: the binding is JSON, and a browsable HTML page or a
+    # form-encoded body is not something a client of it sends or reads.
+    renderer_classes = [JSONRenderer]
+    parser_classes = [JSONParser]
+
+    def _key(self, kwargs):
+        return kwargs[self.contract_handler.resource.pk.name]
+
+    def list(self, request, **kwargs):
+        query = parse_list(self.contract_handler.resource,
+                           request.query_params.lists())
+        page = self.contract_handler.list(query)
+        url = request.build_absolute_uri()
+        return Response({'count': page.count,
+                         'next': _link(url, page.limit, page.offset + page.limit)
+                         if page.has_next else None,
+                         'previous': _link(url, page.limit, page.offset - page.limit)
+                         if page.has_previous else None,
+                         'results': page.records})
+
+    def retrieve(self, request, **kwargs):
+        return Response(self.contract_handler.get(self._key(kwargs)))
+
+    def create(self, request, **kwargs):
+        return Response(self.contract_handler.create(request.data), status=201)
+
+    def update(self, request, **kwargs):
+        return Response(self.contract_handler.update(self._key(kwargs), request.data))
+
+    def partial_update(self, request, **kwargs):
+        return Response(self.contract_handler.update(self._key(kwargs), request.data,
+                                                     partial=True))
+
+    def destroy(self, request, **kwargs):
+        self.contract_handler.delete(self._key(kwargs))
+        return Response(status=204)
+
+    def handle_exception(self, exc):
+        if isinstance(exc, (InvalidInput, QueryRefused)):
+            return Response(exc.errors, status=400)
+        if isinstance(exc, NotFound):
+            return Response({'detail': str(exc)}, status=404)
+        if isinstance(exc, HandlerError):
+            return Response({'detail': str(exc)}, status=exc.status)
+        return super().handle_exception(exc)
+
+
+def _link(url, limit, offset):
+    url = replace_query_param(url, 'limit', limit)
+    if offset <= 0:
+        return remove_query_param(url, 'offset')
+    return replace_query_param(url, 'offset', offset)
 
 
 def _viewset(resource, queryset):
-    bases = tuple(mixin for operation, mixin in _OPERATION_MIXINS
-                  if operation in resource.operations)
-    return type(f'{resource.name}ContractViewSet', bases + (viewsets.GenericViewSet,), {
-        'queryset': queryset,
-        'serializer_class': _serializer(resource, queryset.model),
-        'lookup_field': resource.pk.name,
-        'lookup_url_kwarg': resource.pk.name,
-        'filter_backends': [ContractFilter],
-        'pagination_class': type(
-            f'{resource.name}ContractPagination', (ContractPagination,),
-            {'default_limit': resource.page_size,
-             'max_limit': resource.max_page_size}),
-        # JSON both ways: the binding is JSON, and a browsable HTML page or a
-        # form-encoded body is not something a client of it sends or reads.
-        'renderer_classes': [JSONRenderer],
-        'parser_classes': [JSONParser],
-        'contract_resource': resource,
-        'contract_filters': filter_parameters(resource),
-    })
-
-
-# --- LIST: FILTERS, SEARCH, ORDERING, PAGES ------------------------------------
-
-
-class ContractFilter(BaseFilterBackend):
-    """The query string of ``list``, read exactly as the contract declares it.
-
-    Anything it does not declare is a 400. Ignored, an unknown parameter
-    would be a filter the client believes applied and the server never did.
-    """
-
-    def filter_queryset(self, request, queryset, view):
-        if getattr(view, 'action', None) != 'list':
-            # get, update and delete address one record by its URL.
-            return queryset
-
-        resource = view.contract_resource
-        parameters = view.contract_filters
-        errors = {}
-        ordering = None
-        for name, values in request.query_params.lists():
-            if name in NOT_FILTERS:
-                continue
-            if len(values) > 1:
-                errors[name] = [
-                    'sent more than once. A parameter carries one value; a '
-                    'sequence goes comma-separated in one parameter']
-                continue
-            value = values[0]
-            try:
-                if name == 'ordering':
-                    ordering = _ordering(resource, value)
-                elif name == 'search':
-                    queryset = queryset.filter(_search(resource, value))
-                elif name in parameters:
-                    field, lookup, negated = parameters[name]
-                    condition = {f'{field.name}__{lookup}':
-                                 _parse(field, lookup, value)}
-                    queryset = (queryset.exclude(**condition) if negated
-                                else queryset.filter(**condition))
-                else:
-                    errors[name] = [_unknown(resource, parameters)]
-            except ValueError as error:
-                errors[name] = [str(error)]
-        if errors:
-            raise ValidationError(errors)
-
-        if ordering:
-            # The primary key breaks ties, so that pages do not shuffle rows
-            # between them.
-            if resource.pk.name not in {name.lstrip('-') for name in ordering}:
-                ordering.append(resource.pk.name)
-            return queryset.order_by(*ordering)
-        if not queryset.ordered:
-            return queryset.order_by(resource.pk.name)
-        return queryset
-
-
-def _unknown(resource, parameters):
-    offered = sorted(parameters)
-    if any(field.orderable for field in resource.fields):
-        offered.append('ordering')
-    if any(field.searchable for field in resource.fields):
-        offered.append('search')
-    if not offered:
-        return (f'not a parameter of {resource.name}, which takes no filters. '
-                f'It was refused rather than ignored, so that a filter nobody '
-                f'applied is not mistaken for an empty result')
-    return (f"not a parameter of {resource.name}, which takes "
-            f"{', '.join(offered)}. It was refused rather than ignored, so that "
-            f"a filter nobody applied is not mistaken for an empty result")
-
-
-def _ordering(resource, value):
-    orderable = [field.name for field in resource.fields if field.orderable]
-    names = [part.strip() for part in value.split(',') if part.strip()]
-    refused = [name for name in names if name.lstrip('-') not in orderable
-               or name.startswith('--')]
-    if refused:
-        allowed = ', '.join(orderable) if orderable else 'nothing'
-        raise ValueError(f"cannot order {resource.name} by {', '.join(refused)}; "
-                         f"it can be ordered by {allowed}, each with an "
-                         f"optional - to reverse it")
-    return names
-
-
-def _search(resource, value):
-    searchable = [field.name for field in resource.fields if field.searchable]
-    if not searchable:
-        raise ValueError(f'{resource.name} is not searchable')
-    # As DRF's SearchFilter: every word has to appear in some searched field.
-    condition = Q()
-    for term in value.split():
-        either = Q()
-        for name in searchable:
-            either |= Q(**{f'{name}__icontains': term})
-        condition &= either
-    return condition
-
-
-def _parse(field, lookup, text):
-    if lookup == 'isnull':
-        return _boolean(text)
-    if lookup == 'in':
-        return [_value(field, part) for part in text.split(SEQUENCE_SEPARATOR)]
-    return _value(field, text)
-
-
-def _boolean(text):
-    lowered = text.lower()
-    if lowered not in ('true', 'false'):
-        raise ValueError('not a boolean: send true or false')
-    return lowered == 'true'
-
-
-def _value(field, text):
-    try:
-        parsed = _PARSERS[field.type](text)
-    except (ValueError, ArithmeticError):
-        parsed = None
-    # NaN and infinities parse, and then fail in the database instead.
-    if isinstance(parsed, (float, decimal.Decimal)) and not (
-            parsed == parsed and abs(parsed) != float('inf')):
-        parsed = None
-    if parsed is None:
-        raise ValueError(f'not a valid {_TYPE_NAMES[field.type]}')
-    return parsed
-
-
-_PARSERS = {
-    bool: _boolean,
-    int: int,
-    float: float,
-    decimal.Decimal: decimal.Decimal,
-    str: str,
-    datetime.date: parse_date,          # None, or ValueError, when invalid
-    datetime.datetime: parse_datetime,
-    uuid.UUID: uuid.UUID,
-}
-
-
-class ContractPagination(RemoteLimitOffsetPagination):
-    """Every answer is a page of the contract's size, as the binding says.
-
-    Without a ``limit`` the page holds ``page_size`` records, and a ``limit``
-    above ``max_page_size`` is cut down to it; either way ``next`` says there
-    is more, and the client follows it. One request can no longer make the
-    server read a whole table. ``default_limit`` and ``max_limit`` are set per
-    resource by :func:`_viewset`.
-    """
-
-    def paginate_queryset(self, queryset, request, view=None):
-        errors = {}
-        for name in (self.limit_query_param, self.offset_query_param):
-            value = request.query_params.get(name)
-            if value is not None and not (value.isdigit()):
-                errors[name] = ['has to be a whole number, 0 or more']
-        if errors:
-            raise ValidationError(errors)
-
-        return super().paginate_queryset(queryset, request, view)
+    handler = ResourceHandler(resource, DjangoStore(resource, queryset))
+    return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),
+                {'contract_handler': handler})

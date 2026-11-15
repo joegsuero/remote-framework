@@ -246,6 +246,17 @@ what they are.
 
 ### Changed
 
+- **The generated server runs on a framework-free core (ADR-013).**
+  `remote_framework.handler.ResourceHandler` decides everything that is not
+  HTTP and not storage -- page sizes, what a write carries, wire forms, output
+  validation -- over a five-method `Store`; `MemoryStore` is the in-memory one
+  the fakes will use, and `remote_framework.server.DjangoStore` the queryset
+  one. The query string is read by `binding.rest.parse_list`, the inverse of
+  the client's encoder, with a property test sending random filters through
+  both. `serve()` is now a DRF `ViewSet` over the handler with the same
+  routes, statuses and errors; its existing tests pass unchanged. Dates in
+  filters are parsed with the standard library instead of `django.utils`.
+
 - **Django is now an extra: `pip install "django-remote-framework[django]"`.**
   The contract, the HTTP client, the security and resilience layers and the
   CLI work without it, and a service in another framework should not have to

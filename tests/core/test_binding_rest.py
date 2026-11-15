@@ -50,3 +50,71 @@ class TestPage:
 
     def test_anything_else_is_an_empty_page(self):
         assert rest.page('nonsense') == ([], 0)
+
+
+class TestTheServerReadsWhatTheClientWrote:
+    """Both directions of the binding, against each other.
+
+    The five silent-loss bugs ADR-005 recounts were all places where the two
+    sides read the wire differently. Here a query goes out through the
+    client's encoder, through a real query string, and back in through the
+    server's reader, for filters drawn at random from random contracts.
+    """
+
+    @staticmethod
+    def draw_value(rng, field_type):
+        import datetime
+        import decimal
+        import uuid
+        samples = {
+            bool: [True, False], int: [0, -7, 123456789], float: [1.5, -0.25],
+            decimal.Decimal: [decimal.Decimal('19.99'),
+                              decimal.Decimal('1234567890.1234567891')],
+            str: ['plain', 'año', 'with space', '50%', 'a&b=c'],
+            datetime.date: [datetime.date(2024, 2, 29)],
+            datetime.datetime: [datetime.datetime(2024, 1, 1, 9, 30, 15,
+                                                  tzinfo=datetime.timezone.utc)],
+            uuid.UUID: [uuid.UUID(int=7)],
+        }
+        return rng.choice(samples[field_type])
+
+    def test_every_drawn_filter_comes_back_as_it_was_sent(self):
+        import random
+        from urllib.parse import parse_qsl, urlencode
+
+        from tests.contracts import random_service
+
+        rng = random.Random(20261115)
+        checked = 0
+        for attempt in range(200):
+            for resource in random_service(rng).resources:
+                if 'list' not in resource.operations:
+                    continue
+                filters, expected = {}, []
+                for spec in resource.fields:
+                    for lookup in spec.lookups:
+                        if lookup == 'isnull' or rng.random() < 0.5:
+                            continue
+                        negated = rng.random() < 0.3
+                        if lookup == 'in':
+                            value = [self.draw_value(rng, spec.type) for _ in range(2)]
+                            if any(',' in str(v) for v in value):
+                                continue
+                            wanted = tuple(value)
+                        else:
+                            value = wanted = self.draw_value(rng, spec.type)
+                        name = spec.name if lookup == 'exact' else f'{spec.name}__{lookup}'
+                        filters[('exclude__' if negated else '') + name] = value
+                        expected.append(rest.Condition(spec.name, lookup, negated, wanted))
+                params = rest.list_params(filters)
+                # As requests sends it: every value through str().
+                query_string = urlencode({k: str(v) for k, v in params.items()})
+                received = [(k, [v]) for k, v in
+                            parse_qsl(query_string, keep_blank_values=True)]
+
+                query = rest.parse_list(resource, received)
+
+                assert sorted(query.conditions, key=repr) == sorted(expected, key=repr), (
+                    attempt, filters)
+                checked += len(expected)
+        assert checked > 300   # the property was actually exercised

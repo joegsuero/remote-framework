@@ -54,6 +54,7 @@ CORE = {
     'remote_framework.deadlines',
     'remote_framework.doctor',
     'remote_framework.exceptions',
+    'remote_framework.handler',
     'remote_framework.logging',
     'remote_framework.observability',
     'remote_framework.openapi',
