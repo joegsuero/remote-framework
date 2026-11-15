@@ -549,6 +549,15 @@ what they are.
 
 ### Removed
 
+- **`auth_method='session'`.** It never worked: it built a Django
+  `SessionStore` and asked it for HTTP headers, raising `AttributeError`
+  before the first request. Asking for it now raises `RetiredAuthMethod` (an
+  `AuthError` and a `ConfigurationError`), whose message names the
+  replacements: `service_token`, request signing or a client certificate.
+  `remote doctor` reports it as critical under the same code as before,
+  `auth.session-unusable`, and no longer also as an unknown method. Removing
+  it also takes `django.contrib.sessions` out of `backends.auth`.
+
 - **The phantom GraphQL backend.** It was registered in the factory as an
   available backend, but the module never existed, so `get_backend('graphql')`
   raised on import.

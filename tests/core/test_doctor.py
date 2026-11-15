@@ -247,13 +247,17 @@ class TestIdentity:
         assert find('auth.unknown-method',
                     REMOTE_MODEL_AUTH_METHOD='magic').level == doctor.CRITICAL
 
-    def test_session_auth_is_reported_as_broken(self):
-        # Not a configuration mistake: the method itself does not work, and
-        # the doctor is where somebody will find that out before deploying.
+    def test_session_auth_is_reported_as_removed_and_not_as_unknown(self):
+        # Same identifier it had while it was broken, so a saved report still
+        # matches. And only that finding: "not a registered method" would send
+        # the reader looking for a typo.
         finding = find('auth.session-unusable',
                        REMOTE_MODEL_AUTH_METHOD='session')
 
         assert finding.level == doctor.CRITICAL
+        assert 'removed' in finding.summary
+        assert 'auth.unknown-method' not in codes(
+            REMOTE_MODEL_AUTH_METHOD='session')
 
     def test_internal_without_an_identity_is_critical(self):
         finding = find('identity.missing',

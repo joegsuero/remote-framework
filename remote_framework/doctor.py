@@ -477,9 +477,10 @@ def allowed_hosts_is_open(audit):
 
 @check
 def auth_method_exists(audit):
-    from .backends.auth import get_available_auth_methods
+    from .backends.auth import RETIRED_AUTH_METHODS, get_available_auth_methods
     available = get_available_auth_methods()
-    if audit.auth_method in available:
+    # A retired method has its own finding, which says what to use instead.
+    if audit.auth_method in available or audit.auth_method in RETIRED_AUTH_METHODS:
         return
     yield Finding(
         CRITICAL, 'auth.unknown-method',
@@ -490,16 +491,19 @@ def auth_method_exists(audit):
 
 
 @check
-def session_auth_is_broken(audit):
+def session_auth_was_removed(audit):
+    # Same identifier as when the method was merely broken, so a saved report
+    # or a CI filter keyed on it still points at the same finding.
     if audit.auth_method != 'session':
         return
     yield Finding(
         CRITICAL, 'auth.session-unusable',
-        "auth_method 'session' does not work.",
-        'It builds a Django SessionStore and then asks it for `.headers`, '
-        'which raises AttributeError on the first request. A known defect, '
-        'recorded in STATE.md -- not something in this configuration.',
-        'Use token, jwt, service_token, or a client certificate.')
+        "auth_method 'session' was removed.",
+        'Building a backend raises RetiredAuthMethod. The method never worked '
+        '-- it asked a Django SessionStore for HTTP headers -- and a browser '
+        'session cookie is not a service identity.',
+        'Use service_token with an audience, request signing, or a client '
+        'certificate.')
 
 
 @check

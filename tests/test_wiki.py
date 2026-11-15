@@ -49,7 +49,6 @@ UNDOCUMENTED = {
     'remote_framework/backends/auth/exceptions.py',
     'remote_framework/backends/auth/jwt.py',
     'remote_framework/backends/auth/oauth.py',
-    'remote_framework/backends/auth/session.py',
     'remote_framework/backends/auth/token.py',
     'remote_framework/backends/base.py',
     'remote_framework/backends/http.py',

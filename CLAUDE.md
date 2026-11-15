@@ -103,12 +103,10 @@ instead, and restore from the copy.
 
 ## Known defects and traps
 
-- `auth_method='session'` does not work at all: `SessionAuth.get_session()`
-  returns a Django `SessionStore` and the backend treats it as a
-  `requests.Session`, so it raises `AttributeError: 'SessionStore' object has
-  no attribute 'headers'` before the first request. `remote doctor` reports it
-  as critical (`auth.session-unusable`). The decision is taken: it is being
-  removed, not redesigned (task 0.2 of the plan).
+- `auth_method='session'` was removed (task 0.2). Asking for it raises
+  `RetiredAuthMethod`, and `remote doctor` keeps reporting it under the old
+  code, `auth.session-unusable`. Do not bring it back: a browser session is
+  not a service identity.
 - The default nonce store is per-process, so behind several workers a replay
   landing on another worker is not seen as one. `DjangoCacheNonceStore` with a
   shared cache fixes it, but has to be configured.
