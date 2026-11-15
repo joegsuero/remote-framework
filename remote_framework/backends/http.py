@@ -1,4 +1,5 @@
 import logging
+import os
 import random
 import time
 from urllib.parse import urljoin, urlparse
@@ -608,11 +609,32 @@ class HttpBackend(BaseBackend):
 
     def _send_pinned(self, method, url, approved, **kwargs):
         """One request, dialled at the addresses ``approved`` for its host."""
+        kwargs.setdefault('verify', self._trust_store())
         with pinned_to(urlparse(url).hostname, approved),                 peer_must_be(self.tls.spiffe_verifier):
             return self.session.request(
                 method, url,
                 timeout=clamp_timeout(self.timeout, f"{method} {url}"),
                 **kwargs)
+
+    def _trust_store(self):
+        """What to verify the peer against, decided here and not by the environment.
+
+        Left to `requests`, a ``REQUESTS_CA_BUNDLE`` in the environment replaces
+        ``session.verify`` on every request -- including a private CA set with
+        ``REMOTE_MODEL_TLS_CA_BUNDLE``. The configured trust store was silently
+        not the one used: a server the private CA never vouched for was
+        accepted on the word of whatever the environment bundle trusts. Passing
+        a path per request is what stops `requests` from looking.
+
+        Only with no bundle configured does the environment still count, read
+        the way `requests` reads it: there it stands in for the system trust
+        store, which is how a corporate CA is usually installed.
+        """
+        verify = self.tls.requests_verify
+        if verify is True:
+            return (os.environ.get('REQUESTS_CA_BUNDLE')
+                    or os.environ.get('CURL_CA_BUNDLE') or True)
+        return verify
 
     def _drop_pool_if_rotated(self):
         """Reopen connections when the certificate on disk has been replaced.

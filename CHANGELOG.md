@@ -108,6 +108,15 @@ what they are.
 
 ### Security
 
+- **A CA bundle in the environment no longer replaces the configured one.**
+  `requests` reads `REQUESTS_CA_BUNDLE` (and `CURL_CA_BUNDLE`) on every call
+  and lets it override `session.verify`, so wherever the variable was set --
+  corporate images, CI containers -- a private CA configured with
+  `REMOTE_MODEL_TLS_CA_BUNDLE` was ignored. Servers the private CA never
+  vouched for were accepted on the word of whatever the environment bundle
+  trusts, and servers it did vouch for were refused. The backend now passes
+  the trust store on every request. With no bundle configured, the
+  environment bundle still counts, as the stand-in for the system store.
 - **Short-lived service tokens, with the audience checked before they are
   sent.** `REMOTE_MODEL_AUTH_METHOD = 'service_token'` reads a token from a
   file the platform rotates, or from a callable. A token minted for the

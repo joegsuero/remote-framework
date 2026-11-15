@@ -173,6 +173,41 @@ class TestVerifyingTheServer:
 
         assert server.received == []
 
+    def test_a_ca_bundle_in_the_environment_does_not_replace_the_configured_one(
+            self, pki, tls_server, resolves_to_loopback, monkeypatch):
+        # requests reads REQUESTS_CA_BUNDLE on every call and let it override
+        # session.verify, so the private CA was ignored wherever the variable
+        # was set -- common in corporate images and CI containers.
+        monkeypatch.setenv('REQUESTS_CA_BUNDLE', str(pki['other_ca']))
+        server = tls_server(pki['named'])
+        backend = build_backend(server, tls=tls(ca_bundle=pki['ca']))
+
+        assert backend.request('GET', 'ping') == {'ok': True}
+
+    def test_the_environment_cannot_widen_the_configured_trust(
+            self, pki, tls_server, resolves_to_loopback, monkeypatch):
+        # The direction that matters for security: the configured CA does not
+        # vouch for this server, and a bundle in the environment that does
+        # must not get it accepted.
+        monkeypatch.setenv('REQUESTS_CA_BUNDLE', str(pki['ca']))
+        server = tls_server(pki['named'])
+        backend = build_backend(server, tls=tls(ca_bundle=pki['other_ca']))
+
+        with pytest.raises(RemoteConnectionError):
+            backend.request('GET', 'ping')
+
+        assert server.received == []
+
+    def test_with_no_bundle_configured_the_environment_still_counts(
+            self, pki, tls_server, resolves_to_loopback, monkeypatch):
+        # There it stands in for the system trust store, which is how a
+        # corporate CA is usually installed.
+        monkeypatch.setenv('REQUESTS_CA_BUNDLE', str(pki['ca']))
+        server = tls_server(pki['named'])
+        backend = build_backend(server, tls=tls())
+
+        assert backend.request('GET', 'ping') == {'ok': True}
+
     def test_the_hostname_still_has_to_match(self, pki, tls_server,
                                              resolves_to_loopback):
         # The pin changed where the socket went, not what the certificate is
