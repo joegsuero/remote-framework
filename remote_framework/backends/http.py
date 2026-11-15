@@ -10,6 +10,7 @@ from requests.exceptions import ConnectionError, JSONDecodeError, RequestExcepti
 from remote_framework.backends.exceptions import ConfigurationError
 from remote_framework.config import RemoteSettings
 
+from ..binding import rest
 from ..codec import to_json as json_serializer
 from ..context import context_headers
 from ..deadlines import (
@@ -34,7 +35,7 @@ from ..observability import (
     Span,
     get_instrumentation,
 )
-from ..querystring import MatchesNothing, encode_filters
+from ..querystring import MatchesNothing
 from ..resilience import (
     CircuitOpen,
     NullCircuitBreaker,
@@ -399,15 +400,9 @@ class HttpBackend(BaseBackend):
         self._validate_model_config(model)
 
         endpoint = model.get_remote_endpoint()
-        model_base_url = model.get_remote_base_url()
-        base_url = model_base_url or self.base_url
-
-        # Ensure base URL ends with a slash for safe urljoin operations
-        url = urljoin(f"{base_url.rstrip('/')}/", endpoint.lstrip('/'))
-
-        if resource_id is not None:
-            # Append ID to URL, ensuring a trailing slash
-            url = urljoin(f"{url.rstrip('/')}/", f"{resource_id}/")
+        base_url = model.get_remote_base_url() or self.base_url
+        url = (rest.collection_url(base_url, endpoint) if resource_id is None
+               else rest.item_url(base_url, endpoint, resource_id))
 
         # Validate URL against security policies
         self._url_validator.validate(url)
@@ -415,41 +410,12 @@ class HttpBackend(BaseBackend):
         return url
 
     def _extract_list_data(self, data):
-        """Extract list data from common API response formats."""
-        if isinstance(data, dict):
-            # Check for common API list formats (DRF, JSON API, generic)
-            if 'results' in data:
-                return data['results'], data.get('count', len(data['results']))
-            elif 'data' in data:
-                return data['data'], data.get('count', len(data['data']))
-            elif 'items' in data:
-                return data['items'], data.get('count', len(data['items']))
-
-        elif isinstance(data, list):
-            # Direct array response
-            return data, len(data)
-
-        return [], 0  # Fallback
+        """``(items, total)`` from a list response. See :func:`rest.page`."""
+        return rest.page(data)
 
     def _build_query_params(self, filters=None, limit=None, offset=None, ordering=None):
-        """Build query parameters for request."""
-        params = {}
-        if filters:
-            params.update(self._normalize_filters(filters))
-        if limit is not None:
-            params['limit'] = limit
-        if offset is not None:
-            params['offset'] = offset
-        if ordering:
-            params['ordering'] = ','.join(ordering)
-        return params
-
-    def _normalize_filters(self, filters):
-        """Encode filters the way the server's filter backend reads them.
-
-        See :mod:`remote_framework.querystring` for what each rule prevents.
-        """
-        return encode_filters(filters)
+        """The query string of a list. See :func:`rest.list_params`."""
+        return rest.list_params(filters, limit, offset, ordering)
 
     def _validate_model_config(self, model):
         """Ensure the model has a remote endpoint configured."""

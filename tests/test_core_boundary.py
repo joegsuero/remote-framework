@@ -42,6 +42,8 @@ CORE = {
     'remote_framework.backends.exceptions',
     'remote_framework.backends.http',
     'remote_framework.backends.protobuf',
+    'remote_framework.binding',
+    'remote_framework.binding.rest',
     'remote_framework.cli',
     'remote_framework.codec',
     'remote_framework.config',
