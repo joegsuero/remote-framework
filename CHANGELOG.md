@@ -111,6 +111,14 @@ what they are.
 
 ### Security
 
+- **Each remote model now has its own backend cache.** Django gives every
+  model that inherits `objects` from the abstract `RemoteModel` a shallow
+  copy of the manager, and the copy shared the dictionary of cached
+  backends. Every remote model in the process therefore shared one cache
+  under one key: the first model to build a backend lent it to all the
+  others, with its `remote_auth_config` -- its token -- and its timeouts. A
+  model whose token was meant for one service sent it to every other.
+  `RemoteManager.__copy__` now gives each copy its own cache and lock.
 - **Under the `internal` profile, traffic no longer leaves through the
   environment's proxy.** A proxied connection never reaches the pinned
   connection class: the proxy resolves the name and connects wherever it

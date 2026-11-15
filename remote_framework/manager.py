@@ -67,6 +67,22 @@ class RemoteManager(models.Manager):
         self._backends_lock = threading.Lock()
         self._backend_override = None
 
+    def __copy__(self):
+        """A copy with its own backend cache.
+
+        Django gives every model that inherits ``objects`` from the abstract
+        ``RemoteModel`` a ``copy.copy`` of this manager. A plain shallow copy
+        shares ``_backends``, so every remote model in the process shared one
+        cache under one key: the first model to build a backend handed it to
+        all the others, with its ``remote_auth_config`` -- its token -- and its
+        timeouts.
+        """
+        clone = self.__class__.__new__(self.__class__)
+        clone.__dict__.update(self.__dict__)
+        clone._backends = OrderedDict()
+        clone._backends_lock = threading.Lock()
+        return clone
+
     def _initialize_backend(self, overrides=None):
         """Creates and returns the backend instance."""
         try:
