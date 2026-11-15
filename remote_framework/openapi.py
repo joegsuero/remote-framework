@@ -37,6 +37,8 @@ import uuid
 
 from .codec import default as wire_form
 from .contract import (
+    DEFAULT_MAX_PAGE_SIZE,
+    DEFAULT_PAGE_SIZE,
     LOOKUPS,
     NO_DEFAULT,
     FieldSpec,
@@ -355,8 +357,12 @@ def _list_operation(resource):
 
 def _list_parameters(resource):
     parameters = [
-        _query('limit', {'type': 'integer', 'minimum': 0},
-               'How many records to return. 0 returns the count alone.'),
+        _query('limit', {'type': 'integer', 'minimum': 0,
+                         'maximum': resource.max_page_size,
+                         'default': resource.page_size},
+               f'How many records to return; {resource.page_size} if not '
+               f'given, at most {resource.max_page_size} in one page, and '
+               f'next says where the rest is. 0 returns the count alone.'),
         _query('offset', {'type': 'integer', 'minimum': 0},
                'How many records to skip.'),
     ]
@@ -606,15 +612,34 @@ class _Reader:
 
         if len(fields) != len(properties) or not operations:
             return None
+        page_size, max_page_size = self._page_sizes(operations.get('list', []))
         try:
             resource = ResourceSpec(name=name, fields=fields,
-                                    operations=list(operations))
+                                    operations=list(operations),
+                                    page_size=page_size,
+                                    max_page_size=max_page_size)
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None
         if self.binding >= 2:
             self._check_write_schemas(resource, schemas)
         return resource
+
+    def _page_sizes(self, listings):
+        """``(page_size, max_page_size)`` from the ``limit`` parameter of list.
+
+        Binding 1 wrote neither, and meant "every row" without a limit; read
+        back, such a resource gets the contract's defaults.
+        """
+        for _method, _path, operation in listings:
+            for parameter in (operation.get('parameters', [])
+                              if isinstance(operation, dict) else []):
+                if isinstance(parameter, dict) and parameter.get('name') == 'limit':
+                    schema = parameter.get('schema', {})
+                    if isinstance(schema, dict):
+                        return (schema.get('default', DEFAULT_PAGE_SIZE),
+                                schema.get('maximum', DEFAULT_MAX_PAGE_SIZE))
+        return DEFAULT_PAGE_SIZE, DEFAULT_MAX_PAGE_SIZE
 
     def _defaults(self, name, schemas):
         """Field name -> its ``default`` as written, from the create or put body."""

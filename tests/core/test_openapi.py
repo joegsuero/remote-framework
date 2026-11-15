@@ -315,7 +315,22 @@ class TestTheListParameters:
         params = parameters(document, '/v1/categorias/')
 
         assert list(params) == ['limit', 'offset']
-        assert params['limit']['schema'] == {'type': 'integer', 'minimum': 0}
+        # The contract's page sizes: a page of 100 unless asked, never more
+        # than 1000 in one.
+        assert params['limit']['schema'] == {'type': 'integer', 'minimum': 0,
+                                             'maximum': 1000, 'default': 100}
+
+    def test_declared_page_sizes_are_written_and_read_back(self):
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource, page_size=25, max_page_size=200):
+                id: int = Field(pk=True)
+
+        spec = contract_of(Catalogo)
+        limit = parameters(to_openapi(spec))['limit']['schema']
+
+        assert (limit['default'], limit['maximum']) == (25, 200)
+        assert loads(dumps(spec)) == spec
 
     def test_each_allowed_lookup_is_one_parameter_and_its_negation(
             self, document):

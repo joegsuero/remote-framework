@@ -255,25 +255,64 @@ class HttpBackend(RequestPolicy, BaseBackend):
     # --- CORE CRUD OPERATIONS ---
 
     def list(self, model, filters=None, limit=None, offset=None, ordering=None):
-        """List resources with filtering, pagination and ordering support."""
+        """List resources, following the server's pages until the answer is whole.
+
+        A server that pages (the generated one always does) answers at most a
+        page per request and says there is more with ``next``. Taking the
+        first page for the whole answer would truncate silently, so pages are
+        fetched until ``limit`` is reached, the server says there is no more,
+        or ``count`` rows have been seen.
+
+        ``next`` is read as a signal, never followed as a URL: the next page is
+        asked for with this request's own parameters and a larger offset. A
+        URL the server chose could point anywhere -- at an internal host the
+        validator would only see after the fact -- and following it would
+        hand a compromised service a way to make this one fetch for it.
+        """
         try:
-            params = self._build_query_params(filters, limit, offset, ordering)
+            self._build_query_params(filters, limit, offset, ordering)
         except MatchesNothing:
             return {'results': [], 'count': 0}
 
         try:
             url = self._build_url(model)
-            response = self._request_with_retry('GET', url, params=params)
-            data = self._handle_response(response, f"LIST {model.__name__}")
-
-            items, total_count = self._extract_list_data(data)
-
-            return {'results': items, 'count': total_count}
+            items, total = [], None
+            position = offset
+            while True:
+                wanted = None if limit is None else limit - len(items)
+                params = self._build_query_params(filters, wanted, position,
+                                                  ordering)
+                response = self._request_with_retry('GET', url, params=params)
+                data = self._handle_response(response, f"LIST {model.__name__}")
+                page, total = self._extract_list_data(data)
+                items += page
+                if not self._more_after(data, page, limit, items,
+                                        (position or 0) + len(page), total):
+                    break
+                position = (position or 0) + len(page)
+            if limit is not None and limit > 0:
+                items = items[:limit]
+            return {'results': items, 'count': total}
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
             raise RemoteConnectionError(
                 f"Unexpected error during list operation: {e}")
+
+    @staticmethod
+    def _more_after(data, page, limit, items, seen, total):
+        """Whether another page is worth asking for."""
+        if limit == 0:
+            return False          # the count alone was asked for
+        if not (isinstance(data, dict) and data.get('next')):
+            return False
+        if not page:
+            return False          # a server that says "more" and sends none
+        if limit is not None and len(items) >= limit:
+            return False
+        # A server that ignored the offset would answer the same page forever
+        # with a next link; the count is what ends that.
+        return total is None or seen < total
 
     def request(self, method, url, **kwargs):
         """Execute a raw request to a specific URL."""

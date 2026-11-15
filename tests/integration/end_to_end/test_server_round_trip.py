@@ -217,3 +217,41 @@ def test_a_refused_filter_is_not_reported_as_a_connection_failure(wire,
         evaluate(queryset)
 
     assert not isinstance(caught.value, RemoteConnectionError)
+
+
+@service(name='cuentas', version='v1')
+class CuentasEnPaginas:
+    """``auth.User`` in pages of 50."""
+
+    class User(Resource, page_size=50, max_page_size=50):
+        id: int = Field(pk=True, orderable=True)
+        username: str = Field(max_length=150)
+
+
+class TestTheClientFollowsThePages:
+    """The plan's acceptance test for task 2.2, against the generated server."""
+
+    def test_twelve_hundred_rows_in_pages_of_fifty_come_back_whole(self, db, settings):
+        settings.USE_TZ = True
+        User.objects.bulk_create(User(username=f'u{n:04d}') for n in range(1200))
+        urls = types.ModuleType('paged_urls')
+        urls.urlpatterns = [path('api/', include(
+            serve(CuentasEnPaginas, User=User.objects.all())))]
+        settings.ROOT_URLCONF = urls
+        client = Client()
+
+        def reply(outgoing):
+            response = client.get(outgoing.path_url)
+            return (response.status_code, {'Content-Type': 'application/json'},
+                    response.content)
+
+        with responses.RequestsMock() as wire:
+            wire.add_callback(responses.GET, re.compile(re.escape(USERS_URL)),
+                              callback=reply)
+            RemoteUser.objects.reset_backend()
+            names = [user.username for user in RemoteUser.objects.order_by('id')]
+
+            assert len(wire.calls) == 24
+
+        assert names == [f'u{n:04d}' for n in range(1200)]
+

@@ -70,7 +70,11 @@ def random_service(rng):
                              listable, writable=writable)
                   for n in range(rng.randint(0, 6))]
         fields.insert(rng.randint(0, len(fields)), pk)
+        pages = {}
+        if listable and rng.random() < 0.5:
+            pages['max_page_size'] = rng.randint(1, 5000)
+            pages['page_size'] = rng.randint(1, pages['max_page_size'])
         resources.append(ResourceSpec(name=f'Recurso{index}', fields=fields,
-                                      operations=operations))
+                                      operations=operations, **pages))
     return ServiceSpec(name='servicio', version=f'v{rng.randint(0, 12)}',
                        resources=resources)

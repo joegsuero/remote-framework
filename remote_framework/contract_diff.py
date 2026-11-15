@@ -132,6 +132,8 @@ def _resource_changes(old, new):
             f'is identified by {new.pk.name} instead of {old.pk.name}: the URL '
             f'of every record changes'))
 
+    changes += _page_changes(name, old, new)
+
     writable = any(op in new.operations for op in _WRITES)
     creates = 'create' in new.operations
     old_fields = {f.name: f for f in old.fields}
@@ -205,6 +207,36 @@ def _field_changes(where, old, new, writable):
         changes.append(Change(COMPATIBLE, where, 'can be ordered by now'))
 
     changes += _length_changes(where, old.max_length, new.max_length, writable)
+    return changes
+
+
+def _page_changes(name, old, new):
+    """A lower ceiling breaks; the default page size is the server's to move.
+
+    The binding tells every client to follow ``next``, so a smaller default
+    page is not a smaller answer. A lower ``max_page_size`` is different: it is
+    a documented promise ("up to 1000 in one call"), and a client that relied
+    on it -- one written against the document, not this library -- gets a
+    truncated answer if it does not page.
+    """
+    if 'list' not in new.operations or 'list' not in old.operations:
+        return []
+    changes = []
+    if new.max_page_size < old.max_page_size:
+        changes.append(Change(
+            BREAKING, name,
+            f'pages hold at most {new.max_page_size} records instead of '
+            f'{old.max_page_size}: a client that asks for more in one call and '
+            f'does not follow next gets fewer'))
+    elif new.max_page_size > old.max_page_size:
+        changes.append(Change(
+            COMPATIBLE, name,
+            f'pages hold up to {new.max_page_size} records now'))
+    if new.page_size != old.page_size:
+        changes.append(Change(
+            COMPATIBLE, name,
+            f'a page holds {new.page_size} records by default instead of '
+            f'{old.page_size}'))
     return changes
 
 

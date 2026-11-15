@@ -634,6 +634,38 @@ class TestWriteSemantics:
         assert one != other
 
 
+class TestPageSizes:
+    def test_a_resource_has_the_default_page_sizes(self):
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource):
+                id: int = Field(pk=True)
+
+        resource = contract_of(Catalogo).resource('Producto')
+        assert (resource.page_size, resource.max_page_size) == (100, 1000)
+
+    def test_page_sizes_are_declared_in_the_header(self):
+        class Producto(Resource, page_size=20, max_page_size=50):
+            id: int = Field(pk=True)
+
+        assert contract_of(Producto).page_size == 20
+
+    @pytest.mark.parametrize('options, expected', [
+        ({'page_size': 0}, 'page_size must be a positive integer'),
+        ({'max_page_size': True}, 'max_page_size must be a positive integer'),
+        ({'page_size': 60, 'max_page_size': 50}, 'larger than max_page_size'),
+    ])
+    def test_impossible_page_sizes_are_refused(self, options, expected):
+        with pytest.raises(ContractError, match=expected):
+            class Producto(Resource, **options):
+                id: int = Field(pk=True)
+
+    def test_page_sizes_on_a_resource_nobody_lists_are_refused(self):
+        with pytest.raises(ContractError, match="only apply to 'list'"):
+            class Producto(Resource, operations=['get'], page_size=10):
+                id: int = Field(pk=True)
+
+
 class TestTheShapeOfAResource:
     def test_a_field_without_an_annotation_is_refused(self):
         with pytest.raises(ContractError) as caught:

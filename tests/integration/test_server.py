@@ -449,6 +449,36 @@ class TestTheContractDecidesWhatAWriteRequires:
         assert not Producto.objects.filter(sku='Z-9').exists()
 
 
+class TestEveryAnswerIsAPageOfTheContractSize:
+    def small_pages(self):
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource, page_size=2, max_page_size=2):
+                id: int = Field(pk=True)
+                sku: str = Field(max_length=20)
+
+        return Catalogo
+
+    def test_without_a_limit_the_page_has_page_size_records(self, mount, rows):
+        response = mount(self.small_pages()).get(COLLECTION)
+
+        body = response.json()
+        assert len(body['results']) == 2 and body['count'] == 3
+        assert body['next'] is not None
+
+    def test_a_limit_above_the_ceiling_is_cut_down_and_next_says_so(
+            self, mount, rows):
+        body = mount(self.small_pages()).get(COLLECTION + '?limit=50').json()
+
+        assert len(body['results']) == 2
+        assert body['next'] is not None
+
+    def test_limit_zero_is_still_the_count_alone(self, mount, rows):
+        body = mount(self.small_pages()).get(COLLECTION + '?limit=0').json()
+
+        assert body['results'] == [] and body['count'] == 3 and body['next'] is None
+
+
 class TestItRefusesToStartWhatItCannotHonour:
     def problems(self, contract, **querysets):
         with pytest.raises(ImproperlyConfigured) as caught:

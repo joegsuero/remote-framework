@@ -106,6 +106,13 @@ OPERATIONS = ('list', 'get', 'create', 'update', 'delete')
 #: served from a contract a ``delete`` that nobody asked for.
 DEFAULT_OPERATIONS = ('list', 'get')
 
+#: How many records a page of ``list`` holds when the client asks for no
+#: ``limit``, and the most it holds when it asks for more. Every answer is a
+#: page (ADR-005 §2), and a page without a ceiling is a way to make a server
+#: read a whole table into memory with one request.
+DEFAULT_PAGE_SIZE = 100
+DEFAULT_MAX_PAGE_SIZE = 1000
+
 #: Field names a contract cannot use, and why. The first six share the query
 #: string with the filters (see ``HttpBackend._build_query_params``) or name a
 #: parameter DRF reads from it, so a field under one of them could never be
@@ -306,6 +313,28 @@ def _unwritten_default_problems(fields, operations):
             for field in fields if field.has_default]
 
 
+def _page_problems(page_size, max_page_size, operations):
+    problems = []
+    for option, value in (('page_size', page_size),
+                          ('max_page_size', max_page_size)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            problems.append(f"{option} must be a positive integer, not {value!r}")
+    if problems:
+        return problems
+    if page_size > max_page_size:
+        problems.append(
+            f"page_size ({page_size}) is larger than max_page_size "
+            f"({max_page_size}): the default page would be cut down to the "
+            f"ceiling on every request")
+    if 'list' not in operations and (page_size, max_page_size) != (
+            DEFAULT_PAGE_SIZE, DEFAULT_MAX_PAGE_SIZE):
+        problems.append(
+            "page sizes only apply to 'list', which the resource does not "
+            "allow, and an exported document could not carry them. Add "
+            "'list' to its operations, or drop them")
+    return problems
+
+
 def _flag_problems(name, **flags):
     return [f"{name}: {option} must be True or False, not {value!r}"
             for option, value in flags.items() if not isinstance(value, bool)]
@@ -481,11 +510,16 @@ class ResourceSpec:
     name: str
     fields: tuple
     operations: tuple = DEFAULT_OPERATIONS
+    #: Records in a page of ``list`` when no ``limit`` is asked for.
+    page_size: int = DEFAULT_PAGE_SIZE
+    #: The most records one page holds, whatever ``limit`` asks for.
+    max_page_size: int = DEFAULT_MAX_PAGE_SIZE
 
     def __post_init__(self):
         fields = tuple(self.fields) if _is_collection(self.fields) else None
         operations, problems = _operations(self.operations)
         problems = _resource_name_problems(self.name) + problems
+        problems += _page_problems(self.page_size, self.max_page_size, operations)
 
         if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
             problems.append('fields must be a list of FieldSpec')
@@ -663,9 +697,12 @@ class Resource:
     A resource is a declaration, not a record, and it has no instances yet.
     """
 
-    def __init_subclass__(cls, *, operations=DEFAULT_OPERATIONS):
+    def __init_subclass__(cls, *, operations=DEFAULT_OPERATIONS,
+                          page_size=DEFAULT_PAGE_SIZE,
+                          max_page_size=DEFAULT_MAX_PAGE_SIZE):
         super().__init_subclass__()
-        cls.__remote_contract__ = _resource_from_class(cls, operations)
+        cls.__remote_contract__ = _resource_from_class(
+            cls, operations, page_size, max_page_size)
 
     def __new__(cls, *args, **kwargs):
         raise TypeError(
@@ -784,7 +821,8 @@ def _stray_attribute_problem(attr, value):
             f"move it out of the class")
 
 
-def _resource_from_class(cls, operations):
+def _resource_from_class(cls, operations, page_size=DEFAULT_PAGE_SIZE,
+                         max_page_size=DEFAULT_MAX_PAGE_SIZE):
     problems = []
     if cls.__bases__ != (Resource,):
         bases = ', '.join(base.__qualname__ for base in cls.__bases__)
@@ -834,11 +872,13 @@ def _resource_from_class(cls, operations):
     if not operation_problems:
         problems += _unlisted_capability_problems(fields, canonical_operations)
         problems += _unwritten_default_problems(fields, canonical_operations)
+        problems += _page_problems(page_size, max_page_size, canonical_operations)
 
     if problems:
         raise ContractError(cls.__qualname__, problems)
     return ResourceSpec(name=cls.__name__, fields=tuple(fields),
-                        operations=canonical_operations)
+                        operations=canonical_operations, page_size=page_size,
+                        max_page_size=max_page_size)
 
 
 def service(_cls=None, *, name=None, version=None):

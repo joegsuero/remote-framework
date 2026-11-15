@@ -258,6 +258,24 @@ class TestWhatAWriteMeans:
         assert verdicts(old, new) == []
 
 
+class TestPages:
+    def test_a_lower_ceiling_breaks(self):
+        old = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                    max_page_size=1000))
+        new = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                    max_page_size=500))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto', 'pages hold at most 500 records instead of 1000')
+
+    def test_a_different_default_page_is_compatible(self):
+        old = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)]))
+        new = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                    page_size=20))
+
+        assert only_verdict(old, new)[0] == COMPATIBLE
+
+
 class TestVersions:
     breaking_pair = (catalogo(producto(field('coste'))), catalogo(producto()))
 
@@ -319,6 +337,8 @@ class TestAsAProperty:
                 name=spec.name, version=spec.version,
                 resources=[ResourceSpec(
                     name=resource.name, operations=resource.operations,
+                    page_size=resource.page_size,
+                    max_page_size=resource.max_page_size,
                     fields=[f for f in resource.fields if f is not dropped])]
                 + list(spec.resources[1:]))
 

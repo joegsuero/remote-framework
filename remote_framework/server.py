@@ -55,7 +55,6 @@ try:
     from rest_framework.filters import BaseFilterBackend
     from rest_framework.parsers import JSONParser
     from rest_framework.renderers import JSONRenderer
-    from rest_framework.response import Response
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.server serves contracts with Django and Django REST "
@@ -355,7 +354,10 @@ def _viewset(resource, queryset):
         'lookup_field': resource.pk.name,
         'lookup_url_kwarg': resource.pk.name,
         'filter_backends': [ContractFilter],
-        'pagination_class': ContractPagination,
+        'pagination_class': type(
+            f'{resource.name}ContractPagination', (ContractPagination,),
+            {'default_limit': resource.page_size,
+             'max_limit': resource.max_page_size}),
         # JSON both ways: the binding is JSON, and a browsable HTML page or a
         # form-encoded body is not something a client of it sends or reads.
         'renderer_classes': [JSONRenderer],
@@ -506,11 +508,13 @@ _PARSERS = {
 
 
 class ContractPagination(RemoteLimitOffsetPagination):
-    """Every answer is a page, as the binding says.
+    """Every answer is a page of the contract's size, as the binding says.
 
-    Without a ``limit`` the page holds every row and ``next`` is null: paging
-    by default would be safer for the server, but the client does not follow
-    ``next`` yet and would take the first page for the whole answer.
+    Without a ``limit`` the page holds ``page_size`` records, and a ``limit``
+    above ``max_page_size`` is cut down to it; either way ``next`` says there
+    is more, and the client follows it. One request can no longer make the
+    server read a whole table. ``default_limit`` and ``max_limit`` are set per
+    resource by :func:`_viewset`.
     """
 
     def paginate_queryset(self, queryset, request, view=None):
@@ -522,17 +526,4 @@ class ContractPagination(RemoteLimitOffsetPagination):
         if errors:
             raise ValidationError(errors)
 
-        page = super().paginate_queryset(queryset, request, view)
-        if page is not None:
-            return page
-        self.request = request
-        self.limit = None
-        self.offset = self.get_offset(request)
-        self.count = self.get_count(queryset)
-        return list(queryset[self.offset:])
-
-    def get_paginated_response(self, data):
-        if self.limit is None:
-            return Response({'count': self.count, 'next': None,
-                             'previous': None, 'results': data})
-        return super().get_paginated_response(data)
+        return super().paginate_queryset(queryset, request, view)

@@ -235,7 +235,11 @@ null, a column longer than the contract's `max_length` -- rather than failing
 on the first request. What a write requires comes from the contract, not the
 model: a field is required on create unless it is `Optional`, has a
 `Field(default=...)` or is `Field(read_only=True)`, and the primary key is the
-server's to assign unless declared `Field(pk=True, read_only=False)`. Early
+server's to assign unless declared `Field(pk=True, read_only=False)`. Every
+`list` answers a page -- 100 records unless the resource says
+`page_size=...`, never more than `max_page_size` -- and the client follows the
+pages until the answer is whole, asking for each with its own parameters
+rather than following the URL the server names. Early
 days: the client is still a `RemoteModel` you declare by hand.
 
 ---

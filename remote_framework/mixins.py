@@ -47,9 +47,9 @@ class RemoteLimitOffsetPagination(LimitOffsetPagination):
     a table meant downloading it. The count came out right, which is why
     nobody noticed.
 
-    Without a ``limit`` the answer is still every row, unpaginated. Paging it
-    by default would be safer for the server, but the client does not follow
-    ``next`` yet, so it would silently receive the first page as the whole.
+    Without a ``limit`` the answer is still every row, unpaginated: the
+    client follows ``next`` now (ADR-012), but paging by default would change
+    what an existing mixin server answers. The generated server pages always.
     """
 
     def get_limit(self, request):

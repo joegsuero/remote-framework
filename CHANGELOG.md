@@ -330,6 +330,17 @@ what they are.
 
 ### Added
 
+- **Pagination is part of the contract, and the client follows the pages
+  (ADR-012).** `class X(Resource, page_size=50, max_page_size=500)`; 100 and
+  1000 by default. The generated server pages every answer: without a
+  `limit`, `page_size` records; a `limit` above `max_page_size` is cut down,
+  with `next` saying there is more. `HttpBackend.list` keeps asking until its
+  `limit`, until the server stops saying `next`, or until `count` rows have
+  been seen -- each page with its own parameters and a larger `offset`, never
+  by following the `next` URL, which a compromised service could point at an
+  internal host. The exported `limit` parameter carries `default` and
+  `maximum`; lowering `max_page_size` is a breaking change.
+
 - **The contract says what a write requires (ADR-011).** `Field(read_only=True)`
   for what the server sets, `Field(default=...)` for what a create that omits
   the field stores, validated strictly against the field's type. A field is
