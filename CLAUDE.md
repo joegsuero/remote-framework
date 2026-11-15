@@ -10,7 +10,7 @@ deliberately moved *down* from `1.0.0`, and `CHANGELOG.md` says why.
 |:--|:--|
 | `.context/state/STATE.md` | Where the project stands: last task, next steps, open defects, technical debt |
 | `TODO.md` | The roadmap, in order. Phases 0, 1 and 2 are done |
-| `docs/PLAN_FRAMEWORK_MICROSERVICIOS.md` | **The plan being executed.** Ordered, commit-sized tasks from here to a framework-free core serving Django, FastAPI and Flask over HTTP and gRPC. §6 lists which decisions are approved and which are still open: a task that depends on an open one stops and asks |
+| `docs/PLAN_FRAMEWORK_MICROSERVICIOS.md` | **The plan being executed.** Ordered, commit-sized tasks from here to a framework-free core serving Django, FastAPI and Flask over HTTP and gRPC. Every decision in its §6 is approved; each ADR a task announces, and any decision the plan did not foresee, still needs the maintainer's approval before code is written |
 | `docs/ANALISIS_PRODUCTO.md` | The product analysis this work follows. §7 specifies Phase 3, §8 is the roadmap, §11 is what the project deliberately declines |
 | `.context/INDEX.md` | Map of the wiki: one `logic/*.md` per flow, explaining **why** each decision is what it is |
 | `docs/GLOSARIO.md` | Every term in the code explained (HMAC, SPIFFE, nonce, deadline, cardinality…) |
