@@ -10,6 +10,7 @@ deliberately moved *down* from `1.0.0`, and `CHANGELOG.md` says why.
 |:--|:--|
 | `.context/state/STATE.md` | Where the project stands: last task, next steps, open defects, technical debt |
 | `TODO.md` | The roadmap, in order. Phases 0, 1 and 2 are done |
+| `docs/PLAN_FRAMEWORK_MICROSERVICIOS.md` | **The plan being executed.** Ordered, commit-sized tasks from here to a framework-free core serving Django, FastAPI and Flask over HTTP and gRPC. §6 lists which decisions are approved and which are still open: a task that depends on an open one stops and asks |
 | `docs/ANALISIS_PRODUCTO.md` | The product analysis this work follows. §7 specifies Phase 3, §8 is the roadmap, §11 is what the project deliberately declines |
 | `.context/INDEX.md` | Map of the wiki: one `logic/*.md` per flow, explaining **why** each decision is what it is |
 | `docs/GLOSARIO.md` | Every term in the code explained (HMAC, SPIFFE, nonce, deadline, cardinality…) |
@@ -106,8 +107,8 @@ instead, and restore from the copy.
   returns a Django `SessionStore` and the backend treats it as a
   `requests.Session`, so it raises `AttributeError: 'SessionStore' object has
   no attribute 'headers'` before the first request. `remote doctor` reports it
-  as critical (`auth.session-unusable`). It needs redesigning or removing —
-  that decision is still open.
+  as critical (`auth.session-unusable`). The decision is taken: it is being
+  removed, not redesigned (task 0.2 of the plan).
 - The default nonce store is per-process, so behind several workers a replay
   landing on another worker is not seen as one. `DjangoCacheNonceStore` with a
   shared cache fixes it, but has to be configured.
