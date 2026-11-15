@@ -190,8 +190,7 @@ def _field_problems(resource, field, model):
                 f'contract field is served from the model field of the same '
                 f'name']
     if column.is_relation:
-        return [f'{where}: {model.__name__}.{field.name} is a relation, and '
-                f'relations are not part of the contract yet']
+        return _relation_problems(where, field, model, column)
 
     kind = column.get_internal_type()
     if field.many:
@@ -232,6 +231,24 @@ def _field_problems(resource, field, model):
             f'{where}: it identifies records, and {model.__name__}.{field.name} '
             f'is not unique: one URL could name several rows')
     return problems
+
+
+def _relation_problems(where, field, model, column):
+    """A ForeignKey can serve a reference, and nothing else can be a relation."""
+    if field.ref is None or not (column.many_to_one or column.one_to_one):
+        return [f'{where}: {model.__name__}.{field.name} is a relation, and only a '
+                f'ForeignKey serving a Field(ref=...) can be one in a contract']
+    target = column.target_field
+    holds = MODEL_FIELD_TYPES.get(target.get_internal_type())
+    if holds is not field.type:
+        return [f'{where}: the contract says the key is a '
+                f'{_TYPE_NAMES[field.type]}, and {model.__name__}.{field.name} '
+                f'points at a {target.get_internal_type()}']
+    if column.null and not field.nullable:
+        return [f'{where}: the column admits NULL and the contract says it is '
+                f'never null. Declare it Optional[{_TYPE_NAMES[field.type]}], or '
+                f'make the column NOT NULL']
+    return []
 
 
 #: Model fields whose value the database assigns.
@@ -291,9 +308,17 @@ class DjangoStore(Store):
         self.resource = resource
         self.queryset = queryset
         self.model = queryset.model
+        # A reference served by a ForeignKey is the key itself on the wire:
+        # read and written through the column's attname (categoria_id), never
+        # as the related instance, which would cost a query per row.
+        self._attnames = {}
+        for spec in resource.fields:
+            column = self.model._meta.get_field(spec.name)
+            self._attnames[spec.name] = (column.attname if column.is_relation
+                                         else spec.name)
 
     def _record(self, instance):
-        return {spec.name: self._stored(spec, getattr(instance, spec.name))
+        return {spec.name: self._stored(spec, getattr(instance, self._attnames[spec.name]))
                 for spec in self.resource.fields}
 
     @staticmethod
@@ -310,7 +335,7 @@ class DjangoStore(Store):
         for spec in self.resource.fields:
             if spec.many and out.get(spec.name) is not None:
                 out[spec.name] = to_wire(spec, out[spec.name])
-        return out
+        return {self._attnames.get(name, name): value for name, value in out.items()}
 
     def _one(self, pk):
         return self.queryset.all().filter(**{self.resource.pk.name: pk}).first()
@@ -320,14 +345,19 @@ class DjangoStore(Store):
         for condition in query.conditions:
             value = (list(condition.value) if condition.lookup == 'in'
                      else condition.value)
-            keyword = {f'{condition.field}__{condition.lookup}': value}
+            column = self._attnames.get(condition.field, condition.field)
+            keyword = {f'{column}__{condition.lookup}': value}
             rows = rows.exclude(**keyword) if condition.negated else rows.filter(**keyword)
         for term in query.search:
             either = Q()
             for name in query.searched_fields:
                 either |= Q(**{f'{name}__icontains': term})
             rows = rows.filter(either)
-        rows = rows.order_by(*query.ordering)
+        # By the key column: ordering by a ForeignKey's name would order by
+        # the related model's own ordering, which the contract knows nothing of.
+        rows = rows.order_by(*[('-' if name.startswith('-') else '')
+                               + self._attnames.get(name.lstrip('-'), name.lstrip('-'))
+                               for name in query.ordering])
         count = rows.count()
         page = [] if limit == 0 else rows[offset:offset + limit]
         return [self._record(instance) for instance in page], count

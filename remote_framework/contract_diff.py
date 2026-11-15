@@ -177,6 +177,17 @@ def _field_changes(where, old, new, writable):
                        'is one value now: a client still reads and sends a list')]
 
     changes = _choice_changes(where, old, new)
+    if old.ref != new.ref:
+        if old.ref is not None and new.ref is not None:
+            changes.append(Change(
+                BREAKING, where,
+                f'refers to {new.ref} instead of {old.ref}: the key a client '
+                f'holds now names another kind of record'))
+        elif new.ref is not None:
+            changes.append(Change(COMPATIBLE, where, f'is declared a reference to {new.ref}'))
+        else:
+            changes.append(Change(COMPATIBLE, where,
+                                  f'is no longer declared a reference to {old.ref}'))
     if new.nullable and not old.nullable:
         changes.append(Change(
             BREAKING, where,

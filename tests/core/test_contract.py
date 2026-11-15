@@ -729,6 +729,53 @@ class TestPageSizes:
                 id: int = Field(pk=True)
 
 
+class TestReferences:
+    """Task 2.7: Field(ref=...), the key of another resource of the service."""
+
+    def test_a_reference_holds_the_key_of_its_target(self):
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Categoria(Resource):
+                id: int = Field(pk=True)
+
+            class Producto(Resource):
+                id: int = Field(pk=True)
+                categoria: int = Field(ref='Categoria', filterable=True)
+
+        assert contract_of(Tienda).resource('Producto').field('categoria').ref == 'Categoria'
+
+    def test_a_target_the_service_does_not_declare_is_refused(self):
+        with pytest.raises(ContractError, match='refers to Marca, which this service'):
+            @service(name='tienda', version='v1')
+            class Tienda:
+                class Producto(Resource):
+                    id: int = Field(pk=True)
+                    marca: int = Field(ref='Marca')
+
+    def test_a_key_of_the_wrong_type_is_refused(self):
+        with pytest.raises(ContractError, match='holds a str, and Categoria.id is a int'):
+            @service(name='tienda', version='v1')
+            class Tienda:
+                class Categoria(Resource):
+                    id: int = Field(pk=True)
+
+                class Producto(Resource):
+                    id: int = Field(pk=True)
+                    categoria: str = Field(ref='Categoria')
+
+    @pytest.mark.parametrize('annotation, option, expected', [
+        (int, Field(pk=True, ref='Otro'), 'not a reference to another one'),
+        (float, Field(ref='Otro'), 'a reference holds a key'),
+        (typing.Literal[1, 2], Field(ref='Otro'), 'not a fixed list of values'),
+    ])
+    def test_what_cannot_be_a_reference(self, annotation, option, expected):
+        with pytest.raises(ContractError, match=expected):
+            type('Producto', (Resource,), {
+                '__annotations__': {'id': int, 'otro': annotation}
+                if not option.pk else {'otro': annotation},
+                **({'id': Field(pk=True)} if not option.pk else {}), 'otro': option})
+
+
 class TestTheShapeOfAResource:
     def test_a_field_without_an_annotation_is_refused(self):
         with pytest.raises(ContractError) as caught:

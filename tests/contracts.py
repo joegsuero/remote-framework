@@ -9,6 +9,7 @@ item path.
 Always seeded: a failure names a seed that replays it.
 """
 
+import dataclasses
 import datetime
 import decimal
 import uuid
@@ -73,6 +74,7 @@ def random_service(rng):
     """A valid contract drawn at random: any type, nullability, lookup,
     capability and subset of operations the contract admits."""
     resources = []
+    targets = {}
     for index in range(rng.randint(1, 3)):
         operations = rng.sample(OPERATIONS, rng.randint(1, len(OPERATIONS)))
         listable = 'list' in operations
@@ -82,6 +84,11 @@ def random_service(rng):
         fields = [draw_field(rng, f'campo{n}', rng.choice(SCALAR_TYPES),
                              listable, writable=writable)
                   for n in range(rng.randint(0, 6))]
+        # References (task 2.7) to resources drawn before, by a key of their type.
+        fields = [dataclasses.replace(field, ref=rng.choice(targets[field.type]))
+                  if field.type in targets and not field.choices
+                  and rng.random() < 0.4 else field
+                  for field in fields]
         fields.insert(rng.randint(0, len(fields)), pk)
         pages = {}
         if listable and rng.random() < 0.5:
@@ -89,5 +96,6 @@ def random_service(rng):
             pages['page_size'] = rng.randint(1, pages['max_page_size'])
         resources.append(ResourceSpec(name=f'Recurso{index}', fields=fields,
                                       operations=operations, **pages))
+        targets.setdefault(pk.type, []).append(f'Recurso{index}')
     return ServiceSpec(name='servicio', version=f'v{rng.randint(0, 12)}',
                        resources=resources)

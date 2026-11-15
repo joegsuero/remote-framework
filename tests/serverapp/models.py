@@ -7,6 +7,16 @@ table directly.
 from django.db import models
 
 
+class Categoria(models.Model):
+    nombre = models.CharField(max_length=50)
+
+    class Meta:
+        app_label = 'serverapp'
+        # So that ordering by a ForeignKey to it would visibly differ from
+        # ordering by the key.
+        ordering = ['-nombre']
+
+
 class Producto(models.Model):
     sku = models.CharField(max_length=20, unique=True)
     nombre = models.CharField(max_length=100)
@@ -25,6 +35,9 @@ class Producto(models.Model):
     # An enumeration and a list (task 2.7).
     estado = models.CharField(max_length=10, default='abierto')
     etiquetas = models.JSONField(default=list)
+    # A reference (task 2.7), served by a ForeignKey.
+    categoria = models.ForeignKey(Categoria, null=True, blank=True,
+                                  on_delete=models.SET_NULL)
 
     class Meta:
         app_label = 'serverapp'

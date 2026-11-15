@@ -280,6 +280,22 @@ class TestEnumerationsAndLists:
         assert only_verdict(old, new) == (BREAKING, 'Producto.tags', 'is a list now')
 
 
+class TestReferences:
+    @staticmethod
+    def tienda(ref):
+        return catalogo(
+            ResourceSpec(name='Categoria', fields=[field('id', pk=True)]),
+            ResourceSpec(name='Marca', fields=[field('id', pk=True)]),
+            producto(field('origen', ref=ref)))
+
+    def test_pointing_at_another_resource_breaks(self):
+        assert only_verdict(self.tienda('Categoria'), self.tienda('Marca')) == (
+            BREAKING, 'Producto.origen', 'refers to Marca instead of Categoria')
+
+    def test_declaring_a_plain_key_a_reference_is_compatible(self):
+        assert only_verdict(self.tienda(None), self.tienda('Marca'))[0] == COMPATIBLE
+
+
 class TestPages:
     def test_a_lower_ceiling_breaks(self):
         old = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],

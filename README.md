@@ -268,6 +268,10 @@ class Pedido(Resource, operations=["list", "get", "create"]):
     etiquetas: list[str] = Field(default=[])
 ```
 
+A reference to another resource of the same service is a field of its key's
+type: `categoria: int = Field(ref="Categoria")`. It travels as the key, never
+as a nested record, and in Django it can be a `ForeignKey`.
+
 An `Enum` works too and is reduced to its values. An enumeration is filtered
 by equality only; a list is neither filtered, searched nor ordered, since what
 "contains" means for a list differs between databases. In Django a list is a

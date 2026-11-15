@@ -593,3 +593,94 @@ class TestItRefusesToStartWhatItCannotHonour:
     def test_a_resource_is_not_a_service(self):
         with pytest.raises(ImproperlyConfigured, match='is a resource'):
             serve(catalogo().Producto, Producto=Producto.objects.all())
+
+
+class TestReferences:
+    """Task 2.7: a Field(ref=...) served by a ForeignKey, as its key."""
+
+    @staticmethod
+    def tienda():
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Categoria(Resource, operations=['list', 'get']):
+                id: int = Field(pk=True)
+                nombre: str = Field(max_length=50)
+
+            class Producto(Resource, operations=['list', 'get', 'create']):
+                id: int = Field(pk=True)
+                sku: str = Field(max_length=20)
+                nombre: str = Field(max_length=100)
+                precio: Decimal
+                alta: datetime.datetime
+                categoria: Optional[int] = Field(ref='Categoria', filterable=['exact', 'in'],
+                                                 orderable=True)
+
+        return Tienda
+
+    @pytest.fixture
+    def shop(self, mount, rows):
+        from tests.serverapp.models import Categoria
+        a = Categoria.objects.create(nombre='a')
+        z = Categoria.objects.create(nombre='z')
+        Producto.objects.filter(sku='A-1').update(categoria=a)
+        Producto.objects.filter(sku='A-2').update(categoria=z)
+        client = mount(self.tienda(), Categoria=Categoria.objects.all(),
+                       Producto=Producto.objects.all())
+        return client, a, z
+
+    def test_a_reference_travels_as_the_key(self, shop):
+        client, a, _ = shop
+
+        body = client.get(f'/api/v1/productos/{Producto.objects.get(sku="A-1").pk}/').json()
+        assert body['categoria'] == a.pk
+
+    def test_it_filters_by_the_key(self, shop):
+        client, _, z = shop
+
+        assert skus(client.get(f'/api/v1/productos/?categoria={z.pk}')) == ['A-2']
+
+    def test_ordering_is_by_the_key_not_by_the_related_model(self, shop):
+        # Categoria orders itself by -nombre, so z before a; by the key, a
+        # (created first) comes first.
+        client, _, _ = shop
+
+        response = client.get('/api/v1/productos/?ordering=categoria&categoria__in='
+                              + ','.join(str(c.pk) for c in shop[1:]))
+        assert skus(response) == ['A-1', 'A-2']
+
+    def test_a_create_takes_the_key(self, shop):
+        client, a, _ = shop
+
+        response = client.post('/api/v1/productos/', {
+            'sku': 'N-1', 'nombre': 'Nuevo', 'precio': '1', 'categoria': a.pk,
+            'alta': '2024-01-01T00:00:00Z'}, content_type='application/json')
+
+        assert response.status_code == 201, response.content
+        assert Producto.objects.get(sku='N-1').categoria_id == a.pk
+
+    def test_a_relation_without_ref_is_refused(self, settings):
+        from tests.serverapp.models import Categoria
+
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Producto(Resource):
+                id: int = Field(pk=True)
+                categoria: Optional[int]
+
+        with pytest.raises(ImproperlyConfigured, match='only a ForeignKey serving a Field'):
+            serve(Tienda, Producto=Producto.objects.all())
+        assert Categoria   # imported for the table
+
+    def test_a_reference_of_the_wrong_key_type_is_refused(self):
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Categoria(Resource):
+                id: str = Field(pk=True, read_only=False)
+
+            class Producto(Resource):
+                id: int = Field(pk=True)
+                categoria: Optional[str] = Field(ref='Categoria')
+
+        with pytest.raises(ImproperlyConfigured, match='points at a'):
+            from tests.serverapp.models import Categoria
+            serve(Tienda, Categoria=Categoria.objects.all(), Producto=Producto.objects.all())

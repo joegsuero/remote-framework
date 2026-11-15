@@ -375,6 +375,9 @@ class FieldSpec:
     choices: tuple = ()
     #: A list of values of ``type`` rather than one (``list[int]``).
     many: bool = False
+    #: The resource of the same service whose key this field holds, or
+    #: ``None``. ``type`` is then that key's type, which the service checks.
+    ref: typing.Optional[str] = None
 
     def __post_init__(self):
         if self.read_only is None:
@@ -434,6 +437,7 @@ class FieldSpec:
 
         problems += self._choice_problems(type_name)
         problems += self._many_problems()
+        problems += self._ref_problems(type_name)
 
         if self.searchable is True and self.type is not str:
             problems.append(
@@ -477,6 +481,25 @@ class FieldSpec:
                 and any(len(value) > self.max_length for value in choices)):
             problems.append(f"{name}: a choice is longer than max_length "
                             f"({self.max_length})")
+        return problems
+
+    def _ref_problems(self, type_name):
+        name, ref = self.name, self.ref
+        if ref is None:
+            return []
+        problems = _resource_name_problems(ref) if isinstance(ref, str) else [
+            f"{name}: ref names a resource, as text: ref='Categoria'"]
+        if problems:
+            return [f"{name}: {problem}" for problem in problems]
+        if self.pk is True:
+            problems.append(f"{name}: a primary key is the record's own identity, "
+                            f"not a reference to another one")
+        if self.type not in PK_TYPES:
+            problems.append(f"{name}: a reference holds a key, which is int, str or "
+                            f"UUID, not {type_name}")
+        if self.choices:
+            problems.append(f"{name}: a reference takes any key its resource has, "
+                            f"not a fixed list of values")
         return problems
 
     def _many_problems(self):
@@ -674,6 +697,30 @@ def _service_identity_problems(name, version):
     return problems
 
 
+def _reference_problems(resources):
+    """Every ``ref`` names a resource of the service, by a key of its type."""
+    by_name = {resource.name: resource for resource in resources}
+    problems = []
+    for resource in resources:
+        for field in resource.fields:
+            if field.ref is None:
+                continue
+            target = by_name.get(field.ref)
+            where = f'{resource.name}.{field.name}'
+            if target is None:
+                problems.append(
+                    f"{where} refers to {field.ref}, which this service does not "
+                    f"declare. A reference stays inside one service; a key of "
+                    f"another service is a plain field")
+            elif target.pk.type is not field.type:
+                problems.append(
+                    f"{where} holds a {_TYPE_NAMES[field.type]}, and "
+                    f"{target.name}.{target.pk.name} is a "
+                    f"{_TYPE_NAMES[target.pk.type]}: a reference holds the key "
+                    f"of what it refers to")
+    return problems
+
+
 def _service_resource_problems(resources):
     if not (isinstance(resources, tuple)
             and all(isinstance(r, ResourceSpec) for r in resources)):
@@ -681,7 +728,7 @@ def _service_resource_problems(resources):
     if not resources:
         return ["it declares no resources, so it has nothing to serve"]
 
-    problems = []
+    problems = _reference_problems(resources)
     seen = {}
     for resource in resources:
         key = resource.name.lower()
@@ -730,15 +777,15 @@ class Field:
     """
 
     __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length',
-                 'read_only', 'default')
+                 'read_only', 'default', 'ref')
 
     _DEFAULTS = {'pk': False, 'filterable': False, 'searchable': False,
                  'orderable': False, 'max_length': None, 'read_only': None,
-                 'default': NO_DEFAULT}
+                 'default': NO_DEFAULT, 'ref': None}
 
     def __init__(self, *, pk=False, filterable=False, searchable=False,
                  orderable=False, max_length=None, read_only=None,
-                 default=NO_DEFAULT):
+                 default=NO_DEFAULT, ref=None):
         # Stored as written and validated with the type, which is not known
         # until the resource that holds this field is complete.
         self.pk = pk
@@ -748,6 +795,7 @@ class Field:
         self.max_length = max_length
         self.read_only = read_only
         self.default = default
+        self.ref = ref
 
     def __repr__(self):
         options = ', '.join(f'{option}={getattr(self, option)!r}'
@@ -931,7 +979,8 @@ def _field_from_declaration(cls, name, annotation, declared):
                          orderable=declared.orderable,
                          max_length=declared.max_length,
                          read_only=declared.read_only,
-                         default=declared.default, choices=choices, many=many)
+                         default=declared.default, choices=choices, many=many,
+                         ref=declared.ref)
     except ContractError as error:
         return None, list(error.problems) + problems
     if problems:

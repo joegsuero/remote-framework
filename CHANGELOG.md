@@ -341,6 +341,15 @@ what they are.
 
 ### Added
 
+- **References between resources (ADR-017).** `categoria: int =
+  Field(ref='Categoria')`: the service checks the target is one of its
+  resources and that its key has the field's type. It travels as the key,
+  never nested. `serve()` accepts a `ForeignKey` serving a reference --
+  read, written, filtered and ordered by its key column, not by the related
+  model's ordering -- and still refuses any other relation. OpenAPI carries
+  it as `x-remote-ref`; pointing a reference at another resource is a
+  breaking change.
+
 - **Enumerations and lists in the contract (ADR-016).** `Literal['a', 'b']`
   or an `Enum` (reduced to its values, text or integers only) gives
   `FieldSpec.choices`: filtered by equality only, a default among them, a

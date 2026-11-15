@@ -195,6 +195,10 @@ def _item_schema(field):
         schema['maxLength'] = field.max_length
     if field.choices:
         schema['enum'] = list(field.choices)
+    if field.ref is not None:
+        # OpenAPI has no notion of "the key of that other schema"; the
+        # extension keeps it, and the fourth of them (ADR-005 §9).
+        schema['x-remote-ref'] = field.ref
     return schema
 
 
@@ -741,7 +745,8 @@ class _Reader:
                 lookups=sorted(lookups.get(name, ())),
                 searchable=name in searchable, orderable=name in orderable,
                 max_length=item.get('maxLength'), read_only=read_only,
-                default=default, choices=choices, many=many)
+                default=default, choices=choices, many=many,
+                ref=item.get('x-remote-ref'))
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None

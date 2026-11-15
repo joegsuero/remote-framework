@@ -348,6 +348,23 @@ class TestEnumerationsAndLists:
         assert loads(dumps(self.pedidos())) == self.pedidos()
 
 
+def test_a_reference_is_written_and_read_back():
+    @service(name='tienda', version='v1')
+    class Tienda:
+        class Categoria(Resource):
+            id: int = Field(pk=True)
+
+        class Producto(Resource):
+            id: int = Field(pk=True)
+            categorias: list[int] = Field(ref='Categoria')
+
+    spec = contract_of(Tienda)
+    schema = to_openapi(spec)['components']['schemas']['Producto']
+
+    assert schema['properties']['categorias']['items']['x-remote-ref'] == 'Categoria'
+    assert loads(dumps(spec)) == spec
+
+
 class TestTheListParameters:
     def test_pagination_is_always_there(self, document):
         params = parameters(document, '/v1/categorias/')
