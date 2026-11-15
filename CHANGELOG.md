@@ -546,6 +546,12 @@ what they are.
   set, `requests` sent the requests to the local TLS test servers through the
   proxy and fourteen mTLS tests failed. An autouse fixture clears the proxy
   and CA variables `requests` reads from the environment before every test.
+- **The framework-free core is checked, not assumed.**
+  `tests/test_core_boundary.py` classifies every module of the package as
+  core, not-yet-core or Django, and imports each one in an interpreter where
+  Django, DRF and `dj-url-filter` cannot be imported. A core module that
+  starts needing a framework fails the suite; a not-yet-core module that
+  stops needing one has to move to core. Today: 24 core, 16 not yet, 5 Django.
 
 ### Removed
 
