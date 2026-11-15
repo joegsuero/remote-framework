@@ -245,6 +245,28 @@ jobs:
           print("a contract declares without Django, and refuses what it cannot serve")
           PY
 
+      - name: The HTTP client must import and encode without Django
+        # Task 1.1: one DjangoJSONEncoder subclass used to make the whole
+        # client unimportable outside Django. FastAPI and Flask need this.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import sys
+          sys.modules["django"] = None
+
+          from decimal import Decimal
+
+          from remote_framework.backends.http import HttpBackend
+          from remote_framework.codec import to_json
+          from remote_framework.query import RemoteQuerySet
+          from remote_framework.testing import MockBackend
+
+          assert to_json({"p": Decimal("1234567890.1234567891")}) == {
+              "p": "1234567890.1234567891"}
+          backend = HttpBackend(base_url="https://catalog.example/api")
+          assert backend.session is not None
+          print("the HTTP client imports, builds and encodes without Django")
+          PY
+
       - name: The installed command exports a contract, reads it back, and gates a breaking change
         # The console script, unlike `python -m`, does not put the working
         # directory on the path, and that is where a project's contracts are.

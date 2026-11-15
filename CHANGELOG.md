@@ -238,6 +238,16 @@ what they are.
 
 ### Changed
 
+- **The HTTP client no longer needs Django to import.** The request body
+  encoder, `remote_framework.codec`, replaces the `DjangoJSONEncoder`
+  subclass in `utils/serializers.py`, whose single import made the whole
+  client -- `backends`, `query`, `testing` -- unimportable outside Django.
+  Every value keeps its wire form (tested against the old encoder); `Enum`
+  now travels as its value, and a value with no JSON form raises a
+  `TypeError` that says what to convert it to. Model instances and lazy
+  translation strings are still understood, without importing Django.
+  `remote_framework.utils.serializers` remains, as aliases.
+
 - **BREAKING: retries are limited to idempotent methods.** Every method was
   retried, `POST` included. A timeout after the server processed a write
   created a second resource — one order became two. `GET`, `HEAD`, `OPTIONS`,

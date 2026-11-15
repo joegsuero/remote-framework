@@ -5,8 +5,9 @@ the contract, the transport, the security and the resilience layers work
 without Django, so FastAPI and Flask can use them. The property is cheap to
 lose -- one ``from django...`` at the top of a module, or one import of a
 module that has one, and everything that imports it follows. It was lost that
-way once already: ``utils/serializers.py`` inherits from ``DjangoJSONEncoder``,
-and that single line takes the whole HTTP client with it.
+way once already: ``utils/serializers.py`` inherited from
+``DjangoJSONEncoder``, and that single line took the whole HTTP client with it
+until task 1.1 replaced it with :mod:`remote_framework.codec`.
 
 So every module of the package is classified, and the classification is
 checked in a subprocess where Django, DRF and ``dj-url-filter`` cannot be
@@ -28,7 +29,21 @@ PACKAGE = ROOT / 'remote_framework'
 CORE = {
     'remote_framework',
     'remote_framework.__main__',
+    'remote_framework.backends',
+    'remote_framework.backends.auth',
+    'remote_framework.backends.auth.base',
+    'remote_framework.backends.auth.basic',
+    'remote_framework.backends.auth.exceptions',
+    'remote_framework.backends.auth.jwt',
+    'remote_framework.backends.auth.oauth',
+    'remote_framework.backends.auth.service_token',
+    'remote_framework.backends.auth.token',
+    'remote_framework.backends.base',
+    'remote_framework.backends.exceptions',
+    'remote_framework.backends.http',
+    'remote_framework.backends.protobuf',
     'remote_framework.cli',
+    'remote_framework.codec',
     'remote_framework.config',
     'remote_framework.context',
     'remote_framework.contract',
@@ -40,15 +55,18 @@ CORE = {
     'remote_framework.observability',
     'remote_framework.openapi',
     'remote_framework.otel',
+    'remote_framework.query',
     'remote_framework.querystring',
     'remote_framework.resilience',
     'remote_framework.secret',
     'remote_framework.security',
     'remote_framework.signing',
+    'remote_framework.testing',
     'remote_framework.tls',
     'remote_framework.tokens',
     'remote_framework.transport',
     'remote_framework.utils',
+    'remote_framework.utils.serializers',
     'remote_framework.wire',
 }
 
@@ -56,24 +74,8 @@ CORE = {
 #: debt: it may only shrink, and the test below fails as soon as one of them
 #: imports cleanly, so that it moves to CORE and stays there.
 NOT_YET_CORE = {
-    # utils.serializers inherits from DjangoJSONEncoder, and backends/__init__
-    # imports the HTTP backend, which imports it (task 1.1 of the plan).
-    'remote_framework.backends': 'imports backends.http',
-    'remote_framework.backends.auth': 'imports backends/__init__',
-    'remote_framework.backends.auth.base': 'imports backends/__init__',
-    'remote_framework.backends.auth.exceptions': 'imports backends/__init__',
-    'remote_framework.backends.exceptions': 'imports backends/__init__',
-    'remote_framework.backends.auth.basic': 'imports backends/__init__',
-    'remote_framework.backends.auth.jwt': 'imports backends/__init__',
-    'remote_framework.backends.auth.oauth': 'imports backends/__init__',
-    'remote_framework.backends.auth.service_token': 'imports backends/__init__',
-    'remote_framework.backends.auth.token': 'imports backends/__init__',
-    'remote_framework.backends.base': 'imports backends/__init__',
-    'remote_framework.backends.http': 'imports utils.serializers',
-    'remote_framework.backends.protobuf': 'imports backends/__init__',
-    'remote_framework.query': 'imports backends.auth',
-    'remote_framework.testing': 'imports backends.base',
-    'remote_framework.utils.serializers': 'inherits from DjangoJSONEncoder',
+    # Empty since task 1.1: every module that belongs in the core imports
+    # without Django. Name, then reason, if one ever has to come back here.
 }
 
 #: Modules that are Django by nature and will live in the Django adapter.

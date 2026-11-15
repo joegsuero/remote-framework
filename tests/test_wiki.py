@@ -36,7 +36,7 @@ INDEX = CONTEXT / 'INDEX.md'
 #: rots. This list is short on purpose.
 NOT_A_FLOW = {
     'remote_framework/logging.py',        # a getLogger() wrapper, and says so
-    'remote_framework/utils/serializers.py',
+    'remote_framework/utils/serializers.py',   # aliases of codec.py, kept for imports
     'remote_framework/backends/protobuf.py',   # a stub; see STATE.md
 }
 
@@ -57,7 +57,6 @@ UNDOCUMENTED = {
     'remote_framework/models.py',
     'remote_framework/query.py',
     'remote_framework/utils/__init__.py',
-    'remote_framework/utils/serializers.py',
 }
 
 

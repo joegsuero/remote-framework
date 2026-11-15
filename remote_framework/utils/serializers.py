@@ -1,72 +1,34 @@
-import datetime
-import json
-from decimal import Decimal
+"""The request encoder's old home, kept so existing imports keep working.
 
-from django.core.serializers.json import DjangoJSONEncoder
-from django.db import models
+The encoding itself lives in :mod:`remote_framework.codec`, which does not
+need Django. This module used to subclass ``DjangoJSONEncoder``, and because
+the HTTP backend imported it, the whole client needed Django to import.
+"""
+
+from ..codec import JSONEncoder, to_json
 
 
-class RemoteModelJSONEncoder(DjangoJSONEncoder):
-    """
-    Encoder JSON especializado para RemoteModel
-    """
-
-    def default(self, obj):
-        # Manejar modelos de Django
-        if isinstance(obj, models.Model):
-            return obj.pk
-
-        # As a string, which is how DRF sends a Decimal back and what its
-        # DecimalField reads exactly. A float kept about 17 significant
-        # digits: Decimal('1234567890.1234567891') was stored by the server as
-        # 1234567890.1234567000, without an error.
-        if isinstance(obj, Decimal):
-            return str(obj)
-
-        # Manejar fechas y horas
-        if isinstance(obj, (datetime.date, datetime.time)):
-            return obj.isoformat()
-
-        return super().default(obj)
+class RemoteModelJSONEncoder(JSONEncoder):
+    """Alias of :class:`remote_framework.codec.JSONEncoder`."""
 
 
 def json_serializer(data):
-    """
-    Serializar datos para envío a API remota
-    """
-    def convert_value(value):
-        if isinstance(value, models.Model):
-            return value.pk
-        elif isinstance(value, (list, tuple)):
-            return [convert_value(v) for v in value]
-        elif isinstance(value, dict):
-            return {k: convert_value(v) for k, v in value.items()}
-        else:
-            return value
-
-    # Convertir valores complejos
-    serializable_data = convert_value(data)
-
-    # Serializar a JSON
-    return json.loads(json.dumps(serializable_data, cls=RemoteModelJSONEncoder))
+    """Alias of :func:`remote_framework.codec.to_json`."""
+    return to_json(data)
 
 
 def model_to_dict(instance, fields=None, exclude=None):
-    """
-    Convertir instancia de modelo a dict, similar a Django model_to_dict
-    pero optimizado para RemoteModel
-    """
-    opts = instance._meta
-    data = {}
+    """The model's non-null field values, like Django's ``model_to_dict``.
 
-    for field in opts.fields:
+    Reads ``instance._meta`` only, so it imports nothing from Django.
+    """
+    data = {}
+    for field in instance._meta.fields:
         if fields and field.name not in fields:
             continue
         if exclude and field.name in exclude:
             continue
-
         value = getattr(instance, field.name)
         if value is not None:
             data[field.name] = value
-
     return data

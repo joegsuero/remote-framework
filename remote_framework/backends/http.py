@@ -10,6 +10,7 @@ from requests.exceptions import ConnectionError, JSONDecodeError, RequestExcepti
 from remote_framework.backends.exceptions import ConfigurationError
 from remote_framework.config import RemoteSettings
 
+from ..codec import to_json as json_serializer
 from ..context import context_headers
 from ..deadlines import (
     DEADLINE_HEADER,
@@ -45,7 +46,6 @@ from ..signing import RequestSigner
 from ..tls import RotationWatcher, TLSConfig
 from ..transport import install as install_pinning
 from ..transport import peer_must_be, pinned_to
-from ..utils.serializers import json_serializer
 from .base import BaseBackend
 
 logger = logging.getLogger('remote_framework.http')
