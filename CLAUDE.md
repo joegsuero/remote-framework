@@ -28,8 +28,13 @@ back into the same contract (`.context/decisions/ADR-006-importar-openapi.md`),
 `remote contract diff` fails CI on a breaking change within a version
 (`remote_framework/contract_diff.py`, `.context/decisions/ADR-007-cambios-incompatibles.md`),
 and `serve()` generates the DRF server, with output validation
-(`remote_framework/server.py`, `.context/decisions/ADR-008-servidor.md`). The
-client and the fakes are not generated from it yet.
+(`remote_framework/server.py`, `.context/decisions/ADR-008-servidor.md`).
+Since the framework plan's stages 0-2 (ADR-009 to ADR-015): the contract says
+what a write requires and how big a page is; the server is a framework-free
+`ResourceHandler` over a `Store` (`handler.py`), served by DRF, ASGI
+(`asgi.py`) or WSGI (`wsgi.py`); `testing.fake()` serves it from memory; and
+`client.client()` is the typed client, without Django.
+`tests/conformance/` is the exam every server, store and fake passes.
 
 The wiki and `docs/` are in Spanish; the code, its comments and the commit
 messages are in English.
@@ -40,7 +45,7 @@ messages are in English.
 python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
 pip install -e ".[dev]"
 
-pytest -q                  # 1519 tests, about 25 seconds
+pytest -q                  # about 1860 tests, about 40 seconds
 ruff check .               # must be clean
 remote doctor --settings myproject.settings   # audits a configuration
 python -m build --wheel
