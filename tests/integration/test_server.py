@@ -356,6 +356,99 @@ class TestARecordThatBreaksTheContractIsNeverSent:
         assert 'secreto' not in line
 
 
+def pedidos(**fields):
+    """A writable contract over the Producto table, with ``fields`` as given."""
+    annotations = {'id': int, 'sku': str, 'nombre': str, 'precio': Decimal,
+                   'alta': datetime.datetime}
+    namespace = {'id': Field(pk=True), 'sku': Field(max_length=20),
+                 'nombre': Field(max_length=100)}
+    for name, (annotation, option) in fields.items():
+        annotations[name] = annotation
+        namespace[name] = option
+    namespace['__annotations__'] = annotations
+    resource = type('Producto', (Resource,), namespace,
+                    operations=['list', 'get', 'create', 'update'])
+    return service(name='catalogo', version='v1')(
+        type('Catalogo', (), {'Producto': resource}))
+
+
+BASE = {'sku': 'P-1', 'nombre': 'Perno', 'precio': '1.50',
+        'alta': '2024-03-01T00:00:00Z'}
+
+
+class TestTheContractDecidesWhatAWriteRequires:
+    """ADR-011: the serializer comes from the contract, not from the model."""
+
+    def post(self, client, **extra):
+        return client.post(COLLECTION, {**BASE, **extra},
+                           content_type='application/json')
+
+    def test_a_contract_default_wins_over_the_model_default(self, mount):
+        # The model says activo defaults to True; the contract says False.
+        client = mount(pedidos(activo=(bool, Field(default=False))))
+
+        response = self.post(client)
+
+        assert response.status_code == 201, response.content
+        assert Producto.objects.get(sku='P-1').activo is False
+
+    def test_an_omitted_optional_field_is_stored_null(self, mount):
+        client = mount(pedidos(stock=(Optional[int], Field())))
+
+        assert self.post(client).status_code == 201
+        assert Producto.objects.get(sku='P-1').stock is None
+
+    def test_a_field_the_contract_requires_is_required_even_with_a_model_default(
+            self, mount):
+        # The column has a default; the contract says a create carries it.
+        client = mount(pedidos(activo=(bool, Field())))
+
+        response = self.post(client)
+
+        assert response.status_code == 400
+        assert 'activo' in response.json()
+
+    def test_a_read_only_field_sent_by_a_client_is_ignored(self, mount):
+        client = mount(pedidos(ratio=(float, Field(read_only=True))))
+
+        response = self.post(client, ratio=9.5)
+
+        assert response.status_code == 201, response.content
+        assert Producto.objects.get(sku='P-1').ratio == 0
+        assert response.json()['ratio'] == 0
+
+    def test_a_server_assigned_key_sent_by_a_client_is_ignored(self, mount):
+        client = mount(pedidos())
+
+        response = self.post(client, id=999)
+
+        assert response.status_code == 201
+        assert response.json()['id'] != 999
+
+    def test_a_patch_requires_nothing(self, mount, rows):
+        client = mount(pedidos(activo=(bool, Field())))
+
+        response = client.patch(item(rows[0]), {'nombre': 'Otro'},
+                                content_type='application/json')
+
+        assert response.status_code == 200, response.content
+
+    def test_an_update_cannot_move_a_record_to_another_key(self, mount, rows):
+        @service(name='catalogo', version='v1')
+        class Almacen:
+            class Producto(Resource, operations=['get', 'create', 'update']):
+                sku: str = Field(pk=True, read_only=False, max_length=20)
+                nombre: str = Field(max_length=100)
+
+        client = mount(Almacen)
+        response = client.patch('/api/v1/productos/A-1/', {'sku': 'Z-9'},
+                                content_type='application/json')
+
+        assert response.status_code == 200, response.content
+        assert Producto.objects.filter(sku='A-1').exists()
+        assert not Producto.objects.filter(sku='Z-9').exists()
+
+
 class TestItRefusesToStartWhatItCannotHonour:
     def problems(self, contract, **querysets):
         with pytest.raises(ImproperlyConfigured) as caught:
@@ -408,6 +501,35 @@ class TestItRefusesToStartWhatItCannotHonour:
 
         assert expected in self.problems(contract,
                                          Producto=Producto.objects.all())
+
+    def test_a_server_assigned_key_the_model_cannot_assign_is_refused(self):
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource, operations=['get', 'create']):
+                sku: str = Field(pk=True, max_length=20)
+
+        assert 'every create would fail' in self.problems(
+            Catalogo, Producto=Producto.objects.all())
+
+    def test_a_writable_field_the_model_does_not_let_anyone_edit_is_refused(
+            self, settings):
+        settings.USE_TZ = True
+        contract = pedidos(actualizado=(Optional[datetime.datetime], Field()))
+
+        assert 'would be dropped without a word' in self.problems(
+            contract, Producto=Producto.objects.all())
+
+    def test_a_read_only_field_the_model_cannot_fill_is_refused(self, settings):
+        settings.USE_TZ = True
+        namespace = {'__annotations__': {'id': int, 'alta': datetime.datetime},
+                     'id': Field(pk=True), 'alta': Field(read_only=True)}
+        resource = type('Producto', (Resource,), namespace,
+                        operations=['get', 'create'])
+        contract = service(name='catalogo', version='v1')(
+            type('Catalogo', (), {'Producto': resource}))
+
+        assert 'Give the column a default' in self.problems(
+            contract, Producto=Producto.objects.all())
 
     def test_a_key_that_is_not_unique_is_refused(self):
         @service(name='catalogo', version='v1')

@@ -542,6 +542,98 @@ class TestFieldOptions:
         assert repr(Field()) == 'Field()'
 
 
+class TestWriteSemantics:
+    """ADR-011: what a create has to carry, said by the contract itself."""
+
+    def resource(self, **fields):
+        annotations = {'id': int, **{name: kind for name, (kind, _) in fields.items()}}
+        body = {'__annotations__': annotations, 'id': Field(pk=True),
+                **{name: field for name, (_, field) in fields.items()}}
+        return contract_of(type('Producto', (Resource,), body,
+                                operations=['list', 'get', 'create']))
+
+    def test_the_primary_key_is_read_only_unless_said_otherwise(self):
+        # The server assigns identity in the common case. Changing this
+        # default later would break contracts in one direction or the other.
+        assert self.resource().pk.read_only is True
+
+    def test_a_client_assigned_key_is_required_on_create(self):
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource):
+                sku: str = Field(pk=True, read_only=False)
+
+        pk = contract_of(Catalogo).resource('Producto').pk
+        assert pk.read_only is False and pk.required is True
+
+    def test_required_means_writable_never_null_and_no_default(self):
+        spec = self.resource(
+            nombre=(str, Field()),
+            notas=(Optional[str], Field()),
+            stock=(int, Field(default=0)),
+            alta=(datetime.datetime, Field(read_only=True)))
+
+        assert [f.name for f in spec.fields if f.required] == ['nombre']
+
+    @pytest.mark.parametrize('kind, default', [
+        (bool, True), (int, 3), (float, 1.5), (float, 2), (Decimal, Decimal('9.99')),
+        (str, 'x'), (datetime.date, datetime.date(2024, 1, 1)),
+        (datetime.datetime, datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc)),
+        (uuid.UUID, uuid.UUID(int=1)),
+    ])
+    def test_a_default_of_the_field_type_is_accepted(self, kind, default):
+        assert self.resource(campo=(kind, Field(default=default))).field(
+            'campo').default == default
+
+    @pytest.mark.parametrize('kind, default', [
+        (int, True),                      # a bool is a different JSON value
+        (bool, 1),
+        (Decimal, 9.99),                  # the float's rounding, in every row
+        (datetime.date, datetime.datetime(2024, 1, 1)),
+        (str, 3),
+        (uuid.UUID, '00000000-0000-0000-0000-000000000001'),
+    ])
+    def test_a_default_of_another_type_is_refused(self, kind, default):
+        with pytest.raises(ContractError, match='the default has to be'):
+            self.resource(campo=(kind, Field(default=default)))
+
+    def test_a_naive_datetime_default_is_refused(self):
+        with pytest.raises(ContractError, match='needs a time zone'):
+            self.resource(alta=(datetime.datetime,
+                                Field(default=datetime.datetime(2024, 1, 1))))
+
+    def test_none_is_a_default_only_for_an_optional_field(self):
+        assert self.resource(notas=(Optional[str], Field(default=None))).field(
+            'notas').default is None
+        with pytest.raises(ContractError, match='default=None on a field that is never null'):
+            self.resource(notas=(str, Field(default=None)))
+
+    def test_a_read_only_field_cannot_have_a_default(self):
+        with pytest.raises(ContractError, match='default would never apply'):
+            self.resource(alta=(int, Field(read_only=True, default=0)))
+
+    def test_a_default_longer_than_max_length_is_refused(self):
+        with pytest.raises(ContractError, match='longer than max_length'):
+            self.resource(nombre=(str, Field(max_length=3, default='abcd')))
+
+    def test_read_only_must_be_a_boolean(self):
+        with pytest.raises(ContractError, match='read_only must be True or False'):
+            self.resource(nombre=(str, Field(read_only='yes')))
+
+    def test_a_default_on_a_resource_nobody_writes_is_refused(self):
+        # It would never apply, and the export could not carry it.
+        with pytest.raises(ContractError, match="neither 'create' nor 'update'"):
+            class Producto(Resource):
+                id: int = Field(pk=True)
+                stock: int = Field(default=0)
+
+    def test_specs_with_different_defaults_differ(self):
+        # The diff compares specs; a changed default has to be visible.
+        one = self.resource(stock=(int, Field(default=0)))
+        other = self.resource(stock=(int, Field(default=1)))
+        assert one != other
+
+
 class TestTheShapeOfAResource:
     def test_a_field_without_an_annotation_is_refused(self):
         with pytest.raises(ContractError) as caught:
@@ -558,7 +650,8 @@ class TestTheShapeOfAResource:
                 api_key: str = 'sk-live-do-not-print-me'
 
         problem = only_problem(caught)
-        assert 'api_key has a plain default (str)' in problem
+        assert 'api_key has a plain value (str)' in problem
+        assert 'Field(default=...)' in problem
         assert 'sk-live-do-not-print-me' not in str(caught.value)
 
     def test_a_stray_constant_is_refused_without_echoing_it(self):

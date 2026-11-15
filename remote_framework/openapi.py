@@ -35,8 +35,10 @@ import decimal
 import json
 import uuid
 
+from .codec import default as wire_form
 from .contract import (
     LOOKUPS,
+    NO_DEFAULT,
     FieldSpec,
     ResourceSpec,
     ServiceSpec,
@@ -49,7 +51,12 @@ OPENAPI_VERSION = '3.1.0'
 
 #: Which set of the rules above a document follows. Importing a document
 #: needs to know, the day a rule changes, which one it was written under.
-BINDING_VERSION = 1
+#: Binding 2 (ADR-011) says what a write requires: ``X.Create``, ``X.Write``
+#: and ``X.Patch`` instead of one ``X.Write`` that required nothing.
+BINDING_VERSION = 2
+
+#: The bindings a document may have been written under and still be read.
+READABLE_BINDINGS = (1, 2)
 
 #: How each contract type is written. A Decimal is a string: as a JSON number
 #: it becomes a float in most parsers and loses digits past the 17th, which is
@@ -181,6 +188,12 @@ def _ref(name):
 
 def _resource_schemas(resource):
     properties = {field.name: _value_schema(field) for field in resource.fields}
+    for field in resource.fields:
+        if field.read_only:
+            # The server sets it. Here and not only by its absence from the
+            # write schemas, so it survives an export and import even for a
+            # resource that accepts no writes.
+            properties[field.name] = {**properties[field.name], 'readOnly': True}
     schemas = {
         resource.name: {
             'type': 'object',
@@ -206,16 +219,46 @@ def _resource_schemas(resource):
             'required': ['count', 'results'],
         },
     }
-    if any(op in resource.operations for op in _WRITE_OPERATIONS):
-        schemas[f'{resource.name}.Write'] = {
-            'type': 'object',
-            'properties': dict(properties),
-            # Nothing is required: which fields a write must carry -- and
-            # whether the primary key is the client's or the server's to set
-            # -- is not part of the contract yet.
-            'description': f'The fields a write to {resource.name} may carry.',
-        }
+    if 'create' in resource.operations:
+        schemas[f'{resource.name}.Create'] = _write_schema(
+            resource, with_pk=True, with_required=True,
+            description=f'What creating a {resource.name} takes.')
+    if 'update' in resource.operations:
+        # The primary key travels in the URL; a body cannot move a record.
+        schemas[f'{resource.name}.Write'] = _write_schema(
+            resource, with_pk=False, with_required=True,
+            description=f'What replacing a {resource.name} takes.')
+        schemas[f'{resource.name}.Patch'] = _write_schema(
+            resource, with_pk=False, with_required=False,
+            description=f'The fields changing a {resource.name} may carry; '
+                        f'none is required.')
     return schemas
+
+
+def _write_schema(resource, with_pk, with_required, description):
+    """The body of a write: the writable fields, their defaults, what is required."""
+    fields = [field for field in resource.fields
+              if not field.read_only and (with_pk or not field.pk)]
+    properties = {}
+    for field in fields:
+        schema = _value_schema(field)
+        if with_required and field.has_default:
+            schema['default'] = (None if field.default is None
+                                 else _json_value(field.default))
+        properties[field.name] = schema
+    schema = {'type': 'object', 'properties': properties,
+              'description': description}
+    required = [field.name for field in fields if field.required]
+    if with_required and required:
+        schema['required'] = required
+    return schema
+
+
+def _json_value(value):
+    """A default as JSON: itself, or its wire form for Decimal, dates, UUID."""
+    if isinstance(value, (bool, int, float, str)):
+        return value
+    return wire_form(value)
 
 
 # --- PATHS ------------------------------------------------------------------
@@ -228,7 +271,8 @@ def _resource_paths(service, resource):
         collection['get'] = _list_operation(resource)
     if 'create' in ops:
         collection['post'] = _write_operation(
-            resource, 'create', f'Create a {resource.name}.', status='201')
+            resource, 'create', f'Create a {resource.name}.', 'Create',
+            status='201')
 
     item = {}
     if 'get' in ops:
@@ -238,10 +282,11 @@ def _resource_paths(service, resource):
              '404': _not_found(resource)})
     if 'update' in ops:
         item['put'] = _write_operation(
-            resource, 'update', f'Replace a {resource.name}.', missing=True)
+            resource, 'update', f'Replace a {resource.name}.', 'Write',
+            missing=True)
         item['patch'] = _write_operation(
             resource, 'partial_update', f'Change some fields of a {resource.name}.',
-            missing=True)
+            'Patch', missing=True)
     if 'delete' in ops:
         item['delete'] = _operation(
             resource, 'delete', f'Delete a {resource.name}.',
@@ -283,7 +328,8 @@ def _not_found(resource):
                           _ref(ERROR_SCHEMA))
 
 
-def _write_operation(resource, action, summary, status='200', missing=False):
+def _write_operation(resource, action, summary, body, status='200',
+                     missing=False):
     responses = {
         status: _json_response(f'The {resource.name}, as stored.',
                                _ref(resource.name)),
@@ -295,7 +341,7 @@ def _write_operation(resource, action, summary, status='200', missing=False):
     return _operation(resource, action, summary, responses, requestBody={
         'required': True,
         'content': {'application/json': {
-            'schema': _ref(f'{resource.name}.Write')}},
+            'schema': _ref(f'{resource.name}.{body}')}},
     })
 
 
@@ -390,6 +436,27 @@ def loads(text):
     return from_openapi(json.loads(text))
 
 
+_INVALID = object()
+
+
+def _from_wire(field_type, value):
+    """A default read back from its JSON form, or ``_INVALID``."""
+    if value is None or field_type in (bool, int, float, str):
+        return value     # FieldSpec checks the type, with the same message
+    try:
+        if field_type is decimal.Decimal and isinstance(value, str):
+            return decimal.Decimal(value)
+        if field_type is datetime.datetime:
+            return datetime.datetime.fromisoformat(value)
+        if field_type is datetime.date:
+            return datetime.date.fromisoformat(value)
+        if field_type is uuid.UUID:
+            return uuid.UUID(value)
+    except (TypeError, ValueError, decimal.InvalidOperation):
+        pass
+    return _INVALID
+
+
 class _Reader:
     """One pass over a document, collecting every problem before giving up."""
 
@@ -410,7 +477,8 @@ class _Reader:
 
         declared = self._declared_resources(schemas)
         served = self._served_paths(declared, paths)
-        resources = [self._resource(name, declared[name], served.get(name, {}))
+        resources = [self._resource(name, declared[name], served.get(name, {}),
+                                    schemas)
                      for name in declared]
 
         if not self.problems:
@@ -440,10 +508,12 @@ class _Reader:
                 "contract read from it would describe a service the client "
                 "cannot talk to. Only documents written under the binding can "
                 "be imported for now"])
-        if binding != BINDING_VERSION:
+        if binding not in READABLE_BINDINGS:
             raise ContractError(subject, [
                 f"it was written under binding {binding!r}, and this version "
-                f"of the library reads binding {BINDING_VERSION}"])
+                f"of the library reads bindings "
+                f"{', '.join(map(str, READABLE_BINDINGS))}"])
+        self.binding = binding
 
         # Every path is checked against the version. Without a usable one,
         # each path would be reported as misplaced, and the real problem
@@ -476,7 +546,7 @@ class _Reader:
         for path, item in paths.items():
             if path not in expected:
                 self.problems.append(
-                    f"path {path}: not where binding {BINDING_VERSION} serves "
+                    f"path {path}: not where binding {self.binding} serves "
                     f"any resource of this document. A resource is served at "
                     f"/<version>/<name, lower-cased>s/ and at /{{primary key}}/ "
                     f"under it")
@@ -487,7 +557,7 @@ class _Reader:
                     continue       # summary, description, parameters, servers
                 if method not in methods:
                     self.problems.append(
-                        f"{method.upper()} {path}: binding {BINDING_VERSION} "
+                        f"{method.upper()} {path}: binding {self.binding} "
                         f"serves no operation there")
                     continue
                 served.setdefault(name, {}).setdefault(
@@ -496,7 +566,7 @@ class _Reader:
 
     # --- one resource ---
 
-    def _resource(self, name, schema, operations):
+    def _resource(self, name, schema, operations, schemas):
         where = f'schema {name}'
         schema = self._mapping(schema, where)
         properties = self._mapping(schema.get('properties', {}),
@@ -526,23 +596,66 @@ class _Reader:
         lookups, searchable, orderable = self._capabilities(
             name, properties, operations.get('list', []))
 
+        defaults = self._defaults(name, schemas)
         fields = []
         for field_name, value_schema in properties.items():
             field = self._field(where, field_name, value_schema, pk, lookups,
-                                searchable, orderable)
+                                searchable, orderable, defaults)
             if field is not None:
                 fields.append(field)
 
         if len(fields) != len(properties) or not operations:
             return None
         try:
-            return ResourceSpec(name=name, fields=fields,
-                                operations=list(operations))
+            resource = ResourceSpec(name=name, fields=fields,
+                                    operations=list(operations))
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None
+        if self.binding >= 2:
+            self._check_write_schemas(resource, schemas)
+        return resource
 
-    def _field(self, where, name, schema, pk, lookups, searchable, orderable):
+    def _defaults(self, name, schemas):
+        """Field name -> its ``default`` as written, from the create or put body."""
+        defaults = {}
+        if self.binding < 2:
+            return defaults    # binding 1 had no defaults
+        for body in ('Write', 'Create'):    # Create wins: it is the one that applies
+            schema = schemas.get(f'{name}.{body}')
+            properties = schema.get('properties', {}) if isinstance(schema, dict) else {}
+            for field_name, value in properties.items():
+                if isinstance(value, dict) and 'default' in value:
+                    defaults[field_name] = value['default']
+        return defaults
+
+    def _check_write_schemas(self, resource, schemas):
+        """The write bodies have to be the ones this resource implies.
+
+        They are derived from the fields, so a document whose ``required``
+        list disagrees with them was edited by hand, or written under other
+        rules. Reading it anyway would produce a contract that requires
+        something other than what the document told its other readers.
+        """
+        expected = {key: value for key, value in _resource_schemas(resource).items()
+                    if key.rsplit('.', 1)[-1] in ('Create', 'Write', 'Patch')}
+        for key, schema in expected.items():
+            written = schemas.get(key)
+            if not isinstance(written, dict):
+                self.problems.append(
+                    f"schema {key}: missing, and binding {self.binding} writes "
+                    f"it for every resource that allows that write")
+                continue
+            for part in ('properties', 'required'):
+                if written.get(part, [] if part == 'required' else {}) != \
+                        schema.get(part, [] if part == 'required' else {}):
+                    self.problems.append(
+                        f"schema {key}: its {part} are not the ones the fields "
+                        f"imply (read_only, default, nullability). Export the "
+                        f"contract again instead of editing the document")
+
+    def _field(self, where, name, schema, pk, lookups, searchable, orderable,
+               defaults):
         schema = self._mapping(schema, f'{where}.{name}')
         written = schema.get('type')
         nullable = isinstance(written, list) and 'null' in written
@@ -555,12 +668,25 @@ class _Reader:
                 f"{where}.{name}: type {schema.get('type')!r} with format "
                 f"{schema.get('format')!r} is not one a contract carries")
             return None
+        # Binding 1 had no readOnly: what it meant is what the contract's
+        # default now says, read-only for the primary key and nothing else.
+        read_only = (schema.get('readOnly') is True if self.binding >= 2
+                     else None)
+        default = NO_DEFAULT
+        if name in defaults:
+            default = _from_wire(field_type, defaults[name])
+            if default is _INVALID:
+                self.problems.append(
+                    f"{where}.{name}: its default {defaults[name]!r} is not a "
+                    f"{field_type.__name__} in the field's wire form")
+                return None
         try:
             return FieldSpec(
                 name=name, type=field_type, nullable=nullable, pk=name == pk,
                 lookups=sorted(lookups.get(name, ())),
                 searchable=name in searchable, orderable=name in orderable,
-                max_length=schema.get('maxLength'))
+                max_length=schema.get('maxLength'), read_only=read_only,
+                default=default)
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None

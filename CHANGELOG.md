@@ -330,6 +330,22 @@ what they are.
 
 ### Added
 
+- **The contract says what a write requires (ADR-011).** `Field(read_only=True)`
+  for what the server sets, `Field(default=...)` for what a create that omits
+  the field stores, validated strictly against the field's type. A field is
+  required on create when it is writable, never null and has no default
+  (`FieldSpec.required`). **The primary key is read-only by default**: the
+  server assigns it unless `Field(pk=True, read_only=False)`. The OpenAPI
+  export moves to binding 2: `X.Create`, `X.Write` (PUT) and `X.Patch` replace
+  the single `X.Write`, with `required`, `default` and `readOnly`; binding-1
+  documents still import. `remote contract diff` reports a newly required
+  field, a field turned read-only and a removed or changed default as
+  breaking. `serve()` builds its serializer from the contract instead of the
+  model, ignores read-only fields a client sends, never moves a record to
+  another key on update, and refuses to start where the model contradicts
+  the contract. A default on a resource without `create` or `update` is
+  refused.
+
 - **Per-service configuration: `REMOTE_SERVICES`.** One section per service
   the process calls, keyed by the service's name; each key is an existing
   setting, lower-case and without the prefix, plus `url` and `profile`. A

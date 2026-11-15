@@ -128,8 +128,11 @@ class TestWhatBreaks:
                                 operations=WRITABLE))
         new = catalogo(producto(field('stock'), operations=WRITABLE))
 
-        assert only_verdict(old, new) == (
-            BREAKING, 'Producto.stock', 'can no longer be null')
+        # Two consequences, both breaking: writing null is refused, and with
+        # no default, so is omitting the field from a create.
+        assert verdicts(old, new) == [
+            (BREAKING, 'Producto.stock', 'can no longer be null'),
+            (BREAKING, 'Producto.stock', 'is required on create now')]
 
 
 class TestWhatDoesNot:
@@ -187,6 +190,72 @@ class TestWhatDoesNot:
         new = catalogo(producto(field('b'), field('a')))
 
         assert diff(old, new).changes == ()
+
+
+class TestWhatAWriteMeans:
+    """ADR-011: required, read-only and defaults, on a resource that accepts writes."""
+
+    def test_a_field_a_create_now_requires_breaks(self):
+        old = catalogo(producto(field('stock', default=0), operations=WRITABLE))
+        new = catalogo(producto(field('stock'), operations=WRITABLE))
+
+        assert (BREAKING, 'Producto.stock', 'is required on create now') in \
+            verdicts(old, new)
+
+    def test_adding_a_required_field_breaks_a_create(self):
+        old = catalogo(producto(operations=WRITABLE))
+        new = catalogo(producto(field('stock'), operations=WRITABLE))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto.stock', 'was added as required on create')
+
+    def test_adding_a_required_field_without_create_is_compatible(self):
+        old = catalogo(producto(operations=('get', 'update')))
+        new = catalogo(producto(field('stock'), operations=('get', 'update')))
+
+        assert only_verdict(old, new) == (COMPATIBLE, 'Producto.stock', 'was added')
+
+    def test_a_writable_field_turned_read_only_breaks(self):
+        old = catalogo(producto(field('stock'), operations=WRITABLE))
+        new = catalogo(producto(field('stock', read_only=True), operations=WRITABLE))
+
+        assert (BREAKING, 'Producto.stock', 'is read-only now') in verdicts(old, new)
+
+    def test_removing_a_default_breaks(self):
+        old = catalogo(producto(field('notas', str, nullable=True, default='-'),
+                                operations=WRITABLE))
+        new = catalogo(producto(field('notas', str, nullable=True),
+                                operations=WRITABLE))
+
+        assert only_verdict(old, new) == (
+            BREAKING, 'Producto.notas', 'has no default now')
+
+    def test_changing_a_default_breaks(self):
+        old = catalogo(producto(field('stock', default=0), operations=WRITABLE))
+        new = catalogo(producto(field('stock', default=1), operations=WRITABLE))
+
+        assert only_verdict(old, new)[0] == BREAKING
+
+    def test_adding_a_default_and_dropping_required_is_compatible(self):
+        old = catalogo(producto(field('stock'), operations=WRITABLE))
+        new = catalogo(producto(field('stock', default=0), operations=WRITABLE))
+
+        assert {kind for kind, _, _ in verdicts(old, new)} == {COMPATIBLE}
+
+    def test_read_only_to_writable_is_compatible(self):
+        old = catalogo(producto(field('notas', str, nullable=True, read_only=True),
+                                operations=WRITABLE))
+        new = catalogo(producto(field('notas', str, nullable=True),
+                                operations=WRITABLE))
+
+        assert only_verdict(old, new) == (COMPATIBLE, 'Producto.notas',
+                                          'can be written now')
+
+    def test_on_a_read_only_resource_write_semantics_change_nothing(self):
+        old = catalogo(producto(field('stock')))
+        new = catalogo(producto(field('stock', read_only=True)))
+
+        assert verdicts(old, new) == []
 
 
 class TestVersions:
@@ -254,4 +323,7 @@ class TestAsAProperty:
                 + list(spec.resources[1:]))
 
             assert diff(spec, smaller).fails, attempt
-            assert not diff(smaller, spec).fails, attempt
+            # Adding a field breaks only a create that now has to carry it.
+            required_on_create = (dropped.required
+                                  and 'create' in resource.operations)
+            assert diff(smaller, spec).fails is required_on_create, attempt

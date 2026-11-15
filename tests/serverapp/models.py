@@ -20,6 +20,8 @@ class Producto(models.Model):
     # Not in the contract: never sent, never filterable.
     coste = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     notas = models.TextField(blank=True, default='')
+    # Not editable: what a contract declaring it writable would drop.
+    actualizado = models.DateTimeField(auto_now=True, null=True)
 
     class Meta:
         app_label = 'serverapp'

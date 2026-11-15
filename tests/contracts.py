@@ -9,6 +9,10 @@ item path.
 Always seeded: a failure names a seed that replays it.
 """
 
+import datetime
+import decimal
+import uuid
+
 from remote_framework.contract import (
     LOOKUPS_BY_TYPE,
     OPERATIONS,
@@ -19,11 +23,30 @@ from remote_framework.contract import (
     ServiceSpec,
 )
 
+#: One default of each type, for fields that draw one.
+DEFAULTS = {
+    bool: True, int: 7, float: 2.5, decimal.Decimal: decimal.Decimal('19.99'),
+    str: 'x', datetime.date: datetime.date(2024, 2, 29),
+    datetime.datetime: datetime.datetime(2024, 1, 1, 9, 30,
+                                         tzinfo=datetime.timezone.utc),
+    uuid.UUID: uuid.UUID(int=42),
+}
 
-def draw_field(rng, name, field_type, listable, pk=False):
+
+def draw_field(rng, name, field_type, listable, pk=False, writable=True):
     nullable = not pk and rng.random() < 0.3
     allowed = LOOKUPS_BY_TYPE[field_type] + (('isnull',) if nullable else ())
+    # Write semantics (ADR-011): a client-assigned key now and then, read-only
+    # fields, and defaults -- None among them for a nullable field.
+    # The key is the server's to assign in most contracts, and the client's
+    # in some; other fields are writable in most.
+    read_only = rng.random() < 0.7 if pk else rng.random() < 0.2
+    extra = {}
+    if writable and not read_only and not pk and rng.random() < 0.3:
+        extra['default'] = (None if nullable and rng.random() < 0.3
+                            else DEFAULTS[field_type])
     return FieldSpec(
+        read_only=read_only, **extra,
         name=name, type=field_type, nullable=nullable, pk=pk,
         lookups=(rng.sample(allowed, rng.randint(0, len(allowed)))
                  if listable else ()),
@@ -40,10 +63,12 @@ def random_service(rng):
     for index in range(rng.randint(1, 3)):
         operations = rng.sample(OPERATIONS, rng.randint(1, len(OPERATIONS)))
         listable = 'list' in operations
+        writable = 'create' in operations or 'update' in operations
         pk = draw_field(rng, rng.choice(['id', 'slug', 'codigo']),
                         rng.choice(PK_TYPES), listable, pk=True)
         fields = [draw_field(rng, f'campo{n}', rng.choice(SCALAR_TYPES),
-                             listable) for n in range(rng.randint(0, 6))]
+                             listable, writable=writable)
+                  for n in range(rng.randint(0, 6))]
         fields.insert(rng.randint(0, len(fields)), pk)
         resources.append(ResourceSpec(name=f'Recurso{index}', fields=fields,
                                       operations=operations))

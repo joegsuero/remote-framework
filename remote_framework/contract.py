@@ -144,6 +144,31 @@ _METHOD_TYPES = (types.FunctionType, property, staticmethod, classmethod)
 _UNSET = object()
 
 
+class _NoDefault:
+    """The absence of a default: a create that omits the field is refused.
+
+    A singleton rather than ``None``, because ``None`` is a legitimate default
+    for an ``Optional`` field.
+    """
+
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self):
+        return 'NO_DEFAULT'
+
+    def __reduce__(self):
+        return (_NoDefault, ())
+
+
+#: The value of ``FieldSpec.default`` when the field has none.
+NO_DEFAULT = _NoDefault()
+
+
 def _type_name(value):
     if isinstance(value, type) and value in _TYPE_NAMES:
         return _TYPE_NAMES[value]
@@ -248,6 +273,39 @@ def _unlisted_capability_problems(fields, operations):
     return problems
 
 
+def _is_value_of(field_type, value):
+    """Whether ``value`` is exactly a ``field_type``, as a default must be.
+
+    Strict on purpose. ``True`` is an ``int`` to Python and a different JSON
+    value; a ``datetime`` is a ``date`` to Python and a different wire form; a
+    float default for a ``Decimal`` would carry the float's rounding into
+    every record that omits the field.
+    """
+    if isinstance(value, bool) or field_type is bool:
+        return isinstance(value, bool) and field_type is bool
+    if field_type is float:
+        return isinstance(value, (int, float))
+    if field_type is datetime.date:
+        return (isinstance(value, datetime.date)
+                and not isinstance(value, datetime.datetime))
+    return isinstance(value, field_type)
+
+
+def _unwritten_default_problems(fields, operations):
+    """A default on a resource that accepts no write.
+
+    A default applies when a create or a replace omits the field. Without
+    either it never applies, and an exported document -- which writes defaults
+    in the bodies of those writes -- could not carry it either.
+    """
+    if 'create' in operations or 'update' in operations:
+        return []
+    return [f"{field.name} has a default, but the resource allows neither "
+            f"'create' nor 'update', the only operations a default applies "
+            f"to. Allow one of them, or drop the default"
+            for field in fields if field.has_default]
+
+
 def _flag_problems(name, **flags):
     return [f"{name}: {option} must be True or False, not {value!r}"
             for option, value in flags.items() if not isinstance(value, bool)]
@@ -276,20 +334,43 @@ class FieldSpec:
     searchable: bool = False
     orderable: bool = False
     max_length: typing.Optional[int] = None
+    #: Set by the server: never in a write's body. ``None`` means "what the
+    #: field's role implies" -- read-only for the primary key, whose identity
+    #: the server assigns unless the contract says otherwise (ADR-011).
+    read_only: typing.Optional[bool] = None
+    #: What a create that omits the field stores, or :data:`NO_DEFAULT`.
+    default: object = NO_DEFAULT
 
     def __post_init__(self):
+        if self.read_only is None:
+            object.__setattr__(self, 'read_only', self.pk is True)
         problems = self._problems()
         if problems:
             raise ContractError(f'field {self.name!r}', problems)
         object.__setattr__(self, 'lookups',
                            _canonical(self.lookups, LOOKUPS))
 
+    @property
+    def has_default(self):
+        return self.default is not NO_DEFAULT
+
+    @property
+    def required(self):
+        """Whether a create has to carry this field.
+
+        Writable, never null and without a default. Derived, not declared: a
+        separate ``required=`` would be a fourth source that could contradict
+        the other three.
+        """
+        return not self.read_only and not self.nullable and not self.has_default
+
     def _problems(self):
         name = self.name
         problems = _field_name_problems(name)
         problems += _flag_problems(name, nullable=self.nullable, pk=self.pk,
                                    searchable=self.searchable,
-                                   orderable=self.orderable)
+                                   orderable=self.orderable,
+                                   read_only=self.read_only)
 
         if self.type not in SCALAR_TYPES:
             problems.append(_unsupported_type(name, self.type))
@@ -326,7 +407,39 @@ class FieldSpec:
                   or self.max_length < 1):
                 problems.append(f"{name}: max_length must be a positive "
                                 f"integer, not {self.max_length!r}")
+        problems += self._default_problems(type_name)
         return problems
+
+    def _default_problems(self, type_name):
+        name = self.name
+        if not self.has_default:
+            return []
+        if self.read_only is True:
+            return [f"{name}: it is read-only, so no write carries it and a "
+                    f"default would never apply. The server sets it; drop the "
+                    f"default, or make the field writable"]
+        if self.pk is True:
+            return [f"{name}: a primary key cannot have a default: every "
+                    f"record would get the same identity"]
+        value = self.default
+        if value is None:
+            if self.nullable is True:
+                return []
+            return [f"{name}: default=None on a field that is never null. "
+                    f"Declare it Optional[{type_name}], or give a {type_name}"]
+        if not _is_value_of(self.type, value):
+            return [f"{name}: the default has to be a {type_name}, not a "
+                    f"{type(value).__name__}: it is stored as it is, and sent "
+                    f"back in the field's wire form"]
+        if (self.type is datetime.datetime and value.utcoffset() is None):
+            return [f"{name}: a datetime default needs a time zone. The wire "
+                    f"form of a datetime carries its offset (RFC 3339), and a "
+                    f"naive one has none to send"]
+        if (self.type is str and self.max_length is not None
+                and len(value) > self.max_length):
+            return [f"{name}: the default is longer than max_length "
+                    f"({self.max_length}), so it could never be stored"]
+        return []
 
     def _lookup_problems(self, type_name):
         name = self.name
@@ -379,6 +492,7 @@ class ResourceSpec:
         else:
             problems += _pk_count_problems(sum(f.pk for f in fields))
             problems += _unlisted_capability_problems(fields, operations)
+            problems += _unwritten_default_problems(fields, operations)
             names = [f.name for f in fields]
             problems += [f"field {name!r} is declared more than once"
                          for name in sorted({n for n in names
@@ -507,13 +621,16 @@ class Field:
     on the line that has it rather than a capability quietly left off.
     """
 
-    __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length')
+    __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length',
+                 'read_only', 'default')
 
     _DEFAULTS = {'pk': False, 'filterable': False, 'searchable': False,
-                 'orderable': False, 'max_length': None}
+                 'orderable': False, 'max_length': None, 'read_only': None,
+                 'default': NO_DEFAULT}
 
     def __init__(self, *, pk=False, filterable=False, searchable=False,
-                 orderable=False, max_length=None):
+                 orderable=False, max_length=None, read_only=None,
+                 default=NO_DEFAULT):
         # Stored as written and validated with the type, which is not known
         # until the resource that holds this field is complete.
         self.pk = pk
@@ -521,6 +638,8 @@ class Field:
         self.searchable = searchable
         self.orderable = orderable
         self.max_length = max_length
+        self.read_only = read_only
+        self.default = default
 
     def __repr__(self):
         options = ', '.join(f'{option}={getattr(self, option)!r}'
@@ -630,7 +749,9 @@ def _field_from_declaration(cls, name, annotation, declared):
                          pk=declared.pk, lookups=lookups,
                          searchable=declared.searchable,
                          orderable=declared.orderable,
-                         max_length=declared.max_length)
+                         max_length=declared.max_length,
+                         read_only=declared.read_only,
+                         default=declared.default)
     except ContractError as error:
         return None, list(error.problems) + problems
     if problems:
@@ -690,9 +811,10 @@ def _resource_from_class(cls, operations):
             declared = Field()
         elif not isinstance(declared, Field):
             problems.append(
-                f"{name} has a plain default ({type(declared).__name__}); "
-                f"defaults are not part of a contract yet. Write "
-                f"{name}: <type> = Field(...), or leave the value off")
+                f"{name} has a plain value ({type(declared).__name__}). A "
+                f"default goes in Field(default=...), so that a contract "
+                f"never takes a stray class attribute for one: write "
+                f"{name}: <type> = Field(default=...)")
             continue
 
         # Counted from the declaration, not from the specs that were built:
@@ -711,6 +833,7 @@ def _resource_from_class(cls, operations):
     problems += _pk_count_problems(declared_pks)
     if not operation_problems:
         problems += _unlisted_capability_problems(fields, canonical_operations)
+        problems += _unwritten_default_problems(fields, canonical_operations)
 
     if problems:
         raise ContractError(cls.__qualname__, problems)

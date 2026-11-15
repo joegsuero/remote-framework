@@ -232,8 +232,11 @@ it is sent; one that breaks it is a 500 and a log line, not an answer a
 client would misread. `serve()` refuses to start on a model it could not
 honour -- a column that admits NULL for a field the contract says is never
 null, a column longer than the contract's `max_length` -- rather than failing
-on the first request. Early days: the client is still a `RemoteModel` you
-declare by hand.
+on the first request. What a write requires comes from the contract, not the
+model: a field is required on create unless it is `Optional`, has a
+`Field(default=...)` or is `Field(read_only=True)`, and the primary key is the
+server's to assign unless declared `Field(pk=True, read_only=False)`. Early
+days: the client is still a `RemoteModel` you declare by hand.
 
 ---
 

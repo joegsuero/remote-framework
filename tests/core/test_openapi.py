@@ -162,7 +162,8 @@ class TestPaths:
 
 class TestSchemas:
     @pytest.mark.parametrize('name, expected', [
-        ('id', {'type': 'integer', 'format': 'int64'}),
+        # The key is the server's to assign unless the contract says otherwise.
+        ('id', {'type': 'integer', 'format': 'int64', 'readOnly': True}),
         ('nombre', {'type': 'string', 'maxLength': 100}),
         ('precio', {'type': 'string', 'format': 'decimal'}),
         ('stock', {'type': ['integer', 'null'], 'format': 'int64'}),
@@ -188,12 +189,30 @@ class TestSchemas:
         assert 'additionalProperties' not in (
             document['components']['schemas']['Producto'])
 
-    def test_a_write_requires_nothing_the_contract_does_not_say(self, document):
-        write = document['components']['schemas']['Producto.Write']
+    def test_a_create_requires_what_is_writable_never_null_and_has_no_default(
+            self, document):
+        create = document['components']['schemas']['Producto.Create']
 
-        assert 'required' not in write
-        assert write['properties'] == (
-            document['components']['schemas']['Producto']['properties'])
+        assert create['required'] == ['nombre', 'precio', 'activo', 'ratio',
+                                      'alta']
+        # Optional fields are writable and not required; the server-assigned
+        # key is not in the body at all.
+        assert 'stock' in create['properties'] and 'id' not in create['properties']
+
+    def test_a_put_requires_the_same_and_a_patch_nothing(self, document):
+        schemas = document['components']['schemas']
+
+        assert schemas['Producto.Write']['required'] == \
+            schemas['Producto.Create']['required']
+        assert 'required' not in schemas['Producto.Patch']
+
+    def test_each_write_names_its_own_body(self, document):
+        item = document['paths']['/v1/productos/{id}/']
+        body = lambda op: op['requestBody']['content']['application/json']['schema']['$ref']  # noqa: E731
+
+        assert body(document['paths']['/v1/productos/']['post']).endswith('.Create')
+        assert body(item['put']).endswith('.Write')
+        assert body(item['patch']).endswith('.Patch')
 
     def test_a_list_answers_a_page(self, document):
         page = document['components']['schemas']['Producto.Page']
@@ -212,8 +231,83 @@ class TestSchemas:
 
         schemas = to_openapi(contract_of(Errores))['components']['schemas']
 
-        assert list(schemas) == ['Error', 'Error.Page', 'Error.Write',
+        assert list(schemas) == ['Error', 'Error.Page', 'Error.Create',
                                  'remote.Error', 'remote.ValidationError']
+
+
+class TestWriteSemantics:
+    """ADR-011, as the document writes it and reads it back."""
+
+    @staticmethod
+    def pedidos():
+        @service(name='pedidos', version='v1')
+        class Pedidos:
+            class Pedido(Resource, operations=['get', 'create', 'update']):
+                codigo: str = Field(pk=True, read_only=False, max_length=20)
+                total: Decimal = Field(default=Decimal('0.00'))
+                notas: Optional[str] = Field(default=None)
+                estado: str = Field(default='abierto')
+                alta: datetime.datetime = Field(read_only=True)
+                entrega: Optional[datetime.date] = Field(
+                    default=datetime.date(2024, 1, 1))
+
+        return contract_of(Pedidos)
+
+    def test_a_default_is_written_in_its_wire_form_where_it_applies(self):
+        schemas = to_openapi(self.pedidos())['components']['schemas']
+
+        assert schemas['Pedido.Create']['properties']['total']['default'] == '0.00'
+        assert schemas['Pedido.Create']['properties']['entrega']['default'] == '2024-01-01'
+        assert schemas['Pedido.Create']['properties']['notas']['default'] is None
+        # A PATCH changes what it carries and nothing else: no defaults there.
+        assert 'default' not in schemas['Pedido.Patch']['properties']['total']
+
+    def test_a_client_assigned_key_is_required_on_create_and_absent_from_put(self):
+        schemas = to_openapi(self.pedidos())['components']['schemas']
+
+        assert schemas['Pedido.Create']['required'] == ['codigo']
+        assert 'codigo' not in schemas['Pedido.Write']['properties']
+
+    def test_a_read_only_field_is_marked_and_kept_out_of_every_body(self):
+        schemas = to_openapi(self.pedidos())['components']['schemas']
+
+        assert schemas['Pedido']['properties']['alta']['readOnly'] is True
+        assert all('alta' not in schemas[f'Pedido.{body}']['properties']
+                   for body in ('Create', 'Write', 'Patch'))
+
+    def test_it_reads_back_as_the_same_contract(self):
+        assert loads(dumps(self.pedidos())) == self.pedidos()
+
+    def test_the_document_is_valid_openapi(self):
+        validate(to_openapi(self.pedidos()))
+
+    def test_a_hand_edited_required_list_is_refused(self):
+        document = to_openapi(self.pedidos())
+        document['components']['schemas']['Pedido.Create']['required'] = []
+
+        with pytest.raises(ContractError, match='Pedido.Create: its required'):
+            from_openapi(document)
+
+    def test_a_binding_1_document_still_reads(self):
+        # What binding 1 meant: one Write body requiring nothing, the key the
+        # server's, every other field writable and without a default.
+        document = to_openapi(catalogo())
+        document['x-remote-binding'] = 1
+        schemas = document['components']['schemas']
+        for schema in schemas.values():
+            for value in schema.get('properties', {}).values():
+                value.pop('readOnly', None)
+        properties = dict(schemas['Producto']['properties'])
+        for body in ('Create', 'Write', 'Patch'):
+            schemas.pop(f'Producto.{body}')
+        schemas['Producto.Write'] = {'type': 'object', 'properties': properties}
+        for operation in (document['paths']['/v1/productos/']['post'],
+                          document['paths']['/v1/productos/{id}/']['put'],
+                          document['paths']['/v1/productos/{id}/']['patch']):
+            operation['requestBody']['content']['application/json']['schema'] = {
+                '$ref': '#/components/schemas/Producto.Write'}
+
+        assert from_openapi(document) == catalogo()
 
 
 class TestTheListParameters:
@@ -482,9 +576,9 @@ class TestOnlyTheBindingIsRead:
         assert 'a service the client cannot talk to' in problem
 
     def test_another_binding_is_refused(self):
-        problem = the_problem(edited(lambda d: d.update({'x-remote-binding': 2})))
+        problem = the_problem(edited(lambda d: d.update({'x-remote-binding': 3})))
 
-        assert 'written under binding 2' in problem
+        assert 'written under binding 3' in problem
 
     def test_another_openapi_version_is_refused(self):
         assert "OpenAPI '3.0.3'" in the_problem(
@@ -508,7 +602,7 @@ class TestEachRuleIsChecked:
                 '/v1/productos/')
 
         assert the_problem(edited(move)).startswith(
-            'path /api/productos/: not where binding 1 serves')
+            'path /api/productos/: not where binding 2 serves')
 
     def test_update_is_put_and_patch_together(self):
         def drop_patch(document):
@@ -522,7 +616,7 @@ class TestEachRuleIsChecked:
             item['post'] = item['put']
 
         assert the_problem(edited(post_to_an_item)).startswith(
-            'POST /v1/productos/{id}/: binding 1 serves no operation there')
+            'POST /v1/productos/{id}/: binding 2 serves no operation there')
 
     def test_in_as_repeated_keys_is_refused(self):
         # The server keeps the last of repeated keys; a client generated from

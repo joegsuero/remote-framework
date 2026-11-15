@@ -11,7 +11,9 @@ contract, talking to a server that now serves the new one.
   field, a lookup, a search, an ordering. So does changing a type, letting a
   field become null, or identifying records by another field.
 - Tightening what a write accepts -- a shorter ``max_length``, a field that no
-  longer takes null -- breaks only a resource that accepts writes.
+  longer takes null -- breaks only a resource that accepts writes. So does
+  changing what a write means (ADR-011): a field a create now requires, a
+  writable field turned read-only, a default removed or changed.
 - Adding anything, or loosening it, is compatible.
 
 Within one version a breaking change fails; that is what ``remote contract
@@ -131,6 +133,7 @@ def _resource_changes(old, new):
             f'of every record changes'))
 
     writable = any(op in new.operations for op in _WRITES)
+    creates = 'create' in new.operations
     old_fields = {f.name: f for f in old.fields}
     new_fields = {f.name: f for f in new.fields}
     for field_name, before in old_fields.items():
@@ -143,8 +146,16 @@ def _resource_changes(old, new):
                 'one that filters, searches or orders by it is refused'))
         else:
             changes += _field_changes(where, before, after, writable)
-    changes += [Change(COMPATIBLE, f'{name}.{field_name}', 'was added')
-                for field_name in new_fields if field_name not in old_fields]
+            changes += _write_changes(where, before, after, writable, creates)
+    for field_name, added in new_fields.items():
+        if field_name in old_fields:
+            continue
+        changes.append(
+            Change(BREAKING, f'{name}.{field_name}',
+                   'was added as required on create: a client that does not '
+                   'send it is refused')
+            if creates and added.required else
+            Change(COMPATIBLE, f'{name}.{field_name}', 'was added'))
     return changes
 
 
@@ -194,6 +205,41 @@ def _field_changes(where, old, new, writable):
         changes.append(Change(COMPATIBLE, where, 'can be ordered by now'))
 
     changes += _length_changes(where, old.max_length, new.max_length, writable)
+    return changes
+
+
+def _write_changes(where, old, new, writable, creates):
+    """What a write means for one field: required, read-only, default."""
+    if not writable:
+        return []
+    changes = []
+    if creates and new.required and not old.required:
+        changes.append(Change(
+            BREAKING, where,
+            'is required on create now: a client that does not send it is '
+            'refused'))
+    elif creates and old.required and not new.required:
+        changes.append(Change(COMPATIBLE, where, 'is no longer required on create'))
+
+    if new.read_only and not old.read_only:
+        changes.append(Change(
+            BREAKING, where,
+            'is read-only now: a value a client writes to it is ignored'))
+    elif old.read_only and not new.read_only:
+        changes.append(Change(COMPATIBLE, where, 'can be written now'))
+
+    if old.has_default and not new.has_default and not new.read_only:
+        changes.append(Change(
+            BREAKING, where,
+            f'has no default now: a create that omits it used to store '
+            f'{old.default!r}'))
+    elif old.has_default and new.has_default and old.default != new.default:
+        changes.append(Change(
+            BREAKING, where,
+            f'defaults to {new.default!r} instead of {old.default!r}: a create '
+            f'that omits it stores another value'))
+    elif new.has_default and not old.has_default:
+        changes.append(Change(COMPATIBLE, where, f'defaults to {new.default!r} now'))
     return changes
 
 
