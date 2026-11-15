@@ -341,6 +341,18 @@ what they are.
 
 ### Added
 
+- **An asynchronous HTTP backend (ADR-020).**
+  `remote_framework.backends.async_http.AsyncHttpBackend` drives the same
+  request policy with `drive_async` over `httpcore` (the new `async` extra):
+  `alist`, `aget`, `acreate`, `aupdate`, `apatch`, `adelete`, `arequest`. A
+  network backend of its own dials the address the validator approved and a
+  stream of its own checks the peer's SPIFFE ID after the handshake, before
+  the request is written; tested against real sockets and TLS handshakes. It
+  never uses a proxy. `RemoteQuerySet` gains Django's async names -- `async
+  for`, `acount`, `aget`, `afirst`, `aexists`, `acreate` -- and the generated
+  client checks the contract before an awaited request too. `Fake` gains
+  `async_backend()` and `async_client()`.
+
 - **Deprecation (ADR-019).** `Field(deprecated='use x')` travels in OpenAPI
   (`deprecated: true` plus the reason) and makes the generated client warn
   once per process when the field is filtered, ordered or written.

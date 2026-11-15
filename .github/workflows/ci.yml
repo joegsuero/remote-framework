@@ -567,6 +567,19 @@ jobs:
               raise SystemExit("remote_framework.server imported without DRF")
           PY
 
+      - name: The async backend says which extra it needs
+        # httpcore is the async extra; the bare wheel does not install it.
+        run: |
+          /tmp/core/bin/python - <<'PY'
+          try:
+              import remote_framework.backends.async_http  # noqa: F401
+          except ImportError as exc:
+              assert "django-remote-framework[async]" in str(exc), exc
+              print("the async backend is absent, and it says how to install it")
+          else:
+              raise SystemExit("async_http imported without httpcore")
+          PY
+
       - name: PyJWT must stay optional
         run: |
           /tmp/clean/bin/python - <<'PY'

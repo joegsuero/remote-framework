@@ -428,34 +428,85 @@ class RemoteQuerySet:
             raise IndexError("Index out of range")
         return self.model(**raw[0])
 
+    def _materialise(self, item):
+        """One raw record as this queryset answers it: raw, values, values_list or model."""
+        if self._raw_mode:
+            return item
+        if self._values_fields is not None:
+            return ({k: item.get(k) for k in self._values_fields}
+                    if self._values_fields else item)
+        if self._values_list_fields is not None:
+            if self._values_list_flat:
+                return item.get(self._values_list_fields[0])
+            return tuple(item.get(f) for f in self._values_list_fields)
+        return self.model(**item)
+
     def __iter__(self):
         """Make QuerySet iterable. Supports values() and values_list() modes."""
         try:
             for item in self._fetch_raw():
-                # Handle raw mode
-                if self._raw_mode:
-                    yield item
-                    continue
-
-                if self._values_fields is not None:
-                    # values() mode: return dicts with selected fields
-                    if self._values_fields:
-                        yield {k: item.get(k) for k in self._values_fields}
-                    else:
-                        yield item  # All fields
-                elif self._values_list_fields is not None:
-                    # values_list() mode: return tuples
-                    if self._values_list_flat:
-                        yield item.get(self._values_list_fields[0])
-                    else:
-                        yield tuple(item.get(f) for f in self._values_list_fields)
-                else:
-                    yield self.model(**item)
+                yield self._materialise(item)
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
             raise RemoteConnectionError(
                 f"Failed to iterate over queryset: {e}")
+
+    # === ASYNC: THE NAMES OF DJANGO'S ASYNC ORM ===
+    #
+    # Over a backend with an awaitable ``alist`` (AsyncHttpBackend). The query
+    # is built the same way; only the fetch is awaited.
+
+    async def _afetch_raw(self):
+        if self._cached_raw is not None:
+            return self._cached_raw
+        alist = getattr(self._backend, 'alist', None)
+        if alist is None:
+            raise TypeError(
+                f'{type(self._backend).__name__} is synchronous: iterate this '
+                f'queryset without async, or use AsyncHttpBackend')
+        merged = self._filters.copy()
+        for key, value in self._excludes.items():
+            merged[f'exclude__{key}'] = value
+        data = await alist(self.model, filters=merged, limit=self._limit,
+                           offset=self._offset, ordering=self._ordering)
+        self._cached_raw = data.get('results', [])
+        self._cached_count = data.get('count', len(self._cached_raw))
+        return self._cached_raw
+
+    async def __aiter__(self):
+        for item in await self._afetch_raw():
+            yield self._materialise(item)
+
+    async def acount(self):
+        if self._cached_count is not None:
+            return self._cached_count
+        clone = self._clone()
+        clone._limit = 0
+        await clone._afetch_raw()
+        self._cached_count = clone._cached_count
+        return self._cached_count
+
+    async def aget(self, **kwargs):
+        queryset = self.filter(**kwargs) if kwargs else self
+        results = [item async for item in queryset[:2]]
+        if not results:
+            raise ObjectDoesNotExist(
+                f"{self.model._meta.object_name} matching query does not exist.")
+        if len(results) > 1:
+            raise MultipleObjectsReturned(
+                f"get() returned more than one {self.model._meta.object_name}")
+        return results[0]
+
+    async def afirst(self):
+        raw = await self.limit(1)._afetch_raw()
+        return self._materialise(raw[0]) if raw else None
+
+    async def aexists(self):
+        return bool(await self.limit(1)._afetch_raw())
+
+    async def acreate(self, **kwargs):
+        return await self._backend.acreate(self.model, data=kwargs)
 
     def __getitem__(self, key):
         """Support slicing and index access."""

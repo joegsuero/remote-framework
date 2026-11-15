@@ -109,6 +109,11 @@ class ContractQuerySet(RemoteQuerySet):
             self._check()
         return super()._fetch_raw()
 
+    async def _afetch_raw(self):
+        if self._cached_raw is None:
+            self._check()
+        return await super()._afetch_raw()
+
     def _check(self):
         resource = self.model.resource
         merged = dict(self._filters)
@@ -163,6 +168,15 @@ class ResourceClient:
         """The record with key ``pk``, fetched from its item URL."""
         self._require('get')
         return self._backend.get(self._model, pk)
+
+    async def aget(self, pk):
+        self._require('get')
+        return await self._backend.aget(self._model, pk)
+
+    async def acreate(self, **values):
+        self._require('create')
+        _warn_deprecated(self.resource, values)
+        return await self._backend.acreate(self._model, values)
 
     def create(self, **values):
         self._require('create')

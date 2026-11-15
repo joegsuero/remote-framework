@@ -1,0 +1,352 @@
+"""The asynchronous HTTP backend: the same policy, driven over ``httpcore``.
+
+Task 3.1 of the plan, and the reason the policy was rewritten as a generator
+(ADR-010): :class:`AsyncHttpBackend` is the synchronous backend's
+configuration, binding and policy, with two things replaced -- the driver,
+which awaits the policy's :class:`~remote_framework.pipeline.Send` and
+:class:`~remote_framework.pipeline.Sleep` effects instead of blocking on them,
+and the transport.
+
+The transport is ``httpcore``, not ``requests`` and not ``httpx``. The policy
+needs one thing from it, "send this", and ``httpcore``'s connection pool takes
+a network backend of its own, publicly. That is what keeps the two controls
+the synchronous transport enforces on ``urllib3``:
+
+- **The address pin.** :class:`_PinnedNetworkBackend` dials the address the
+  validator approved for the host, never a second lookup of the name; the name
+  still goes to TLS for SNI and for the certificate check.
+- **The peer's workload identity.** :class:`_VerifiedStream` checks the SPIFFE
+  ID right after the handshake, before a byte of the request is written.
+
+Neither degrades silently: the integration tests run both against real
+sockets and real TLS handshakes. ADR-020 has the reasoning.
+
+Proxies are never used: there is no environment lookup at all, and a proxy
+passed explicitly is refused, since a proxied connection cannot be pinned.
+Needs the ``async`` extra (``httpcore[asyncio]``).
+"""
+
+import asyncio
+import json
+import ssl
+from urllib.parse import urlencode, urlsplit, urlunsplit
+
+try:
+    import httpcore
+except ImportError as error:  # pragma: no cover - depends on the extras
+    raise ImportError(
+        "remote_framework.backends.async_http sends requests with httpcore, which "
+        "is not installed. Install the async extra: "
+        "pip install 'django-remote-framework[async]'") from error
+
+from ..codec import dumps
+from ..exceptions import ConfigurationError, RemoteConnectionError
+from ..pipeline import REMOTE_EXCEPTIONS, Sleep, TransportError, TransportTimeout
+from ..querystring import MatchesNothing
+from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
+from .http import HttpBackend, logger
+
+_REDIRECTS = (301, 302, 303, 307, 308)
+
+
+# --- THE NETWORK: PINNED, AND VERIFIED ---------------------------------------
+
+class _VerifiedStream(httpcore.AsyncNetworkStream):
+    """A stream whose TLS handshake is followed by the workload identity check."""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    async def read(self, max_bytes, timeout=None):
+        return await self._stream.read(max_bytes, timeout=timeout)
+
+    async def write(self, buffer, timeout=None):
+        await self._stream.write(buffer, timeout=timeout)
+
+    async def aclose(self):
+        await self._stream.aclose()
+
+    def get_extra_info(self, info):
+        return self._stream.get_extra_info(info)
+
+    async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+        stream = await self._stream.start_tls(ssl_context, server_hostname=server_hostname,
+                                              timeout=timeout)
+        verifier = current_peer_verifier()
+        if verifier is not None:
+            try:
+                verifier.verify(stream.get_extra_info('ssl_object'))
+            except BaseException:
+                # An unacceptable peer is never left holding an open socket,
+                # and never sees the request.
+                await stream.aclose()
+                raise
+        return _VerifiedStream(stream)
+
+
+class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
+    """Dial the address the validator approved for the host, not the host's name."""
+
+    def __init__(self, inner=None):
+        self._inner = inner or httpcore.AnyIOBackend()
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None,
+                          socket_options=None):
+        addresses = current_pin(host) or (host,)
+        last_error = None
+        for address in addresses:
+            # Each address cleared the same policy; trying the next keeps the
+            # failover a multi-record name has, as the synchronous pin does.
+            try:
+                stream = await self._inner.connect_tcp(
+                    address, port, timeout=timeout, local_address=local_address,
+                    socket_options=socket_options)
+                return _VerifiedStream(stream)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as error:
+                last_error = error
+        raise last_error
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise httpcore.ConnectError('unix sockets are not part of this transport')
+
+    async def sleep(self, seconds):
+        await self._inner.sleep(seconds)
+
+
+# --- THE RESPONSE THE POLICY READS -------------------------------------------
+
+class AsyncResponse:
+    """The part of a response the policy and the backend read."""
+
+    def __init__(self, status, headers, content, url):
+        self.status_code = status
+        self.headers = {name.decode('latin-1').lower(): value.decode('latin-1')
+                        for name, value in headers}
+        self.content = content
+        self.url = url
+        self.is_redirect = status in _REDIRECTS and 'location' in self.headers
+
+    @property
+    def text(self):
+        return self.content.decode('utf-8', errors='replace')
+
+    def json(self):
+        return json.loads(self.content.decode('utf-8'))
+
+
+# --- THE TRANSPORT ------------------------------------------------------------
+
+def _ssl_context(tls):
+    """The TLS posture of a :class:`~remote_framework.tls.TLSConfig`, as a context."""
+    verify = tls.requests_verify
+    if verify is False:
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    elif isinstance(verify, str):
+        context = ssl.create_default_context(cafile=None if _is_dir(verify) else verify,
+                                             capath=verify if _is_dir(verify) else None)
+    else:
+        import certifi
+        context = ssl.create_default_context(cafile=certifi.where())
+    if tls.client_cert:
+        context.load_cert_chain(tls.client_cert, tls.client_key)
+    verifier = tls.spiffe_verifier
+    if verifier is not None and verifier.replaces_hostname_check and verify is not False:
+        # A workload certificate usually has no DNS SAN; the SPIFFE check in
+        # _VerifiedStream replaces the hostname match, never just drops it.
+        context.check_hostname = False
+    return context
+
+
+def _is_dir(path):
+    import os
+    return os.path.isdir(path)
+
+
+class HttpcoreTransport:
+    """Performs each :class:`~remote_framework.pipeline.Send`, asynchronously."""
+
+    def __init__(self, backend):
+        self.backend = backend
+        self.rotation = backend.transport.rotation
+        self._pool = None
+
+    def _connection_pool(self):
+        if self._pool is None:
+            self._pool = httpcore.AsyncConnectionPool(
+                ssl_context=_ssl_context(self.backend.tls),
+                network_backend=_PinnedNetworkBackend())
+        return self._pool
+
+    async def _drop_pool_if_rotated(self):
+        if self.rotation is not None and self.rotation.rotated() and self._pool is not None:
+            logger.info('TLS material rotated; reopening connections so the new '
+                        'certificate is presented.')
+            pool, self._pool = self._pool, None
+            await pool.aclose()
+
+    async def send(self, effect):
+        if effect.kwargs.get('proxies'):
+            raise ConfigurationError(
+                'A proxy is configured for this request, and the asynchronous '
+                'transport never uses one: the proxy would resolve the name itself, '
+                'so the address this process validated would not be the one reached.')
+        await self._drop_pool_if_rotated()
+        url, body, headers = self._prepare(effect)
+        target = urlsplit(url)
+        timeout = effect.timeout
+        extensions = {} if timeout is None else {'timeout': {
+            'connect': timeout, 'read': timeout, 'write': timeout, 'pool': timeout}}
+        try:
+            with pinned_to(target.hostname, effect.approved), \
+                    peer_must_be(self.backend.tls.spiffe_verifier):
+                response = await self._connection_pool().request(
+                    effect.method, url, headers=list(headers.items()), content=body,
+                    extensions=extensions)
+        except httpcore.TimeoutException as error:
+            raise TransportTimeout(error) from error
+        except (httpcore.NetworkError, httpcore.ProtocolError, httpcore.ConnectError,
+                httpcore.UnsupportedProtocol, ssl.SSLError, OSError) as error:
+            raise TransportError(error) from error
+        return AsyncResponse(response.status, response.headers, response.content, url)
+
+    def _prepare(self, effect):
+        """URL with its query string, body bytes and headers, as requests would build them."""
+        kwargs = effect.kwargs
+        target = urlsplit(effect.url)
+        params = kwargs.get('params') or {}
+        query = urlencode({k: str(v) for k, v in params.items()}) if params else target.query
+        url = urlunsplit((target.scheme, target.netloc, target.path or '/', query, ''))
+        headers = {**self.backend.session.headers, **(kwargs.get('headers') or {})}
+        # requests asks for gzip and decompresses; httpcore does neither, so
+        # an encoded answer would reach the JSON parser compressed.
+        headers.pop('Accept-Encoding', None)
+        headers.setdefault('Host', target.netloc)
+        body = b''
+        if kwargs.get('json') is not None:
+            body = dumps(kwargs['json']).encode('utf-8')
+            headers['Content-Type'] = 'application/json'
+        elif kwargs.get('data') is not None:
+            body = kwargs['data'] if isinstance(kwargs['data'], bytes) \
+                else str(kwargs['data']).encode('utf-8')
+        if body:
+            headers['Content-Length'] = str(len(body))
+        signer = self.backend.signer
+        if signer is not None:
+            path = target.path + (f'?{query}' if query else '')
+            headers.update(signer.headers_for(effect.method, path, body))
+        return url, body, {k: str(v) for k, v in headers.items()}
+
+    async def aclose(self):
+        if self._pool is not None:
+            pool, self._pool = self._pool, None
+            await pool.aclose()
+
+
+async def drive_async(policy, perform):
+    """:func:`~remote_framework.pipeline.drive`, awaiting each effect."""
+    try:
+        effect = next(policy)
+        while True:
+            try:
+                outcome = await perform(effect)
+            except BaseException as error:
+                effect = policy.throw(error)
+            else:
+                effect = policy.send(outcome)
+    except StopIteration as done:
+        return done.value
+
+
+# --- THE BACKEND ---------------------------------------------------------------
+
+class AsyncHttpBackend(HttpBackend):
+    """``HttpBackend``'s configuration and policy, awaited.
+
+    Built exactly as the synchronous backend is -- settings, security
+    profile, TLS, auth, signing, the circuit breaker -- and used through the
+    ``a``-prefixed methods: ``alist``, ``aget``, ``acreate``, ``aupdate``,
+    ``apatch``, ``adelete``, ``arequest``. Close it with :meth:`aclose`.
+
+    The auth refresh of ``jwt`` and ``oauth2`` still makes its own blocking
+    request inside the policy; with those methods, prefer the synchronous
+    backend or a token source (``service_token``).
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.async_transport = HttpcoreTransport(self)
+
+    async def _arequest_with_retry(self, method, url, **kwargs):
+        async def perform(effect):
+            if isinstance(effect, Sleep):
+                await asyncio.sleep(effect.seconds)
+                return None
+            return await self.async_transport.send(effect)
+        return await drive_async(self._policy(method, url, **kwargs), perform)
+
+    async def _call(self, operation, method, url, **kwargs):
+        try:
+            response = await self._arequest_with_retry(method, url, **kwargs)
+            return self._handle_response(response, operation)
+        except REMOTE_EXCEPTIONS:
+            raise
+        except Exception as error:
+            raise RemoteConnectionError(f'Unexpected error during {operation}: {error}')
+
+    async def alist(self, model, filters=None, limit=None, offset=None, ordering=None):
+        """:meth:`HttpBackend.list`, following pages the same way."""
+        try:
+            self._build_query_params(filters, limit, offset, ordering)
+        except MatchesNothing:
+            return {'results': [], 'count': 0}
+        url = self._build_url(model)
+        items, total, position = [], None, offset
+        while True:
+            wanted = None if limit is None else limit - len(items)
+            params = self._build_query_params(filters, wanted, position, ordering)
+            data = await self._call(f'LIST {model.__name__}', 'GET', url, params=params)
+            page, total = self._extract_list_data(data)
+            items += page
+            if not self._more_after(data, page, limit, items,
+                                    (position or 0) + len(page), total):
+                break
+            position = (position or 0) + len(page)
+        if limit is not None and limit > 0:
+            items = items[:limit]
+        return {'results': items, 'count': total}
+
+    async def aget(self, model, remote_id):
+        data = await self._call(f'GET {model.__name__} {remote_id}', 'GET',
+                                self._build_url(model, remote_id))
+        return model(**data)
+
+    async def acreate(self, model, data):
+        result = await self._call(f'CREATE {model.__name__}', 'POST', self._build_url(model),
+                                  json=data)
+        return model(**result)
+
+    async def aupdate(self, model, remote_id, data):
+        result = await self._call(f'UPDATE {model.__name__} {remote_id}', 'PUT',
+                                  self._build_url(model, remote_id), json=data)
+        return model(**result)
+
+    async def apatch(self, model, remote_id, data):
+        result = await self._call(f'PATCH {model.__name__} {remote_id}', 'PATCH',
+                                  self._build_url(model, remote_id), json=data)
+        return model(**result)
+
+    async def adelete(self, model, remote_id):
+        return await self._call(f'DELETE {model.__name__} {remote_id}', 'DELETE',
+                                self._build_url(model, remote_id))
+
+    async def arequest(self, method, url, **kwargs):
+        if not url.startswith(('http://', 'https://')):
+            from urllib.parse import urljoin
+            url = urljoin(f"{self.base_url.rstrip('/')}/", url.lstrip('/'))
+        self._url_validator.validate(url)
+        return await self._call(f'RAW {method} {url}', method, url, **kwargs)
+
+    async def aclose(self):
+        await self.async_transport.aclose()

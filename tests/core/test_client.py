@@ -240,3 +240,44 @@ def test_a_deprecated_server_is_reported_once_per_host(monkeypatch, caplog):
 
     found = [w for w in caught if w.category is DeprecationWarning]
     assert len(found) == 1 and '2027' in str(found[0].message)
+
+
+class TestAsync:
+    """Task 3.1: the same queries, awaited, over the same fake."""
+
+    def test_async_for_and_the_django_async_names(self, catalogo):
+        import asyncio
+        pytest.importorskip('httpcore')
+        remote = catalogo.async_client()
+
+        async def scenario():
+            found = [p.id async for p in
+                     remote.Producto.objects.filter(nombre__icontains='tuerca').order_by('-precio')]
+            return (found, await remote.Producto.objects.acount(),
+                    (await remote.Producto.objects.filter(id__in=[2]).aget()).nombre,
+                    await remote.Producto.objects.filter(id__in=[]).aexists(),
+                    (await remote.Producto.aget(1)).precio,
+                    (await remote.Producto.acreate(nombre='Clavo', precio=Decimal('1'))).id)
+
+        assert asyncio.run(scenario()) == ([3, 2], 3, 'Tuerca', False, Decimal('9.99'), 4)
+
+    def test_the_contract_is_checked_before_an_awaited_request_too(self, catalogo):
+        import asyncio
+        pytest.importorskip('httpcore')
+        remote = catalogo.async_client()
+
+        async def scenario():
+            return [p async for p in remote.Producto.objects.filter(nombre__startswith='T')]
+
+        with pytest.raises(InvalidFilter):
+            asyncio.run(scenario())
+        assert catalogo.calls == []
+
+    def test_a_synchronous_backend_says_so(self, remote):
+        import asyncio
+
+        async def scenario():
+            return await remote.Producto.objects.acount()
+
+        with pytest.raises(TypeError, match='is synchronous'):
+            asyncio.run(scenario())

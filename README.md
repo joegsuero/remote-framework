@@ -395,6 +395,24 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_ALLOWED_HOSTS` | `None` | Host allowlist. `None` means every host. |
 | `REMOTE_SERVICES` | `None` | One section per service called. See below. |
 
+### Async
+
+```python
+from remote_framework.backends.async_http import AsyncHttpBackend
+from remote_framework.client import client
+
+catalogo = client(Catalogo, backend=AsyncHttpBackend(config=service_settings("catalogo")))
+async for producto in catalogo.Producto.objects.filter(precio__lt=Decimal("10")):
+    ...
+await catalogo.Producto.objects.acount()
+```
+
+The same policy as the synchronous backend -- retries, circuit breaker,
+deadline, signing -- driven over `httpcore` (`pip install
+"django-remote-framework[async]"`). The connection is pinned to the address the
+validator approved and the peer's SPIFFE identity is checked after the
+handshake, exactly as in the synchronous transport; no proxy is ever used.
+
 ### Several services
 
 A process that calls several services gives each one its own section, keyed

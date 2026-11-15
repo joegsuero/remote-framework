@@ -475,6 +475,35 @@ class Fake:
         backend.transport = _FakeTransport(self)
         return backend
 
+    def async_backend(self, versioned=True):
+        """An ``AsyncHttpBackend`` reaching this fake in process. Needs ``[async]``."""
+        from .backends.async_http import AsyncHttpBackend
+        from .resilience import NullCircuitBreaker
+        base = f'http://{self.spec.name}.fake'
+        backend = AsyncHttpBackend(base_url=f'{base}/{self.spec.version}' if versioned
+                                   else base, auth_method='none', max_retries=0,
+                                   circuit_breaker=NullCircuitBreaker())
+        backend._url_validator = _ApproveEverything()
+        inner = _FakeTransport(self)
+
+        class _InProcess:
+            rotation = None
+
+            async def send(self, effect):
+                return inner.send(effect)
+
+            async def aclose(self):
+                pass
+
+        backend.async_transport = _InProcess()
+        return backend
+
+    def async_client(self):
+        """The generated client over :meth:`async_backend`."""
+        from .client import client
+        return client(self._declaration or self.spec,
+                      backend=self.async_backend(versioned=False))
+
     def client(self):
         """The contract's generated client, talking to this fake."""
         from .client import client

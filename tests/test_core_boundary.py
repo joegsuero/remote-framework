@@ -31,6 +31,7 @@ CORE = {
     'remote_framework.__main__',
     'remote_framework.asgi',
     'remote_framework.backends',
+    'remote_framework.backends.async_http',
     'remote_framework.backends.auth',
     'remote_framework.backends.auth.base',
     'remote_framework.backends.auth.basic',
