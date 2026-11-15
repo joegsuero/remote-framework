@@ -25,6 +25,25 @@ from tests.models import SAMPLE_PRODUCTS, FakeProduct
 
 # --- Fixtures ---
 
+#: Environment variables that `requests` reads on every call when a session
+#: trusts its environment. Left in place, they make the suite a function of the
+#: machine it runs on: with HTTPS_PROXY set, the requests to the local TLS
+#: servers in tests/integration go to the proxy instead, and fourteen mTLS
+#: tests fail for a reason that has nothing to do with the code. A test that
+#: is about proxies sets the variable itself.
+_AMBIENT_NETWORK_VARIABLES = (
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+    'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+    'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+)
+
+
+@pytest.fixture(autouse=True)
+def hermetic_network_environment(monkeypatch):
+    """Run every test as if the machine had no proxy and no custom CA."""
+    for name in _AMBIENT_NETWORK_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
 
 @pytest.fixture(autouse=True)
 def isolated_process_state():

@@ -540,6 +540,13 @@ what they are.
   installs the built wheel into a clean environment.
 - `CHANGELOG.md` and `CONTRIBUTING.md`.
 
+### Tests
+
+- **The suite no longer depends on the machine's proxy.** With `HTTPS_PROXY`
+  set, `requests` sent the requests to the local TLS test servers through the
+  proxy and fourteen mTLS tests failed. An autouse fixture clears the proxy
+  and CA variables `requests` reads from the environment before every test.
+
 ### Removed
 
 - **The phantom GraphQL backend.** It was registered in the factory as an
