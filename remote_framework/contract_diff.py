@@ -133,6 +133,7 @@ def _resource_changes(old, new):
             f'of every record changes'))
 
     changes += _page_changes(name, old, new)
+    changes += _action_changes(name, old, new)
 
     writable = any(op in new.operations for op in _WRITES)
     creates = 'create' in new.operations
@@ -224,6 +225,53 @@ def _field_changes(where, old, new, writable):
         changes.append(Change(COMPATIBLE, where, 'can be ordered by now'))
 
     changes += _length_changes(where, old.max_length, new.max_length, writable)
+    return changes
+
+
+def _action_changes(name, old, new):
+    old_actions = {a.name: a for a in old.actions}
+    new_actions = {a.name: a for a in new.actions}
+    changes = [Change(BREAKING, f'{name}.{n}()',
+                      'was removed: a client that calls it is refused')
+               for n in old_actions if n not in new_actions]
+    changes += [Change(COMPATIBLE, f'{name}.{n}()', 'was added')
+                for n in new_actions if n not in old_actions]
+    for action_name, before in old_actions.items():
+        after = new_actions.get(action_name)
+        if after is None:
+            continue
+        where = f'{name}.{action_name}()'
+        if before.returns != after.returns:
+            changes.append(Change(BREAKING, where,
+                                  f'returns {"the record" if after.returns == "record" else "nothing"} '
+                                  f'now: a client still reads what it returned before'))
+        if before.idempotent and not after.idempotent:
+            changes.append(Change(BREAKING, where,
+                                  'is no longer idempotent: a client retries it after a '
+                                  'network failure, and may now act twice'))
+        elif after.idempotent and not before.idempotent:
+            changes.append(Change(COMPATIBLE, where, 'is idempotent now'))
+        old_params = {p.name: p for p in before.params}
+        new_params = {p.name: p for p in after.params}
+        for param_name, param in old_params.items():
+            if param_name not in new_params:
+                changes.append(Change(BREAKING, f'{where} {param_name}',
+                                      'was removed: what a client sends in it is ignored'))
+            elif new_params[param_name].type is not param.type or \
+                    new_params[param_name].many != param.many:
+                changes.append(Change(BREAKING, f'{where} {param_name}',
+                                      'changed type: a client still sends the old one'))
+            elif new_params[param_name].required and not param.required:
+                changes.append(Change(BREAKING, f'{where} {param_name}',
+                                      'is required now: a client that omits it is refused'))
+        for param_name, param in new_params.items():
+            if param_name in old_params:
+                continue
+            changes.append(
+                Change(BREAKING, f'{where} {param_name}',
+                       'was added as required: a client that does not send it is refused')
+                if param.required else
+                Change(COMPATIBLE, f'{where} {param_name}', 'was added'))
     return changes
 
 

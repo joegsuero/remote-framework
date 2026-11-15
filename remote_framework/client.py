@@ -30,8 +30,10 @@ The transport, the policy and the binding are the HTTP backend's. A fake
 """
 
 import types
+import uuid
 
 from .binding.rest import parse_value
+from .codec import to_json
 from .contract import ServiceSpec, contract_of
 from .exceptions import InvalidFilter
 from .openapi import collection_path, filter_parameters
@@ -154,6 +156,42 @@ class ResourceClient:
     def delete(self, pk):
         self._require('delete')
         self._backend.delete(self._model, pk)
+
+    def act(self, name, pk, **params):
+        """Run the action ``name`` on the record ``pk``: the record after it, or ``None``.
+
+        The parameters are checked against the contract before the request.
+        An idempotent action carries an ``Idempotency-Key``, one per call and
+        the same across its retries, which is what lets the backend retry it
+        after a network failure (ADR-018); any other action is sent once.
+        """
+        try:
+            spec = self.resource.action(name)
+        except KeyError:
+            raise InvalidFilter(
+                f"{self.resource.name} has no action {name!r}; it has "
+                f"{', '.join(a.name for a in self.resource.actions) or 'none'}")
+        declared = {param.name for param in spec.params}
+        unknown = sorted(set(params) - declared)
+        missing = [p.name for p in spec.params if p.required and p.name not in params]
+        if unknown or missing:
+            raise InvalidFilter(
+                f"{self.resource.name}.{name}() takes {', '.join(sorted(declared)) or 'nothing'}"
+                + (f"; unknown: {', '.join(unknown)}" if unknown else '')
+                + (f"; missing: {', '.join(missing)}" if missing else ''))
+        url = f'{self._backend._build_url(self._model, pk)}{name}/'
+        headers = {'Idempotency-Key': uuid.uuid4().hex} if spec.idempotent else {}
+        result = self._backend.request('POST', url, json=to_json(params), headers=headers)
+        if spec.returns == 'nothing' or not isinstance(result, dict):
+            return None
+        return self._model(**result)
+
+    def __getattr__(self, name):
+        # catalogo.Pedido.cancelar(7, motivo='...') for each declared action.
+        resource = self.__dict__.get('resource')
+        if resource is not None and name in {a.name for a in resource.actions}:
+            return lambda pk, **params: self.act(name, pk, **params)
+        raise AttributeError(name)
 
 
 class ServiceClient:

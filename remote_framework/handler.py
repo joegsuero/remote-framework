@@ -200,11 +200,30 @@ class Page:
 
 
 class ResourceHandler:
-    """Serve one resource of a contract over a :class:`Store`."""
+    """Serve one resource of a contract over a :class:`Store`.
 
-    def __init__(self, resource, store):
+    ``actions`` maps each action the resource declares to its implementation,
+    ``implementation(record, **params)``: it gets the record as it stands
+    (Python values) and the checked parameters, does what the action does,
+    and returns the field changes to store -- a dict -- or ``None``. It never
+    sees the store, which is what lets one implementation serve a Django table
+    and a fake alike. Raising :class:`InvalidInput` refuses the action with a
+    400 ("already cancelled").
+    """
+
+    def __init__(self, resource, store, actions=None):
         self.resource = resource
         self.store = store
+        self.actions = dict(actions or {})
+        declared = {act.name for act in resource.actions}
+        missing = sorted(declared - set(self.actions))
+        unknown = sorted(set(self.actions) - declared)
+        if missing or unknown:
+            raise ConfigurationError(
+                f'{resource.name}: '
+                + '; '.join([f'no implementation for the action {n!r}' for n in missing]
+                            + [f'{n!r} is not an action of the contract' for n in unknown])
+                + '. A declared action nobody implemented would be a 500 on every call')
 
     # --- reading ---
 
@@ -241,6 +260,55 @@ class ResourceHandler:
     def delete(self, pk_text):
         if not self.store.delete(self._pk(pk_text)):
             raise NotFound(self._not_found())
+
+    def act(self, pk_text, name, body):
+        """Run the action ``name`` on one record; the record after it, or ``None``."""
+        try:
+            spec = self.resource.action(name)
+        except KeyError:
+            raise NotFound(f'{self.resource.name} has no action {name!r}.')
+        pk = self._pk(pk_text)
+        record = self.store.get(pk)
+        if record is None:
+            raise NotFound(self._not_found())
+        params = self._params(spec, {} if body is None else body)
+        changes = self.actions[name](dict(record), **params)
+        if changes:
+            if not isinstance(changes, dict):
+                raise TypeError(f'the {name} action returned {type(changes).__name__}; '
+                                f'it returns the changes to store, as a dict, or None')
+            record = self.store.update(pk, changes)
+        if spec.returns == 'nothing':
+            return None
+        return self._out(self.store.get(pk) if not changes else record)
+
+    def _params(self, spec, body):
+        if not isinstance(body, dict):
+            raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
+        errors, values = {}, {}
+        for param in spec.params:
+            if param.name not in body:
+                if param.has_default:
+                    values[param.name] = param.default
+                elif param.nullable:
+                    values[param.name] = None
+                else:
+                    errors[param.name] = ['required']
+                continue
+            value = body[param.name]
+            if value is None:
+                if param.nullable:
+                    values[param.name] = None
+                else:
+                    errors[param.name] = ['may not be null']
+                continue
+            try:
+                values[param.name] = _from_wire(param, value)
+            except ValueError as error:
+                errors[param.name] = [str(error)]
+        if errors:
+            raise InvalidInput(errors)
+        return values
 
     # --- the rules ---
 

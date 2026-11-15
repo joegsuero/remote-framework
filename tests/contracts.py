@@ -19,6 +19,7 @@ from remote_framework.contract import (
     OPERATIONS,
     PK_TYPES,
     SCALAR_TYPES,
+    ActionSpec,
     FieldSpec,
     ResourceSpec,
     ServiceSpec,
@@ -94,8 +95,17 @@ def random_service(rng):
         if listable and rng.random() < 0.5:
             pages['max_page_size'] = rng.randint(1, 5000)
             pages['page_size'] = rng.randint(1, pages['max_page_size'])
+        # Actions (task 2.8), now and then, with parameters of any type.
+        actions = []
+        for number in range(rng.choice([0, 0, 1, 2])):
+            params = [dataclasses.replace(
+                draw_field(rng, f'param{n}', rng.choice(SCALAR_TYPES), False),
+                read_only=False) for n in range(rng.randint(0, 3))]
+            actions.append(ActionSpec(name=f'accion{number}', params=params,
+                                      returns=rng.choice(['record', 'nothing']),
+                                      idempotent=rng.random() < 0.5))
         resources.append(ResourceSpec(name=f'Recurso{index}', fields=fields,
-                                      operations=operations, **pages))
+                                      operations=operations, actions=actions, **pages))
         targets.setdefault(pk.type, []).append(f'Recurso{index}')
     return ServiceSpec(name='servicio', version=f'v{rng.randint(0, 12)}',
                        resources=resources)

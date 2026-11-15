@@ -41,6 +41,7 @@ from .contract import (
     DEFAULT_PAGE_SIZE,
     LOOKUPS,
     NO_DEFAULT,
+    ActionSpec,
     FieldSpec,
     ResourceSpec,
     ServiceSpec,
@@ -239,6 +240,9 @@ def _resource_schemas(resource):
             'required': ['count', 'results'],
         },
     }
+    for act in resource.actions:
+        if act.params:
+            schemas[f'{resource.name}.{act.name}'] = _params_schema(resource, act)
     if 'create' in resource.operations:
         schemas[f'{resource.name}.Create'] = _write_schema(
             resource, with_pk=True, with_required=True,
@@ -253,6 +257,24 @@ def _resource_schemas(resource):
             description=f'The fields changing a {resource.name} may carry; '
                         f'none is required.')
     return schemas
+
+
+def _params_schema(resource, act):
+    """The body of an action: its parameters, their defaults, what is required."""
+    properties = {}
+    for param in act.params:
+        schema = _value_schema(param)
+        if param.has_default:
+            schema['default'] = (None if param.default is None
+                                 else [_json_value(v) for v in param.default] if param.many
+                                 else _json_value(param.default))
+        properties[param.name] = schema
+    schema = {'type': 'object', 'properties': properties,
+              'description': f'What the {act.name} action on a {resource.name} takes.'}
+    required = [param.name for param in act.params if param.required]
+    if required:
+        schema['required'] = required
+    return schema
 
 
 def _write_schema(resource, with_pk, with_required, description):
@@ -319,6 +341,13 @@ def _resource_paths(service, resource):
     paths = {}
     if collection:
         paths[collection_path(service, resource)] = collection
+    pk_parameter = {'name': resource.pk.name, 'in': 'path', 'required': True,
+                    'schema': _value_schema(resource.pk, nullable=False)}
+    for act in resource.actions:
+        paths[f'{item_path(service, resource)}{act.name}/'] = {
+            'parameters': [dict(pk_parameter)],
+            'post': _action_operation(resource, act),
+        }
     if item:
         paths[item_path(service, resource)] = {
             'parameters': [{
@@ -330,6 +359,22 @@ def _resource_paths(service, resource):
             **item,
         }
     return paths
+
+
+def _action_operation(resource, act):
+    responses = (
+        {'200': _json_response(f'The {resource.name}, after {act.name}.',
+                               _ref(resource.name))}
+        if act.returns == 'record' else {'204': {'description': 'Done.'}})
+    responses['400'] = _json_response('The parameters were refused.',
+                                      _ref(VALIDATION_ERROR_SCHEMA))
+    responses['404'] = _not_found(resource)
+    extra = {'x-remote-idempotent': act.idempotent}
+    if act.params:
+        extra['requestBody'] = {'required': True, 'content': {'application/json': {
+            'schema': _ref(f'{resource.name}.{act.name}')}}}
+    return _operation(resource, act.name, f'{act.name} a {resource.name}.',
+                      responses, **extra)
 
 
 def _operation(resource, action, summary, responses, **extra):
@@ -465,6 +510,7 @@ def loads(text):
 
 
 _INVALID = object()
+_UNSET_DEFAULT = object()
 
 
 def _from_wire(field_type, value):
@@ -571,7 +617,17 @@ class _Reader:
                 expected[_item_path(self.version, name, pk)] = (name, _ITEM_METHODS)
 
         served = {}
+        self.actions = {}
         for path, item in paths.items():
+            owner = self._action_path(declared, path)
+            if owner is not None:
+                name, action_name = owner
+                operation = self._mapping(item, f'path {path}').get('post')
+                if not isinstance(operation, dict):
+                    self.problems.append(f'path {path}: an action is a POST')
+                    continue
+                self.actions.setdefault(name, []).append((action_name, path, operation))
+                continue
             if path not in expected:
                 self.problems.append(
                     f"path {path}: not where binding {self.binding} serves "
@@ -591,6 +647,50 @@ class _Reader:
                 served.setdefault(name, {}).setdefault(
                     methods[method], []).append((method, path, operation))
         return served
+
+    def _action_path(self, declared, path):
+        """``(resource, action)`` when ``path`` is an action's, else ``None``."""
+        for name, schema in declared.items():
+            pk = schema.get('x-remote-primary-key') if isinstance(schema, dict) else None
+            if not isinstance(pk, str):
+                continue
+            base = _item_path(self.version, name, pk)
+            rest = path[len(base):] if path.startswith(base) else ''
+            if rest.endswith('/') and rest.count('/') == 1 and rest != '/':
+                return name, rest[:-1]
+        return None
+
+    def _read_actions(self, name, schemas):
+        actions = []
+        for action_name, path, operation in self.actions.get(name, []):
+            where = f'POST {path}'
+            responses = self._mapping(operation.get('responses', {}), where)
+            returns = 'record' if '200' in responses else 'nothing'
+            body = (operation.get('requestBody') or {}).get('content', {}) \
+                .get('application/json', {}).get('schema', {})
+            params = []
+            if body:
+                schema = self._mapping(schemas.get(f'{name}.{action_name}', {}), where)
+                required = schema.get('required', [])
+                for param_name, value in self._mapping(
+                        schema.get('properties', {}), where).items():
+                    default = value.get('default', _UNSET_DEFAULT) if isinstance(
+                        value, dict) else _UNSET_DEFAULT
+                    field = self._field(where, param_name, value, None, {}, set(), set(),
+                                        {} if default is _UNSET_DEFAULT
+                                        else {param_name: default})
+                    if field is not None:
+                        params.append(field)
+                if sorted(required) != sorted(p.name for p in params if p.required):
+                    self.problems.append(f'{where}: its required parameters are not '
+                                         f'the ones their defaults and nullability imply')
+            try:
+                actions.append(ActionSpec(
+                    name=action_name, params=params, returns=returns,
+                    idempotent=operation.get('x-remote-idempotent') is True))
+            except ContractError as error:
+                self.problems += [f'{where}: {p}' for p in error.problems]
+        return actions
 
     # --- one resource ---
 
@@ -639,7 +739,8 @@ class _Reader:
             resource = ResourceSpec(name=name, fields=fields,
                                     operations=list(operations),
                                     page_size=page_size,
-                                    max_page_size=max_page_size)
+                                    max_page_size=max_page_size,
+                                    actions=self._read_actions(name, schemas))
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None

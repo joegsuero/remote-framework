@@ -296,6 +296,33 @@ class TestReferences:
         assert only_verdict(self.tienda(None), self.tienda('Marca'))[0] == COMPATIBLE
 
 
+class TestActions:
+    @staticmethod
+    def with_action(**options):
+        from remote_framework.contract import ActionSpec
+        options.setdefault('name', 'cerrar')
+        return catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                     actions=[ActionSpec(**options)]))
+
+    def test_removing_an_action_breaks(self):
+        old = self.with_action()
+        new = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)]))
+
+        assert only_verdict(old, new) == (BREAKING, 'Producto.cerrar()', 'was removed')
+
+    def test_an_action_that_stops_being_idempotent_breaks(self):
+        assert only_verdict(self.with_action(idempotent=True),
+                            self.with_action(idempotent=False))[0] == BREAKING
+
+    def test_a_new_required_parameter_breaks_and_an_optional_one_does_not(self):
+        old = self.with_action()
+        required = self.with_action(params=[field('motivo', str)])
+        optional = self.with_action(params=[field('motivo', str, default='-')])
+
+        assert only_verdict(old, required)[0] == BREAKING
+        assert only_verdict(old, optional)[0] == COMPATIBLE
+
+
 class TestPages:
     def test_a_lower_ceiling_breaks(self):
         old = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],

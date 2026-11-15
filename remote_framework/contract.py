@@ -336,6 +336,18 @@ def _page_problems(page_size, max_page_size, operations):
     return problems
 
 
+def _action_problems(actions, field_names):
+    names = [a.name for a in actions]
+    problems = [f"action {n!r} is declared more than once"
+                for n in sorted({n for n in names if names.count(n) > 1})]
+    # An action lives at .../{pk}/<name>/; under one of these names it would
+    # be mistaken for something else by a reader of the URL, or of the client.
+    taken = set(OPERATIONS) | set(field_names) | {'objects'}
+    problems += [f"action {n!r} shares its name with a field or an operation"
+                 for n in names if n in taken]
+    return problems
+
+
 def _flag_problems(name, **flags):
     return [f"{name}: {option} must be True or False, not {value!r}"
             for option, value in flags.items() if not isinstance(value, bool)]
@@ -597,6 +609,71 @@ class FieldSpec:
 
 
 @dataclass(frozen=True)
+class ActionSpec:
+    """An operation on one record that is not CRUD: ``POST .../{pk}/<name>/``.
+
+    ``params`` are the body, as fields (``read_only`` and ``pk`` never apply).
+    ``returns`` is ``'record'`` -- the record, as it stands after the action --
+    or ``'nothing'``. ``idempotent`` says repeating it is safe, which is what
+    lets the client retry it after a network failure (ADR-018).
+    """
+
+    name: str
+    params: tuple = ()
+    returns: str = 'record'
+    idempotent: bool = False
+
+    def __post_init__(self):
+        params = tuple(self.params) if _is_collection(self.params) else None
+        problems = []
+        if not (isinstance(self.name, str) and _IDENTIFIER.fullmatch(self.name)):
+            problems.append(f'{self.name!r}: an action name becomes a URL segment '
+                            f'and a protobuf rpc, so it is an ASCII identifier')
+        if params is None or not all(isinstance(p, FieldSpec) for p in params):
+            problems.append('params must be a list of FieldSpec')
+        else:
+            problems += [f'{p.name}: a parameter is neither a key nor read-only'
+                         for p in params if p.pk or p.read_only]
+            problems += [f'{p.name}: a parameter is not filtered, searched or ordered'
+                         for p in params if p.lookups or p.searchable or p.orderable]
+            names = [p.name for p in params]
+            problems += [f'parameter {n!r} is declared more than once'
+                         for n in sorted({n for n in names if names.count(n) > 1})]
+        if self.returns not in ('record', 'nothing'):
+            problems.append(f"returns is 'record' or 'nothing', not {self.returns!r}")
+        problems += _flag_problems(self.name, idempotent=self.idempotent)
+        if problems:
+            raise ContractError(f'action {self.name!r}', problems)
+        object.__setattr__(self, 'params', params)
+
+    def param(self, name):
+        return next(p for p in self.params if p.name == name)
+
+
+def action(_function=None, *, idempotent=False):
+    """Mark a method of a resource as an action of the contract::
+
+        class Pedido(Resource, operations=['list', 'get']):
+            id: int = Field(pk=True)
+
+            @action(idempotent=True)
+            def cancelar(self, motivo: str) -> 'Pedido': ...
+
+    Its annotated parameters are the body; it returns the resource (the record
+    after the action) or ``None``. The body is never run by the contract: a
+    server is given each action's implementation when it is built.
+    """
+    if _function is not None:
+        raise TypeError('@action takes its options as keywords: @action() or '
+                        '@action(idempotent=True)')
+
+    def mark(function):
+        function.__remote_action__ = {'idempotent': idempotent}
+        return function
+    return mark
+
+
+@dataclass(frozen=True)
 class ResourceSpec:
     """A record type in a service, and what a client may do with it.
 
@@ -611,8 +688,15 @@ class ResourceSpec:
     page_size: int = DEFAULT_PAGE_SIZE
     #: The most records one page holds, whatever ``limit`` asks for.
     max_page_size: int = DEFAULT_MAX_PAGE_SIZE
+    #: Operations on one record that are not CRUD (:class:`ActionSpec`).
+    actions: tuple = ()
 
     def __post_init__(self):
+        actions = tuple(self.actions) if _is_collection(self.actions) else None
+        if actions is None or not all(isinstance(a, ActionSpec) for a in actions):
+            raise ContractError(f'resource {self.name!r}',
+                                ['actions must be a list of ActionSpec'])
+        object.__setattr__(self, 'actions', actions)
         fields = tuple(self.fields) if _is_collection(self.fields) else None
         operations, problems = _operations(self.operations)
         problems = _resource_name_problems(self.name) + problems
@@ -628,6 +712,7 @@ class ResourceSpec:
             problems += [f"field {name!r} is declared more than once"
                          for name in sorted({n for n in names
                                              if names.count(n) > 1})]
+            problems += _action_problems(actions, names)
 
         if problems:
             raise ContractError(f'resource {self.name!r}', problems)
@@ -638,6 +723,12 @@ class ResourceSpec:
     def pk(self):
         """The field that identifies a record."""
         return next(f for f in self.fields if f.pk)
+
+    def action(self, name):
+        for candidate in self.actions:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(f'{self.name} has no action {name!r}')
 
     def field(self, name):
         for candidate in self.fields:
@@ -995,7 +1086,7 @@ def _stray_attribute_problem(attr, value):
     may well be a key that does not belong in an error message either.
     """
     if isinstance(value, _METHOD_TYPES):
-        return None
+        return None   # methods, and actions among them, belong in a resource
     if isinstance(value, Field):
         return (f"{attr} = Field(...) has no annotation, so it has no type. "
                 f"Write {attr}: <type> = Field(...)")
@@ -1068,9 +1159,64 @@ def _resource_from_class(cls, operations, page_size=DEFAULT_PAGE_SIZE,
 
     if problems:
         raise ContractError(cls.__qualname__, problems)
-    return ResourceSpec(name=cls.__name__, fields=tuple(fields),
-                        operations=canonical_operations, page_size=page_size,
-                        max_page_size=max_page_size)
+    actions, action_problems = _actions_from_class(cls)
+    if action_problems:
+        raise ContractError(cls.__qualname__, action_problems)
+    try:
+        return ResourceSpec(name=cls.__name__, fields=tuple(fields),
+                            operations=canonical_operations, page_size=page_size,
+                            max_page_size=max_page_size, actions=actions)
+    except ContractError as error:
+        raise ContractError(cls.__qualname__, list(error.problems))
+
+
+def _actions_from_class(cls):
+    """``(actions, problems)``: every ``@action`` method of the resource."""
+    actions, problems = [], []
+    for attr, value in cls.__dict__.items():
+        marked = getattr(value, '__remote_action__', None)
+        if marked is None:
+            continue
+        signature = inspect.signature(value)
+        parameters = list(signature.parameters.values())[1:]     # self
+        params = []
+        for parameter in parameters:
+            if parameter.kind not in (parameter.POSITIONAL_OR_KEYWORD,
+                                      parameter.KEYWORD_ONLY):
+                problems.append(f'{attr}: *args and **kwargs have no wire form')
+                continue
+            if parameter.annotation is parameter.empty:
+                problems.append(f'{attr}: {parameter.name} has no annotation, '
+                                f'so it has no type')
+                continue
+            declared = (Field() if parameter.default is parameter.empty
+                        else Field(default=parameter.default))
+            probe = type(cls.__name__, (), {'__module__': cls.__module__})
+            spec, field_problems = _field_from_declaration(
+                probe, parameter.name, parameter.annotation, declared)
+            problems += [f'{attr}: {p}' for p in field_problems]
+            if spec is not None:
+                params.append(spec)
+        returns = _action_returns(cls, attr, value, signature)
+        if returns is None:
+            problems.append(f'{attr}: an action returns the resource ({cls.__name__}) '
+                            f'or None')
+            continue
+        try:
+            actions.append(ActionSpec(name=attr, params=tuple(params), returns=returns,
+                                      idempotent=marked['idempotent']))
+        except ContractError as error:
+            problems += [f'{attr}: {p}' for p in error.problems]
+    return tuple(actions), problems
+
+
+def _action_returns(cls, attr, function, signature):
+    annotation = signature.return_annotation
+    if annotation in (signature.empty, None, 'None', type(None)):
+        return 'nothing'
+    if annotation is cls or annotation == cls.__name__:
+        return 'record'
+    return None
 
 
 def service(_cls=None, *, name=None, version=None):

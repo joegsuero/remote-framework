@@ -341,6 +341,17 @@ what they are.
 
 ### Added
 
+- **Actions: operations that are not CRUD (ADR-018).** `@action(idempotent=...)`
+  on a method of a resource declares `POST .../{pk}/<name>/`; its annotated
+  parameters are the body and it returns the record or nothing. A server
+  (`serve`, `asgi_app`, `wsgi_app`, `fake`) takes `actions={'Pedido':
+  {'cancelar': fn}}`, where `fn(record, **params)` returns the changes to
+  store, and refuses to start if one is missing. The generated client calls
+  `catalogo.Pedido.cancelar(pk, ...)` and sends an `Idempotency-Key` only for
+  idempotent actions, which is what makes them retryable. OpenAPI carries
+  them (`x-remote-idempotent`), and `contract diff` knows which changes to an
+  action break callers.
+
 - **References between resources (ADR-017).** `categoria: int =
   Field(ref='Categoria')`: the service checks the target is one of its
   resources and that its key has the field's type. It travels as the key,

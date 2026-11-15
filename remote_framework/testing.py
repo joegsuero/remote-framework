@@ -348,6 +348,7 @@ class Call:
     path: str
     query: str
     body: object
+    headers: dict = None
 
 
 class _FakeResponse:
@@ -387,7 +388,7 @@ class _FakeTransport:
         headers = dict(effect.kwargs.get('headers') or {})
         if body is not None:
             headers['Content-Type'] = 'application/json'
-        self.fake.calls.append(Call(effect.method, path, query, body))
+        self.fake.calls.append(Call(effect.method, path, query, body, dict(headers)))
         response = self.fake.app.handle(Request(
             effect.method, path, query, Headers(headers.items()), raw,
             scheme=url.scheme or 'http', host=url.netloc or 'fake'))
@@ -429,7 +430,7 @@ class FakeResource:
 class Fake:
     """A contract served from memory. Use :func:`fake`."""
 
-    def __init__(self, service, seed=None, generate=None):
+    def __init__(self, service, seed=None, generate=None, actions=None):
         from .contract import ServiceSpec, contract_of
         from .handler import MemoryStore
         from .serving import ContractApp
@@ -448,7 +449,7 @@ class Fake:
                                 generate=generate.get(resource.name))
             self._resources[resource.name] = FakeResource(store)
         self.app = ContractApp(spec, {name: r.store for name, r in self._resources.items()},
-                               anonymous=True)
+                               anonymous=True, actions=actions)
         self._attached = []
 
     def __getattr__(self, name):
@@ -514,14 +515,15 @@ def _models_of(service_name):
             if getattr(model, 'remote_service', None) == service_name]
 
 
-def fake(service, seed=None, generate=None):
+def fake(service, seed=None, generate=None, actions=None):
     """A fake of ``service``: its contract, served from memory, in process.
 
     Used as a context manager, it attaches to every ``RemoteModel`` declaring
     ``remote_service`` equal to the service's name; :meth:`Fake.attach` points
     any other model at it. ``seed`` maps a resource name to its records;
     ``generate`` maps a resource name to ``{field: callable}`` for read-only
-    fields the server fills in (a creation date).
+    fields the server fills in (a creation date). ``actions`` maps a resource
+    name to ``{action: implementation}``, as a server takes them.
     """
-    return Fake(service, seed=seed, generate=generate)
+    return Fake(service, seed=seed, generate=generate, actions=actions)
 

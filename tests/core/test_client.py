@@ -9,7 +9,7 @@ from typing import Optional
 
 import pytest
 
-from remote_framework import Field, Resource, service
+from remote_framework import Field, Resource, action, service
 from remote_framework.exceptions import InvalidFilter, RemoteAPIError
 from remote_framework.testing import fake
 
@@ -26,6 +26,12 @@ class Catalogo:
         alta: datetime.datetime = Field(read_only=True)
         lote: Optional[uuid.UUID]
 
+        @action(idempotent=True)
+        def rebajar(self, porcentaje: int) -> 'Producto': ...  # noqa: F821 -- read by name
+
+        @action()
+        def avisar(self) -> None: ...
+
     class Etiqueta(Resource):
         slug: str = Field(pk=True, read_only=False)
 
@@ -40,9 +46,14 @@ SEED = {'Producto': [
 ]}
 
 
+def rebajar(record, porcentaje):
+    return {'precio': record['precio'] * (100 - porcentaje) / 100}
+
+
 @pytest.fixture
 def catalogo():
-    return fake(Catalogo, seed=SEED, generate={'Producto': {'alta': lambda: MOMENT}})
+    return fake(Catalogo, seed=SEED, generate={'Producto': {'alta': lambda: MOMENT}},
+                actions={'Producto': {'rebajar': rebajar, 'avisar': lambda record: None}})
 
 
 @pytest.fixture
@@ -106,6 +117,25 @@ class TestWriting:
         with pytest.raises(RemoteAPIError) as caught:
             remote.Producto.get(4)
         assert caught.value.status_code == 404
+
+
+class TestActions:
+    def test_an_action_returns_the_record_after_it(self, remote):
+        assert remote.Producto.rebajar(1, porcentaje=10).precio == Decimal('8.991')
+
+    def test_an_idempotent_action_carries_a_key_and_another_does_not(self, catalogo, remote):
+        remote.Producto.rebajar(1, porcentaje=10)
+        remote.Producto.avisar(1)
+
+        keyed, plain = catalogo.calls[-2:]
+        assert keyed.path == '/v1/productos/1/rebajar/' and 'Idempotency-Key' in keyed.headers
+        assert 'Idempotency-Key' not in plain.headers
+
+    def test_wrong_parameters_never_leave(self, catalogo, remote):
+        with pytest.raises(InvalidFilter, match='missing: porcentaje'):
+            remote.Producto.rebajar(1)
+
+        assert catalogo.calls == []
 
 
 def test_a_script_with_no_django_installed_queries_a_real_server():

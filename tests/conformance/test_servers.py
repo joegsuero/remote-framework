@@ -25,9 +25,9 @@ from django.db import models
 from django.test import Client
 from django.urls import include, path
 
-from remote_framework import Field, Resource, service
+from remote_framework import Field, Resource, action, service
 from remote_framework.asgi import asgi_app
-from remote_framework.handler import MemoryStore
+from remote_framework.handler import InvalidInput, MemoryStore
 from remote_framework.models import RemoteModel
 from remote_framework.server import DjangoStore, serve
 from remote_framework.testing import fake
@@ -54,6 +54,19 @@ class Catalogo:
         estado: Literal['abierto', 'cerrado'] = Field(default='abierto',
                                                        filterable=True)
         etiquetas: list[str] = Field(default=[])
+
+        @action(idempotent=True)
+        def cerrar(self, motivo: str) -> 'Producto': ...  # noqa: F821 -- read by name
+
+
+def cerrar(record, motivo):
+    """One implementation for every server and store: it returns the changes."""
+    if record['estado'] == 'cerrado':
+        raise InvalidInput({'estado': ['ya está cerrado']})
+    return {'estado': 'cerrado'}
+
+
+ACTIONS = {'Producto': {'cerrar': cerrar}}
 
 
 PRODUCTO = Catalogo.Producto.__remote_contract__
@@ -104,7 +117,7 @@ def rows():
 def drf(settings):
     urls = types.ModuleType('conformance_urls')
     urls.urlpatterns = [path(MOUNT.lstrip('/') + '/', include(
-        serve(Catalogo, Producto=Tabla.objects.all())))]
+        serve(Catalogo, actions=ACTIONS, Producto=Tabla.objects.all())))]
     settings.ROOT_URLCONF = urls
     client = Client()
 
@@ -121,7 +134,7 @@ def drf(settings):
 
 def asgi(store):
     # The default run_sync: each handler call in a thread, as in production.
-    application = asgi_app(Catalogo, {'Producto': store}, anonymous=True)
+    application = asgi_app(Catalogo, {'Producto': store}, anonymous=True, actions=ACTIONS)
 
     def reply(request):
         url = urlsplit(request.url)
@@ -147,7 +160,7 @@ def asgi(store):
 
 
 def wsgi(store):
-    application = wsgi_app(Catalogo, {'Producto': store}, anonymous=True)
+    application = wsgi_app(Catalogo, {'Producto': store}, anonymous=True, actions=ACTIONS)
 
     def reply(request):
         url = urlsplit(request.url)
@@ -195,7 +208,7 @@ def server(request, db, settings):
         # The plan's acceptance test for task 2.5: the fake passes the same
         # exam as the servers it stands in for.
         Remoto.objects.reset_backend()
-        catalogo = fake(Catalogo, seed={'Producto': rows()}).attach(Remoto)
+        catalogo = fake(Catalogo, seed={'Producto': rows()}, actions=ACTIONS).attach(Remoto)
         yield catalogo
         catalogo.detach()
         return
@@ -299,3 +312,21 @@ def test_every_server_stores_a_list_and_the_defaults(server):
 
     assert fetched.etiquetas == ['inox', 'caja']
     assert fetched.estado == 'abierto' and created.estado == 'abierto'
+
+
+def test_every_server_runs_an_action_alike(server):
+    from remote_framework.exceptions import RemoteAPIError
+    # A hand-written RemoteModel has no action methods; raw() reaches the URL.
+    pk = Remoto.objects.get(sku='A-2').id
+    after = Remoto.objects.raw(f'productos/{pk}/cerrar/', method='POST',
+                               json={'motivo': 'roto'})
+
+    assert after['estado'] == 'cerrado'
+    assert Remoto.objects.get(sku='A-2').estado == 'cerrado'
+    with pytest.raises(RemoteAPIError) as caught:      # the implementation refuses
+        Remoto.objects.raw(f'productos/{pk}/cerrar/', method='POST', json={'motivo': 'x'})
+    assert caught.value.status_code == 400
+    with pytest.raises(RemoteAPIError) as caught:      # a parameter is missing
+        Remoto.objects.raw(f'productos/{pk}/cerrar/', method='POST', json={})
+    assert caught.value.status_code == 400
+

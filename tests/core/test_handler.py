@@ -12,7 +12,7 @@ from typing import Optional
 
 import pytest
 
-from remote_framework import Field, Resource, contract_of
+from remote_framework import Field, Resource, action, contract_of
 from remote_framework.binding.rest import QueryRefused, parse_list
 from remote_framework.exceptions import ConfigurationError
 from remote_framework.handler import (
@@ -223,3 +223,54 @@ class TestEnumerationsAndLists:
 
         assert first['estado'] == 'abierto' and first['notas'] == []
         assert handler.get(str(first['id']))['notas'] == []
+
+
+class TestActions:
+    class Pedido(Resource, operations=['get']):
+        id: int = Field(pk=True)
+        estado: typing.Literal['abierto', 'cerrado']
+
+        @action(idempotent=True)
+        def cerrar(self, motivo: str) -> 'Pedido': ...  # noqa: F821 -- read by name
+
+        @action()
+        def avisar(self) -> None: ...
+
+    def handler(self, **implementations):
+        resource = contract_of(self.Pedido)
+        store = MemoryStore(resource, [{'id': 1, 'estado': 'abierto'}])
+        implementations.setdefault('cerrar', lambda record, motivo: {'estado': 'cerrado'})
+        implementations.setdefault('avisar', lambda record: None)
+        return ResourceHandler(resource, store, actions=implementations)
+
+    def test_an_action_stores_its_changes_and_returns_the_record(self):
+        assert self.handler().act('1', 'cerrar', {'motivo': 'roto'})['estado'] == 'cerrado'
+
+    def test_an_action_returning_nothing_answers_nothing(self):
+        seen = []
+        handler = self.handler(avisar=lambda record: seen.append(record['id']))
+
+        assert handler.act('1', 'avisar', None) is None and seen == [1]
+
+    def test_its_parameters_are_checked(self):
+        with pytest.raises(InvalidInput, match='required'):
+            self.handler().act('1', 'cerrar', {})
+
+    def test_the_implementation_can_refuse(self):
+        def cerrar(record, motivo):
+            raise InvalidInput({'estado': ['ya está cerrado']})
+
+        with pytest.raises(InvalidInput, match='ya está cerrado'):
+            self.handler(cerrar=cerrar).act('1', 'cerrar', {'motivo': 'x'})
+
+    def test_an_unknown_record_or_action_is_not_found(self):
+        with pytest.raises(NotFound):
+            self.handler().act('9', 'cerrar', {'motivo': 'x'})
+        with pytest.raises(NotFound):
+            self.handler().act('1', 'borrar', {})
+
+    def test_a_declared_action_nobody_implemented_refuses_to_start(self):
+        resource = contract_of(self.Pedido)
+        with pytest.raises(ConfigurationError, match="no implementation for the action 'avisar'"):
+            ResourceHandler(resource, MemoryStore(resource),
+                            actions={'cerrar': lambda r, motivo: None})

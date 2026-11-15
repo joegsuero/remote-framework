@@ -32,6 +32,7 @@ from remote_framework.contract import (
     Resource,
     ResourceSpec,
     ServiceSpec,
+    action,
     contract_of,
     service,
 )
@@ -774,6 +775,56 @@ class TestReferences:
                 '__annotations__': {'id': int, 'otro': annotation}
                 if not option.pk else {'otro': annotation},
                 **({'id': Field(pk=True)} if not option.pk else {}), 'otro': option})
+
+
+class TestActions:
+    """Task 2.8: operations on a record that are not CRUD."""
+
+    def test_an_action_is_declared_as_a_method(self):
+        class Pedido(Resource, operations=['get']):
+            id: int = Field(pk=True)
+
+            @action(idempotent=True)
+            def cancelar(self, motivo: str, urgente: bool = False) -> 'Pedido': ...
+
+            @action()
+            def avisar(self) -> None: ...
+
+            def ayuda(self):          # a plain method is not an action
+                return 'texto'
+
+        cancelar, avisar = contract_of(Pedido).actions
+        assert (cancelar.name, cancelar.returns, cancelar.idempotent) == (
+            'cancelar', 'record', True)
+        assert [(p.name, p.required) for p in cancelar.params] == [
+            ('motivo', True), ('urgente', False)]
+        assert (avisar.returns, avisar.params) == ('nothing', ())
+
+    @pytest.mark.parametrize('method, expected', [
+        ('def x(self, motivo) -> None: ...', 'motivo has no annotation'),
+        ('def x(self, *motivos: str) -> None: ...', 'have no wire form'),
+        ('def x(self) -> int: ...', 'returns the resource'),
+        ('def x(self, cuanto: complex) -> None: ...', 'is not a type a contract'),
+    ])
+    def test_what_an_action_cannot_be(self, method, expected):
+        namespace = {}
+        exec(method, {}, namespace)
+        with pytest.raises(ContractError, match=expected):
+            type('Pedido', (Resource,), {'__annotations__': {'id': int},
+                                         'id': Field(pk=True),
+                                         'x': action()(namespace['x'])})
+
+    def test_an_action_cannot_share_a_name_with_a_field_or_an_operation(self):
+        with pytest.raises(ContractError, match="shares its name"):
+            class Pedido(Resource):
+                id: int = Field(pk=True)
+
+                @action()
+                def delete(self) -> None: ...
+
+    def test_the_options_go_as_keywords(self):
+        with pytest.raises(TypeError, match='keywords'):
+            action(lambda self: None)
 
 
 class TestTheShapeOfAResource:

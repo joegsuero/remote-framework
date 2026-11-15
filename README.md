@@ -277,6 +277,25 @@ by equality only; a list is neither filtered, searched nor ordered, since what
 "contains" means for a list differs between databases. In Django a list is a
 `JSONField`.
 
+### Actions
+
+Business verbs that are not CRUD are methods of the resource:
+
+```python
+class Pedido(Resource, operations=["list", "get"]):
+    id: int = Field(pk=True)
+    estado: Literal["abierto", "cancelado"]
+
+    @action(idempotent=True)
+    def cancelar(self, motivo: str) -> "Pedido": ...
+```
+
+They are served at `POST /v1/pedidos/{id}/cancelar/`. A server is given each
+implementation, `fn(record, **params)`, which returns the changes to store,
+and refuses to start without one. The generated client calls
+`catalogo.Pedido.cancelar(7, motivo="...")`, with an `Idempotency-Key` only
+when the action is idempotent -- which is what lets it be retried.
+
 ### The client a contract generates
 
 ```python

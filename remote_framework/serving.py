@@ -161,7 +161,7 @@ class ContractApp:
     resource that does not exist, refuses to start.
     """
 
-    def __init__(self, service, stores, authenticate=None, anonymous=False):
+    def __init__(self, service, stores, authenticate=None, anonymous=False, actions=None):
         spec = service if isinstance(service, ServiceSpec) else contract_of(service)
         if not isinstance(spec, ServiceSpec):
             raise ConfigurationError(f'{service!r} is a resource; serve the service')
@@ -186,13 +186,16 @@ class ContractApp:
 
         self.spec = spec
         self.authenticate = authenticate
-        self._collections, self._items = {}, []
+        self._collections, self._items, self._actions = {}, [], []
         for resource in spec.resources:
-            handler = ResourceHandler(resource, stores[resource.name])
+            handler = ResourceHandler(resource, stores[resource.name],
+                                      actions=(actions or {}).get(resource.name))
             collection = collection_path(spec, resource)
             self._collections[collection] = handler
             self._items.append((re.compile(re.escape(collection) + r'([^/]+)/$'),
                                 handler))
+            self._actions.append((re.compile(re.escape(collection) + r'([^/]+)/([^/]+)/$'),
+                                  handler))
 
     # --- the request ---
 
@@ -252,7 +255,30 @@ class ContractApp:
                            (('GET', 'get'), ('PUT', 'update'), ('PATCH', 'update'),
                             ('DELETE', 'delete')) if operation in ops]
                 return self._call(request, handler, match.group(1), allowed)
+        for pattern, handler in self._actions:
+            match = pattern.match(request.path)
+            if match and match.group(2) in {a.name for a in handler.resource.actions}:
+                return self._act(request, handler, match.group(1), match.group(2))
         return Response(404, {'detail': 'Not found.'})
+
+    def _act(self, request, handler, key, name):
+        if request.method != 'POST':
+            return Response(405, {'detail': f'Method "{request.method}" not allowed.'},
+                            [('Allow', 'POST')])
+        body = None
+        if request.body:
+            body = _json_body(request)
+            if isinstance(body, Response):
+                return body
+        try:
+            result = handler.act(key, name, body)
+        except InvalidInput as error:
+            return Response(400, error.errors)
+        except NotFound as error:
+            return Response(404, {'detail': str(error)})
+        except HandlerError as error:
+            return Response(error.status, {'detail': str(error)})
+        return Response(204) if result is None else Response(200, result)
 
     def _call(self, request, handler, key, allowed):
         if request.method not in allowed:

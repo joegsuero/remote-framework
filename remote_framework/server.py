@@ -67,6 +67,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 
 from .binding.rest import QueryRefused, parse_list, parse_value
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
+from .exceptions import ConfigurationError
 from .handler import (  # noqa: F401 -- ContractViolation re-exported
     ContractViolation,
     HandlerError,
@@ -99,11 +100,12 @@ MODEL_FIELD_TYPES = {
 _PATH_CONVERTERS = {int: 'int', uuid.UUID: 'uuid', str: 'str'}
 
 
-def serve(service, **querysets):
+def serve(service, actions=None, **querysets):
     """URL patterns serving ``service``, one queryset per resource.
 
     ``service`` is a class decorated with ``@service``, or its ``ServiceSpec``.
     Mount the patterns under the prefix the clients' ``base_url`` ends in.
+    ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018).
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not isinstance(spec, ServiceSpec):
@@ -112,6 +114,9 @@ def serve(service, **querysets):
             f'decorated with @service')
 
     problems = _configuration_problems(spec, querysets)
+    if 'actions' in {resource.name for resource in spec.resources}:
+        problems.append("a resource called 'actions' cannot be passed to serve(), "
+                        "whose actions= argument has that name")
     if problems:
         listing = '\n'.join(f'  - {problem}' for problem in problems)
         raise ImproperlyConfigured(
@@ -119,7 +124,11 @@ def serve(service, **querysets):
 
     patterns = []
     for resource in spec.resources:
-        viewset = _viewset(resource, querysets[resource.name])
+        try:
+            viewset = _viewset(resource, querysets[resource.name],
+                               (actions or {}).get(resource.name))
+        except ConfigurationError as error:
+            raise ImproperlyConfigured(str(error))
         route = collection_path(spec, resource).lstrip('/')
         name = f'{spec.name}-{spec.version}-{resource.name.lower()}'
 
@@ -139,6 +148,12 @@ def serve(service, **querysets):
             patterns.append(path(
                 f'{route}<{_PATH_CONVERTERS[pk.type]}:{pk.name}>/',
                 viewset.as_view(item), name=f'{name}-item'))
+        for act in resource.actions:
+            pk = resource.pk
+            patterns.append(path(
+                f'{route}<{_PATH_CONVERTERS[pk.type]}:{pk.name}>/{act.name}/',
+                viewset.as_view({'post': 'act'}), {'action_name': act.name},
+                name=f'{name}-{act.name}'))
     return patterns
 
 
@@ -455,6 +470,11 @@ class _ContractViewSet(viewsets.ViewSet):
         self.contract_handler.delete(self._key(kwargs))
         return Response(status=204)
 
+    def act(self, request, action_name, **kwargs):
+        result = self.contract_handler.act(self._key(kwargs), action_name,
+                                           request.data if request.body else None)
+        return Response(status=204) if result is None else Response(result)
+
     def handle_exception(self, exc):
         if isinstance(exc, (InvalidInput, QueryRefused)):
             return Response(exc.errors, status=400)
@@ -472,7 +492,7 @@ def _link(url, limit, offset):
     return replace_query_param(url, 'offset', offset)
 
 
-def _viewset(resource, queryset):
-    handler = ResourceHandler(resource, DjangoStore(resource, queryset))
+def _viewset(resource, queryset, actions=None):
+    handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions)
     return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),
                 {'contract_handler': handler})
