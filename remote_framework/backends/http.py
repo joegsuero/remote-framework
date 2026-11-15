@@ -10,8 +10,7 @@ address pinned and the peer verified.
 """
 
 import logging
-import os
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 
 import requests
 
@@ -33,7 +32,6 @@ from ..pipeline import (  # noqa: F401 -- re-exported: imported from here before
     IDEMPOTENT_METHODS,
     NON_RETRYABLE_EXCEPTIONS,
     REMOTE_EXCEPTIONS,
-    REQUESTS_CONNECTION_EXCEPTIONS,
     SERVER_ERROR_STATUS,
     RequestPolicy,
     drive,
@@ -45,8 +43,8 @@ from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_struct
 from ..signing import RequestSigner
 from ..tls import RotationWatcher, TLSConfig
 from ..transport import install as install_pinning
-from ..transport import peer_must_be, pinned_to
 from .base import BaseBackend
+from .http_transport import REQUESTS_CONNECTION_EXCEPTIONS, RequestsTransport  # noqa: F401
 
 logger = logging.getLogger('remote_framework.http')
 
@@ -229,6 +227,11 @@ class HttpBackend(RequestPolicy, BaseBackend):
             # until `requests` has prepared the request.
             self.session.auth = self.signer
         self._setup_session_headers()
+        self.transport = RequestsTransport(
+            self.session, self.tls,
+            trust_env_proxies=self.trust_env_proxies,
+            profile_name=self.security_profile.name,
+            rotation=self.__dict__.pop('_rotation_before_transport', None))
 
     def _apply_tls(self, session):
         """Put the client certificate and the trust store on the session."""
@@ -462,11 +465,11 @@ class HttpBackend(RequestPolicy, BaseBackend):
         if response.status_code == 204:
             return True  # No Content, success
 
-        # Use requests' built-in check for HTTP errors (4xx, 5xx)
-        try:
-            response.raise_for_status()
-        except requests.exceptions.HTTPError as e:
-            raise self._api_error(response, operation) from e
+        # Compared directly rather than with requests' raise_for_status(),
+        # which is the only part of this method another transport's response
+        # would lack.
+        if 400 <= response.status_code < 600:
+            raise self._api_error(response, operation)
 
         try:
             return response.json()
@@ -490,83 +493,22 @@ class HttpBackend(RequestPolicy, BaseBackend):
     # --- SENDING ---
 
     def _request_with_retry(self, method, url, **kwargs):
-        """One logical request: the policy, driven over this backend's session."""
+        """One logical request: the policy, driven over this backend's transport."""
         return drive(self._policy(method, url, **kwargs),
-                     perform_blocking(self._send_pinned))
+                     perform_blocking(self.transport.send))
 
-    def _send_pinned(self, effect):
-        """Perform one :class:`~remote_framework.pipeline.Send`.
+    @property
+    def _rotation(self):
+        """The certificate watcher, which the transport owns once it exists."""
+        transport = self.__dict__.get('transport')
+        if transport is not None:
+            return transport.rotation
+        return self.__dict__.get('_rotation_before_transport')
 
-        Dialled at the addresses the policy approved for the host, with the
-        peer's SPIFFE identity checked on the handshake, and the pool dropped
-        first if the certificate on disk has been replaced.
-        """
-        self._drop_pool_if_rotated()
-        kwargs = dict(effect.kwargs)
-        kwargs.setdefault('verify', self._trust_store())
-        self._refuse_unpinnable_proxy(kwargs.get('proxies'))
-        with pinned_to(urlparse(effect.url).hostname, effect.approved), \
-                peer_must_be(self.tls.spiffe_verifier):
-            return self.session.request(effect.method, effect.url,
-                                        timeout=effect.timeout, **kwargs)
-
-    def _refuse_unpinnable_proxy(self, proxies):
-        """Fail rather than send pinned-only traffic through an explicit proxy.
-
-        Turning off ``trust_env`` keeps the environment's proxy out, but a
-        proxy passed on purpose -- ``objects.raw(..., proxies=...)``, or set on
-        a session a custom auth method supplies -- would still be used, and
-        would carry the same bypass the profile exists to prevent.
-        """
-        if self.trust_env_proxies:
-            return
-        explicit = {**(getattr(self.session, 'proxies', None) or {}),
-                    **(proxies or {})}
-        if any(explicit.values()):
-            raise ConfigurationError(
-                f"A proxy is configured for this request "
-                f"({', '.join(sorted(k for k, v in explicit.items() if v))}), "
-                f"but security profile '{self.security_profile.name}' does not "
-                f"send traffic through proxies: the proxy resolves the name "
-                f"itself and connects wherever it likes, so the address this "
-                f"process validated would not be the one reached. Remove the "
-                f"proxy, or set REMOTE_MODEL_TRUST_ENV_PROXIES = True to accept "
-                f"that.")
-
-    def _trust_store(self):
-        """What to verify the peer against, decided here and not by the environment.
-
-        Left to `requests`, a ``REQUESTS_CA_BUNDLE`` in the environment replaces
-        ``session.verify`` on every request -- including a private CA set with
-        ``REMOTE_MODEL_TLS_CA_BUNDLE``. The configured trust store was silently
-        not the one used: a server the private CA never vouched for was
-        accepted on the word of whatever the environment bundle trusts. Passing
-        a path per request is what stops `requests` from looking.
-
-        Only with no bundle configured does the environment still count, read
-        the way `requests` reads it: there it stands in for the system trust
-        store, which is how a corporate CA is usually installed.
-        """
-        verify = self.tls.requests_verify
-        if verify is True:
-            return (os.environ.get('REQUESTS_CA_BUNDLE')
-                    or os.environ.get('CURL_CA_BUNDLE') or True)
-        return verify
-
-    def _drop_pool_if_rotated(self):
-        """Reopen connections when the certificate on disk has been replaced.
-
-        A short-lived workload certificate is the point of SPIFFE, and the
-        failure it causes without this is quiet: `requests` reads
-        ``session.cert`` on every request, but the handshake happened once, so
-        a pooled connection goes on presenting the certificate it was opened
-        with until that one expires and every call starts failing -- with the
-        files on disk perfectly fresh and nothing in the configuration
-        changed.
-        """
-        if self._rotation is None or not self._rotation.rotated():
-            return
-        logger.info(
-            "TLS material rotated; dropping pooled connections so the new "
-            "certificate is presented.")
-        self.session.close()
+    @_rotation.setter
+    def _rotation(self, watcher):
+        transport = self.__dict__.get('transport')
+        if transport is not None:
+            transport.rotation = watcher
+        else:
+            self.__dict__['_rotation_before_transport'] = watcher

@@ -246,6 +246,21 @@ what they are.
 
 ### Changed
 
+- **The HTTP backend is three pieces now (ADR-010), with no change in
+  behaviour.** The REST binding -- URLs, list parameters, the page envelope --
+  is pure functions in `remote_framework.binding.rest`. The request policy --
+  retries, backoff, the circuit breaker, the deadline, the auth refresh,
+  redirect revalidation, spans and metrics -- is `remote_framework.pipeline`,
+  written once as a generator that asks for `Send` and `Sleep` effects
+  instead of performing them, so an asynchronous client can drive the same
+  policy. `requests` and `urllib3` are confined to
+  `backends.http_transport.RequestsTransport`, which translates network
+  failures into `TransportError` / `TransportTimeout`; `RemoteConnectionError`
+  is still chained to the library's original exception, and the retry
+  metric's `error.type` is still the library's type. The policy imports
+  without `requests`. `HttpBackend`'s constructor, methods and `session` are
+  unchanged.
+
 - **The HTTP client no longer needs Django to import.** The request body
   encoder, `remote_framework.codec`, replaces the `DjangoJSONEncoder`
   subclass in `utils/serializers.py`, whose single import made the whole

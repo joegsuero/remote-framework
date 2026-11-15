@@ -9,7 +9,7 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from remote_framework.backends.http import HttpBackend
 from remote_framework.exceptions import RemoteConnectionError
-from remote_framework.pipeline import Send, Sleep, drive
+from remote_framework.pipeline import Send, Sleep, TransportError, TransportTimeout, drive
 from remote_framework.resilience import NullCircuitBreaker
 
 
@@ -55,8 +55,8 @@ class TestThePolicyAsksInsteadOfDoing:
         monkeypatch.setattr('time.sleep', lambda s: pytest.fail('slept for real'))
         instance = backend(max_retries=2)
 
-        result, asked = run(instance, [RequestsConnectionError(),
-                                       RequestsConnectionError(), Response()])
+        result, asked = run(instance, [TransportError(RequestsConnectionError()),
+                                       TransportError(RequestsConnectionError()), Response()])
 
         assert result.status_code == 200
         assert [type(effect) for effect in asked] == [Send, Sleep, Send, Sleep, Send]
@@ -76,7 +76,29 @@ class TestThePolicyAsksInsteadOfDoing:
         instance = backend(max_retries=3)
 
         with pytest.raises(RemoteConnectionError, match='Idempotency-Key'):
-            run(instance, [RequestsConnectionError()], method='POST')
+            run(instance, [TransportError(RequestsConnectionError())], method='POST')
+
+
+class TestWhatATransportRaises:
+    def test_only_a_transport_error_is_retried_as_a_network_failure(self):
+        # The policy knows no library: a transport translates its own errors.
+        # Anything else is a bug, not a network failure, and is not retried.
+        instance = backend(max_retries=3)
+
+        with pytest.raises(RemoteConnectionError, match='Unexpected error'):
+            run(instance, [KeyError('bug')])
+
+    def test_a_timeout_stays_a_timeout_and_is_chained_to_the_original(self):
+        from requests.exceptions import ReadTimeout
+
+        from remote_framework.exceptions import RemoteTimeout
+        original = ReadTimeout('read timed out')
+        instance = backend(max_retries=0)
+
+        with pytest.raises(RemoteTimeout) as excinfo:
+            run(instance, [TransportTimeout(original)])
+
+        assert excinfo.value.__cause__ is original
 
 
 class TestTheDriver:
@@ -111,3 +133,19 @@ class TestTheDriver:
         with pytest.raises(OSError):
             drive(policy(), perform)
         assert ran == ['finally']
+
+
+def test_the_policy_does_not_import_requests():
+    # The point of the split: an async transport on httpx must be able to
+    # use the policy without requests in the process.
+    import subprocess
+    import sys
+    code = ("import sys\n"
+            "sys.modules['requests'] = None\n"
+            "sys.modules['urllib3'] = None\n"
+            "import remote_framework.pipeline\n"
+            "print('ok')\n")
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True,
+                            text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr

@@ -41,6 +41,7 @@ CORE = {
     'remote_framework.backends.base',
     'remote_framework.backends.exceptions',
     'remote_framework.backends.http',
+    'remote_framework.backends.http_transport',
     'remote_framework.backends.protobuf',
     'remote_framework.binding',
     'remote_framework.binding.rest',

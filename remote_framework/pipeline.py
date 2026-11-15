@@ -24,8 +24,6 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlparse
 
-from requests.exceptions import ConnectionError, RequestException, Timeout
-
 from .context import context_headers
 from .deadlines import DeadlineExceeded, clamp_timeout, current_deadline, remaining_time
 from .exceptions import (
@@ -43,7 +41,6 @@ from .resilience import CircuitOpen, service_key
 # and filters keep matching.
 logger = logging.getLogger('remote_framework.http')
 
-REQUESTS_CONNECTION_EXCEPTIONS = (Timeout, ConnectionError, RequestException)
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, SecurityError,
                      CircuitOpen, DeadlineExceeded, InvalidFilter)
 
@@ -69,6 +66,25 @@ IDEMPOTENT_METHODS = frozenset(
 #: A caller who sets this header asserts the server deduplicates by it, which
 #: makes a non-idempotent method safe to retry.
 IDEMPOTENCY_KEY_HEADER = 'idempotency-key'
+
+
+# --- WHAT A TRANSPORT RAISES -----------------------------------------------
+
+class TransportError(Exception):
+    """A request that got no answer: refused, reset, unresolvable, TLS failure.
+
+    Raised by a transport in place of its library's own exception, which it
+    keeps as ``original``. The policy retries this, and only this, as a
+    network failure.
+    """
+
+    def __init__(self, original):
+        super().__init__(str(original))
+        self.original = original
+
+
+class TransportTimeout(TransportError):
+    """No answer in time. The server may still have done the work."""
 
 
 # --- THE EFFECTS ------------------------------------------------------------
@@ -399,13 +415,15 @@ class RequestPolicy:
                 # it in RemoteConnectionError hides why it was refused.
                 raise
 
-            except REQUESTS_CONNECTION_EXCEPTIONS as e:
+            except TransportError as e:
                 attempt += 1
                 span.set_attribute('http.request.resend_count', attempt)
                 get_instrumentation().counter(RETRY_METRIC, 1, {
                     'http.request.method': method,
                     'server.address': service_key(url),
-                    'error.type': type(e).__name__,
+                    # The library's own type (ConnectionError, ReadTimeout),
+                    # which is what a dashboard already filters on.
+                    'error.type': type(e.original).__name__,
                 })
                 logger.warning(
                     "Network error on %s %s (attempt %d/%d): %s",
@@ -414,17 +432,19 @@ class RequestPolicy:
                 # A timeout gets its own type: unlike a refused connection, it
                 # leaves open the possibility that the server did the work and
                 # only lost the race to answer.
-                error_class = (RemoteTimeout if isinstance(e, Timeout)
+                error_class = (RemoteTimeout if isinstance(e, TransportTimeout)
                                else RemoteConnectionError)
+                # Chained to the library's exception, not to the wrapper: that
+                # is the one with the detail somebody debugging needs.
                 if attempt >= network_attempts:
                     raise error_class(self._exhausted_message(
                         method, url, network_attempts, e,
                         retryable=self.is_retryable(method, kwargs.get('headers')))
-                    ) from e
+                    ) from e.original
                 if not (yield from self._sleep_before_retry(attempt)):
                     raise error_class(
                         self._out_of_budget_message(method, url, attempt, e)
-                    ) from e
+                    ) from e.original
 
             except Exception as e:
                 attempt += 1
