@@ -15,6 +15,9 @@ what they are.
 
 ### Fixed
 
+- **A GET that fails with retries turned off no longer blames the method.**
+  With `REMOTE_MODEL_MAX_RETRIES = 0` the error said "GET is not idempotent"
+  and suggested an `Idempotency-Key`. It now says retries are off.
 - **Chained `.exclude()` and repeated `.filter()` no longer lose a
   condition.** `.exclude(a=...).exclude(b=...)` against `RemoteFrameworkMixin`
   left out neither: the mixin applied every `exclude__` parameter in one

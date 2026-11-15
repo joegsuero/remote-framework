@@ -848,8 +848,9 @@ class HttpBackend(BaseBackend):
                 error_class = (RemoteTimeout if isinstance(e, Timeout)
                                else RemoteConnectionError)
                 if attempt >= network_attempts:
-                    raise error_class(
-                        self._exhausted_message(method, url, network_attempts, e)
+                    raise error_class(self._exhausted_message(
+                        method, url, network_attempts, e,
+                        retryable=self.is_retryable(method, kwargs.get('headers')))
                     ) from e
                 if not self._sleep_before_retry(attempt):
                     raise error_class(
@@ -894,7 +895,13 @@ class HttpBackend(BaseBackend):
                 f"attempt(s): {error}. Not retried again: the deadline leaves "
                 f"less time than the backoff would take.")
 
-    def _exhausted_message(self, method, url, attempts, error):
+    def _exhausted_message(self, method, url, attempts, error, retryable=False):
+        if attempts == 1 and retryable:
+            # One attempt because retries are off, not because of the method.
+            # Telling someone their GET "is not idempotent" sends them looking
+            # for a problem in the wrong place.
+            return (f"Network error on {method} {url}: {error}. Not retried: "
+                    f"REMOTE_MODEL_MAX_RETRIES is 0.")
         if attempts == 1:
             return (
                 f"Network error on {method} {url}: {error}. Not retried: "
