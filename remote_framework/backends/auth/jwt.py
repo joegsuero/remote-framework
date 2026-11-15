@@ -1,6 +1,5 @@
 import time
 
-from ...config import SETTINGS
 from .base import BaseAuth
 from .exceptions import AuthError
 
@@ -42,9 +41,9 @@ class JWTAuth(BaseAuth):
 
         # Configuración por defecto desde settings
         if not self.secret_key:
-            self.secret_key = SETTINGS.get_value('REMOTE_MODEL_JWT_SECRET_KEY', None)
+            self.secret_key = self.settings.get_value('REMOTE_MODEL_JWT_SECRET_KEY', None)
         if not self.refresh_url:
-            self.refresh_url = SETTINGS.get_value('REMOTE_MODEL_JWT_REFRESH_URL', None)
+            self.refresh_url = self.settings.get_value('REMOTE_MODEL_JWT_REFRESH_URL', None)
 
     def get_headers(self):
         token = self._get_valid_token()

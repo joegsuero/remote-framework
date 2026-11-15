@@ -27,6 +27,8 @@ class RemoteModel(models.Model):
     # unsaved instance genuinely has no id yet.
     id = models.BigIntegerField(null=True, blank=True, default=None)
 
+    #: The ``REMOTE_SERVICES`` section this model's service is configured in.
+    remote_service = None
     remote_base_url = None
     remote_endpoint = None
     remote_backend = None

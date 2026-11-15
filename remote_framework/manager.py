@@ -5,7 +5,7 @@ from django.db import models
 
 from .backends import build_backend
 from .backends.exceptions import BackendError
-from .config import SETTINGS
+from .config import SETTINGS, service_settings
 from .context import current_context
 from .exceptions import RemoteConnectionError
 from .query import RemoteQuerySet
@@ -29,14 +29,19 @@ def build_backend_for_model(model, overrides=None):
     """Build a backend instance configured from ``model``'s remote attributes.
 
     Precedence, narrowest first: the current request context's ``backend``
-    overrides, then the model's ``remote_*`` attributes, then settings. The
-    context wins because it is the only one that knows which tenant is being
-    served right now.
+    overrides, then the model's ``remote_*`` attributes, then the
+    ``REMOTE_SERVICES`` section named by ``remote_service``, then the global
+    settings. The context wins because it is the only one that knows which
+    tenant is being served right now.
 
-    Per-model ``remote_backend`` wins over the ``REMOTE_MODEL_BACKEND`` setting,
-    which in turn wins over the ``http`` default.
+    Per-model ``remote_backend`` wins over the service's ``backend`` and the
+    ``REMOTE_MODEL_BACKEND`` setting, which in turn win over ``http``.
     """
     kwargs = {}
+    service = getattr(model, 'remote_service', None)
+    config = service_settings(service) if service else None
+    if config is not None:
+        kwargs['config'] = config
     for model_attr, backend_kwarg in _MODEL_BACKEND_CONFIG:
         value = getattr(model, model_attr, None)
         if value is not None:
@@ -44,6 +49,8 @@ def build_backend_for_model(model, overrides=None):
     kwargs.update(overrides or {})
 
     backend_name = getattr(model, 'remote_backend', None)
+    if backend_name is None and config is not None:
+        backend_name = config.get_value('REMOTE_MODEL_BACKEND')
     return build_backend(backend_name, **kwargs)
 
 

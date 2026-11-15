@@ -236,7 +236,8 @@ class HttpBackend(BaseBackend):
         """Método para aplicar la autenticación basada en self.auth_method."""
 
         from .auth import get_auth_method
-        self.auth = get_auth_method(self.auth_method, **self.auth_config)
+        self.auth = get_auth_method(self.auth_method, settings=self.config,
+                                    **self.auth_config)
         self.session = self.auth.get_session() or requests.Session()
         if not self.trust_env_proxies and hasattr(self.session, 'trust_env'):
             # Also stops `requests` reading .netrc and the CA variables. The

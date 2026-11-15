@@ -286,6 +286,37 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the chosen method. |
 | `REMOTE_MODEL_REQUIRE_HTTPS` | profile | Overrides the profile when set explicitly. |
 | `REMOTE_MODEL_ALLOWED_HOSTS` | `None` | Host allowlist. `None` means every host. |
+| `REMOTE_SERVICES` | `None` | One section per service called. See below. |
+
+### Several services
+
+A process that calls several services gives each one its own section, keyed
+by the service's name. Each key is a setting above, lower-case and without the
+prefix, plus `url` and `profile`; whatever a section leaves out comes from the
+global settings.
+
+```python
+REMOTE_SERVICES = {
+    "catalogo": {"url": "https://catalogo.internal/api", "profile": "internal",
+                 "auth_method": "service_token", "token_audience": "catalogo",
+                 "signing_key": EnvSecret("CATALOGO_SIGNING_KEY")},
+    "facturacion": {"url": "https://facturacion.internal/api",
+                    "profile": "internal", "auth_method": "token",
+                    "api_token": EnvSecret("FACTURACION_TOKEN"),
+                    "signing_key": EnvSecret("FACTURACION_SIGNING_KEY")},
+}
+
+class Producto(RemoteModel):
+    remote_service = "catalogo"
+    ...
+```
+
+The point is the secrets: one signing key or token per pair of services, so
+that whoever compromises one destination cannot sign requests to the others.
+A misspelt key is an error rather than a silent fallback to the global value,
+and a model naming a service with no section refuses to build instead of
+sending its requests to `REMOTE_MODEL_BASE_URL`. `remote doctor` audits each
+service and warns when one credential is inherited by several destinations.
 
 ### Security profiles
 

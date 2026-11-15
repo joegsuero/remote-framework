@@ -41,6 +41,30 @@ class RemoteUser(RemoteModel):
         managed = False
 
 
+class CatalogItem(RemoteModel):
+    """A model of the ``catalogo`` service, configured in ``REMOTE_SERVICES``."""
+    name = models.CharField(max_length=100)
+
+    remote_service = 'catalogo'
+    remote_endpoint = 'items/'
+
+    class Meta:
+        app_label = 'tests'
+        managed = False
+
+
+class Invoice(RemoteModel):
+    """A model of the ``facturacion`` service, configured in ``REMOTE_SERVICES``."""
+    total = models.DecimalField(max_digits=10, decimal_places=2)
+
+    remote_service = 'facturacion'
+    remote_endpoint = 'invoices/'
+
+    class Meta:
+        app_label = 'tests'
+        managed = False
+
+
 SAMPLE_PRODUCTS = [
     {'id': 1, 'name': 'Widget', 'price': 9.99, 'stock': 100, 'category': 'tools'},
     {'id': 2, 'name': 'Gadget', 'price': 24.99, 'stock': 50, 'category': 'electronics'},

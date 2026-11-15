@@ -305,6 +305,20 @@ what they are.
 
 ### Added
 
+- **Per-service configuration: `REMOTE_SERVICES`.** One section per service
+  the process calls, keyed by the service's name; each key is an existing
+  setting, lower-case and without the prefix, plus `url` and `profile`. A
+  model picks its section with `remote_service = 'catalogo'`. Unset keys come
+  from the global settings, so nothing that exists changes. A misspelt key
+  raises `ConfigurationError` -- ignored, it would leave the global value in
+  force, and for a signing key that is another service's -- and a model whose
+  service has no section refuses to build. Auth methods now read their
+  credentials from the backend's settings (`BaseAuth(settings=...)`) instead
+  of always from the global ones. `remote doctor` audits each service
+  (`services.malformed`, findings prefixed `[service]`) and warns when one
+  credential is inherited by several destinations
+  (`services.shared-credential`). ADR-009.
+
 - **A DRF server generated from the contract** (`remote_framework.server`):
   `urlpatterns = [path('api/', include(serve(Catalogo,
   Producto=Producto.objects.all())))]`. Each resource is served where the

@@ -1,4 +1,3 @@
-from ...config import SETTINGS
 from .base import BaseAuth
 
 
@@ -14,7 +13,7 @@ class TokenAuth(BaseAuth):
 
         if not self.token:
             # Intentar obtener de settings
-            self.token = SETTINGS.get_value('REMOTE_MODEL_API_TOKEN', None)
+            self.token = self.settings.get_value('REMOTE_MODEL_API_TOKEN', None)
 
     def get_headers(self):
         if self.token:

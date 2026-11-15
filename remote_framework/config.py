@@ -14,6 +14,7 @@ test with ``override_settings`` -- behaves as a caller would expect.
 
 import typing as t
 
+from .exceptions import ConfigurationError
 from .secret import reveal
 
 _UNSET = object()
@@ -124,6 +125,11 @@ class RemoteSettings:
     REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD: int = 5
     #: Seconds an open circuit waits before allowing one trial request.
     REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT: float = 30.0
+    #: One section per service this process calls, keyed by the service's
+    #: name -- the ``name`` of its contract. Each key is one of the settings
+    #: above, lower-case and without the prefix (``signing_key``), plus
+    #: ``url`` and ``profile``. See :func:`service_settings`.
+    REMOTE_SERVICES: dict = None
 
     def __init__(self, **kwargs):
         """Allows overriding default values upon instantiation."""
@@ -227,3 +233,125 @@ def _load_django_settings() -> RemoteSettings:
 
 # The global configuration object used throughout the library
 SETTINGS = LazySettings()
+
+
+# --- PER-SERVICE CONFIGURATION -----------------------------------------------
+
+#: Keys a ``REMOTE_SERVICES`` section may set. Each is the name of a setting,
+#: lower-case and without ``REMOTE_MODEL_``. Settings that belong to the
+#: process rather than to a destination are absent on purpose: the nonce store,
+#: the keys this service verifies with, instrumentation, the backend cache,
+#: inbound identity headers.
+SERVICE_KEYS = frozenset({
+    'url', 'profile', 'backend',
+    # Credentials and identity.
+    'auth_method', 'auth_config', 'api_token',
+    'basic_username', 'basic_password',
+    'jwt_secret_key', 'jwt_refresh_url',
+    'oauth_client_id', 'oauth_client_secret', 'oauth_token_url',
+    'token_file', 'token_source', 'token_audience', 'token_leeway',
+    'signing_key', 'signing_key_id',
+    # Transport and destination.
+    'timeout', 'require_https', 'allowed_hosts', 'max_redirects',
+    'pin_address', 'trust_env_proxies',
+    'tls_client_cert', 'tls_client_key', 'tls_verify', 'tls_ca_bundle',
+    'spiffe_trust_domain', 'spiffe_allowed_ids',
+    # Resilience and propagation.
+    'max_retries', 'retry_backoff', 'retry_backoff_max',
+    'circuit_breaker', 'circuit_failure_threshold', 'circuit_reset_timeout',
+    'propagate_deadline', 'propagate_trace', 'propagate_context',
+})
+
+_ALIASES = {'url': 'REMOTE_MODEL_BASE_URL',
+            'profile': 'REMOTE_MODEL_SECURITY_PROFILE'}
+
+#: Keys that carry a credential. Inherited from the global settings by more
+#: than one destination, the same secret is presented to several services --
+#: which `remote doctor` reports.
+CREDENTIAL_KEYS = ('signing_key', 'api_token', 'auth_config', 'basic_password',
+                   'jwt_secret_key', 'oauth_client_secret', 'token_file',
+                   'token_source', 'tls_client_cert')
+
+
+def setting_name(key):
+    """The setting a ``REMOTE_SERVICES`` key stands for."""
+    return _ALIASES.get(key, 'REMOTE_MODEL_' + key.upper())
+
+
+def service_section_problems(name, section):
+    """What is wrong with one ``REMOTE_SERVICES`` entry, as a list of sentences."""
+    if not isinstance(section, dict):
+        return [f"REMOTE_SERVICES[{name!r}] must be a dict of settings, not "
+                f"{type(section).__name__}"]
+    unknown = sorted(key for key in section if key not in SERVICE_KEYS)
+    # Not ignored: a misspelt 'signing_kye' would leave this service signing
+    # with the global key, which belongs to another pair of services.
+    return [f"REMOTE_SERVICES[{name!r}] has an unknown key {key!r}. An ignored "
+            f"key would leave the global value in force for this service -- "
+            f"for a credential, another service's. Allowed: "
+            f"{', '.join(sorted(SERVICE_KEYS))}" for key in unknown]
+
+
+class ServiceSettings:
+    """The settings of one service: its section first, then the globals.
+
+    Reads like :class:`LazySettings`, so a backend, an auth method or the
+    doctor can take one without knowing.
+    """
+
+    def __init__(self, name, section, base=None):
+        problems = service_section_problems(name, section)
+        if problems:
+            raise ConfigurationError('; '.join(problems))
+        self.name = name
+        self.base = base if base is not None else SETTINGS
+        self._values = {setting_name(key): value for key, value in section.items()}
+
+    def get_raw(self, setting_name_, default=None):
+        """The setting as written, from the section or else from the globals."""
+        if setting_name_ in self._values:
+            return self._values[setting_name_]
+        return self.base.get_raw(setting_name_, default)
+
+    def get_value(self, setting_name_, default=None):
+        """The setting, with any secret reference resolved."""
+        return reveal(self.get_raw(setting_name_, default))
+
+    def overrides(self, setting_name_):
+        """Whether the section itself sets ``setting_name_``."""
+        return setting_name_ in self._values
+
+    def __getattr__(self, name):
+        if name.startswith('_'):
+            raise AttributeError(name)
+        value = self.get_value(name, _UNSET)
+        if value is _UNSET:
+            raise AttributeError(f"service {self.name!r} has no setting '{name}'")
+        return value
+
+    def __repr__(self):
+        # Names only: values can be secrets.
+        return (f'<ServiceSettings {self.name} '
+                f'sets={sorted(k.lower() for k in self._values)}>')
+
+
+def service_settings(name, base=None):
+    """The :class:`ServiceSettings` for ``name``, from ``REMOTE_SERVICES``.
+
+    A name with no section is an error rather than the global settings: those
+    point at another service.
+    """
+    base = base if base is not None else SETTINGS
+    services = base.get_raw('REMOTE_SERVICES') or {}
+    if not isinstance(services, dict):
+        raise ConfigurationError(
+            f"REMOTE_SERVICES must be a dict of {{service name: settings}}, "
+            f"not {type(services).__name__}")
+    if name not in services:
+        known = ', '.join(sorted(services)) or 'none'
+        raise ConfigurationError(
+            f"No REMOTE_SERVICES entry for service {name!r} (configured: "
+            f"{known}). Falling back to the global settings would send its "
+            f"requests to whatever REMOTE_MODEL_BASE_URL points at, which is "
+            f"another service. Add REMOTE_SERVICES[{name!r}] = {{'url': ...}}.")
+    return ServiceSettings(name, services[name], base=base)

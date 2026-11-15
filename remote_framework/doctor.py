@@ -31,7 +31,14 @@ import importlib
 import os
 from urllib.parse import urlparse
 
-from .config import SETTINGS, _get_django_settings
+from .config import (
+    CREDENTIAL_KEYS,
+    SETTINGS,
+    ServiceSettings,
+    _get_django_settings,
+    service_section_problems,
+    setting_name,
+)
 from .exceptions import ConfigurationError
 from .secret import AWSSecret, VaultSecret, is_ref
 from .security import (
@@ -1395,6 +1402,102 @@ def _duration(seconds):
     return f'{hours / 24:.0f}d'
 
 
+# --- SERVICES ---------------------------------------------------------------
+
+#: Checks about REMOTE_SERVICES as a whole. They run once, on the global
+#: settings, and not again inside each service's audit.
+SERVICE_CHECKS = []
+
+
+def _services(audit):
+    services = audit.value('REMOTE_SERVICES') or {}
+    return services if isinstance(services, dict) else None
+
+
+@check
+def services_are_well_formed(audit):
+    services = audit.value('REMOTE_SERVICES')
+    if services is None:
+        return
+    if not isinstance(services, dict):
+        yield Finding(
+            CRITICAL, 'services.malformed',
+            'REMOTE_SERVICES is not a dict of {service name: settings}.',
+            'No model with remote_service can build a backend.',
+            "REMOTE_SERVICES = {'catalogo': {'url': 'https://...'}}")
+        return
+    for name, section in services.items():
+        for problem in service_section_problems(name, section):
+            yield Finding(
+                CRITICAL, 'services.malformed', problem,
+                'Building a backend for this service raises '
+                'ConfigurationError, so every call to it fails.',
+                'Fix the key, or remove it.')
+
+
+SERVICE_CHECKS.append(services_are_well_formed)
+
+
+@check
+def a_credential_is_shared_between_services(audit):
+    services = _services(audit)
+    if not services:
+        return
+    sections = {name: section for name, section in services.items()
+                if not service_section_problems(name, section)}
+    for key in CREDENTIAL_KEYS:
+        name = setting_name(key)
+        if not audit.value(name):
+            continue
+        inheriting = sorted(service for service, section in sections.items()
+                            if key not in section)
+        # The global settings are a destination too when a base URL is set.
+        destinations = len(inheriting) + (1 if audit.base_url else 0)
+        if destinations < 2:
+            continue
+        yield Finding(
+            WARNING, 'services.shared-credential',
+            f"{name} is inherited by {destinations} destinations "
+            f"({', '.join(inheriting + (['the global base URL'] if audit.base_url else []))}).",
+            'Each of them receives the same credential and can present it to '
+            'the others: a signing key or token belongs to exactly one pair '
+            'of services.',
+            f"Give each service its own '{key}' in REMOTE_SERVICES.")
+
+
+SERVICE_CHECKS.append(a_credential_is_shared_between_services)
+
+
+def _service_findings(audit, global_findings, online, checks, django,
+                      read_secrets):
+    """Run the audit again for each service, on its effective settings.
+
+    Only what differs from the global audit is kept, under the service's
+    name: a finding that every service shares with the globals is already in
+    the report once, and printing it once per service would bury the rest.
+    """
+    services = _services(audit)
+    if not services:
+        return []
+    seen = {(finding.code, finding.summary) for finding in global_findings}
+    selected = [func for func in (CHECKS if checks is None else checks)
+                if func not in SERVICE_CHECKS]
+    findings = []
+    for name, section in services.items():
+        if service_section_problems(name, section):
+            continue  # already reported by services_are_well_formed
+        view = ServiceSettings(name, section, base=audit.settings)
+        service_audit = Audit(settings=view, online=online, django=django,
+                              read_secrets=read_secrets)
+        for finding in _run_checks(service_audit, selected):
+            if (finding.code, finding.summary) in seen:
+                continue
+            findings.append(Finding(finding.level, finding.code,
+                                    f'[{name}] {finding.summary}',
+                                    finding.detail, finding.fix))
+    return findings
+
+
 # --- RUNNING ----------------------------------------------------------------
 
 class Report:
@@ -1444,6 +1547,21 @@ class Report:
                        NOTE: self.notes},
             'findings': [finding.as_dict() for finding in self.findings],
         }
+
+
+def _run_checks(audit, selected):
+    findings = []
+    for func in selected:
+        try:
+            findings.extend(func(audit) or ())
+        except Exception as e:  # reported as a finding, not raised
+            findings.append(Finding(
+                WARNING, 'doctor.check-failed',
+                f"The check '{func.__name__}' could not run.",
+                f'{type(e).__name__}: {e}',
+                'This is a bug in the doctor, not necessarily in the '
+                'configuration.'))
+    return findings
 
 
 def describe(audit):
@@ -1510,16 +1628,8 @@ def run(settings=None, online=False, checks=None, django=_UNSET,
     audit = Audit(settings=settings, online=online, django=django,
                   read_secrets=read_secrets)
     selected = CHECKS if checks is None else list(checks)
-    findings = []
-    for func in selected:
-        try:
-            findings.extend(func(audit) or ())
-        except Exception as e:  # reported as a finding, not raised
-            findings.append(Finding(
-                WARNING, 'doctor.check-failed',
-                f"The check '{func.__name__}' could not run.",
-                f'{type(e).__name__}: {e}',
-                'This is a bug in the doctor, not necessarily in the '
-                'configuration.'))
+    findings = _run_checks(audit, selected)
+    findings += _service_findings(audit, findings, online, checks, django,
+                                  read_secrets)
     findings.sort(key=lambda finding: (LEVEL_ORDER[finding.level], finding.code))
     return Report(findings, len(selected), describe(audit))

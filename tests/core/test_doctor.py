@@ -919,3 +919,55 @@ class TestTheRunItself:
         assert json.dumps(payload)
         assert payload['counts']['critical'] == 1
         assert payload['checks'] == len(doctor.CHECKS)
+
+
+# --- SERVICES ---------------------------------------------------------------
+
+class TestServices:
+    def test_an_unknown_key_in_a_section_is_critical(self):
+        finding = find('services.malformed', REMOTE_SERVICES={
+            'catalogo': {'url': 'https://catalogo.test/api', 'signing_kye': 'x'}})
+
+        assert finding.level == doctor.CRITICAL
+        assert 'signing_kye' in finding.summary
+
+    def test_a_section_that_is_not_a_dict_is_critical(self):
+        assert find('services.malformed', REMOTE_SERVICES={
+            'catalogo': 'https://catalogo.test/api'}).level == doctor.CRITICAL
+
+    def test_each_service_is_audited_on_its_own_settings(self):
+        # The global posture is fine; catalogo turns TLS verification off,
+        # and the finding says which service did.
+        result = report(REMOTE_SERVICES={
+            'catalogo': {'url': 'https://catalogo.test/api', 'tls_verify': False}})
+        summaries = [f.summary for f in result.findings if f.code == 'tls.verify-off']
+
+        assert summaries and all(s.startswith('[catalogo] ') for s in summaries)
+
+    def test_what_a_service_shares_with_the_globals_is_reported_once(self, monkeypatch):
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.internal:3128')
+        result = report(REMOTE_SERVICES={
+            'catalogo': {'url': 'https://catalogo.test/api'},
+            'facturacion': {'url': 'https://facturacion.test/api'}})
+
+        assert result.codes().count('transport.proxy') == 1
+
+    def test_a_signing_key_inherited_by_two_destinations_is_a_warning(self):
+        finding = find('services.shared-credential',
+                       REMOTE_MODEL_SIGNING_KEY='one-key-for-everyone',
+                       REMOTE_SERVICES={
+                           'catalogo': {'url': 'https://catalogo.test/api'},
+                           'facturacion': {'url': 'https://facturacion.test/api',
+                                           'signing_key': 'its-own'}})
+
+        assert finding.level == doctor.WARNING
+        # catalogo and the global base URL; facturacion has its own.
+        assert 'catalogo' in finding.summary
+        assert 'facturacion' not in finding.summary
+        assert 'one-key-for-everyone' not in finding.summary + finding.detail
+
+    def test_one_service_per_credential_says_nothing(self):
+        assert 'services.shared-credential' not in codes(
+            REMOTE_MODEL_BASE_URL='',
+            REMOTE_MODEL_SIGNING_KEY='k',
+            REMOTE_SERVICES={'catalogo': {'url': 'https://catalogo.test/api'}})
