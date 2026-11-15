@@ -1,10 +1,10 @@
 """One client, every server, every store: the same answers.
 
 The conformance suite of the plan (``docs/PLAN_FRAMEWORK_MICROSERVICIOS.md``
-§3.5). The client is the real one -- ``RemoteModel`` over ``requests`` -- and
-what answers it changes: the DRF server ``serve()`` builds over a Django
-table, and the framework-free ASGI and WSGI doors over a Django table or over
-memory. Each sees the same rows and is asked the same things.
+§3.5). The client is the real one -- ``RemoteModel`` over its HTTP backend --
+and what answers it changes: the DRF server ``serve()`` builds over a Django
+table, the framework-free ASGI and WSGI doors over a Django table or over
+memory, and the contract's generated fake. Each sees the same rows and is asked the same things.
 
 Nothing new is done until it passes here: a server or a store that answers
 one query differently is a server that lies about the contract.
@@ -30,6 +30,7 @@ from remote_framework.asgi import asgi_app
 from remote_framework.handler import MemoryStore
 from remote_framework.models import RemoteModel
 from remote_framework.server import DjangoStore, serve
+from remote_framework.testing import fake
 from remote_framework.wsgi import wsgi_app
 from tests.serverapp.models import Producto as Tabla
 
@@ -161,7 +162,10 @@ def wsgi(store):
     return reply
 
 
+FAKE = 'fake'      # not a server at all: the contract's fake, in process
+
 SERVERS = {
+    FAKE: None,
     'drf+django': lambda settings: drf(settings),
     'asgi+memory': lambda settings: asgi(MemoryStore(PRODUCTO, rows())),
     'wsgi+memory': lambda settings: wsgi(MemoryStore(PRODUCTO, rows())),
@@ -177,6 +181,14 @@ SERVERS = {
 @pytest.fixture(params=sorted(SERVERS))
 def server(request, db, settings):
     settings.USE_TZ = True
+    if request.param == FAKE:
+        # The plan's acceptance test for task 2.5: the fake passes the same
+        # exam as the servers it stands in for.
+        Remoto.objects.reset_backend()
+        catalogo = fake(Catalogo, seed={'Producto': rows()}).attach(Remoto)
+        yield catalogo
+        catalogo.detach()
+        return
     for row in rows():
         Tabla.objects.create(**row)
     reply = SERVERS[request.param](settings)

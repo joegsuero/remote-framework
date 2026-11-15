@@ -150,6 +150,23 @@ product.delete()                          # DELETE /products/42/
 
 ## Testing without mocking HTTP
 
+A contract generates its own fake: the server's code, serving from memory, in
+process. The client reaches it through its real HTTP backend with only the
+socket replaced, so a query production would refuse is refused here too:
+
+```python
+from remote_framework.testing import fake
+
+with fake(Catalogo, seed={"Producto": [{"id": 1, "nombre": "eje", ...}]}) as catalogo:
+    assert Producto.objects.filter(nombre="eje").count() == 1
+    assert catalogo.calls[-1].path == "/v1/productos/"
+```
+
+It attaches to every `RemoteModel` whose `remote_service` is the service's
+name; `catalogo.attach(Model)` points any other at it. The older
+`mock_remote_model` below interprets filters itself and is kept for one
+version.
+
 This is the part worth staying for. `MockBackend` is a full in-memory
 implementation of the backend contract: filtering, ordering, pagination and
 CRUD, plus a log of every call made. Your tests exercise the same query code

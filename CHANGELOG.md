@@ -341,6 +341,15 @@ what they are.
 
 ### Added
 
+- **Fakes generated from the contract: `remote_framework.testing.fake`.** The
+  `ResourceHandler` over a `MemoryStore`, reached through the client's real
+  `HttpBackend` with an in-process transport: it refuses what the server
+  refuses, receives filters exactly as the client encodes them, records every
+  call, and passes the conformance suite as one more row. As a context
+  manager it attaches to every `RemoteModel` declaring the service's
+  `remote_service`. `MockBackend` and `mock_remote_model` stay for one
+  version.
+
 - **ASGI and WSGI doors (ADR-014).** `remote_framework.asgi.asgi_app` and
   `remote_framework.wsgi.wsgi_app` serve a contract over any `Store`, for
   FastAPI, Starlette, Flask or a bare server, through a shared

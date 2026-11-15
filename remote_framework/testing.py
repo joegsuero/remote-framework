@@ -1,12 +1,28 @@
-"""
-Testing utilities for the remote_framework.
+"""Testing without a network: the fake a contract generates, and the old mock.
 
-Provides MockBackend and mock_remote_model context manager for writing
-unit tests without making actual network requests.
+:func:`fake` is the one to use. It serves the contract from memory with the
+very code that serves it in production -- the
+:class:`~remote_framework.handler.ResourceHandler` over a
+:class:`~remote_framework.handler.MemoryStore` -- and the client reaches it
+through its real HTTP backend, with only the socket replaced. A query the
+server would refuse, the fake refuses; a filter the client would encode
+wrongly, the fake receives wrongly. Nothing here interprets a filter a second
+time, which is how a mock comes to pass tests that production fails::
+
+    with fake(Catalogo, seed={'Producto': [{'id': 1, 'nombre': 'eje', ...}]}) as catalogo:
+        assert Producto.objects.filter(nombre='eje').count() == 1
+        assert catalogo.calls[-1].path == '/v1/productos/'
+
+:class:`MockBackend` and :func:`mock_remote_model` predate the contract. They
+interpret filters themselves, accept forms the server reads differently, and
+are kept for one version for the tests that use them.
 """
 
+import json as _json
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import dataclass
+from urllib.parse import urlencode, urlsplit
 
 from .backends.base import BaseBackend
 from .exceptions import RemoteAPIError
@@ -319,3 +335,181 @@ def mock_remote_model(model_class, seed_data=None):
         yield backend
     finally:
         manager.set_backend(previous)
+
+
+# --- THE FAKE A CONTRACT GENERATES --------------------------------------------
+
+
+@dataclass(frozen=True)
+class Call:
+    """One request the fake received, as the client put it on the wire."""
+
+    method: str
+    path: str
+    query: str
+    body: object
+
+
+class _FakeResponse:
+    """The part of a ``requests`` response the backend reads."""
+
+    def __init__(self, response, url):
+        self.status_code = response.status
+        self.headers = {name.lower(): value for name, value in response.all_headers()}
+        self.content = response.body
+        self.text = response.body.decode('utf-8')
+        self.url = url
+        self.is_redirect = False
+
+    def json(self):
+        return _json.loads(self.text)
+
+
+class _FakeTransport:
+    """Performs each request against the fake's app, in process."""
+
+    def __init__(self, fake):
+        self.fake = fake
+        self.rotation = None
+
+    def send(self, effect):
+        from .codec import dumps
+        from .serving import Headers, Request
+        url = urlsplit(effect.url)
+        # The client's base URL can carry any prefix; the binding starts at
+        # the version, which is where the fake routes from.
+        marker = f'/{self.fake.spec.version}/'
+        path = url.path[url.path.index(marker):] if marker in url.path else url.path
+        params = effect.kwargs.get('params') or {}
+        query = urlencode({k: str(v) for k, v in params.items()}) if params else url.query
+        body = effect.kwargs.get('json')
+        raw = b'' if body is None else dumps(body).encode('utf-8')
+        headers = dict(effect.kwargs.get('headers') or {})
+        if body is not None:
+            headers['Content-Type'] = 'application/json'
+        self.fake.calls.append(Call(effect.method, path, query, body))
+        response = self.fake.app.handle(Request(
+            effect.method, path, query, Headers(headers.items()), raw,
+            scheme=url.scheme or 'http', host=url.netloc or 'fake'))
+        return _FakeResponse(response, effect.url)
+
+    def close(self):
+        pass
+
+
+class _ApproveEverything:
+    """The fake opens no socket, so there is no destination to validate."""
+
+    def approve(self, url):
+        return ['127.0.0.1']
+
+    def approve_redirect(self, url, from_url=None):
+        return ['127.0.0.1']
+
+    def validate(self, url):
+        return None
+
+
+class FakeResource:
+    """One resource of a fake: its store, to seed and to inspect."""
+
+    def __init__(self, store):
+        self.store = store
+
+    def seed(self, records):
+        """Add records, as Python values of the contract's types."""
+        for record in records:
+            self.store.create(dict(record))
+
+    def records(self):
+        """Every record the fake holds now."""
+        return self.store.records()
+
+
+class Fake:
+    """A contract served from memory. Use :func:`fake`."""
+
+    def __init__(self, service, seed=None, generate=None):
+        from .contract import ServiceSpec, contract_of
+        from .handler import MemoryStore
+        from .serving import ContractApp
+        spec = service if isinstance(service, ServiceSpec) else contract_of(service)
+        self.spec = spec
+        self.calls = []
+        seed, generate = seed or {}, generate or {}
+        unknown = sorted((set(seed) | set(generate)) - {r.name for r in spec.resources})
+        if unknown:
+            raise ValueError(f"{', '.join(unknown)}: no resource of {spec.name} "
+                             f"{spec.version} has that name")
+        self._resources = {}
+        for resource in spec.resources:
+            store = MemoryStore(resource, seed.get(resource.name, ()),
+                                generate=generate.get(resource.name))
+            self._resources[resource.name] = FakeResource(store)
+        self.app = ContractApp(spec, {name: r.store for name, r in self._resources.items()},
+                               anonymous=True)
+        self._attached = []
+
+    def __getattr__(self, name):
+        resources = self.__dict__.get('_resources', {})
+        if name in resources:
+            return resources[name]
+        raise AttributeError(f'{self.spec.name} has no resource {name!r}')
+
+    def backend(self):
+        """An ``HttpBackend`` whose requests reach this fake instead of a network."""
+        from .backends.http import HttpBackend
+        from .resilience import NullCircuitBreaker
+        backend = HttpBackend(base_url=f'http://{self.spec.name}.fake/{self.spec.version}',
+                              auth_method='none', max_retries=0,
+                              circuit_breaker=NullCircuitBreaker())
+        backend._url_validator = _ApproveEverything()
+        backend.transport = _FakeTransport(self)
+        return backend
+
+    def attach(self, *models):
+        """Point these models at the fake until :meth:`detach`."""
+        backend = self.backend()
+        for model in models:
+            manager = model.objects
+            self._attached.append((manager, manager._backend_override))
+            manager.set_backend(backend)
+        return self
+
+    def detach(self):
+        while self._attached:
+            manager, previous = self._attached.pop()
+            manager.set_backend(previous)
+
+    def __enter__(self):
+        self.attach(*_models_of(self.spec.name))
+        return self
+
+    def __exit__(self, *exc):
+        self.detach()
+
+
+def _models_of(service_name):
+    """The RemoteModels declaring ``remote_service = service_name``, when Django is loaded."""
+    import sys
+    apps = sys.modules.get('django.apps')
+    if apps is None or not apps.apps.ready:
+        return []
+    # Every registered model, not get_models(): a RemoteModel's app need not
+    # be in INSTALLED_APPS, since it has no table.
+    return [model for app_models in apps.apps.all_models.values()
+            for model in app_models.values()
+            if getattr(model, 'remote_service', None) == service_name]
+
+
+def fake(service, seed=None, generate=None):
+    """A fake of ``service``: its contract, served from memory, in process.
+
+    Used as a context manager, it attaches to every ``RemoteModel`` declaring
+    ``remote_service`` equal to the service's name; :meth:`Fake.attach` points
+    any other model at it. ``seed`` maps a resource name to its records;
+    ``generate`` maps a resource name to ``{field: callable}`` for read-only
+    fields the server fills in (a creation date).
+    """
+    return Fake(service, seed=seed, generate=generate)
+

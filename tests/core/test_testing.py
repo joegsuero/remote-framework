@@ -1,0 +1,96 @@
+"""The fake a contract generates: the server's own code, in process."""
+import datetime
+from decimal import Decimal
+
+import pytest
+from django.db import models
+
+from remote_framework import Field, Resource, service
+from remote_framework.exceptions import RemoteAPIError
+from remote_framework.models import RemoteModel
+from remote_framework.testing import fake
+
+
+@service(name='taller', version='v1')
+class Taller:
+    class Pieza(Resource, operations=['list', 'get', 'create', 'update', 'delete']):
+        id: int = Field(pk=True)
+        nombre: str = Field(max_length=50, filterable=['exact', 'icontains'])
+        precio: Decimal = Field(default=Decimal('0'), filterable=['lt'])
+        alta: datetime.datetime = Field(read_only=True)
+
+
+class Pieza(RemoteModel):
+    nombre = models.CharField(max_length=50)
+    precio = models.DecimalField(max_digits=10, decimal_places=2)
+    alta = models.DateTimeField(null=True)
+
+    remote_service = 'taller'
+    remote_endpoint = 'piezas/'
+
+    class Meta:
+        app_label = 'tests'
+        managed = False
+
+
+MOMENT = datetime.datetime(2024, 6, 1, tzinfo=datetime.timezone.utc)
+SEED = {'Pieza': [{'id': 1, 'nombre': 'eje', 'precio': Decimal('2.50'), 'alta': MOMENT},
+                  {'id': 2, 'nombre': 'tuerca', 'precio': Decimal('0.10'), 'alta': MOMENT}]}
+GENERATE = {'Pieza': {'alta': lambda: MOMENT}}
+
+
+@pytest.fixture
+def taller():
+    Pieza.objects.reset_backend()
+    with fake(Taller, seed=SEED, generate=GENERATE) as instance:
+        yield instance
+    Pieza.objects.reset_backend()
+
+
+class TestItIsTheServer:
+    def test_a_model_declaring_the_service_is_attached_by_the_context(self, taller):
+        assert [p.nombre for p in Pieza.objects.filter(precio__lt=1)] == ['tuerca']
+
+    def test_it_refuses_what_the_server_refuses(self, taller):
+        # nombre__startswith is not in the contract. MockBackend would have
+        # answered it; production answers a 400, and so does the fake.
+        with pytest.raises(RemoteAPIError) as caught:
+            list(Pieza.objects.filter(nombre__startswith='e'))
+
+        assert caught.value.status_code == 400
+
+    def test_writes_follow_the_contract(self, taller):
+        created = Pieza.objects.create(nombre='clavo')
+
+        assert taller.Pieza.records()[-1]['precio'] == Decimal('0')   # the default
+        assert created.id == 3
+
+    def test_the_calls_are_recorded_as_they_went_on_the_wire(self, taller):
+        list(Pieza.objects.filter(nombre__icontains='e'))
+
+        call = taller.calls[-1]
+        assert (call.method, call.path) == ('GET', '/v1/piezas/')
+        assert 'nombre__icontains=e' in call.query
+
+    def test_seed_adds_records_later(self, taller):
+        taller.Pieza.seed([{'id': 9, 'nombre': 'perno', 'precio': Decimal(1),
+                            'alta': MOMENT}])
+
+        assert Pieza.objects.get(nombre='perno').id == 9
+
+    def test_leaving_the_context_detaches_it(self):
+        with fake(Taller, seed=SEED, generate=GENERATE):
+            pass
+
+        assert Pieza.objects._backend_override is None
+
+
+class TestItIsStrict:
+    def test_a_seed_for_no_resource_is_refused(self):
+        with pytest.raises(ValueError, match='Piezas: no resource'):
+            fake(Taller, seed={'Piezas': []})
+
+    def test_a_read_only_field_nobody_fills_is_refused(self):
+        from remote_framework.exceptions import ConfigurationError
+        with pytest.raises(ConfigurationError, match="generate={'alta'"):
+            fake(Taller)
