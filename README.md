@@ -242,6 +242,25 @@ pages until the answer is whole, asking for each with its own parameters
 rather than following the URL the server names. Early
 days: the client is still a `RemoteModel` you declare by hand.
 
+### Serving a contract without Django
+
+The same contract is served by an ASGI or a WSGI application, over any store:
+
+```python
+from remote_framework.asgi import asgi_app
+from remote_framework.handler import MemoryStore
+from remote_framework.serving import signed
+
+app.mount("/api", asgi_app(Catalogo, {"Producto": store}, authenticate=signed()))
+```
+
+`wsgi_app` is the same for Flask or any WSGI server. A door has to be told how
+to authenticate callers -- `signed()` checks request signatures -- or told
+`anonymous=True` in so many words; with neither it refuses to start. It
+installs the caller's deadline, correlation id and trace as the Django
+middlewares do. A `Store` is five methods; `MemoryStore` is one and
+`remote_framework.server.DjangoStore` another.
+
 ---
 
 ## Configuration

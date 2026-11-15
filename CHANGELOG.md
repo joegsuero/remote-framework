@@ -341,6 +341,19 @@ what they are.
 
 ### Added
 
+- **ASGI and WSGI doors (ADR-014).** `remote_framework.asgi.asgi_app` and
+  `remote_framework.wsgi.wsgi_app` serve a contract over any `Store`, for
+  FastAPI, Starlette, Flask or a bare server, through a shared
+  `serving.ContractApp`: the binding's routes, a 405 with `Allow`, the same
+  400/404/500 answers as `serve()`, and an unexpected error as a generic 500
+  and a log line. A door refuses to start without `authenticate=` or an
+  explicit `anonymous=True`; `serving.signed()` verifies request signatures
+  over the full path, mount point included. Each request runs under the
+  caller's deadline (capped by `REMOTE_MODEL_DEADLINE`), correlation id
+  (echoed) and trace; identity headers count only when trusted. A
+  conformance suite (`tests/conformance/`) sends the real client to DRF,
+  ASGI and WSGI over Django and memory, and requires the same answers.
+
 - **Pagination is part of the contract, and the client follows the pages
   (ADR-012).** `class X(Resource, page_size=50, max_page_size=500)`; 100 and
   1000 by default. The generated server pages every answer: without a

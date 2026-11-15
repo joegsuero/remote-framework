@@ -1,0 +1,254 @@
+"""One client, every server, every store: the same answers.
+
+The conformance suite of the plan (``docs/PLAN_FRAMEWORK_MICROSERVICIOS.md``
+§3.5). The client is the real one -- ``RemoteModel`` over ``requests`` -- and
+what answers it changes: the DRF server ``serve()`` builds over a Django
+table, and the framework-free ASGI and WSGI doors over a Django table or over
+memory. Each sees the same rows and is asked the same things.
+
+Nothing new is done until it passes here: a server or a store that answers
+one query differently is a server that lies about the contract.
+"""
+import asyncio
+import datetime
+import io
+import re
+import types
+from decimal import Decimal
+from typing import Optional
+from urllib.parse import urlsplit
+
+import pytest
+import responses
+from django.conf import settings as django_settings
+from django.db import models
+from django.test import Client
+from django.urls import include, path
+
+from remote_framework import Field, Resource, service
+from remote_framework.asgi import asgi_app
+from remote_framework.handler import MemoryStore
+from remote_framework.models import RemoteModel
+from remote_framework.server import DjangoStore, serve
+from remote_framework.wsgi import wsgi_app
+from tests.serverapp.models import Producto as Tabla
+
+UTC = datetime.timezone.utc
+BASE = django_settings.REMOTE_MODEL_BASE_URL          # http://testserver/api/v1
+MOUNT = urlsplit(BASE).path.rsplit('/v1', 1)[0]        # /api
+
+
+@service(name='catalogo', version='v1')
+class Catalogo:
+    class Producto(Resource, operations=['list', 'get', 'create', 'update', 'delete'],
+                   page_size=2, max_page_size=3):
+        id: int = Field(pk=True, filterable=['in'], orderable=True)
+        sku: str = Field(max_length=20, filterable=['exact', 'in', 'startswith'],
+                         orderable=True)
+        nombre: str = Field(max_length=100, filterable=['icontains'], searchable=True)
+        precio: Decimal = Field(filterable=['lt', 'gte'], orderable=True)
+        stock: Optional[int] = Field(filterable=['gt', 'isnull'])
+        activo: bool = Field(default=True, filterable=True)
+        alta: datetime.datetime = Field(filterable=['gte'])
+
+
+PRODUCTO = Catalogo.Producto.__remote_contract__
+
+
+class Remoto(RemoteModel):
+    """The client side, as somebody writes it by hand today."""
+    sku = models.CharField(max_length=20)
+    nombre = models.CharField(max_length=100)
+    precio = models.DecimalField(max_digits=20, decimal_places=10)
+    stock = models.IntegerField(null=True)
+    activo = models.BooleanField(default=True)
+    alta = models.DateTimeField()
+
+    remote_endpoint = 'productos/'
+
+    class Meta:
+        app_label = 'tests'
+        managed = False
+
+
+def rows():
+    def at(day):
+        return datetime.datetime(2024, 1, 1, 10, tzinfo=UTC) + datetime.timedelta(days=day)
+    return [
+        {'id': 1, 'sku': 'A-1', 'nombre': 'Tornillo', 'precio': Decimal('9.99'),
+         'stock': 10, 'activo': True, 'alta': at(0)},
+        {'id': 2, 'sku': 'A-2', 'nombre': 'Tuerca', 'precio': Decimal('0.50'),
+         'stock': None, 'activo': False, 'alta': at(1)},
+        {'id': 3, 'sku': 'B-1', 'nombre': 'Arandela grande', 'precio': Decimal('0.10'),
+         'stock': 0, 'activo': True, 'alta': at(2)},
+        {'id': 4, 'sku': 'B-2', 'nombre': 'Tuerca ciega', 'precio': Decimal('0.75'),
+         'stock': 3, 'activo': True, 'alta': at(3)},
+        {'id': 5, 'sku': 'C-1', 'nombre': 'Clavo', 'precio': Decimal('0.05'),
+         'stock': 100, 'activo': False, 'alta': at(4)},
+    ]
+
+
+# --- the servers --------------------------------------------------------------
+
+def drf(settings):
+    urls = types.ModuleType('conformance_urls')
+    urls.urlpatterns = [path(MOUNT.lstrip('/') + '/', include(
+        serve(Catalogo, Producto=Tabla.objects.all())))]
+    settings.ROOT_URLCONF = urls
+    client = Client()
+
+    def reply(request):
+        url = urlsplit(request.url)
+        target = url.path + (f'?{url.query}' if url.query else '')
+        call = getattr(client, request.method.lower())
+        body = request.body or b''
+        response = (call(target) if request.method in ('GET', 'DELETE')
+                    else call(target, body, content_type='application/json'))
+        return response.status_code, dict(response.headers), response.content
+    return reply
+
+
+def asgi(store):
+    # The default run_sync: each handler call in a thread, as in production.
+    application = asgi_app(Catalogo, {'Producto': store}, anonymous=True)
+
+    def reply(request):
+        url = urlsplit(request.url)
+        body = request.body or b''
+        body = body.encode() if isinstance(body, str) else body
+        scope = {'type': 'http', 'method': request.method, 'path': url.path,
+                 'root_path': MOUNT, 'query_string': url.query.encode(),
+                 'scheme': url.scheme, 'server': (url.hostname, url.port or 80),
+                 'headers': [(k.lower().encode(), v.encode())
+                             for k, v in request.headers.items()]}
+        sent = []
+
+        async def receive():
+            return {'type': 'http.request', 'body': body, 'more_body': False}
+
+        async def send(message):
+            sent.append(message)
+
+        asyncio.run(application(scope, receive, send))
+        headers = {k.decode(): v.decode() for k, v in sent[0]['headers']}
+        return sent[0]['status'], headers, sent[1]['body']
+    return reply
+
+
+def wsgi(store):
+    application = wsgi_app(Catalogo, {'Producto': store}, anonymous=True)
+
+    def reply(request):
+        url = urlsplit(request.url)
+        body = request.body or b''
+        body = body.encode() if isinstance(body, str) else body
+        environ = {'REQUEST_METHOD': request.method, 'SCRIPT_NAME': MOUNT,
+                   'PATH_INFO': url.path[len(MOUNT):], 'QUERY_STRING': url.query,
+                   'wsgi.input': io.BytesIO(body), 'CONTENT_LENGTH': str(len(body)),
+                   'wsgi.url_scheme': url.scheme, 'SERVER_NAME': url.hostname,
+                   'SERVER_PORT': str(url.port or 80)}
+        for name, value in request.headers.items():
+            key = name.upper().replace('-', '_')
+            environ[key if key in ('CONTENT_TYPE', 'CONTENT_LENGTH')
+                    else f'HTTP_{key}'] = value
+        started = {}
+
+        def start_response(status, headers):
+            started['status'], started['headers'] = int(status.split()[0]), dict(headers)
+
+        content = b''.join(application(environ, start_response))
+        return started['status'], started['headers'], content
+    return reply
+
+
+SERVERS = {
+    'drf+django': lambda settings: drf(settings),
+    'asgi+memory': lambda settings: asgi(MemoryStore(PRODUCTO, rows())),
+    'wsgi+memory': lambda settings: wsgi(MemoryStore(PRODUCTO, rows())),
+    'wsgi+django': lambda settings: wsgi(DjangoStore(PRODUCTO, Tabla.objects.all())),
+    # Not asgi+django: the ASGI door runs a store in a worker thread, whose
+    # database connection cannot see the rows of the test's transaction on
+    # an in-memory SQLite. The door is the same code over any store (covered
+    # with memory here), and the two stores are compared query by query in
+    # tests/integration/test_conformance.py.
+}
+
+
+@pytest.fixture(params=sorted(SERVERS))
+def server(request, db, settings):
+    settings.USE_TZ = True
+    for row in rows():
+        Tabla.objects.create(**row)
+    reply = SERVERS[request.param](settings)
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as wire:
+        for method in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE'):
+            wire.add_callback(getattr(responses, method), re.compile(re.escape(BASE)),
+                              callback=reply)
+        Remoto.objects.reset_backend()
+        yield wire
+    Remoto.objects.reset_backend()
+
+
+def skus(queryset):
+    return [item.sku for item in queryset]
+
+
+# --- what every server has to agree on ------------------------------------------
+
+READS = {
+    'all, across pages': (lambda: skus(Remoto.objects.order_by('id')),
+                          ['A-1', 'A-2', 'B-1', 'B-2', 'C-1']),
+    'a filter': (lambda: skus(Remoto.objects.filter(sku__startswith='B').order_by('id')),
+                 ['B-1', 'B-2']),
+    'in': (lambda: skus(Remoto.objects.filter(id__in=[1, 4, 5]).order_by('id')),
+           ['A-1', 'B-2', 'C-1']),
+    'a decimal comparison': (
+        lambda: skus(Remoto.objects.filter(precio__lt=Decimal('0.5')).order_by('precio')),
+        ['C-1', 'B-1']),
+    'a boolean': (lambda: skus(Remoto.objects.filter(activo=False).order_by('id')),
+                  ['A-2', 'C-1']),
+    'null': (lambda: skus(Remoto.objects.filter(stock=None)), ['A-2']),
+    'exclude over a null keeps it, as the ORM does': (
+        lambda: skus(Remoto.objects.exclude(stock__gt=5).order_by('id')),
+        ['A-2', 'B-1', 'B-2']),
+    'a date-time': (
+        lambda: skus(Remoto.objects.filter(
+            alta__gte=datetime.datetime(2024, 1, 4, tzinfo=UTC)).order_by('id')),
+        ['B-2', 'C-1']),
+    'search': (lambda: skus(Remoto.objects.filter(nombre__icontains='tuerca').order_by('id')),
+               ['A-2', 'B-2']),
+    'ordering, reversed': (lambda: skus(Remoto.objects.order_by('-precio'))[:3],
+                           ['A-1', 'B-2', 'A-2']),
+    'a slice spanning pages': (lambda: skus(Remoto.objects.order_by('id')[1:4]),
+                               ['A-2', 'B-1', 'B-2']),
+    'count': (lambda: Remoto.objects.filter(activo=True).count(), 3),
+    'get': (lambda: Remoto.objects.get(sku='C-1').nombre, 'Clavo'),
+}
+
+
+@pytest.mark.parametrize('name', sorted(READS))
+def test_every_server_reads_alike(server, name):
+    query, expected = READS[name]
+
+    assert query() == expected
+
+
+def test_every_server_writes_alike(server):
+    created = Remoto.objects.create(sku='D-1', nombre='Perno', precio=Decimal('1.25'),
+                                    stock=None, alta=datetime.datetime(2024, 5, 1, tzinfo=UTC))
+    assert created.id == 6
+
+    created.stock = 7
+    created.save(update_fields=['stock'])
+    assert Remoto.objects.get(sku='D-1').stock == 7
+
+    Remoto.objects.get(sku='A-1').delete()
+    assert skus(Remoto.objects.order_by('id')) == ['A-2', 'B-1', 'B-2', 'C-1', 'D-1']
+
+
+def test_every_server_refuses_alike(server):
+    from remote_framework.exceptions import RemoteAPIError
+    with pytest.raises(RemoteAPIError) as caught:
+        list(Remoto.objects.filter(nombre='Clavo'))     # nombre has no exact lookup
+
+    assert caught.value.status_code == 400

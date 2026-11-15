@@ -29,6 +29,7 @@ PACKAGE = ROOT / 'remote_framework'
 CORE = {
     'remote_framework',
     'remote_framework.__main__',
+    'remote_framework.asgi',
     'remote_framework.backends',
     'remote_framework.backends.auth',
     'remote_framework.backends.auth.base',
@@ -65,6 +66,7 @@ CORE = {
     'remote_framework.resilience',
     'remote_framework.secret',
     'remote_framework.security',
+    'remote_framework.serving',
     'remote_framework.signing',
     'remote_framework.testing',
     'remote_framework.tls',
@@ -73,6 +75,7 @@ CORE = {
     'remote_framework.utils',
     'remote_framework.utils.serializers',
     'remote_framework.wire',
+    'remote_framework.wsgi',
 }
 
 #: Modules that belong in the core and do not import without Django yet. The
