@@ -704,11 +704,47 @@ class Resource:
         cls.__remote_contract__ = _resource_from_class(
             cls, operations, page_size, max_page_size)
 
-    def __new__(cls, *args, **kwargs):
-        raise TypeError(
-            f"{cls.__qualname__} is a declaration in a contract, not a "
-            f"record: the contract does not build instances yet. Records come "
-            f"from a RemoteModel")
+    # An instance of a resource is a record of it: what the generated client
+    # (remote_framework.client) answers, typed by the very annotations the
+    # contract was declared with. A record is whole -- every declared field,
+    # as every answer of the binding carries them all -- and takes its values
+    # by name, already in their Python types.
+
+    def __new__(cls, *args, **values):
+        if cls is Resource:
+            raise TypeError('Resource is the base of a declaration; declare a '
+                            'subclass and build records of that')
+        return super().__new__(cls)
+
+    def __init__(self, *args, **values):
+        if args:
+            raise TypeError(f'{type(self).__name__} takes its fields by name')
+        names = [field.name for field in contract_of(type(self)).fields]
+        unknown = sorted(set(values) - set(names))
+        missing = [name for name in names if name not in values]
+        if unknown or missing:
+            raise TypeError(
+                f"a {type(self).__name__} record has exactly the fields "
+                f"{', '.join(names)}"
+                + (f"; unknown: {', '.join(unknown)}" if unknown else '')
+                + (f"; missing: {', '.join(missing)}" if missing else ''))
+        for name in names:
+            object.__setattr__(self, name, values[name])
+
+    def as_dict(self):
+        """The record's values, by field name."""
+        return {field.name: getattr(self, field.name)
+                for field in contract_of(type(self)).fields}
+
+    def __eq__(self, other):
+        return type(other) is type(self) and other.as_dict() == self.as_dict()
+
+    __hash__ = None   # mutable, like a model instance
+
+    def __repr__(self):
+        # The key only: a record can hold anything, and reprs end up in logs.
+        pk = contract_of(type(self)).pk.name
+        return f'<{type(self).__name__} {pk}={getattr(self, pk, None)!r}>'
 
 
 def _own_annotations(cls):

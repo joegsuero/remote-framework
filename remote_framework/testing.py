@@ -435,6 +435,7 @@ class Fake:
         from .serving import ContractApp
         spec = service if isinstance(service, ServiceSpec) else contract_of(service)
         self.spec = spec
+        self._declaration = None if isinstance(service, ServiceSpec) else service
         self.calls = []
         seed, generate = seed or {}, generate or {}
         unknown = sorted((set(seed) | set(generate)) - {r.name for r in spec.resources})
@@ -456,16 +457,27 @@ class Fake:
             return resources[name]
         raise AttributeError(f'{self.spec.name} has no resource {name!r}')
 
-    def backend(self):
-        """An ``HttpBackend`` whose requests reach this fake instead of a network."""
+    def backend(self, versioned=True):
+        """An ``HttpBackend`` whose requests reach this fake instead of a network.
+
+        ``versioned``: whether the base URL ends in the version, as a
+        hand-written ``RemoteModel``'s does (its endpoint is ``productos/``).
+        The generated client's endpoints carry the version themselves.
+        """
         from .backends.http import HttpBackend
         from .resilience import NullCircuitBreaker
-        backend = HttpBackend(base_url=f'http://{self.spec.name}.fake/{self.spec.version}',
+        base = f'http://{self.spec.name}.fake'
+        backend = HttpBackend(base_url=f'{base}/{self.spec.version}' if versioned else base,
                               auth_method='none', max_retries=0,
                               circuit_breaker=NullCircuitBreaker())
         backend._url_validator = _ApproveEverything()
         backend.transport = _FakeTransport(self)
         return backend
+
+    def client(self):
+        """The contract's generated client, talking to this fake."""
+        from .client import client
+        return client(self._declaration or self.spec, backend=self.backend(versioned=False))
 
     def attach(self, *models):
         """Point these models at the fake until :meth:`detach`."""

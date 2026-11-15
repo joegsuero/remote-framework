@@ -259,6 +259,22 @@ pages until the answer is whole, asking for each with its own parameters
 rather than following the URL the server names. Early
 days: the client is still a `RemoteModel` you declare by hand.
 
+### The client a contract generates
+
+```python
+from remote_framework.client import client
+
+catalogo = client(Catalogo)                  # URL and keys from REMOTE_SERVICES["catalogo"]
+for producto in catalogo.Producto.objects.filter(precio__lt=Decimal("10")):
+    producto.precio                          # a Decimal: records are Catalogo.Producto
+catalogo.Producto.get(7)
+catalogo.Producto.create(nombre="eje", precio=Decimal("2.50"))
+```
+
+No Django needed. A filter, an ordering or an operation the contract does not
+declare raises `InvalidFilter` before any request is made, and values come
+back as their contract types. A fake hands out its own: `fake(Catalogo).client()`.
+
 ### Serving a contract without Django
 
 The same contract is served by an ASGI or a WSGI application, over any store:

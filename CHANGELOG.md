@@ -341,6 +341,17 @@ what they are.
 
 ### Added
 
+- **The client a contract generates: `remote_framework.client.client`
+  (ADR-015).** `client(Catalogo).Producto.objects.filter(...)` with the ORM's
+  query API, plus `get(pk)`, `create`, `update` and `delete`, configured from
+  `REMOTE_SERVICES[name]`, and without Django. Records are instances of the
+  resource class the contract declares, with values in their contract types
+  (`Decimal`, offset-aware `datetime`, `UUID`). A filter, ordering or
+  operation the contract does not allow raises `InvalidFilter` before any
+  request. `Resource` subclasses can now be instantiated, as records with
+  exactly their declared fields; their `repr` shows the key only.
+  `Fake.client()` returns one over the fake.
+
 - **Fakes generated from the contract: `remote_framework.testing.fake`.** The
   `ResourceHandler` over a `MemoryStore`, reached through the client's real
   `HttpBackend` with an in-process transport: it refuses what the server

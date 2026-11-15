@@ -1,0 +1,206 @@
+"""The client a contract generates: the ORM's query API, typed, without Django.
+
+::
+
+    catalogo = client(Catalogo)              # its URL from REMOTE_SERVICES['catalogo']
+    baratos = catalogo.Producto.objects.filter(precio__lt=Decimal('10'))
+    for producto in baratos:                 # each one a Catalogo.Producto record
+        producto.precio                      # a Decimal, not a string
+    catalogo.Producto.get(7)                 # by key, at the item URL
+    catalogo.Producto.create(nombre='eje', precio=Decimal('2.50'))
+
+Nothing is generated as code: the records are instances of the resource the
+contract declares (``Catalogo.Producto``), so an editor and a type checker
+know their fields from the declaration itself.
+
+Three things a hand-written ``RemoteModel`` cannot do:
+
+- **A query the contract does not allow fails before it leaves**, with the
+  message the server would give: ``filter(nombre__startswith=...)`` on a field
+  that only declares ``icontains`` raises :class:`InvalidFilter` with no
+  request made.
+- **Values come back as their types.** A ``Decimal`` from its string, a
+  ``datetime`` with its offset, a ``UUID``.
+- **The service's own configuration**, from ``REMOTE_SERVICES[name]`` (ADR-009):
+  URL, credential, signing key.
+
+The transport, the policy and the binding are the HTTP backend's. A fake
+(:func:`remote_framework.testing.fake`) hands out a client of its own with
+``Fake.client()``. ADR-015 has the reasoning.
+"""
+
+import types
+
+from .binding.rest import parse_value
+from .contract import ServiceSpec, contract_of
+from .exceptions import InvalidFilter
+from .openapi import collection_path, filter_parameters
+from .query import RemoteQuerySet
+from .querystring import MatchesNothing, encode_filters
+
+
+def _from_wire(spec, value):
+    """A value from a response, as its contract type."""
+    if value is None or spec.type in (bool, int, float, str):
+        return value
+    return parse_value(spec, str(value))
+
+
+class _ResourceModel:
+    """What :class:`~remote_framework.query.RemoteQuerySet` and the HTTP
+    backend need from a "model", for one resource of a contract.
+
+    Called with a record as it came off the wire, it returns a record of the
+    resource class, with every value in its contract type.
+    """
+
+    def __init__(self, service, resource, declaration):
+        self.resource = resource
+        self.declaration = declaration
+        self.__name__ = resource.name
+        self._endpoint = collection_path(service, resource).lstrip('/')
+        self._meta = types.SimpleNamespace(object_name=resource.name,
+                                           pk=types.SimpleNamespace(name=resource.pk.name))
+
+    def __call__(self, **wire):
+        values = {spec.name: _from_wire(spec, wire.get(spec.name))
+                  for spec in self.resource.fields}
+        return self.declaration(**values)
+
+    def get_remote_endpoint(self):
+        return self._endpoint
+
+    def get_remote_base_url(self):
+        return None
+
+
+class ContractQuerySet(RemoteQuerySet):
+    """A queryset that knows what the contract allows, and checks it first."""
+
+    def _fetch_raw(self):
+        if self._cached_raw is None:
+            self._check()
+        return super()._fetch_raw()
+
+    def _check(self):
+        resource = self.model.resource
+        merged = dict(self._filters)
+        merged.update({f'exclude__{key}': value for key, value in self._excludes.items()})
+        try:
+            encoded = encode_filters(merged)
+        except MatchesNothing:
+            return        # answered empty without a request; nothing to check
+        declared = filter_parameters(resource)
+        refused = sorted(name for name in encoded if name not in declared)
+        orderable = {spec.name for spec in resource.fields if spec.orderable}
+        disordered = [name for name in self._ordering if name.lstrip('-') not in orderable]
+        problems = []
+        if refused:
+            problems.append(
+                f"{', '.join(refused)}: not a filter of {resource.name}, which "
+                f"allows {', '.join(sorted(declared)) or 'none'}")
+        if disordered:
+            problems.append(
+                f"{resource.name} cannot be ordered by {', '.join(disordered)}; it "
+                f"can be ordered by {', '.join(sorted(orderable)) or 'nothing'}")
+        if problems:
+            # Before the request, and the same refusal the server would send:
+            # a query the contract does not allow is a bug in the caller, not
+            # something to learn about from a 400.
+            raise InvalidFilter('; '.join(problems))
+
+
+class ResourceClient:
+    """One resource of a service, through the contract's client."""
+
+    def __init__(self, model, backend):
+        self._model = model
+        self._backend = backend
+        self.resource = model.resource
+
+    @property
+    def objects(self):
+        """A fresh queryset over the resource."""
+        return ContractQuerySet(self._model, backend=self._backend)
+
+    def _require(self, operation):
+        if operation not in self.resource.operations:
+            raise InvalidFilter(
+                f"{self.resource.name} does not allow '{operation}'; it allows "
+                f"{', '.join(self.resource.operations)}")
+
+    def get(self, pk):
+        """The record with key ``pk``, fetched from its item URL."""
+        self._require('get')
+        return self._backend.get(self._model, pk)
+
+    def create(self, **values):
+        self._require('create')
+        return self._backend.create(self._model, values)
+
+    def update(self, pk, **values):
+        """Change the named fields of one record (a PATCH)."""
+        self._require('update')
+        return self._backend.patch(self._model, pk, values)
+
+    def delete(self, pk):
+        self._require('delete')
+        self._backend.delete(self._model, pk)
+
+
+class ServiceClient:
+    """Every resource of a service: ``catalogo.Producto``, ``catalogo.Categoria``."""
+
+    def __init__(self, service, backend):
+        spec = service if isinstance(service, ServiceSpec) else contract_of(service)
+        declarations = {} if isinstance(service, ServiceSpec) else {
+            name: value for name, value in vars(service).items()
+            if isinstance(value, type) and getattr(value, '__remote_contract__', None)
+            in spec.resources}
+        self.spec = spec
+        self.backend = backend
+        self._resources = {}
+        for resource in spec.resources:
+            declaration = declarations.get(resource.name) or _record_class(resource)
+            self._resources[resource.name] = ResourceClient(
+                _ResourceModel(spec, resource, declaration), backend)
+
+    def __getattr__(self, name):
+        resources = self.__dict__.get('_resources', {})
+        if name in resources:
+            return resources[name]
+        raise AttributeError(f'{self.spec.name} has no resource {name!r}')
+
+
+def _record_class(resource):
+    """A record type for a contract with no declaration behind it (one read
+    from OpenAPI): a plain class with the resource's fields."""
+    def __init__(self, **values):
+        for spec in resource.fields:
+            setattr(self, spec.name, values.get(spec.name))
+
+    def __repr__(self):
+        return f'<{resource.name} {resource.pk.name}={getattr(self, resource.pk.name)!r}>'
+
+    def __eq__(self, other):
+        return type(other) is type(self) and vars(other) == vars(self)
+
+    return type(resource.name, (), {'__init__': __init__, '__repr__': __repr__,
+                                    '__eq__': __eq__, '__hash__': None})
+
+
+def client(service, backend=None):
+    """The client of ``service``: a class decorated with ``@service``, or its spec.
+
+    ``backend`` defaults to an HTTP backend configured from
+    ``REMOTE_SERVICES[<service name>]``.
+    """
+    if backend is None:
+        from .backends.http import HttpBackend
+        from .config import service_settings
+        spec = service if isinstance(service, ServiceSpec) else contract_of(service)
+        backend = HttpBackend(config=service_settings(spec.name))
+    return ServiceClient(service, backend)
+
+
+__all__ = ['ContractQuerySet', 'ResourceClient', 'ServiceClient', 'client']

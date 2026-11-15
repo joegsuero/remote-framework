@@ -1,0 +1,163 @@
+"""The client a contract generates, against the contract's fake."""
+import datetime
+import subprocess
+import sys
+import textwrap
+import uuid
+from decimal import Decimal
+from typing import Optional
+
+import pytest
+
+from remote_framework import Field, Resource, service
+from remote_framework.exceptions import InvalidFilter, RemoteAPIError
+from remote_framework.testing import fake
+
+UTC = datetime.timezone.utc
+
+
+@service(name='catalogo', version='v1')
+class Catalogo:
+    class Producto(Resource, operations=['list', 'get', 'create', 'update', 'delete'],
+                   page_size=2):
+        id: int = Field(pk=True, filterable=['in'])
+        nombre: str = Field(max_length=50, filterable=['icontains'], orderable=True)
+        precio: Decimal = Field(filterable=['lt'], orderable=True)
+        alta: datetime.datetime = Field(read_only=True)
+        lote: Optional[uuid.UUID]
+
+    class Etiqueta(Resource):
+        slug: str = Field(pk=True, read_only=False)
+
+
+MOMENT = datetime.datetime(2024, 1, 1, 9, 30, tzinfo=UTC)
+SEED = {'Producto': [
+    {'id': 1, 'nombre': 'Tornillo', 'precio': Decimal('9.99'), 'alta': MOMENT,
+     'lote': uuid.UUID(int=1)},
+    {'id': 2, 'nombre': 'Tuerca', 'precio': Decimal('0.50'), 'alta': MOMENT, 'lote': None},
+    {'id': 3, 'nombre': 'Tuerca ciega', 'precio': Decimal('0.75'), 'alta': MOMENT,
+     'lote': None},
+]}
+
+
+@pytest.fixture
+def catalogo():
+    return fake(Catalogo, seed=SEED, generate={'Producto': {'alta': lambda: MOMENT}})
+
+
+@pytest.fixture
+def remote(catalogo):
+    return catalogo.client()
+
+
+class TestRecordsAreTheDeclaration:
+    def test_a_record_is_an_instance_of_the_resource(self, remote):
+        producto = remote.Producto.get(1)
+
+        assert isinstance(producto, Catalogo.Producto)
+
+    def test_values_come_back_as_their_types(self, remote):
+        producto = remote.Producto.get(1)
+
+        assert producto.precio == Decimal('9.99')
+        assert producto.alta == MOMENT
+        assert producto.lote == uuid.UUID(int=1)
+
+    def test_a_query_reads_like_the_orm_across_pages(self, remote):
+        found = remote.Producto.objects.filter(nombre__icontains='tuerca').order_by('-precio')
+
+        assert [p.id for p in found] == [3, 2]
+        assert remote.Producto.objects.count() == 3
+
+
+class TestTheContractIsCheckedBeforeTheRequest:
+    def test_an_undeclared_filter_never_leaves(self, catalogo, remote):
+        with pytest.raises(InvalidFilter, match='nombre__startswith: not a filter'):
+            list(remote.Producto.objects.filter(nombre__startswith='T'))
+
+        assert catalogo.calls == []
+
+    def test_an_undeclared_ordering_never_leaves(self, catalogo, remote):
+        with pytest.raises(InvalidFilter, match='cannot be ordered by alta'):
+            list(remote.Producto.objects.order_by('alta'))
+
+        assert catalogo.calls == []
+
+    def test_an_operation_the_contract_does_not_allow_never_leaves(self, catalogo, remote):
+        with pytest.raises(InvalidFilter, match="does not allow 'create'"):
+            remote.Etiqueta.create(slug='x')
+
+        assert catalogo.calls == []
+
+    def test_an_empty_in_is_answered_without_a_request(self, catalogo, remote):
+        assert list(remote.Producto.objects.filter(id__in=[])) == []
+        assert catalogo.calls == []
+
+
+class TestWriting:
+    def test_create_update_delete(self, catalogo, remote):
+        created = remote.Producto.create(nombre='Clavo', precio=Decimal('0.05'))
+        assert created.id == 4 and created.precio == Decimal('0.05')
+
+        changed = remote.Producto.update(4, precio=Decimal('0.06'))
+        assert changed.precio == Decimal('0.06')
+
+        remote.Producto.delete(4)
+        with pytest.raises(RemoteAPIError) as caught:
+            remote.Producto.get(4)
+        assert caught.value.status_code == 404
+
+
+def test_a_script_with_no_django_installed_queries_a_real_server():
+    # The plan's acceptance test for task 2.6: a WSGI server on a real
+    # socket, a generated client over the real HTTP backend, and Django made
+    # unimportable in the whole process.
+    script = textwrap.dedent('''
+        import sys, threading
+        sys.modules['django'] = None
+        from decimal import Decimal
+        from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+        from remote_framework import Field, Resource, contract_of, service
+        from remote_framework.backends.http import HttpBackend
+        from remote_framework.client import client
+        from remote_framework.config import RemoteSettings
+        from remote_framework.handler import MemoryStore
+        from remote_framework.wsgi import wsgi_app
+
+        @service(name='taller', version='v1')
+        class Taller:
+            class Pieza(Resource, operations=['list', 'get', 'create']):
+                id: int = Field(pk=True)
+                nombre: str = Field(filterable=['icontains'])
+                precio: Decimal
+
+        store = MemoryStore(contract_of(Taller).resource('Pieza'),
+                            [{'id': 1, 'nombre': 'eje', 'precio': Decimal('2.50')}])
+
+        class Quiet(WSGIRequestHandler):
+            def log_message(self, *args):
+                pass
+
+        httpd = make_server('127.0.0.1', 0, wsgi_app(Taller, {'Pieza': store},
+                                                     anonymous=True),
+                            handler_class=Quiet)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        backend = HttpBackend(
+            base_url=f'http://127.0.0.1:{httpd.server_port}', max_retries=0,
+            config=RemoteSettings(REMOTE_MODEL_SECURITY_PROFILE='dev'))
+        taller = client(Taller, backend=backend)
+
+        taller.Pieza.create(nombre='tuerca', precio=Decimal('0.10'))
+        found = list(taller.Pieza.objects.filter(nombre__icontains='e'))
+        assert [p.nombre for p in found] == ['eje', 'tuerca'], found
+        assert found[0].precio == Decimal('2.50')
+        assert 'django' not in [m.split('.')[0] for m in sys.modules if sys.modules[m]]
+        httpd.shutdown()
+        print('ok')
+    ''')
+    result = subprocess.run([sys.executable, '-c', script], capture_output=True,
+                            text=True, timeout=60)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'ok'

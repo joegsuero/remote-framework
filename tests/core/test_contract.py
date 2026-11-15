@@ -736,12 +736,41 @@ class TestTheShapeOfAResource:
 
         assert 'it inherits from Resource, ' in only_problem(caught)
 
-    def test_it_is_a_declaration_and_cannot_be_instantiated(self):
+    def test_an_instance_is_a_whole_record(self):
+        # Task 2.6: records of a resource are instances of the declaration,
+        # typed by its own annotations.
         class Producto(Resource):
             id: int = Field(pk=True)
+            nombre: str
 
-        with pytest.raises(TypeError, match='not a record'):
-            Producto(id=1)
+        record = Producto(id=1, nombre='eje')
+
+        assert (record.id, record.nombre) == (1, 'eje')
+        assert record == Producto(id=1, nombre='eje')
+        assert record.as_dict() == {'id': 1, 'nombre': 'eje'}
+
+    @pytest.mark.parametrize('values, expected', [
+        ({'id': 1}, 'missing: nombre'),
+        ({'id': 1, 'nombre': 'x', 'coste': 3}, 'unknown: coste'),
+    ])
+    def test_a_record_has_exactly_the_declared_fields(self, values, expected):
+        class Producto(Resource):
+            id: int = Field(pk=True)
+            nombre: str
+
+        with pytest.raises(TypeError, match=expected):
+            Producto(**values)
+
+    def test_a_record_repr_shows_the_key_and_nothing_else(self):
+        class Cuenta(Resource):
+            id: int = Field(pk=True)
+            token: str
+
+        assert repr(Cuenta(id=7, token='sk-live-secret')) == '<Cuenta id=7>'
+
+    def test_the_base_itself_builds_nothing(self):
+        with pytest.raises(TypeError, match='base of a declaration'):
+            Resource()
 
     def test_every_problem_in_one_declaration_is_reported_at_once(self):
         with pytest.raises(ContractError) as caught:
