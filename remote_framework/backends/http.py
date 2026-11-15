@@ -120,6 +120,9 @@ class HttpBackend(BaseBackend):
             'REMOTE_MODEL_PROPAGATE_TRACE', default=True)
         self.pin_address = self._get_config_value(
             'REMOTE_MODEL_PIN_ADDRESS', default=True)
+        explicit = self._get_config_value('REMOTE_MODEL_TRUST_ENV_PROXIES')
+        self.trust_env_proxies = (self.security_profile.trust_env_proxies
+                                  if explicit is None else bool(explicit))
         self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
         self.tls = tls if tls is not None else self._build_tls_config()
         self.signer = signer if signer is not None else self._build_signer()
@@ -235,6 +238,11 @@ class HttpBackend(BaseBackend):
         from .auth import get_auth_method
         self.auth = get_auth_method(self.auth_method, **self.auth_config)
         self.session = self.auth.get_session() or requests.Session()
+        if not self.trust_env_proxies and hasattr(self.session, 'trust_env'):
+            # Also stops `requests` reading .netrc and the CA variables. The
+            # CA is handled by `_trust_store`, which reads the environment
+            # itself; .netrc is no way to authenticate one service to another.
+            self.session.trust_env = False
         if self.pin_address:
             # Connections made through this session dial the address the
             # validator approved, instead of resolving the name a second time
@@ -610,11 +618,35 @@ class HttpBackend(BaseBackend):
     def _send_pinned(self, method, url, approved, **kwargs):
         """One request, dialled at the addresses ``approved`` for its host."""
         kwargs.setdefault('verify', self._trust_store())
+        self._refuse_unpinnable_proxy(kwargs.get('proxies'))
         with pinned_to(urlparse(url).hostname, approved),                 peer_must_be(self.tls.spiffe_verifier):
             return self.session.request(
                 method, url,
                 timeout=clamp_timeout(self.timeout, f"{method} {url}"),
                 **kwargs)
+
+    def _refuse_unpinnable_proxy(self, proxies):
+        """Fail rather than send pinned-only traffic through an explicit proxy.
+
+        Turning off ``trust_env`` keeps the environment's proxy out, but a
+        proxy passed on purpose -- ``objects.raw(..., proxies=...)``, or set on
+        a session a custom auth method supplies -- would still be used, and
+        would carry the same bypass the profile exists to prevent.
+        """
+        if self.trust_env_proxies:
+            return
+        explicit = {**(getattr(self.session, 'proxies', None) or {}),
+                    **(proxies or {})}
+        if any(explicit.values()):
+            raise ConfigurationError(
+                f"A proxy is configured for this request "
+                f"({', '.join(sorted(k for k, v in explicit.items() if v))}), "
+                f"but security profile '{self.security_profile.name}' does not "
+                f"send traffic through proxies: the proxy resolves the name "
+                f"itself and connects wherever it likes, so the address this "
+                f"process validated would not be the one reached. Remove the "
+                f"proxy, or set REMOTE_MODEL_TRUST_ENV_PROXIES = True to accept "
+                f"that.")
 
     def _trust_store(self):
         """What to verify the peer against, decided here and not by the environment.

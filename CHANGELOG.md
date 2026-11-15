@@ -111,6 +111,19 @@ what they are.
 
 ### Security
 
+- **Under the `internal` profile, traffic no longer leaves through the
+  environment's proxy.** A proxied connection never reaches the pinned
+  connection class: the proxy resolves the name and connects wherever it
+  likes, so with `HTTPS_PROXY` set -- often an accident of the base image --
+  the address pin and the rebinding protection silently stopped applying.
+  `internal` now sets `trust_env = False` on its session, and refuses a proxy
+  passed explicitly with a `ConfigurationError` instead of ignoring it.
+  `REMOTE_MODEL_TRUST_ENV_PROXIES = True` turns proxies back on;
+  `public` and `dev` behave as before. `remote doctor`'s `transport.proxy`
+  is now a note when the proxy is ignored and a warning naming the setting
+  when it is turned back on under `internal`. **Behaviour change:** a
+  deployment that relied on a proxy under `internal` has to set the setting.
+  `trust_env = False` also stops `requests` reading `.netrc`.
 - **A CA bundle in the environment no longer replaces the configured one.**
   `requests` reads `REQUESTS_CA_BUNDLE` (and `CURL_CA_BUNDLE`) on every call
   and lets it override `session.verify`, so wherever the variable was set --

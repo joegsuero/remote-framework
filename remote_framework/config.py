@@ -34,6 +34,11 @@ class RemoteSettings:
     #: overrides the profile.
     REMOTE_MODEL_REQUIRE_HTTPS: bool = None
     REMOTE_MODEL_ALLOWED_HOSTS: list = None  # None = all hosts allowed
+    #: Send traffic through a proxy named in the environment. None means
+    #: "whatever the security profile says": no under 'internal', where a
+    #: proxied connection would bypass the address pin, yes elsewhere. Setting
+    #: it explicitly overrides the profile.
+    REMOTE_MODEL_TRUST_ENV_PROXIES: bool = None
     #: Maximum redirects to follow. Each hop is revalidated.
     REMOTE_MODEL_MAX_REDIRECTS: int = 5
     #: Connect to the address the validator approved instead of resolving the

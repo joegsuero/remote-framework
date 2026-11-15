@@ -797,6 +797,29 @@ class TestTransport:
         assert finding.level == doctor.WARNING
         assert 'HTTPS_PROXY' in finding.summary
 
+    def test_a_proxy_is_only_a_note_where_the_profile_ignores_it(
+            self, monkeypatch):
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.internal:3128')
+
+        finding = find('transport.proxy',
+                       REMOTE_MODEL_SECURITY_PROFILE='internal',
+                       REMOTE_MODEL_AUTH_METHOD='token')
+
+        assert finding.level == doctor.NOTE
+        assert 'ignored' in finding.summary
+
+    def test_turning_it_back_on_under_internal_is_a_warning_naming_the_setting(
+            self, monkeypatch):
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.internal:3128')
+
+        finding = find('transport.proxy',
+                       REMOTE_MODEL_SECURITY_PROFILE='internal',
+                       REMOTE_MODEL_AUTH_METHOD='token',
+                       REMOTE_MODEL_TRUST_ENV_PROXIES=True)
+
+        assert finding.level == doctor.WARNING
+        assert 'REMOTE_MODEL_TRUST_ENV_PROXIES' in finding.summary
+
     def test_no_proxy_says_nothing(self, monkeypatch):
         for name in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'):
             monkeypatch.delenv(name, raising=False)

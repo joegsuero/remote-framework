@@ -1280,6 +1280,34 @@ def a_proxy_is_configured(audit):
                      if os.environ.get(name))
     if not proxies:
         return
+    profile = audit.profile
+    explicit = audit.value('REMOTE_MODEL_TRUST_ENV_PROXIES')
+    trusted = (explicit if explicit is not None
+               else (profile.trust_env_proxies if profile else True))
+    if not trusted:
+        yield Finding(
+            NOTE, 'transport.proxy',
+            f"A proxy is set in the environment ({', '.join(proxies)}), and "
+            f"is ignored.",
+            f"Security profile '{audit.profile_name}' does not send traffic "
+            f"through proxies, so every request is still dialled at the "
+            f"address that was checked.",
+            'Nothing to do, unless these calls genuinely have to go through '
+            'the proxy: then set REMOTE_MODEL_TRUST_ENV_PROXIES = True and '
+            'accept that the proxy decides where they land.')
+        return
+    if explicit and profile is not None and not profile.trust_env_proxies:
+        yield Finding(
+            WARNING, 'transport.proxy',
+            f"REMOTE_MODEL_TRUST_ENV_PROXIES sends traffic through the "
+            f"environment's proxy ({', '.join(proxies)}) under profile "
+            f"'{audit.profile_name}', which would otherwise ignore it.",
+            'The proxy resolves the name itself and connects wherever it '
+            'likes, so the address pin does not apply to these requests: SSRF '
+            'and DNS rebinding protection are then only as good as the proxy.',
+            'Unset it unless the proxy is required, and add the services to '
+            'NO_PROXY if only some calls need it.')
+        return
     yield Finding(
         WARNING, 'transport.proxy',
         f"A proxy is set in the environment ({', '.join(proxies)}).",

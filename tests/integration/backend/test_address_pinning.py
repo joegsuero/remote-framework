@@ -21,7 +21,7 @@ from django.test import override_settings
 from urllib3.exceptions import HTTPError
 
 from remote_framework.backends.http import HttpBackend
-from remote_framework.exceptions import RemoteConnectionError
+from remote_framework.exceptions import ConfigurationError, RemoteConnectionError
 from remote_framework.transport import (
     PinnedHTTPAdapter,
     _PinnedHTTPConnection,
@@ -225,3 +225,98 @@ class TestTheBackendWiring:
         backend.list(FakeProduct)
 
         assert current_pin(PINNED_HOST) == ()
+
+
+@pytest.fixture
+def proxy():
+    """A second real server, standing in for an HTTP proxy.
+
+    It answers whatever it is sent, so a request that reaches it succeeds and
+    the test can only tell where it went by which server recorded it. A
+    request sent through a proxy carries the absolute URL as its path.
+    """
+    httpd = ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+    httpd.received = []
+    thread = threading.Thread(target=httpd.serve_forever,
+                              kwargs={'poll_interval': 0.05}, daemon=True)
+    thread.start()
+    yield httpd
+    httpd.shutdown()
+    httpd.server_close()
+    thread.join(timeout=5)
+
+
+def internal_on_loopback():
+    """The 'internal' profile, allowed to reach loopback.
+
+    Only so a test server can stand in for a pod; everything else, the proxy
+    rule included, is internal's own.
+    """
+    from remote_framework.security import PROFILES, SecurityProfile
+    internal = PROFILES['internal']
+    return SecurityProfile(
+        name='internal', require_https=internal.require_https,
+        allow_private=internal.allow_private, allow_loopback=True,
+        require_identity=internal.require_identity,
+        block_unresolvable=internal.block_unresolvable,
+        trust_env_proxies=internal.trust_env_proxies,
+        description=internal.description)
+
+
+class TestTheEnvironmentProxy:
+    """A proxied connection never reaches the pinned connection class.
+
+    The proxy resolves the name and connects wherever it likes, so under a
+    profile that relies on the pin the environment's proxy is not used.
+    """
+
+    @pytest.fixture
+    def through(self, proxy, monkeypatch):
+        monkeypatch.setenv('HTTP_PROXY', f'http://127.0.0.1:{proxy.server_address[1]}')
+        return proxy
+
+    def backend(self, server, profile, **settings):
+        with override_settings(REMOTE_MODEL_SECURITY_PROFILE=profile,
+                               REMOTE_MODEL_AUTH_METHOD='token',
+                               REMOTE_MODEL_AUTH_CONFIG={'token': 't'},
+                               **settings):
+            return build_backend(server)
+
+    def test_internal_dials_the_pinned_address_and_the_proxy_sees_nothing(
+            self, server, through, resolves_to_the_server):
+        self.backend(server, internal_on_loopback()).request('GET', 'ping')
+
+        assert through.received == []
+        assert [r['path'] for r in server.received] == ['/api/ping']
+
+    def test_internal_can_be_told_to_use_it(self, server, through,
+                                            resolves_to_the_server):
+        self.backend(server, internal_on_loopback(),
+                     REMOTE_MODEL_TRUST_ENV_PROXIES=True).request('GET', 'ping')
+
+        assert server.received == []
+        assert through.received[0]['path'].endswith('/api/ping')
+
+    def test_dev_goes_through_it_as_before(self, server, through,
+                                           resolves_to_the_server):
+        self.backend(server, 'dev').request('GET', 'ping')
+
+        assert server.received == []
+        assert len(through.received) == 1
+
+    def test_an_explicit_proxy_under_internal_is_refused_not_ignored(
+            self, server, proxy, resolves_to_the_server):
+        backend = self.backend(server, internal_on_loopback())
+        explicit = {'http': f'http://127.0.0.1:{proxy.server_address[1]}'}
+
+        with pytest.raises(ConfigurationError, match='REMOTE_MODEL_TRUST_ENV_PROXIES'):
+            backend.request('GET', 'ping', proxies=explicit)
+
+        assert proxy.received == [] and server.received == []
+
+    def test_the_internal_profile_itself_ignores_proxies(self):
+        from remote_framework.security import PROFILES
+
+        assert PROFILES['internal'].trust_env_proxies is False
+        assert PROFILES['public'].trust_env_proxies is True
+        assert PROFILES['dev'].trust_env_proxies is True

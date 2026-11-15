@@ -53,10 +53,12 @@ class SecurityProfile:
     """
 
     __slots__ = ('name', 'require_https', 'allow_private', 'allow_loopback',
-                 'require_identity', 'block_unresolvable', 'description')
+                 'require_identity', 'block_unresolvable', 'trust_env_proxies',
+                 'description')
 
     def __init__(self, name, require_https, allow_private, allow_loopback,
-                 require_identity, description, block_unresolvable=True):
+                 require_identity, description, block_unresolvable=True,
+                 trust_env_proxies=True):
         self.name = name
         self.require_https = require_https
         self.allow_private = allow_private
@@ -66,6 +68,13 @@ class SecurityProfile:
         #: checked cannot be trusted -- but in development the name is often
         #: served by a test double or a proxy, so `dev` lets it through.
         self.block_unresolvable = block_unresolvable
+        #: Send traffic through a proxy named in the environment
+        #: (``HTTPS_PROXY``...). A proxied connection never reaches the pinned
+        #: connection class: the proxy resolves the name itself and connects
+        #: wherever it likes, so the address that was checked is not the one
+        #: reached. Over the internet an egress proxy is normal and expected;
+        #: between pods it is usually an accident of the base image.
+        self.trust_env_proxies = trust_env_proxies
         self.description = description
 
     def __repr__(self):
@@ -87,6 +96,7 @@ PROFILES = {
         allow_private=True,
         allow_loopback=False,
         require_identity=True,
+        trust_env_proxies=False,
         description=(
             'Calling a service on a private network -- a Kubernetes pod '
             'network, a VPC -- where transport encryption is the mesh\'s job. '

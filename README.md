@@ -265,6 +265,7 @@ and fall back to the defaults below otherwise.
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request is allowed. |
 | `REMOTE_MODEL_MAX_REDIRECTS` | `5` | Redirects to follow. Every hop is revalidated. |
 | `REMOTE_MODEL_PIN_ADDRESS` | `True` | Connect to the address that was validated, not to a second lookup. |
+| `REMOTE_MODEL_TRUST_ENV_PROXIES` | `None` | Use the environment's proxy. `None` = the profile decides: no under `internal`, yes elsewhere. |
 | `REMOTE_MODEL_TLS_CLIENT_CERT` | `None` | Client certificate presented for mTLS. May hold the key too. |
 | `REMOTE_MODEL_TLS_CLIENT_KEY` | `None` | Private key, when it lives in its own file. |
 | `REMOTE_MODEL_TLS_CA_BUNDLE` | `None` | CA bundle (file or directory) used to verify the peer. |
@@ -301,6 +302,7 @@ REMOTE_MODEL_SECURITY_PROFILE = "internal"
 | Loopback | blocked | blocked | allowed |
 | Link-local & cloud metadata | **always blocked** | **always blocked** | **always blocked** |
 | Caller identity required | no | **yes** | no |
+| Proxy from the environment (`HTTPS_PROXY`…) | used | **ignored** | used |
 
 `internal` is the profile for service-to-service traffic on a pod network or a
 VPC. It allows plain HTTP because the mesh already provides transport security
@@ -322,8 +324,10 @@ the second — milliseconds later — with `169.254.169.254`. That is DNS
 rebinding, and validating the name more carefully does not close it. The
 hostname is still what builds the `Host` header, what TLS sends as SNI and what
 the certificate is verified against; only the TCP destination is fixed. A name
-with several records keeps its failover, and traffic through a proxy is not
-pinned because the proxy, not this process, resolves the origin.
+with several records keeps its failover. Traffic through a proxy cannot be
+pinned, because the proxy, not this process, resolves the origin: that is why
+`internal` ignores the environment's proxy, and refuses one passed explicitly,
+unless `REMOTE_MODEL_TRUST_ENV_PROXIES = True` says otherwise.
 
 Any of these can be overridden per model:
 
@@ -828,7 +832,7 @@ Being clear about the edges saves you from finding them in production.
 SSRF validation resolves DNS once and connects to the address it approved, so
 the rebinding window is closed — except for traffic that leaves through a
 proxy, where the proxy resolves the origin and nothing this process does to a
-socket changes that.
+socket changes that. Under `internal` that only happens if you turn it on.
 
 ---
 

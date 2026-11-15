@@ -114,7 +114,9 @@ instead, and restore from the copy.
   once, when the backend is built. Only request signing picks up a rotated
   secret without a restart.
 - Traffic that leaves through a proxy is not address-pinned: the proxy
-  resolves the name itself.
+  resolves the name itself. Under `internal` the environment's proxy is
+  ignored and an explicit one refused, unless
+  `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.
 - The deadline, the request context, the trace and the address pin all live in
   `contextvar`s, which a `ThreadPoolExecutor`, Celery or RQ do not inherit.
 - `ProtobufBackend` is still a stub, and cannot be finished under the current
