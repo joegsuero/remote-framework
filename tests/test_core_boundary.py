@@ -57,6 +57,7 @@ CORE = {
     'remote_framework.observability',
     'remote_framework.openapi',
     'remote_framework.otel',
+    'remote_framework.pipeline',
     'remote_framework.query',
     'remote_framework.querystring',
     'remote_framework.resilience',

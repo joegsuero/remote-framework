@@ -1,0 +1,483 @@
+"""The request policy, written once, for any transport.
+
+Everything the HTTP backend decides about a request that is not "how do these
+bytes get there": retrying only what is safe to repeat, backing off with
+jitter, the circuit breaker, the deadline, refreshing the credential after a
+401, walking redirects and revalidating each hop, the span and the metrics.
+
+It is written as a generator that **asks** for its two kinds of side effect
+instead of performing them -- :class:`Send` ("send this and give me the
+response") and :class:`Sleep` -- and :func:`drive` performs them. Today there is
+one driver, synchronous, over ``requests``; the asynchronous client of the
+plan's task 3.1 is another driver over the same generator. The alternative,
+two copies of this logic, is how sync and async halves of a library drift
+apart, and every resilience test here would then cover only one of them.
+ADR-010 has the reasoning.
+
+What the policy reads from a response is the part ``requests`` and ``httpx``
+share: ``status_code``, ``headers``, ``is_redirect`` and ``url``.
+"""
+
+import logging
+import random
+import time
+from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlparse
+
+from requests.exceptions import ConnectionError, RequestException, Timeout
+
+from .context import context_headers
+from .deadlines import DeadlineExceeded, clamp_timeout, current_deadline, remaining_time
+from .exceptions import (
+    ConfigurationError,
+    InvalidFilter,
+    RemoteAPIError,
+    RemoteConnectionError,
+    RemoteTimeout,
+    SecurityError,
+)
+from .observability import DURATION_METRIC, RETRY_METRIC, Span, get_instrumentation
+from .resilience import CircuitOpen, service_key
+
+# The same logger name as before the split, so existing log configuration
+# and filters keep matching.
+logger = logging.getLogger('remote_framework.http')
+
+REQUESTS_CONNECTION_EXCEPTIONS = (Timeout, ConnectionError, RequestException)
+REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, SecurityError,
+                     CircuitOpen, DeadlineExceeded, InvalidFilter)
+
+#: Failures that retrying cannot fix, and that must reach the caller intact.
+NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen,
+                            DeadlineExceeded)
+
+#: A response at or above this status counts as the service failing, not as the
+#: service correctly refusing. A 404 must never open a circuit.
+SERVER_ERROR_STATUS = 500
+
+#: Redirect statuses where the follow-up request must become a GET without a
+#: body, matching what browsers and `requests` do.
+_REDIRECT_TO_GET_STATUSES = (301, 302, 303)
+
+#: Methods whose repetition is safe by definition. A network failure tells you
+#: nothing about whether the server processed the request, so retrying anything
+#: else risks acting twice -- a timeout after a POST was handled creates a
+#: second resource.
+IDEMPOTENT_METHODS = frozenset(
+    {'GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'})
+
+#: A caller who sets this header asserts the server deduplicates by it, which
+#: makes a non-idempotent method safe to retry.
+IDEMPOTENCY_KEY_HEADER = 'idempotency-key'
+
+
+# --- THE EFFECTS ------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Send:
+    """Send one request to ``url``, dialling one of the ``approved`` addresses.
+
+    ``timeout`` is already clamped to the deadline. ``kwargs`` are what the
+    transport passes on: headers, params, body, ``allow_redirects=False``.
+    """
+
+    method: str
+    url: str
+    approved: tuple
+    timeout: object
+    kwargs: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Sleep:
+    """Wait ``seconds`` before the next attempt."""
+
+    seconds: float
+
+
+def drive(policy, perform):
+    """Run ``policy`` to completion, performing each effect with ``perform``.
+
+    ``perform(effect)`` returns what the policy receives back -- the response
+    for a :class:`Send`, ``None`` for a :class:`Sleep`. An exception it raises
+    is thrown into the policy at the point that asked, exactly as if the
+    policy had made the call itself, so its ``except`` clauses see it. The
+    policy is never abandoned half-way: its ``finally`` blocks (the span, the
+    duration metric, the breaker's half-open trial) always run.
+    """
+    try:
+        effect = next(policy)
+        while True:
+            try:
+                outcome = perform(effect)
+            except BaseException as error:
+                effect = policy.throw(error)
+            else:
+                effect = policy.send(outcome)
+    except StopIteration as done:
+        return done.value
+
+
+def perform_blocking(send):
+    """A ``perform`` for :func:`drive` that sleeps for real and sends with ``send``."""
+    def perform(effect):
+        if isinstance(effect, Sleep):
+            time.sleep(effect.seconds)
+            return None
+        return send(effect)
+    return perform
+
+
+class RequestPolicy:
+    """The policy, as a mixin over the backend that holds its configuration.
+
+    Reads from ``self``: ``config``, ``auth``, ``timeout``, ``max_retries``,
+    ``max_redirects``, ``retry_backoff``, ``retry_backoff_max``,
+    ``circuit_breaker``, ``_url_validator``, ``propagate_trace``,
+    ``propagate_deadline``, ``deadline_header`` and
+    ``_setup_session_headers()``.
+    """
+
+    def _send_effect(self, method, url, approved, kwargs):
+        """The :class:`Send` for one hop, with the timeout clamped to the deadline.
+
+        The socket timeout is the smaller of ``self.timeout`` and what is left
+        of the deadline. Without that clamp the deadline would be advisory: a
+        30-second timeout under a 2-second budget still holds the thread for 30.
+        """
+        return Send(method, url, tuple(approved),
+                    clamp_timeout(self.timeout, f"{method} {url}"), dict(kwargs))
+
+    # --- HEADERS AND REDIRECTS ---
+
+    def _ambient_headers(self, headers):
+        """Add what the current request context contributes to ``headers``.
+
+        Recomputed for every hop and every retry: the deadline value is what is
+        left *now*, and a redirect chain can spend a meaningful part of it.
+        Headers the caller passed explicitly win, since they were asked for.
+        """
+        ambient = context_headers(self.config)
+
+        if self.propagate_trace:
+            # Delegated to the sink: whoever mints span ids owns the header,
+            # or the callee joins a trace tree the collector never saw.
+            get_instrumentation().inject(ambient)
+
+        active = current_deadline()
+        if active is not None and self.propagate_deadline:
+            ambient[self.deadline_header] = str(active.remaining_ms())
+
+        if not ambient:
+            return headers
+        return {**ambient, **(headers or {})}
+
+    def _send(self, method, url, **kwargs):
+        """Send one request, following redirects only to validated destinations.
+
+        `requests` follows redirects itself by default, and nothing revalidated
+        where they led: a 302 to `http://169.254.169.254/` passed through every
+        check the original URL had to clear. Redirects are disabled on the
+        session and walked here instead, validating each hop.
+
+        The socket timeout is the smaller of `self.timeout` and what is left of
+        the deadline. Without that clamp the deadline would be advisory: a
+        30-second timeout under a 2-second budget still holds the thread for 30.
+
+        Each hop resolves its destination exactly once, and the connection is
+        pinned to what that resolution returned. Validating a name and then
+        letting the socket layer look it up again is a race an attacker who
+        controls the name gets to win.
+        """
+        kwargs['allow_redirects'] = False
+        kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
+        response = yield self._send_effect(
+            method, url, self._url_validator.approve(url), kwargs)
+
+        for hop in range(self.max_redirects):
+            location = response.headers.get('location')
+            if not response.is_redirect or not location:
+                return response
+
+            # str(): requests gives a str, httpx a URL object.
+            current = str(response.url)
+            target = urljoin(current, location)
+            approved = self._url_validator.approve_redirect(
+                target, from_url=current)
+            logger.debug("Redirect %d: %s %s -> %s",
+                         hop + 1, method, current, target)
+
+            method, kwargs = self._redirect_request(response, method, kwargs)
+            kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
+            response = yield self._send_effect(method, target, approved, kwargs)
+
+        if response.is_redirect:
+            raise RemoteConnectionError(
+                f"Exceeded {self.max_redirects} redirects starting at "
+                f"{method} {url}."
+            )
+        return response
+
+
+    @staticmethod
+    def _redirect_request(response, method, kwargs):
+        """Adjust method and body for the next hop of a redirect."""
+        if response.status_code in _REDIRECT_TO_GET_STATUSES and method != 'HEAD':
+            # 303 mandates it; 301 and 302 do it by convention, and `requests`
+            # behaves the same way.
+            kwargs = {k: v for k, v in kwargs.items()
+                      if k not in ('json', 'data', 'files')}
+            return 'GET', kwargs
+        return method, kwargs
+
+    # --- RETRIES ---
+
+    @staticmethod
+    def is_retryable(method, headers=None):
+        """Whether repeating ``method`` after a network failure is safe.
+
+        A timeout says nothing about whether the server processed the request.
+        Repeating a ``POST`` on that basis is how one order becomes two, so
+        writes are not retried unless the caller supplies an
+        ``Idempotency-Key``, which asserts the server deduplicates by it.
+        """
+        if method.upper() in IDEMPOTENT_METHODS:
+            return True
+        return any(key.lower() == IDEMPOTENCY_KEY_HEADER
+                   for key in (headers or {}))
+
+    def _retry_delay(self, attempt):
+        """Full-jitter exponential backoff, in seconds.
+
+        The delay is drawn uniformly from ``[0, base]`` rather than being the
+        base itself: fixed backoff re-synchronises every client that failed
+        together, which is a retry storm with extra steps.
+        """
+        base = min(self.retry_backoff * (2 ** attempt), self.retry_backoff_max)
+        return random.uniform(0, base)
+
+    def _policy(self, method, url, **kwargs):
+        """Send a request through the circuit breaker, retrying if allowed.
+
+        A generator: it yields :class:`Send` and :class:`Sleep` and is driven
+        by :func:`drive`, which is what lets one policy serve a synchronous
+        and an asynchronous transport.
+
+        The gate is checked once per logical request, not once per attempt: the
+        retry budget and the breaker measure different things, and letting
+        retries multiply the failure count would trip the circuit N times
+        faster than the configured threshold says.
+        """
+        service = service_key(url)
+        instrumentation = get_instrumentation()
+
+        # The span wraps the whole logical request, retries included: "how long
+        # did this take to answer" is the question a caller has, and three
+        # attempts of one request are one answer.
+        with instrumentation.start_span(
+                f'{method} {service}',
+                {'http.request.method': method,
+                 'server.address': service,
+                 # Path only, never the query string: an API that takes a token
+                 # as a query parameter would put it in the trace otherwise.
+                 'url.path': urlparse(url).path},
+        ) as span:
+            started = time.monotonic()
+            error_type = None
+            try:
+                return (yield from self._guarded_request(method, url, service,
+                                                         span, **kwargs))
+            except BaseException as e:
+                # The span learns this from `__exit__`, which runs *after* this
+                # `finally`. Reading it off the span here would label every
+                # failed request as a successful one.
+                error_type = type(e).__name__
+                raise
+            finally:
+                # `url.path` is deliberately dropped: a metric label is a time
+                # series, and one per URL is how a metrics backend falls over.
+                attributes = {k: v for k, v in span.attributes.items()
+                              if k != 'url.path'}
+                if error_type is not None:
+                    attributes['error.type'] = error_type
+                instrumentation.histogram(
+                    DURATION_METRIC, time.monotonic() - started, attributes)
+
+    def _guarded_request(self, method, url, service, span, **kwargs):
+        """The breaker gate and the retry budget, with the span kept honest."""
+        # The deadline is checked before the gate, not after: a request that is
+        # already too late must not consume the breaker's single half-open
+        # trial, which is the one chance a recovering service gets.
+        active = current_deadline()
+        if active is not None:
+            active.check(f"{method} {url}")
+
+        self.circuit_breaker.before_request(service)
+
+        try:
+            response = yield from self._attempt_with_retries(
+                method, url, span=span, **kwargs)
+        except RemoteConnectionError as e:
+            # The transport failed. That is the service being unreachable,
+            # which is exactly what the breaker exists to notice.
+            self.circuit_breaker.record_failure(service, e)
+            raise
+        except BaseException:
+            # Ran out of budget, refused a redirect, or hit a bug here. None of
+            # that is evidence about the remote host, so it must not count as a
+            # failure -- but the half-open trial still has to be given back, or
+            # the circuit stays half-open forever with a trial that never lands.
+            self.circuit_breaker.release(service)
+            raise
+
+        span.set_attribute('http.response.status_code', response.status_code)
+
+        if response.status_code >= SERVER_ERROR_STATUS:
+            # A 5xx is the service failing. A 4xx is the service working and
+            # saying no, and must not count -- otherwise one client sending bad
+            # input takes a healthy service offline for everybody.
+            self.circuit_breaker.record_failure(
+                service, f"HTTP {response.status_code}")
+        else:
+            self.circuit_breaker.record_success(service)
+
+        return response
+
+    def _attempt_with_retries(self, method, url, span=None, **kwargs):
+        """Execute request with retries and authentication handling."""
+        span = span if span is not None else Span('unrecorded')
+        # Whether this request may be repeated is decided from the headers the
+        # caller supplied, before auth adds any of its own: an `Idempotency-Key`
+        # is the caller's assertion, and nothing here should be able to create
+        # one by accident.
+        # A network failure may or may not have reached the server, so only
+        # safely repeatable requests get more than one attempt. A 401 is
+        # different -- the server answered, and answered "no" -- so an auth
+        # refresh is always worth one more try, whatever the method.
+        network_attempts = (self.max_retries + 1
+                            if self.is_retryable(method, kwargs.get('headers'))
+                            else 1)
+        auth_retries_left = self.max_retries
+
+        attempt = 0
+        while True:
+            try:
+                # 1. Pre-check auth expiry and refresh if needed
+                if self.auth.is_expired():
+                    logger.debug("Auth expired, refreshing before request.")
+                    self.auth.refresh_auth()
+                    self._setup_session_headers()  # Update headers in session
+
+                # Applied on every attempt, not once before the loop. A
+                # request-level header wins over a session one, so applying it
+                # once meant that after a 401 the credential was refreshed and
+                # then the *old* one was sent again -- making the whole
+                # refresh-and-retry path do nothing but spend an attempt.
+                self.auth.authenticate_request(kwargs)
+
+                logger.debug("%s %s (attempt %d/%d)",
+                             method, url, attempt + 1, network_attempts)
+
+                response = yield from self._send(method, url, **kwargs)
+
+                logger.debug("%s %s -> %d", method, url, response.status_code)
+
+                # 2. Post-check auth expiry (e.g., 401 response)
+                if response.status_code == 401 and auth_retries_left > 0:
+                    auth_retries_left -= 1
+                    logger.warning(
+                        "Received 401 on %s %s, refreshing auth.", method, url)
+                    self.auth.refresh_auth()  # Attempt refresh
+                    self._setup_session_headers()
+                    continue  # Retry request, without consuming a network try
+
+                return response
+
+            except NON_RETRYABLE_EXCEPTIONS:
+                # A refused destination stays refused. Retrying a security
+                # decision only turns one blocked request into N, and wrapping
+                # it in RemoteConnectionError hides why it was refused.
+                raise
+
+            except REQUESTS_CONNECTION_EXCEPTIONS as e:
+                attempt += 1
+                span.set_attribute('http.request.resend_count', attempt)
+                get_instrumentation().counter(RETRY_METRIC, 1, {
+                    'http.request.method': method,
+                    'server.address': service_key(url),
+                    'error.type': type(e).__name__,
+                })
+                logger.warning(
+                    "Network error on %s %s (attempt %d/%d): %s",
+                    method, url, attempt, network_attempts, e
+                )
+                # A timeout gets its own type: unlike a refused connection, it
+                # leaves open the possibility that the server did the work and
+                # only lost the race to answer.
+                error_class = (RemoteTimeout if isinstance(e, Timeout)
+                               else RemoteConnectionError)
+                if attempt >= network_attempts:
+                    raise error_class(self._exhausted_message(
+                        method, url, network_attempts, e,
+                        retryable=self.is_retryable(method, kwargs.get('headers')))
+                    ) from e
+                if not (yield from self._sleep_before_retry(attempt)):
+                    raise error_class(
+                        self._out_of_budget_message(method, url, attempt, e)
+                    ) from e
+
+            except Exception as e:
+                attempt += 1
+                if attempt >= network_attempts:
+                    raise RemoteConnectionError(
+                        f"Unexpected error during request to {method} {url}: {e}"
+                    ) from e
+                if not (yield from self._sleep_before_retry(attempt)):
+                    raise RemoteConnectionError(
+                        self._out_of_budget_message(method, url, attempt, e)
+                    ) from e
+
+    def _sleep_before_retry(self, attempt):
+        """Back off before the next attempt.
+
+        A generator, like everything that may wait. Returns ``False`` when the
+        deadline leaves no room for one -- sleeping
+        out the remainder of a budget only to fail is worse than failing now,
+        because the caller could have been doing something else.
+        """
+        delay = self._retry_delay(attempt)
+        remaining = remaining_time()
+        if remaining is not None and remaining <= delay:
+            return False
+        logger.debug("Backing off %.3fs before retry %d", delay, attempt + 1)
+        yield Sleep(delay)
+        return True
+
+    @staticmethod
+    def _out_of_budget_message(method, url, attempts, error):
+        """Why the retries stopped early. The transport error is still the type.
+
+        Not a `DeadlineExceeded`: something *was* sent, so whether the server
+        acted on it is unknown, and that ambiguity is what the connection-error
+        family means. `DeadlineExceeded` promises the opposite.
+        """
+        return (f"Network error on {method} {url} after {attempts} "
+                f"attempt(s): {error}. Not retried again: the deadline leaves "
+                f"less time than the backoff would take.")
+
+    def _exhausted_message(self, method, url, attempts, error, retryable=False):
+        if attempts == 1 and retryable:
+            # One attempt because retries are off, not because of the method.
+            # Telling someone their GET "is not idempotent" sends them looking
+            # for a problem in the wrong place.
+            return (f"Network error on {method} {url}: {error}. Not retried: "
+                    f"REMOTE_MODEL_MAX_RETRIES is 0.")
+        if attempts == 1:
+            return (
+                f"Network error on {method} {url}: {error}. Not retried: "
+                f"{method} is not idempotent, and a network failure does not "
+                f"say whether the server processed it. Send an "
+                f"'Idempotency-Key' header to make this request retryable."
+            )
+        return (f"Network error after {attempts} attempts for "
+                f"{method} {url}: {error}")
