@@ -259,6 +259,20 @@ pages until the answer is whole, asking for each with its own parameters
 rather than following the URL the server names. Early
 days: the client is still a `RemoteModel` you declare by hand.
 
+### Enumerations and lists
+
+```python
+class Pedido(Resource, operations=["list", "get", "create"]):
+    id: int = Field(pk=True)
+    estado: Literal["abierto", "cerrado"] = Field(default="abierto", filterable=True)
+    etiquetas: list[str] = Field(default=[])
+```
+
+An `Enum` works too and is reduced to its values. An enumeration is filtered
+by equality only; a list is neither filtered, searched nor ordered, since what
+"contains" means for a list differs between databases. In Django a list is a
+`JSONField`.
+
 ### The client a contract generates
 
 ```python

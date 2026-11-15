@@ -61,8 +61,14 @@ class TestTheServerReadsWhatTheClientWrote:
     server's reader, for filters drawn at random from random contracts.
     """
 
+    @classmethod
+    def draw_value(cls, rng, spec):
+        if spec.choices:
+            return rng.choice(spec.choices)
+        return cls.draw_scalar(rng, spec.type)
+
     @staticmethod
-    def draw_value(rng, field_type):
+    def draw_scalar(rng, field_type):
         import datetime
         import decimal
         import uuid
@@ -97,12 +103,12 @@ class TestTheServerReadsWhatTheClientWrote:
                             continue
                         negated = rng.random() < 0.3
                         if lookup == 'in':
-                            value = [self.draw_value(rng, spec.type) for _ in range(2)]
+                            value = [self.draw_value(rng, spec) for _ in range(2)]
                             if any(',' in str(v) for v in value):
                                 continue
                             wanted = tuple(value)
                         else:
-                            value = wanted = self.draw_value(rng, spec.type)
+                            value = wanted = self.draw_value(rng, spec)
                         name = spec.name if lookup == 'exact' else f'{spec.name}__{lookup}'
                         filters[('exclude__' if negated else '') + name] = value
                         expected.append(rest.Condition(spec.name, lookup, negated, wanted))

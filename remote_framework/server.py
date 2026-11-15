@@ -65,7 +65,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "framework, and one of them is not installed. Install the server extra: "
         "pip install 'django-remote-framework[server]'") from error
 
-from .binding.rest import QueryRefused, parse_list
+from .binding.rest import QueryRefused, parse_list, parse_value
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
 from .handler import (  # noqa: F401 -- ContractViolation re-exported
     ContractViolation,
@@ -74,6 +74,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     NotFound,
     ResourceHandler,
     Store,
+    to_wire,
 )
 from .openapi import collection_path
 
@@ -193,6 +194,16 @@ def _field_problems(resource, field, model):
                 f'relations are not part of the contract yet']
 
     kind = column.get_internal_type()
+    if field.many:
+        if kind != 'JSONField':
+            return [f'{where}: the contract says it is a list, and '
+                    f'{model.__name__}.{field.name} is a {kind}. A list is '
+                    f'stored in a JSONField, each element in its wire form']
+        if column.null and not field.nullable:
+            return [f'{where}: the column admits NULL and the contract says the '
+                    f'list is never null. Make the column NOT NULL, or declare '
+                    f'it Optional[list[...]]']
+        return []
     holds = MODEL_FIELD_TYPES.get(kind)
     if holds is None:
         return [f'{where}: {model.__name__}.{field.name} is a {kind}, which has '
@@ -282,8 +293,24 @@ class DjangoStore(Store):
         self.model = queryset.model
 
     def _record(self, instance):
-        return {spec.name: getattr(instance, spec.name)
+        return {spec.name: self._stored(spec, getattr(instance, spec.name))
                 for spec in self.resource.fields}
+
+    @staticmethod
+    def _stored(spec, value):
+        # A list lives in a JSONField in its wire form, so that a list of
+        # decimals or dates survives JSON; read back as Python values.
+        if spec.many and value is not None:
+            return [parse_value(spec, item) if isinstance(item, str)
+                    and spec.type is not str else item for item in value]
+        return value
+
+    def _column_values(self, values):
+        out = dict(values)
+        for spec in self.resource.fields:
+            if spec.many and out.get(spec.name) is not None:
+                out[spec.name] = to_wire(spec, out[spec.name])
+        return out
 
     def _one(self, pk):
         return self.queryset.all().filter(**{self.resource.pk.name: pk}).first()
@@ -310,7 +337,7 @@ class DjangoStore(Store):
         return None if instance is None else self._record(instance)
 
     def create(self, values):
-        instance = self.model(**values)
+        instance = self.model(**self._column_values(values))
         self._save(instance)
         return self._record(instance)
 
@@ -318,7 +345,7 @@ class DjangoStore(Store):
         instance = self._one(pk)
         if instance is None:
             return None
-        for name, value in values.items():
+        for name, value in self._column_values(values).items():
             setattr(instance, name, value)
         self._save(instance)
         return self._record(instance)
@@ -336,7 +363,7 @@ class DjangoStore(Store):
         instance = self._one(pk) if pk is not None else None
         if instance is None:
             instance = self.model()
-        for name, value in values.items():
+        for name, value in self._column_values(values).items():
             setattr(instance, name, value)
         unchecked = [f.name for f in self.model._meta.fields if f.name not in values]
         try:

@@ -17,6 +17,7 @@ ADR-013 has the reasoning.
 
 import datetime
 import decimal
+import enum
 import itertools
 import logging
 import threading
@@ -70,6 +71,14 @@ def to_wire(spec, value):
     """A stored value in its JSON form (ADR-005 §4)."""
     if value is None:
         return None
+    if spec.many:
+        return [_one_to_wire(spec, item) for item in value]
+    return _one_to_wire(spec, value)
+
+
+def _one_to_wire(spec, value):
+    if isinstance(value, enum.Enum):
+        value = value.value
     if spec.type is decimal.Decimal:
         return str(value)
     if spec.type is datetime.datetime:
@@ -84,6 +93,23 @@ def to_wire(spec, value):
 
 def _from_wire(spec, value):
     """A value received in a request body, as the stored Python type, or ValueError."""
+    if spec.many:
+        if not isinstance(value, list):
+            raise ValueError('not a list')
+        if any(item is None for item in value):
+            raise ValueError('a list cannot hold null')
+        return [_one_from_wire(spec, item) for item in value]
+    return _one_from_wire(spec, value)
+
+
+def _one_from_wire(spec, value):
+    parsed = _scalar_from_wire(spec, value)
+    if spec.choices and parsed not in spec.choices:
+        raise ValueError(f"not one of {', '.join(map(str, spec.choices))}")
+    return parsed
+
+
+def _scalar_from_wire(spec, value):
     kind = spec.type
     if kind is bool:
         if not isinstance(value, bool):
@@ -247,6 +273,8 @@ class ResourceHandler:
                 if partial:
                     continue
                 if spec.has_default:
+                    # A list's default is a tuple: immutable, so no two
+                    # records can end up sharing one list.
                     values[spec.name] = spec.default
                 elif spec.nullable:
                     values[spec.name] = None

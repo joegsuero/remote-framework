@@ -37,6 +37,7 @@ section 9.
 
 import datetime
 import decimal
+import enum
 import inspect
 import re
 import sys
@@ -369,10 +370,20 @@ class FieldSpec:
     read_only: typing.Optional[bool] = None
     #: What a create that omits the field stores, or :data:`NO_DEFAULT`.
     default: object = NO_DEFAULT
+    #: The only values the field may hold, when it is an enumeration
+    #: (``Literal['a', 'b']`` or an ``Enum``). Empty for any other field.
+    choices: tuple = ()
+    #: A list of values of ``type`` rather than one (``list[int]``).
+    many: bool = False
 
     def __post_init__(self):
         if self.read_only is None:
             object.__setattr__(self, 'read_only', self.pk is True)
+        # Tuples, so that two specs saying the same compare and hash the same.
+        if _is_collection(self.choices):
+            object.__setattr__(self, 'choices', tuple(self.choices))
+        if self.many is True and isinstance(self.default, (list, tuple)):
+            object.__setattr__(self, 'default', tuple(self.default))
         problems = self._problems()
         if problems:
             raise ContractError(f'field {self.name!r}', problems)
@@ -399,7 +410,7 @@ class FieldSpec:
         problems += _flag_problems(name, nullable=self.nullable, pk=self.pk,
                                    searchable=self.searchable,
                                    orderable=self.orderable,
-                                   read_only=self.read_only)
+                                   read_only=self.read_only, many=self.many)
 
         if self.type not in SCALAR_TYPES:
             problems.append(_unsupported_type(name, self.type))
@@ -421,6 +432,9 @@ class FieldSpec:
 
         problems += self._lookup_problems(type_name)
 
+        problems += self._choice_problems(type_name)
+        problems += self._many_problems()
+
         if self.searchable is True and self.type is not str:
             problems.append(
                 f"{name}: only text can be searchable, since search is a "
@@ -437,6 +451,49 @@ class FieldSpec:
                 problems.append(f"{name}: max_length must be a positive "
                                 f"integer, not {self.max_length!r}")
         problems += self._default_problems(type_name)
+        return problems
+
+    def _choice_problems(self, type_name):
+        name, choices = self.name, self.choices
+        if not _is_collection(choices):
+            return [f"{name}: choices must be a list of values, not {choices!r}"]
+        if not choices:
+            return []
+        problems = []
+        if self.type not in (str, int):
+            problems.append(f"{name}: an enumeration holds text or integers, not "
+                            f"{type_name}: those are the values every JSON "
+                            f"parser, OpenAPI tool and protobuf enum agree on")
+            return problems
+        wrong = [value for value in choices if not _is_value_of(self.type, value)]
+        if wrong:
+            problems.append(f"{name}: every choice has to be a {type_name}")
+        if len(set(choices)) != len(choices):
+            problems.append(f"{name}: a choice is listed more than once")
+        if self.searchable is True:
+            problems.append(f"{name}: an enumeration is filtered by equality, "
+                            f"never searched")
+        if (self.max_length is not None and self.type is str and not wrong
+                and any(len(value) > self.max_length for value in choices)):
+            problems.append(f"{name}: a choice is longer than max_length "
+                            f"({self.max_length})")
+        return problems
+
+    def _many_problems(self):
+        if self.many is not True:
+            return []
+        name = self.name
+        problems = []
+        if self.pk is True:
+            problems.append(f"{name}: a primary key is one value, not a list")
+        if _is_collection(self.lookups) and self.lookups:
+            problems.append(
+                f"{name}: a list cannot be filtered: what 'contains' means for "
+                f"a list differs from one database to the next, so the fake "
+                f"and the server would disagree")
+        if self.searchable is True or self.orderable is True:
+            problems.append(f"{name}: a list can be neither searched nor "
+                            f"ordered by")
         return problems
 
     def _default_problems(self, type_name):
@@ -456,6 +513,21 @@ class FieldSpec:
                 return []
             return [f"{name}: default=None on a field that is never null. "
                     f"Declare it Optional[{type_name}], or give a {type_name}"]
+        if self.many is True:
+            if not isinstance(value, tuple):
+                return [f"{name}: the default of a list is a list of "
+                        f"{type_name}, not a {type(value).__name__}"]
+            for item in value:
+                problems = self._one_default_problems(item, type_name)
+                if problems:
+                    return problems
+            return []
+        return self._one_default_problems(value, type_name)
+
+    def _one_default_problems(self, value, type_name):
+        name = self.name
+        if self.choices and value not in self.choices:
+            return [f"{name}: the default {value!r} is not one of its choices"]
         if not _is_value_of(self.type, value):
             return [f"{name}: the default has to be a {type_name}, not a "
                     f"{type(value).__name__}: it is stored as it is, and sent "
@@ -476,7 +548,9 @@ class FieldSpec:
             return [f"{name}: lookups must be a list of lookup names, not "
                     f"{self.lookups!r}"]
 
-        allowed = LOOKUPS_BY_TYPE[self.type]
+        # An enumeration is compared for equality and nothing else: text
+        # lookups on it would be a way to ask about values it cannot hold.
+        allowed = EQUALITY_LOOKUPS if self.choices else LOOKUPS_BY_TYPE[self.type]
         if self.nullable is True:
             allowed += ('isnull',)
 
@@ -768,6 +842,28 @@ def _resolve(cls, name, annotation):
     return typing.get_type_hints(probe, include_extras=True)[name]
 
 
+def _enumeration(name, annotation):
+    """``(type, choices, problem)`` for ``Literal[...]`` or an ``Enum``;
+    ``(annotation, (), None)`` for anything else.
+
+    An ``Enum`` is reduced to its values: the contract carries what travels on
+    the wire, and a document read back has no class to rebuild.
+    """
+    if typing.get_origin(annotation) is typing.Literal:
+        values = typing.get_args(annotation)
+    elif isinstance(annotation, type) and issubclass(annotation, enum.Enum):
+        values = tuple(member.value for member in annotation)
+    else:
+        return annotation, (), None
+    kinds = {type(value) for value in values}
+    if kinds == {str}:
+        return str, values, None
+    if kinds == {int}:
+        return int, values, None
+    return None, (), (f"{name}: an enumeration holds only text or only "
+                      f"integers, not {', '.join(sorted(k.__name__ for k in kinds))}")
+
+
 def _split_optional(annotation):
     """Return ``(type, nullable)``; ``type`` is ``None`` for any other union."""
     if typing.get_origin(annotation) not in _UNION_TYPES:
@@ -800,6 +896,17 @@ def _field_from_declaration(cls, name, annotation, declared):
             f"only union a contract takes is Optional[X]"]
 
     problems = []
+    many = typing.get_origin(field_type) is list
+    if many:
+        arguments = typing.get_args(field_type)
+        if len(arguments) != 1:
+            return None, _field_name_problems(name) + [
+                f"{name}: a list says what it holds: list[int], list[str]"]
+        field_type = arguments[0]
+    field_type, choices, problem = _enumeration(name, field_type)
+    if problem:
+        return None, _field_name_problems(name) + [problem]
+
     filterable = declared.filterable
     if filterable is True:
         lookups = EQUALITY_LOOKUPS
@@ -824,7 +931,7 @@ def _field_from_declaration(cls, name, annotation, declared):
                          orderable=declared.orderable,
                          max_length=declared.max_length,
                          read_only=declared.read_only,
-                         default=declared.default)
+                         default=declared.default, choices=choices, many=many)
     except ContractError as error:
         return None, list(error.problems) + problems
     if problems:

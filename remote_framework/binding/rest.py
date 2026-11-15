@@ -270,4 +270,6 @@ def _value(spec, text):
         parsed = None
     if parsed is None:
         raise ValueError(f'not a valid {_TYPE_NAMES[spec.type]}')
+    if spec.choices and parsed not in spec.choices:
+        raise ValueError(f"not one of {', '.join(map(str, spec.choices))}")
     return parsed

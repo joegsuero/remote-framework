@@ -41,7 +41,15 @@ from .querystring import MatchesNothing, encode_filters
 
 def _from_wire(spec, value):
     """A value from a response, as its contract type."""
-    if value is None or spec.type in (bool, int, float, str):
+    if value is None:
+        return None
+    if spec.many:
+        return [_one_from_wire(spec, item) for item in value]
+    return _one_from_wire(spec, value)
+
+
+def _one_from_wire(spec, value):
+    if spec.type in (bool, int, float, str):
         return value
     return parse_value(spec, str(value))
 

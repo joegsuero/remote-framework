@@ -20,6 +20,7 @@ import random
 import subprocess
 import sys
 import textwrap
+import typing
 import uuid
 from decimal import Decimal
 from typing import Optional
@@ -308,6 +309,43 @@ class TestWriteSemantics:
                 '$ref': '#/components/schemas/Producto.Write'}
 
         assert from_openapi(document) == catalogo()
+
+
+class TestEnumerationsAndLists:
+    @staticmethod
+    def pedidos():
+        @service(name='pedidos', version='v1')
+        class Pedidos:
+            class Pedido(Resource, operations=['list', 'get', 'create']):
+                id: int = Field(pk=True)
+                estado: Optional[typing.Literal['abierto', 'cerrado']] = Field(
+                    filterable=['exact', 'in', 'isnull'])
+                notas: list[Decimal] = Field(default=[Decimal('1.50')])
+
+        return contract_of(Pedidos)
+
+    def test_a_nullable_enumeration_lists_null_among_its_values(self):
+        schema = to_openapi(self.pedidos())['components']['schemas']['Pedido']
+
+        assert schema['properties']['estado'] == {
+            'type': ['string', 'null'], 'enum': ['abierto', 'cerrado', None]}
+
+    def test_a_list_is_an_array_of_its_values_with_its_default_in_wire_form(self):
+        schemas = to_openapi(self.pedidos())['components']['schemas']
+
+        assert schemas['Pedido']['properties']['notas'] == {
+            'type': 'array', 'items': {'type': 'string', 'format': 'decimal'}}
+        assert schemas['Pedido.Create']['properties']['notas']['default'] == ['1.50']
+
+    def test_a_filter_on_an_enumeration_offers_only_its_values(self):
+        params = parameters(to_openapi(self.pedidos()), '/v1/pedidos/')
+
+        assert params['estado']['schema'] == {'type': 'string',
+                                              'enum': ['abierto', 'cerrado']}
+
+    def test_it_reads_back_as_the_same_contract_and_is_valid(self):
+        validate(to_openapi(self.pedidos()))
+        assert loads(dumps(self.pedidos())) == self.pedidos()
 
 
 class TestTheListParameters:

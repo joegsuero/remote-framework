@@ -170,7 +170,13 @@ def _field_changes(where, old, new, writable):
                        f'changed from {before} to {after}: a client still '
                        f'reads and sends {before}')]
 
-    changes = []
+    if old.many != new.many:
+        return [Change(BREAKING, where,
+                       'is a list now: a client still reads and sends one value'
+                       if new.many else
+                       'is one value now: a client still reads and sends a list')]
+
+    changes = _choice_changes(where, old, new)
     if new.nullable and not old.nullable:
         changes.append(Change(
             BREAKING, where,
@@ -207,6 +213,34 @@ def _field_changes(where, old, new, writable):
         changes.append(Change(COMPATIBLE, where, 'can be ordered by now'))
 
     changes += _length_changes(where, old.max_length, new.max_length, writable)
+    return changes
+
+
+def _choice_changes(where, old, new):
+    """An enumeration that loses a value breaks; one that gains a value does not.
+
+    Losing one refuses a client that writes it or filters by it. Gaining one
+    means a reader may meet a value it does not know: compatible here, because
+    the generated client returns enumerations as their plain values and never
+    fails on an unknown one -- a client generated from the document into a
+    strict enum type in another language should be told to tolerate them.
+    """
+    if old.choices == new.choices:
+        return []
+    if not new.choices:
+        return [Change(COMPATIBLE, where, 'is no longer limited to a list of values')]
+    if not old.choices:
+        return [Change(BREAKING, where,
+                       f"takes only {', '.join(map(str, new.choices))} now: any "
+                       f"other value a client writes or filters by is refused")]
+    removed = [value for value in old.choices if value not in new.choices]
+    added = [value for value in new.choices if value not in old.choices]
+    changes = [Change(BREAKING, where,
+                      f'can no longer be {value!r}: a client that writes it or '
+                      f'filters by it is refused')
+               for value in removed]
+    changes += [Change(COMPATIBLE, where, f'can also be {value!r} now')
+                for value in added]
     return changes
 
 

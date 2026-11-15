@@ -37,10 +37,33 @@ def record_problems(resource, record):
                 problems.append(f'{field.name}: null, and the contract says it '
                                 f'never is')
             continue
-        problem = _CHECKS[field.type](field, value)
+        problem = value_problem(field, value)
         if problem:
             problems.append(f'{field.name}: {problem}')
     return problems
+
+
+def value_problem(field, value):
+    """Why a non-null wire value breaks ``field``, or ``None``."""
+    if field.many:
+        if not isinstance(value, list):
+            return 'not a list'
+        for item in value:
+            if item is None:
+                return 'a list holding null'
+            problem = _one(field, item)
+            if problem:
+                return f'an element is {problem}'
+        return None
+    return _one(field, value)
+
+
+def _one(field, value):
+    problem = _CHECKS[field.type](field, value)
+    if problem is None and field.choices and value not in field.choices:
+        # Never the value itself: problems end up in logs.
+        return 'not one of the choices the contract lists'
+    return problem
 
 
 def _boolean(field, value):

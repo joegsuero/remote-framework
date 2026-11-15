@@ -33,9 +33,20 @@ DEFAULTS = {
 }
 
 
+#: Choices for the enumerations drawn, by type.
+CHOICES = {str: ('abierto', 'cerrado', 'anulado'), int: (1, 2, 3, 5)}
+
+
 def draw_field(rng, name, field_type, listable, pk=False, writable=True):
     nullable = not pk and rng.random() < 0.3
-    allowed = LOOKUPS_BY_TYPE[field_type] + (('isnull',) if nullable else ())
+    # Task 2.7: enumerations and lists, now and then.
+    choices = (CHOICES[field_type][:rng.randint(1, len(CHOICES[field_type]))]
+               if not pk and field_type in CHOICES and rng.random() < 0.3 else ())
+    many = not pk and rng.random() < 0.15
+    allowed = ((('exact', 'in') if choices else LOOKUPS_BY_TYPE[field_type])
+               + (('isnull',) if nullable else ()))
+    if many:
+        listable = False     # a list is neither filtered, searched nor ordered
     # Write semantics (ADR-011): a client-assigned key now and then, read-only
     # fields, and defaults -- None among them for a nullable field.
     # The key is the server's to assign in most contracts, and the client's
@@ -43,16 +54,18 @@ def draw_field(rng, name, field_type, listable, pk=False, writable=True):
     read_only = rng.random() < 0.7 if pk else rng.random() < 0.2
     extra = {}
     if writable and not read_only and not pk and rng.random() < 0.3:
+        value = choices[0] if choices else DEFAULTS[field_type]
         extra['default'] = (None if nullable and rng.random() < 0.3
-                            else DEFAULTS[field_type])
+                            else (value, value) if many else value)
     return FieldSpec(
-        read_only=read_only, **extra,
+        read_only=read_only, choices=choices, many=many, **extra,
         name=name, type=field_type, nullable=nullable, pk=pk,
         lookups=(rng.sample(allowed, rng.randint(0, len(allowed)))
                  if listable else ()),
-        searchable=listable and field_type is str and rng.random() < 0.4,
+        searchable=listable and field_type is str and not choices and rng.random() < 0.4,
         orderable=listable and rng.random() < 0.4,
-        max_length=(rng.randint(1, 500)
+        # Never shorter than the longest choice, which the contract refuses.
+        max_length=(rng.randint(10 if choices else 1, 500)
                     if field_type is str and rng.random() < 0.5 else None))
 
 

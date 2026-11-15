@@ -341,6 +341,17 @@ what they are.
 
 ### Added
 
+- **Enumerations and lists in the contract (ADR-016).** `Literal['a', 'b']`
+  or an `Enum` (reduced to its values, text or integers only) gives
+  `FieldSpec.choices`: filtered by equality only, a default among them, a
+  value outside them refused on write, on filter and on output. `list[int]`
+  gives `FieldSpec.many`: never filtered, searched or ordered, elements never
+  null, stored by `DjangoStore` in a `JSONField` in wire form so that lists of
+  decimals or dates survive JSON. OpenAPI writes `enum` (with `null` for a
+  nullable one) and `type: array`, and reads both back. `contract diff`: a
+  removed choice, choices imposed on a free field, and a value turned into a
+  list or back are breaking; an added choice is compatible.
+
 - **The client a contract generates: `remote_framework.client.client`
   (ADR-015).** `client(Catalogo).Producto.objects.filter(...)` with the ORM's
   query API, plus `get(pk)`, `create`, `update` and `delete`, configured from

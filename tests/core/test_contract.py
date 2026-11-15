@@ -284,17 +284,18 @@ class TestTypes:
 
         assert spec.type is field_type
 
-    class Color(enum.Enum):
+    class Mixed(enum.Enum):
         RED = 1
+        BLUE = 'blue'
 
     class Slug(str):
         pass
 
     @pytest.mark.parametrize('annotation', [
-        list[int],
+        list[typing.Optional[int]],      # a list holds values, never nulls
+        list[dict[str, int]],
         dict[str, int],
         typing.Any,
-        Color,
         Slug,                            # a subclass is not the type
         bytes,
         typing.Union[int, str],
@@ -312,6 +313,68 @@ class TestTypes:
         assert problem.startswith('valor: ')
         assert ('is not a type a contract can carry' in problem
                 or 'Optional[X]' in problem)
+
+    def test_an_enumeration_of_mixed_types_is_refused(self):
+        with pytest.raises(ContractError, match='only text or only integers'):
+            class Producto(Resource):
+                id: int = Field(pk=True)
+                valor: self.Mixed
+
+
+class TestEnumerationsAndLists:
+    """Task 2.7: Literal[...], Enum and list[scalar]."""
+
+    class Color(enum.Enum):
+        RED = 'red'
+        BLUE = 'blue'
+
+    def resource(self, **fields):
+        annotations = {'id': int, **{n: k for n, (k, _) in fields.items()}}
+        body = {'__annotations__': annotations, 'id': Field(pk=True),
+                **{n: f for n, (_, f) in fields.items() if f is not None}}
+        return contract_of(type('Producto', (Resource,), body,
+                                operations=['list', 'get', 'create']))
+
+    def test_a_literal_is_an_enumeration_of_its_values(self):
+        field = self.resource(estado=(typing.Literal['a', 'b'], None)).field('estado')
+
+        assert (field.type, field.choices) == (str, ('a', 'b'))
+
+    def test_an_enum_is_reduced_to_its_values(self):
+        # The contract carries what travels; a document read back has no
+        # class to rebuild.
+        field = self.resource(color=(self.Color, None)).field('color')
+
+        assert (field.type, field.choices) == (str, ('red', 'blue'))
+
+    def test_an_enumeration_is_filtered_by_equality_only(self):
+        with pytest.raises(ContractError, match="'startswith' does not apply"):
+            self.resource(estado=(typing.Literal['a', 'b'],
+                                  Field(filterable=['startswith'])))
+
+    def test_a_default_has_to_be_one_of_the_choices(self):
+        with pytest.raises(ContractError, match='not one of its choices'):
+            self.resource(estado=(typing.Literal['a', 'b'], Field(default='c')))
+
+    def test_a_list_holds_values_of_its_type(self):
+        field = self.resource(tags=(list[str], Field(default=['x']))).field('tags')
+
+        assert field.many is True and field.default == ('x',)
+
+    def test_a_list_cannot_be_filtered_searched_or_ordered(self):
+        with pytest.raises(ContractError, match='a list cannot be filtered'):
+            self.resource(tags=(list[str], Field(filterable=True)))
+        with pytest.raises(ContractError, match='neither searched nor ordered'):
+            self.resource(tags=(list[str], Field(orderable=True)))
+
+    def test_a_list_of_choices_is_allowed(self):
+        field = self.resource(colores=(list[self.Color], None)).field('colores')
+
+        assert field.many and field.choices == ('red', 'blue')
+
+    def test_a_list_default_of_another_type_is_refused(self):
+        with pytest.raises(ContractError, match='the default has to be'):
+            self.resource(numeros=(list[int], Field(default=['1'])))
 
     def test_a_generic_is_named_in_full(self):
         # list[int] passes for the class `list` on 3.9 and 3.10, and a message

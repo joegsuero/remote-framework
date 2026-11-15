@@ -15,7 +15,7 @@ import io
 import re
 import types
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import urlsplit
 
 import pytest
@@ -51,6 +51,9 @@ class Catalogo:
         stock: Optional[int] = Field(filterable=['gt', 'isnull'])
         activo: bool = Field(default=True, filterable=True)
         alta: datetime.datetime = Field(filterable=['gte'])
+        estado: Literal['abierto', 'cerrado'] = Field(default='abierto',
+                                                       filterable=True)
+        etiquetas: list[str] = Field(default=[])
 
 
 PRODUCTO = Catalogo.Producto.__remote_contract__
@@ -64,6 +67,8 @@ class Remoto(RemoteModel):
     stock = models.IntegerField(null=True)
     activo = models.BooleanField(default=True)
     alta = models.DateTimeField()
+    estado = models.CharField(max_length=10, default='abierto')
+    etiquetas = models.JSONField(default=list)
 
     remote_endpoint = 'productos/'
 
@@ -77,15 +82,20 @@ def rows():
         return datetime.datetime(2024, 1, 1, 10, tzinfo=UTC) + datetime.timedelta(days=day)
     return [
         {'id': 1, 'sku': 'A-1', 'nombre': 'Tornillo', 'precio': Decimal('9.99'),
-         'stock': 10, 'activo': True, 'alta': at(0)},
+         'stock': 10, 'activo': True, 'alta': at(0), 'estado': 'cerrado',
+         'etiquetas': ['acero', 'm8']},
         {'id': 2, 'sku': 'A-2', 'nombre': 'Tuerca', 'precio': Decimal('0.50'),
-         'stock': None, 'activo': False, 'alta': at(1)},
+         'stock': None, 'activo': False, 'alta': at(1), 'estado': 'abierto',
+         'etiquetas': []},
         {'id': 3, 'sku': 'B-1', 'nombre': 'Arandela grande', 'precio': Decimal('0.10'),
-         'stock': 0, 'activo': True, 'alta': at(2)},
+         'stock': 0, 'activo': True, 'alta': at(2), 'estado': 'cerrado',
+         'etiquetas': ['zinc']},
         {'id': 4, 'sku': 'B-2', 'nombre': 'Tuerca ciega', 'precio': Decimal('0.75'),
-         'stock': 3, 'activo': True, 'alta': at(3)},
+         'stock': 3, 'activo': True, 'alta': at(3), 'estado': 'abierto',
+         'etiquetas': []},
         {'id': 5, 'sku': 'C-1', 'nombre': 'Clavo', 'precio': Decimal('0.05'),
-         'stock': 100, 'activo': False, 'alta': at(4)},
+         'stock': 100, 'activo': False, 'alta': at(4), 'estado': 'abierto',
+         'etiquetas': ['acero']},
     ]
 
 
@@ -235,6 +245,13 @@ READS = {
                                ['A-2', 'B-1', 'B-2']),
     'count': (lambda: Remoto.objects.filter(activo=True).count(), 3),
     'get': (lambda: Remoto.objects.get(sku='C-1').nombre, 'Clavo'),
+    'an enumeration': (lambda: skus(Remoto.objects.filter(estado='cerrado').order_by('id')),
+                       ['A-1', 'B-1']),
+    'an enumeration, in': (
+        lambda: skus(Remoto.objects.filter(estado__in=['cerrado']).order_by('id')),
+        ['A-1', 'B-1']),
+    'a list comes back whole': (lambda: Remoto.objects.get(sku='A-1').etiquetas,
+                                ['acero', 'm8']),
 }
 
 
@@ -264,3 +281,21 @@ def test_every_server_refuses_alike(server):
         list(Remoto.objects.filter(nombre='Clavo'))     # nombre has no exact lookup
 
     assert caught.value.status_code == 400
+
+
+def test_every_server_refuses_a_value_outside_the_enumeration(server):
+    from remote_framework.exceptions import RemoteAPIError
+    with pytest.raises(RemoteAPIError) as caught:
+        list(Remoto.objects.filter(estado='perdido'))
+
+    assert caught.value.status_code == 400
+
+
+def test_every_server_stores_a_list_and_the_defaults(server):
+    created = Remoto.objects.create(sku='E-1', nombre='Grapa', precio=Decimal('0.01'),
+                                    stock=1, etiquetas=['inox', 'caja'],
+                                    alta=datetime.datetime(2024, 5, 2, tzinfo=UTC))
+    fetched = Remoto.objects.get(sku='E-1')
+
+    assert fetched.etiquetas == ['inox', 'caja']
+    assert fetched.estado == 'abierto' and created.estado == 'abierto'

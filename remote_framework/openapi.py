@@ -176,11 +176,25 @@ def _value_schema(field, nullable=None):
     """The schema of a field's value; ``nullable`` overrides the field's own."""
     if nullable is None:
         nullable = field.nullable
+    schema = _item_schema(field)
+    if field.many:
+        schema = {'type': 'array', 'items': schema}
+    elif nullable and field.choices:
+        # JSON Schema checks enum against the value itself: null has to be
+        # listed, or a nullable enumeration could never be null.
+        schema['enum'] = schema['enum'] + [None]
+    if nullable:
+        schema['type'] = [schema['type'], 'null']
+    return schema
+
+
+def _item_schema(field):
+    """The schema of one value: the field's, or one element of a list."""
     schema = dict(TYPE_SCHEMAS[field.type])
     if field.max_length is not None:
         schema['maxLength'] = field.max_length
-    if nullable:
-        schema['type'] = [schema['type'], 'null']
+    if field.choices:
+        schema['enum'] = list(field.choices)
     return schema
 
 
@@ -245,8 +259,12 @@ def _write_schema(resource, with_pk, with_required, description):
     for field in fields:
         schema = _value_schema(field)
         if with_required and field.has_default:
-            schema['default'] = (None if field.default is None
-                                 else _json_value(field.default))
+            if field.default is None:
+                schema['default'] = None
+            elif field.many:
+                schema['default'] = [_json_value(item) for item in field.default]
+            else:
+                schema['default'] = _json_value(field.default)
         properties[field.name] = schema
     schema = {'type': 'object', 'properties': properties,
               'description': description}
@@ -401,9 +419,9 @@ def _filter_parameter(name, field, lookup, negated):
         # last of those.
         return _query(name,
                       {'type': 'array', 'minItems': 1,
-                       'items': _value_schema(field, nullable=False)},
+                       'items': _item_schema(field)},
                       description, style='form', explode=False)
-    return _query(name, _value_schema(field, nullable=False), description)
+    return _query(name, _item_schema(field), description)
 
 
 def _query(name, schema, description, **serialization):
@@ -687,7 +705,13 @@ class _Reader:
         if nullable:
             others = [t for t in written if t != 'null']
             written = others[0] if len(others) == 1 else None
-        field_type = _SCALAR_BY_SCHEMA.get((written, schema.get('format')))
+        many = written == 'array'
+        item = self._mapping(schema.get('items', {}), f'{where}.{name}.items') \
+            if many else schema
+        if many:
+            written = item.get('type')
+        choices = tuple(value for value in item.get('enum', ()) if value is not None)
+        field_type = _SCALAR_BY_SCHEMA.get((written, item.get('format')))
         if field_type is None:
             self.problems.append(
                 f"{where}.{name}: type {schema.get('type')!r} with format "
@@ -699,7 +723,13 @@ class _Reader:
                      else None)
         default = NO_DEFAULT
         if name in defaults:
-            default = _from_wire(field_type, defaults[name])
+            written_default = defaults[name]
+            if many and isinstance(written_default, list):
+                default = tuple(_from_wire(field_type, value) for value in written_default)
+                if _INVALID in default:
+                    default = _INVALID
+            else:
+                default = _from_wire(field_type, written_default)
             if default is _INVALID:
                 self.problems.append(
                     f"{where}.{name}: its default {defaults[name]!r} is not a "
@@ -710,8 +740,8 @@ class _Reader:
                 name=name, type=field_type, nullable=nullable, pk=name == pk,
                 lookups=sorted(lookups.get(name, ())),
                 searchable=name in searchable, orderable=name in orderable,
-                max_length=schema.get('maxLength'), read_only=read_only,
-                default=default)
+                max_length=item.get('maxLength'), read_only=read_only,
+                default=default, choices=choices, many=many)
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None

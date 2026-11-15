@@ -151,3 +151,28 @@ def test_writes_leave_both_stores_alike(handlers):
     # store's, and is pinned here so that nobody mistakes it for parity.
     assert answers['memory'][0] == answers['django'][0]
     assert answers['django'][1] == ['sku'] and answers['memory'][1] is None
+
+
+class Medida(Resource, operations=['list', 'get', 'create']):
+    """A list of decimals, over the same JSON column: it only survives JSON in
+    its wire form."""
+    id: int = Field(pk=True)
+    sku: str = Field(max_length=20)
+    nombre: str = Field(max_length=100)
+    precio: Decimal
+    alta: datetime.datetime
+    etiquetas: list[Decimal] = Field(default=[])
+
+
+def test_a_list_of_decimals_survives_both_stores(db, settings):
+    settings.USE_TZ = True
+    resource = contract_of(Medida)
+    body = {'sku': 'M-1', 'nombre': 'Medida', 'precio': '1', 'alta': '2024-01-01T00:00:00Z',
+            'etiquetas': ['1.10', '2.20']}
+    answers = []
+    for store in (DjangoStore(resource, ProductoModel.objects.all()), MemoryStore(resource)):
+        handler = ResourceHandler(resource, store)
+        created = handler.create(body)
+        answers.append(handler.get(str(created['id']))['etiquetas'])
+
+    assert answers == [['1.10', '2.20'], ['1.10', '2.20']]

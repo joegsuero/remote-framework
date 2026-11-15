@@ -5,6 +5,7 @@ point of the handler: the same rules serve a Django table, a fake in a test,
 and later an ASGI or WSGI app.
 """
 import datetime
+import typing
 import uuid
 from decimal import Decimal
 from typing import Optional
@@ -187,3 +188,38 @@ class TestTheStoreIsNotTrusted:
 
         handler = ResourceHandler(contract_of(Lote), MemoryStore(contract_of(Lote)))
         assert uuid.UUID(handler.create({})['id'])
+
+
+class TestEnumerationsAndLists:
+    class Pedido(Resource, operations=['list', 'get', 'create']):
+        id: int = Field(pk=True)
+        estado: typing.Literal['abierto', 'cerrado'] = Field(default='abierto')
+        notas: list[str] = Field(default=[])
+
+    def handler(self, records=()):
+        resource = contract_of(self.Pedido)
+        return ResourceHandler(resource, MemoryStore(resource, records))
+
+    def test_a_write_outside_the_choices_is_refused(self):
+        with pytest.raises(InvalidInput) as caught:
+            self.handler().create({'estado': 'perdido'})
+
+        assert 'not one of abierto, cerrado' in caught.value.errors['estado'][0]
+
+    def test_a_stored_value_outside_the_choices_is_never_sent(self):
+        handler = self.handler([{'id': 1, 'estado': 'perdido', 'notas': []}])
+
+        with pytest.raises(ContractViolation):
+            handler.get('1')
+
+    def test_a_list_holding_null_is_refused(self):
+        with pytest.raises(InvalidInput, match='cannot hold null'):
+            self.handler().create({'notas': ['a', None]})
+
+    def test_defaults_apply_to_an_enumeration_and_a_list(self):
+        handler = self.handler()
+        first = handler.create({})
+        handler.create({'notas': ['x']})
+
+        assert first['estado'] == 'abierto' and first['notas'] == []
+        assert handler.get(str(first['id']))['notas'] == []

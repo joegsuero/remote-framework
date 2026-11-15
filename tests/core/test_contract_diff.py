@@ -258,6 +258,28 @@ class TestWhatAWriteMeans:
         assert verdicts(old, new) == []
 
 
+class TestEnumerationsAndLists:
+    def test_losing_a_choice_breaks_and_gaining_one_does_not(self):
+        old = catalogo(producto(field('estado', str, choices=('a', 'b'))))
+        new = catalogo(producto(field('estado', str, choices=('a', 'c'))))
+
+        assert verdicts(old, new) == [
+            (BREAKING, 'Producto.estado', "can no longer be 'b'"),
+            (COMPATIBLE, 'Producto.estado', "can also be 'c' now")]
+
+    def test_limiting_a_free_field_to_choices_breaks(self):
+        old = catalogo(producto(field('estado', str)))
+        new = catalogo(producto(field('estado', str, choices=('a',))))
+
+        assert only_verdict(old, new)[0] == BREAKING
+
+    def test_turning_a_value_into_a_list_breaks(self):
+        old = catalogo(producto(field('tags', str)))
+        new = catalogo(producto(field('tags', str, many=True)))
+
+        assert only_verdict(old, new) == (BREAKING, 'Producto.tags', 'is a list now')
+
+
 class TestPages:
     def test_a_lower_ceiling_breaks(self):
         old = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],

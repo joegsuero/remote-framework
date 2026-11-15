@@ -22,6 +22,9 @@ class Producto(models.Model):
     notas = models.TextField(blank=True, default='')
     # Not editable: what a contract declaring it writable would drop.
     actualizado = models.DateTimeField(auto_now=True, null=True)
+    # An enumeration and a list (task 2.7).
+    estado = models.CharField(max_length=10, default='abierto')
+    etiquetas = models.JSONField(default=list)
 
     class Meta:
         app_label = 'serverapp'
