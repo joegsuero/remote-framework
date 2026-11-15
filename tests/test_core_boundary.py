@@ -71,6 +71,7 @@ CORE = {
     'remote_framework.security',
     'remote_framework.serving',
     'remote_framework.signing',
+    'remote_framework.sqlalchemy_store',
     'remote_framework.testing',
     'remote_framework.tls',
     'remote_framework.tokens',

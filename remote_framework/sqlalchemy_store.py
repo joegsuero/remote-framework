@@ -1,0 +1,247 @@
+"""A :class:`~remote_framework.handler.Store` over a SQLAlchemy table.
+
+What lets a FastAPI or Flask service serve a contract from a real database
+without Django (task 4.1 of the plan)::
+
+    from remote_framework.asgi import asgi_app
+    from remote_framework.sqlalchemy_store import SQLAlchemyStore
+
+    store = SQLAlchemyStore(Catalogo.Producto, productos_table, engine)
+    app.mount('/api', asgi_app(Catalogo, {'Producto': store}, authenticate=signed()))
+
+It is built on SQLAlchemy Core -- a ``Table`` and an ``Engine`` -- not the ORM:
+the contract already says what a record is, and a mapped class would be a
+second declaration of the same thing.
+
+Its answers have to be the ORM's, because the conformance suite compares them
+with a Django table's and with memory's:
+
+- **Excluding keeps NULLs.** ``exclude(stock__gt=2)`` keeps a row whose stock
+  is NULL, as Django writes it: ``NOT (stock > 2 AND stock IS NOT NULL)``.
+- **Text lookups escape their wildcards.** ``contains('50%')`` matches the
+  text ``50%``, not anything starting with ``50``.
+- **Date-times always carry an offset.** A column without time zone stores UTC
+  and is read back as UTC; the contract's wire form requires the offset.
+- **A list lives in a JSON column, in wire form**, as ``DjangoStore`` keeps it.
+
+Everything that can be checked against the table is checked when the store is
+built, all at once, as ``serve()`` does against a model. ADR-022 has the
+reasoning. Needs the ``sqlalchemy`` extra.
+"""
+
+import datetime
+import decimal
+import uuid
+
+try:
+    import sqlalchemy as sa
+except ImportError as error:  # pragma: no cover - depends on the extras
+    raise ImportError(
+        "remote_framework.sqlalchemy_store needs SQLAlchemy, which is not installed. "
+        "Install the sqlalchemy extra: pip install 'django-remote-framework[sqlalchemy]'"
+    ) from error
+
+from .binding.rest import parse_value
+from .contract import _TYPE_NAMES, ResourceSpec, contract_of
+from .exceptions import ConfigurationError
+from .handler import InvalidInput, Store, to_wire
+
+#: The SQLAlchemy type classes that hold each contract type. Checked with
+#: isinstance, so a dialect's subclass (postgresql.UUID) counts.
+_COLUMN_TYPES = {
+    bool: (sa.Boolean,),
+    int: (sa.Integer,),
+    float: (sa.Float,),
+    decimal.Decimal: (sa.Numeric,),
+    str: (sa.String,),
+    datetime.date: (sa.Date,),
+    datetime.datetime: (sa.DateTime,),
+    uuid.UUID: (sa.Uuid,),
+}
+
+_UTC = datetime.timezone.utc
+
+
+class SQLAlchemyStore(Store):
+    """Records of ``resource`` in ``table``, through ``engine``.
+
+    ``resource`` is a :class:`~remote_framework.contract.Resource` or its
+    spec. Each contract field is the column of the same name.
+    """
+
+    def __init__(self, resource, table, engine):
+        if not isinstance(resource, ResourceSpec):
+            resource = contract_of(resource)
+        self.resource = resource
+        self.table = table
+        self.engine = engine
+        problems = _problems(resource, table)
+        if problems:
+            raise ConfigurationError(
+                f'{resource.name} cannot be served from {table.name}: ' + '; '.join(problems))
+        self._pk = table.c[resource.pk.name]
+
+    # --- values in and out -------------------------------------------------
+
+    def _out(self, row):
+        record = {}
+        for spec in self.resource.fields:
+            value = row._mapping[spec.name]
+            if value is not None:
+                if spec.many:
+                    value = [parse_value(spec, item) if isinstance(item, str)
+                             and spec.type is not str else item for item in value]
+                elif spec.type is datetime.datetime and value.tzinfo is None:
+                    value = value.replace(tzinfo=_UTC)
+                elif spec.type is decimal.Decimal and not isinstance(value, decimal.Decimal):
+                    value = decimal.Decimal(str(value))
+            record[spec.name] = value
+        return record
+
+    def _in(self, values):
+        out = {}
+        for name, value in values.items():
+            spec = self.resource.field(name)
+            column = self.table.c[name]
+            if value is not None and spec.many:
+                value = to_wire(spec, value)
+            elif (value is not None and spec.type is datetime.datetime
+                  and not getattr(column.type, 'timezone', False)):
+                # A column without time zone holds UTC, by convention and here
+                # by rule: the offset is not stored, so it has to be known.
+                value = value.astimezone(_UTC).replace(tzinfo=None)
+            out[name] = value
+        return out
+
+    # --- the query -------------------------------------------------------------
+
+    def _condition(self, condition):
+        column = self.table.c[condition.field]
+        value = condition.value
+        lookup = condition.lookup
+        if lookup == 'isnull':
+            clause = column.is_(None) if value else column.is_not(None)
+            return sa.not_(clause) if condition.negated else clause
+        if (self.resource.field(condition.field).type is datetime.datetime and value
+                is not None and not getattr(column.type, 'timezone', False)):
+            value = (tuple(v.astimezone(_UTC).replace(tzinfo=None) for v in value)
+                     if lookup == 'in' else value.astimezone(_UTC).replace(tzinfo=None))
+        clause = {
+            'exact': lambda: column == value,
+            'in': lambda: column.in_(list(value)),
+            'gt': lambda: column > value,
+            'gte': lambda: column >= value,
+            'lt': lambda: column < value,
+            'lte': lambda: column <= value,
+            'contains': lambda: column.contains(value, autoescape=True),
+            'icontains': lambda: column.icontains(value, autoescape=True),
+            'startswith': lambda: column.startswith(value, autoescape=True),
+            'endswith': lambda: column.endswith(value, autoescape=True),
+        }[lookup]()
+        if not condition.negated:
+            return clause
+        # The ORM's meaning of exclude, not SQL's three-valued NOT: a NULL
+        # matches no comparison, so excluding one keeps the row.
+        if column.nullable:
+            return sa.not_(sa.and_(clause, column.is_not(None)))
+        return sa.not_(clause)
+
+    def _where(self, query):
+        clauses = [self._condition(c) for c in query.conditions]
+        for term in query.search:
+            clauses.append(sa.or_(*[self.table.c[name].icontains(term, autoescape=True)
+                                    for name in query.searched_fields]))
+        return clauses
+
+    def list(self, query, limit, offset):
+        where = self._where(query)
+        order = [self.table.c[name.lstrip('-')].desc() if name.startswith('-')
+                 else self.table.c[name].asc() for name in query.ordering]
+        with self.engine.connect() as connection:
+            count = connection.execute(
+                sa.select(sa.func.count()).select_from(self.table).where(*where)).scalar_one()
+            if limit == 0:
+                return [], count
+            rows = connection.execute(
+                sa.select(self.table).where(*where).order_by(*order)
+                .limit(limit).offset(offset)).all()
+        return [self._out(row) for row in rows], count
+
+    # --- one record ----------------------------------------------------------------
+
+    def get(self, pk):
+        with self.engine.connect() as connection:
+            row = connection.execute(sa.select(self.table).where(self._pk == pk)).first()
+        return None if row is None else self._out(row)
+
+    def create(self, values):
+        with self.engine.begin() as connection:
+            result = connection.execute(sa.insert(self.table).values(**self._in(values)))
+            pk = values.get(self.resource.pk.name) or result.inserted_primary_key[0]
+        return self.get(pk)
+
+    def update(self, pk, values):
+        with self.engine.begin() as connection:
+            result = connection.execute(
+                sa.update(self.table).where(self._pk == pk).values(**self._in(values)))
+        return None if result.rowcount == 0 else self.get(pk)
+
+    def delete(self, pk):
+        with self.engine.begin() as connection:
+            return connection.execute(sa.delete(self.table).where(self._pk == pk)).rowcount > 0
+
+    def check(self, values, pk=None):
+        """A key or a unique column already holding the value: a 400, asked first."""
+        errors = {}
+        unique = [column for column in self.table.columns
+                  if column.primary_key or column.unique]
+        with self.engine.connect() as connection:
+            for column in unique:
+                if column.name not in values or values[column.name] is None:
+                    continue
+                taken = sa.select(sa.literal(1)).select_from(self.table).where(
+                    column == self._in({column.name: values[column.name]})[column.name])
+                if pk is not None:
+                    taken = taken.where(self._pk != pk)
+                if connection.execute(taken).first() is not None:
+                    errors[column.name] = [f'a record with this {column.name} already exists']
+        return errors
+
+
+def _problems(resource, table):
+    """What the table could not honour of the contract, as sentences."""
+    problems = []
+    for spec in resource.fields:
+        where = f'{resource.name}.{spec.name}'
+        if spec.name not in table.c:
+            problems.append(f'{where}: {table.name} has no column {spec.name}')
+            continue
+        column = table.c[spec.name]
+        if spec.many:
+            if not isinstance(column.type, sa.JSON):
+                problems.append(f'{where}: a list is stored in a JSON column, and '
+                                f'{spec.name} is {column.type!r}')
+            continue
+        if not isinstance(column.type, _COLUMN_TYPES[spec.type]):
+            problems.append(f'{where}: the contract says {_TYPE_NAMES[spec.type]}, and the '
+                            f'column is {column.type!r}')
+            continue
+        if column.nullable and not spec.nullable and not column.primary_key:
+            problems.append(f'{where}: the column admits NULL and the contract says it is '
+                            f'never null, so a row holding one could never be sent')
+        length = getattr(column.type, 'length', None)
+        if spec.max_length is not None and spec.type is str and (
+                length is None or length > spec.max_length):
+            problems.append(f'{where}: the column holds {length or "any number of"} '
+                            f'characters and the contract says at most {spec.max_length}')
+        if spec.pk and not column.primary_key and not column.unique:
+            problems.append(f'{where}: it identifies records, and the column is not unique')
+        if spec.pk and spec.read_only and not (
+                column.autoincrement in (True, 'auto') and spec.type is int
+                or column.default is not None or column.server_default is not None):
+            problems.append(f'{where}: the contract says the server assigns it, and the '
+                            f'column neither autoincrements nor has a default')
+    return problems
+
+
+__all__ = ['SQLAlchemyStore', 'InvalidInput']

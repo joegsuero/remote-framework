@@ -187,12 +187,45 @@ def wsgi(store):
 
 FAKE = 'fake'      # not a server at all: the contract's fake, in process
 
+
+def sqlalchemy_store():
+    """The same rows in a SQLAlchemy table, on its own in-memory SQLite."""
+    import sqlalchemy as sa
+    from sqlalchemy.pool import StaticPool
+
+    from remote_framework.sqlalchemy_store import SQLAlchemyStore
+
+    # One connection shared by every thread: the ASGI door runs the store in
+    # a worker thread, and an in-memory database is per connection.
+    engine = sa.create_engine('sqlite://', poolclass=StaticPool,
+                              connect_args={'check_same_thread': False})
+    metadata = sa.MetaData()
+    table = sa.Table(
+        'productos', metadata,
+        sa.Column('id', sa.Integer, primary_key=True, autoincrement=True),
+        sa.Column('sku', sa.String(20), unique=True, nullable=False),
+        sa.Column('nombre', sa.String(100), nullable=False),
+        # SQLite keeps a Numeric as a float: fine for these fifteen digits.
+        sa.Column('precio', sa.Numeric(20, 10, asdecimal=True), nullable=False),
+        sa.Column('stock', sa.Integer, nullable=True),
+        sa.Column('activo', sa.Boolean, nullable=False),
+        sa.Column('alta', sa.DateTime, nullable=False),    # UTC, no time zone
+        sa.Column('estado', sa.String(10), nullable=False),
+        sa.Column('etiquetas', sa.JSON, nullable=False))
+    metadata.create_all(engine)
+    store = SQLAlchemyStore(Catalogo.Producto, table, engine)
+    for row in rows():
+        store.create(row)
+    return store
+
 SERVERS = {
     FAKE: None,
     'drf+django': lambda settings: drf(settings),
     'asgi+memory': lambda settings: asgi(MemoryStore(PRODUCTO, rows())),
     'wsgi+memory': lambda settings: wsgi(MemoryStore(PRODUCTO, rows())),
     'wsgi+django': lambda settings: wsgi(DjangoStore(PRODUCTO, Tabla.objects.all())),
+    'wsgi+sqlalchemy': lambda settings: wsgi(sqlalchemy_store()),
+    'asgi+sqlalchemy': lambda settings: asgi(sqlalchemy_store()),
     # Not asgi+django: the ASGI door runs a store in a worker thread, whose
     # database connection cannot see the rows of the test's transaction on
     # an in-memory SQLite. The door is the same code over any store (covered

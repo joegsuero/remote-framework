@@ -333,7 +333,10 @@ from remote_framework.serving import signed
 app.mount("/api", asgi_app(Catalogo, {"Producto": store}, authenticate=signed()))
 ```
 
-`wsgi_app` is the same for Flask or any WSGI server. A door has to be told how
+`wsgi_app` is the same for Flask or any WSGI server. To serve from a database
+without Django, `remote_framework.sqlalchemy_store.SQLAlchemyStore(Catalogo.Producto,
+table, engine)` is a store over a SQLAlchemy Core table (`[sqlalchemy]` extra),
+checked against the contract when it is built. A door has to be told how
 to authenticate callers -- `signed()` checks request signatures -- or told
 `anonymous=True` in so many words; with neither it refuses to start. It
 installs the caller's deadline, correlation id and trace as the Django

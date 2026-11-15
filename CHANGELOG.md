@@ -341,6 +341,16 @@ what they are.
 
 ### Added
 
+- **A store over SQLAlchemy (ADR-022).**
+  `remote_framework.sqlalchemy_store.SQLAlchemyStore(resource, table, engine)`
+  serves a contract from a SQLAlchemy Core table, for FastAPI or Flask without
+  Django (`sqlalchemy` extra). Its answers are the Django ORM's -- `exclude`
+  keeps NULLs, text lookups escape their wildcards -- date-times in a column
+  without time zone are stored and read as UTC, lists live in a JSON column,
+  and a duplicate in a unique column is a 400. What the table cannot honour
+  is refused when the store is built. Two more rows in the conformance suite:
+  ASGI and WSGI over SQLAlchemy.
+
 - **Concurrent calls, and the context carried into threads and queues
   (ADR-021).** `remote_framework.concurrency.fan_out(*calls)` runs callables
   in threads, each under a copy of the caller's context -- deadline, tenant,

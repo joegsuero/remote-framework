@@ -68,6 +68,8 @@ server = [
 jwt = ["PyJWT>=2.0"]
 # The asynchronous HTTP backend (remote_framework.backends.async_http).
 async = ["httpcore[asyncio]>=1.0"]
+# Serve a contract from a SQLAlchemy table (remote_framework.sqlalchemy_store).
+sqlalchemy = ["SQLAlchemy>=2.0"]
 # Send spans and metrics to an OpenTelemetry collector. Only the API is needed
 # at runtime; the SDK belongs to the application that configures the exporter.
 otel = ["opentelemetry-api>=1.20"]
@@ -94,6 +96,8 @@ test = [
     "openapi-spec-validator>=0.7",
     # The asynchronous backend, tested against real sockets.
     "httpcore[asyncio]>=1.0",
+    # The SQLAlchemy store, in the conformance suite.
+    "SQLAlchemy>=2.0",
 ]
 lint = [
     "ruff>=0.6",
