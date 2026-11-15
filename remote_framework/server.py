@@ -43,13 +43,12 @@ import decimal
 import logging
 import uuid
 
-from django.conf import settings
-from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
-from django.db.models import Q
-from django.urls import path
-from django.utils.dateparse import parse_date, parse_datetime
-
 try:
+    from django.conf import settings
+    from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
+    from django.db.models import Q
+    from django.urls import path
+    from django.utils.dateparse import parse_date, parse_datetime
     from rest_framework import mixins, serializers, viewsets
     from rest_framework.exceptions import APIException, ValidationError
     from rest_framework.filters import BaseFilterBackend
@@ -58,8 +57,8 @@ try:
     from rest_framework.response import Response
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
-        "remote_framework.server serves contracts with Django REST framework, "
-        "which is not installed. Install the server extra: "
+        "remote_framework.server serves contracts with Django and Django REST "
+        "framework, and one of them is not installed. Install the server extra: "
         "pip install 'django-remote-framework[server]'") from error
 
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of

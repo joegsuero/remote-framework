@@ -88,13 +88,15 @@ with mock_remote_model(Product, seed_data=[
 ## Install
 
 ```bash
-pip install django-remote-framework
+pip install "django-remote-framework[django]"   # RemoteModel and the Django middlewares
 ```
 
-Optional extras:
+Django is an extra: the contract, the HTTP client, the security and resilience
+layers and `remote doctor` work without it, so a service written in another
+framework can install the bare package. Optional extras:
 
 ```bash
-pip install "django-remote-framework[server]"   # DRF mixin for the producing side
+pip install "django-remote-framework[server]"   # DRF server and mixin for the producing side
 pip install "django-remote-framework[jwt]"      # JWT authentication
 pip install "django-remote-framework[otel]"     # OpenTelemetry traces and metrics
 ```

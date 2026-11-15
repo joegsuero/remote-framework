@@ -246,6 +246,16 @@ what they are.
 
 ### Changed
 
+- **Django is now an extra: `pip install "django-remote-framework[django]"`.**
+  The contract, the HTTP client, the security and resilience layers and the
+  CLI work without it, and a service in another framework should not have to
+  install Django to call a Django one. **If you installed the package with no
+  extras and use `RemoteModel`, add `[django]`.** `[server]` pulls Django in
+  itself. Importing `remote_framework.models`, `.manager`, `.mixins` or
+  `.server` without what they need raises an `ImportError` naming the extra
+  to install. A CI step installs the bare wheel and checks the core works
+  there.
+
 - **The HTTP backend is three pieces now (ADR-010), with no change in
   behaviour.** The REST binding -- URLs, list parameters, the page envelope --
   is pure functions in `remote_framework.binding.rest`. The request policy --

@@ -31,9 +31,12 @@ classifiers = [
     "Framework :: Django :: 5.2",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
+# Django is an extra since task 1.4 of the plan: the contract, the HTTP
+# client, the security and resilience layers and the CLI work without it, and
+# a FastAPI or Flask service should not have to install it to call a Django
+# one. `tests/test_core_boundary.py` holds that line in place.
 dependencies = [
     "requests>=2.25.1",
-    "Django>=4.2",
 ]
 
 [project.scripts]
@@ -48,8 +51,13 @@ Changelog = "https://github.com/joegsuero/django-remote-framework/blob/master/CH
 Issues = "https://github.com/joegsuero/django-remote-framework/issues"
 
 [project.optional-dependencies]
+# The Django adapter: RemoteModel, its manager and the Django middlewares.
+django = [
+    "Django>=4.2",
+]
 # Producing side: the DRF mixin that exposes a model as a remote endpoint.
 server = [
+    "Django>=4.2",
     "djangorestframework>=3.12.0",
     "dj-url-filter>=0.4.4",
     # dj-url-filter 0.4.4 imports `six` but does not declare it, so a clean
@@ -87,7 +95,7 @@ lint = [
     "ruff>=0.6",
 ]
 dev = [
-    "django-remote-framework[server,jwt,test,lint]",
+    "django-remote-framework[django,server,jwt,test,lint]",
     "build",
     "twine",
 ]

@@ -156,7 +156,9 @@ jobs:
         run: |
           python -m venv /tmp/clean
           /tmp/clean/bin/python -m pip install --upgrade pip
-          /tmp/clean/bin/python -m pip install dist/*.whl
+          # The django extra: the steps below check the Django adapter too.
+          # The step "Without Django at all" installs the bare wheel.
+          /tmp/clean/bin/python -m pip install "$(ls dist/*.whl)[django]"
           /tmp/clean/bin/python - <<'PY'
           import importlib
           import remote_framework
@@ -266,6 +268,55 @@ jobs:
           assert backend.session is not None
           print("the HTTP client imports, builds and encodes without Django")
           PY
+
+      - name: Without Django at all, the core works and the adapter says what to install
+        # Task 1.4: Django is an extra. A FastAPI or Flask service installs the
+        # bare wheel, and everything but the Django adapter has to work there.
+        run: |
+          python -m venv /tmp/core
+          /tmp/core/bin/python -m pip install --upgrade pip
+          /tmp/core/bin/python -m pip install dist/*.whl
+          /tmp/core/bin/python - <<'PY'
+          import importlib
+          try:
+              importlib.import_module("django")
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("Django was installed by the bare wheel")
+
+          for name in [
+              "remote_framework", "remote_framework.backends.http",
+              "remote_framework.query", "remote_framework.testing",
+              "remote_framework.contract", "remote_framework.openapi",
+              "remote_framework.pipeline", "remote_framework.binding.rest",
+              "remote_framework.config", "remote_framework.doctor",
+              "remote_framework.cli", "remote_framework.middleware",
+          ]:
+              importlib.import_module(name)
+
+          from remote_framework.backends.http import HttpBackend
+          from remote_framework.config import SETTINGS
+          assert SETTINGS.get_value("REMOTE_MODEL_TIMEOUT") == 30
+          HttpBackend(base_url="https://catalog.example/api")
+
+          for name, extra in [("remote_framework.models", "[django]"),
+                              ("remote_framework.manager", "[django]"),
+                              ("remote_framework.server", "[server]"),
+                              ("remote_framework.mixins", "[server]")]:
+              try:
+                  importlib.import_module(name)
+              except ImportError as exc:
+                  assert "django-remote-framework" + extra in str(exc), (name, exc)
+              else:
+                  raise SystemExit(name + " imported without Django")
+          print("the core works without Django, and the adapter names its extra")
+          PY
+          set +e
+          /tmp/core/bin/remote doctor --json > /tmp/core-doctor.json
+          code=$?
+          set -e
+          test "$code" = "1"   # no base URL configured: critical, as above
 
       - name: The installed command exports a contract, reads it back, and gates a breaking change
         # The console script, unlike `python -m`, does not put the working
