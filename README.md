@@ -413,6 +413,20 @@ deadline, signing -- driven over `httpcore` (`pip install
 validator approved and the peer's SPIFFE identity is checked after the
 handshake, exactly as in the synchronous transport; no proxy is ever used.
 
+### Several calls at once
+
+```python
+from remote_framework.concurrency import fan_out, capture, restore
+
+productos, total = fan_out(lambda: list(Producto.objects.filter(activo=True)),
+                           lambda: Pedido.objects.count())
+```
+
+Each call runs in a thread under a copy of the caller's context: the same
+deadline, tenant and trace. Across a task queue, `capture()` the context where
+the task is enqueued and `with restore(captured):` in the worker. Backend
+overrides and extra headers never travel: they can hold credentials.
+
 ### Several services
 
 A process that calls several services gives each one its own section, keyed

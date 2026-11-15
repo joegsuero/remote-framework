@@ -124,6 +124,8 @@ instead, and restore from the copy.
   `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.
 - The deadline, the request context, the trace and the address pin all live in
   `contextvar`s, which a `ThreadPoolExecutor`, Celery or RQ do not inherit.
+  `concurrency.fan_out()` copies them into threads; `capture()`/`restore()`
+  carry them across a task queue (ADR-021).
 - `ProtobufBackend` is still a stub, and cannot be finished under the current
   REST-shaped abstraction. It needs the Phase 3 contract first.
 

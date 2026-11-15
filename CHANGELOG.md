@@ -341,6 +341,15 @@ what they are.
 
 ### Added
 
+- **Concurrent calls, and the context carried into threads and queues
+  (ADR-021).** `remote_framework.concurrency.fan_out(*calls)` runs callables
+  in threads, each under a copy of the caller's context -- deadline, tenant,
+  correlation id, trace -- and raises the first error once all have
+  finished; `gather()` is the async counterpart. `capture()` turns the
+  context into a JSON-safe dict for a task queue, without the backend
+  overrides and extra headers that can hold credentials, and `restore()`
+  installs it in the worker, re-anchoring the deadline on the worker's clock.
+
 - **An asynchronous HTTP backend (ADR-020).**
   `remote_framework.backends.async_http.AsyncHttpBackend` drives the same
   request policy with `drive_async` over `httpcore` (the new `async` extra):
