@@ -135,13 +135,28 @@ def drf(settings):
 def asgi(store):
     # The default run_sync: each handler call in a thread, as in production.
     application = asgi_app(Catalogo, {'Producto': store}, anonymous=True, actions=ACTIONS)
+    return asgi_reply(application, MOUNT)
 
+
+def fastapi_server(store):
+    from fastapi import FastAPI
+
+    from remote_framework.fastapi import contract_router
+    application = FastAPI()
+    application.include_router(
+        contract_router(Catalogo, {'Producto': store}, anonymous=True, actions=ACTIONS),
+        prefix=MOUNT)
+    # Mounted by include_router's prefix, not by a root_path.
+    return asgi_reply(application, '')
+
+
+def asgi_reply(application, root):
     def reply(request):
         url = urlsplit(request.url)
         body = request.body or b''
         body = body.encode() if isinstance(body, str) else body
         scope = {'type': 'http', 'method': request.method, 'path': url.path,
-                 'root_path': MOUNT, 'query_string': url.query.encode(),
+                 'root_path': root, 'query_string': url.query.encode(),
                  'scheme': url.scheme, 'server': (url.hostname, url.port or 80),
                  'headers': [(k.lower().encode(), v.encode())
                              for k, v in request.headers.items()]}
@@ -225,6 +240,8 @@ SERVERS = {
     'wsgi+memory': lambda settings: wsgi(MemoryStore(PRODUCTO, rows())),
     'wsgi+django': lambda settings: wsgi(DjangoStore(PRODUCTO, Tabla.objects.all())),
     'wsgi+sqlalchemy': lambda settings: wsgi(sqlalchemy_store()),
+    'fastapi+memory': lambda settings: fastapi_server(MemoryStore(PRODUCTO, rows())),
+    'fastapi+sqlalchemy': lambda settings: fastapi_server(sqlalchemy_store()),
     'asgi+sqlalchemy': lambda settings: asgi(sqlalchemy_store()),
     # Not asgi+django: the ASGI door runs a store in a worker thread, whose
     # database connection cannot see the rows of the test's transaction on

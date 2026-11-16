@@ -341,6 +341,18 @@ what they are.
 
 ### Added
 
+- **FastAPI support (ADR-023).** `remote_framework.fastapi.contract_router(service,
+  stores, dependencies=[...])` serves a contract as an `APIRouter` whose routes
+  are FastAPI's own -- its `Depends` authenticate them and `/docs` describes
+  each one as `remote export --openapi` does, schemas inlined -- while the
+  work is `ContractApp`'s, as in the ASGI and WSGI doors: Pydantic validates
+  nothing, so a FastAPI server cannot accept what a Django one refuses. With
+  no `dependencies`, `anonymous=True` has to be said or the router is not
+  built. Links carry whatever the router is mounted under, counted from the
+  end of the URL, so a prefix that itself holds `/v1/` works.
+  `remote_client(service)` is a dependency giving the service's async client;
+  `close_clients()` closes them from the lifespan. `fastapi` extra. Two more
+  rows in the conformance suite: FastAPI over memory and over SQLAlchemy.
 - **A store over SQLAlchemy (ADR-022).**
   `remote_framework.sqlalchemy_store.SQLAlchemyStore(resource, table, engine)`
   serves a contract from a SQLAlchemy Core table, for FastAPI or Flask without

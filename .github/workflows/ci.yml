@@ -580,6 +580,18 @@ jobs:
               raise SystemExit("async_http imported without httpcore")
           PY
 
+      - name: The FastAPI adapter says which extra it needs
+        run: |
+          /tmp/core/bin/python - <<'PY'
+          try:
+              import remote_framework.fastapi  # noqa: F401
+          except ImportError as exc:
+              assert "django-remote-framework[fastapi]" in str(exc), exc
+              print("the FastAPI adapter is absent, and it says how to install it")
+          else:
+              raise SystemExit("remote_framework.fastapi imported without FastAPI")
+          PY
+
       - name: PyJWT must stay optional
         run: |
           /tmp/clean/bin/python - <<'PY'

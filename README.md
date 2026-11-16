@@ -97,6 +97,7 @@ framework can install the bare package. Optional extras:
 
 ```bash
 pip install "django-remote-framework[server]"   # DRF server and mixin for the producing side
+pip install "django-remote-framework[fastapi]"  # serve and call contracts from FastAPI
 pip install "django-remote-framework[jwt]"      # JWT authentication
 pip install "django-remote-framework[otel]"     # OpenTelemetry traces and metrics
 ```
@@ -331,6 +332,24 @@ from remote_framework.handler import MemoryStore
 from remote_framework.serving import signed
 
 app.mount("/api", asgi_app(Catalogo, {"Producto": store}, authenticate=signed()))
+```
+
+In a FastAPI app, `remote_framework.fastapi.contract_router` gives an
+`APIRouter` instead (`[fastapi]` extra): its routes are FastAPI's own, so
+`Depends` authenticates them and `/docs` describes them, and a route calls
+another service through `Depends(remote_client(Inventario))`:
+
+```python
+from fastapi import Depends, FastAPI
+from remote_framework.fastapi import contract_router, remote_client
+
+app = FastAPI()
+app.include_router(contract_router(Catalogo, {"Producto": store},
+                                   dependencies=[Depends(api_key)]), prefix="/api")
+
+@app.get("/escaparate")
+async def escaparate(inventario=Depends(remote_client(Inventario))):
+    return [i.sku async for i in inventario.Existencia.objects.filter(cantidad__gt=0)]
 ```
 
 `wsgi_app` is the same for Flask or any WSGI server. To serve from a database

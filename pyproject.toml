@@ -70,6 +70,8 @@ jwt = ["PyJWT>=2.0"]
 async = ["httpcore[asyncio]>=1.0"]
 # Serve a contract from a SQLAlchemy table (remote_framework.sqlalchemy_store).
 sqlalchemy = ["SQLAlchemy>=2.0"]
+# Serve and call contracts from a FastAPI app (remote_framework.fastapi).
+fastapi = ["fastapi>=0.100", "httpcore[asyncio]>=1.0"]
 # Send spans and metrics to an OpenTelemetry collector. Only the API is needed
 # at runtime; the SDK belongs to the application that configures the exporter.
 otel = ["opentelemetry-api>=1.20"]
@@ -98,6 +100,9 @@ test = [
     "httpcore[asyncio]>=1.0",
     # The SQLAlchemy store, in the conformance suite.
     "SQLAlchemy>=2.0",
+    # The FastAPI adapter; httpx is what its TestClient runs on.
+    "fastapi>=0.100",
+    "httpx>=0.24",
 ]
 lint = [
     "ruff>=0.6",

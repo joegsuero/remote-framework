@@ -1,0 +1,134 @@
+"""The FastAPI adapter: a native router over the contract, and Depends for a client."""
+from decimal import Decimal
+
+import pytest
+
+pytest.importorskip('fastapi')
+pytest.importorskip('httpx')
+
+from fastapi import Depends, FastAPI, Header, HTTPException  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
+from openapi_spec_validator import validate  # noqa: E402
+
+from remote_framework import Field, Resource, contract_of, service  # noqa: E402
+from remote_framework.exceptions import ConfigurationError  # noqa: E402
+from remote_framework.fastapi import close_clients, contract_router, remote_client  # noqa: E402
+from remote_framework.handler import MemoryStore  # noqa: E402
+from remote_framework.openapi import to_openapi  # noqa: E402
+from remote_framework.testing import fake  # noqa: E402
+
+
+@service(name='taller', version='v1')
+class Taller:
+    class Pieza(Resource, operations=['list', 'get', 'create']):
+        id: int = Field(pk=True)
+        nombre: str = Field(max_length=50, filterable=['icontains'])
+        precio: Decimal = Field(default=Decimal('0'))
+
+
+PIEZA = contract_of(Taller).resource('Pieza')
+
+
+def store():
+    return MemoryStore(PIEZA, [{'id': 1, 'nombre': 'eje', 'precio': Decimal('2.50')}])
+
+
+def api_key(x_api_key: str = Header(default=None)):
+    if x_api_key != 'k':
+        raise HTTPException(status_code=401, detail='no key')
+
+
+def app_with(**options):
+    application = FastAPI()
+    application.include_router(contract_router(Taller, {'Pieza': store()}, **options),
+                               prefix='/api')
+    return application
+
+
+class TestTheRouter:
+    def test_it_refuses_to_be_built_without_an_authentication_decision(self):
+        with pytest.raises(ConfigurationError, match='anonymous=True'):
+            contract_router(Taller, {'Pieza': store()})
+
+    def test_its_dependencies_authenticate_every_route(self):
+        client = TestClient(app_with(dependencies=[Depends(api_key)]))
+
+        assert client.get('/api/v1/piezas/').status_code == 401
+        response = client.get('/api/v1/piezas/', headers={'X-Api-Key': 'k'})
+        assert response.status_code == 200 and response.json()['count'] == 1
+
+    @pytest.mark.parametrize('prefix', ['', '/api', '/v1/legacy'])
+    def test_its_links_hold_whatever_it_is_mounted_under(self, prefix):
+        # A prefix that itself holds '/v1/' is the case a search for the
+        # version in the URL gets wrong; a mounted sub-app adds a root_path.
+        rows = MemoryStore(PIEZA, [{'id': 1, 'nombre': 'eje', 'precio': Decimal('1')},
+                                   {'id': 2, 'nombre': 'tuerca', 'precio': Decimal('1')}])
+        inner = FastAPI()
+        inner.include_router(contract_router(Taller, {'Pieza': rows}, anonymous=True),
+                             prefix=prefix)
+        outer = FastAPI()
+        outer.mount('/edge', inner)
+        client = TestClient(outer)
+
+        page = client.get(f'/edge{prefix}/v1/piezas/?limit=1').json()
+        assert page['next'] == f'http://testserver/edge{prefix}/v1/piezas/?limit=1&offset=1'
+        assert client.get(f'/edge{prefix}/v1/piezas/2/').json()['nombre'] == 'tuerca'
+
+    def test_it_answers_as_every_other_server(self):
+        client = TestClient(app_with(anonymous=True))
+
+        assert client.get('/api/v1/piezas/1/').json()['precio'] == '2.50'
+        assert client.get('/api/v1/piezas/?precio__lt=3').status_code == 400   # undeclared
+        assert client.delete('/api/v1/piezas/1/').status_code == 405
+        created = client.post('/api/v1/piezas/', json={'nombre': 'tuerca'})
+        assert created.status_code == 201 and created.json()['precio'] == '0'
+
+    def test_docs_describe_each_operation_as_remote_export_does(self):
+        published = app_with(anonymous=True).openapi()
+        validate(published)
+        exported = to_openapi(contract_of(Taller))
+
+        get = published['paths']['/api/v1/piezas/{id}/']['get']
+        assert get['operationId'] == exported['paths']['/v1/piezas/{id}/']['get']['operationId']
+        # The response schema is the contract's, inlined.
+        assert get['responses']['200']['content']['application/json']['schema'] == \
+            exported['components']['schemas']['Pieza']
+        names = [p['name'] for p in published['paths']['/api/v1/piezas/']['get']['parameters']]
+        assert 'nombre__icontains' in names and 'exclude__nombre__icontains' in names
+
+    def test_a_deprecated_version_says_so_in_its_headers(self):
+        # The handler's headers have to reach FastAPI's response: a client
+        # warns of the sunset only from them.
+        @service(name='taller', version='v1', deprecated='use v2', sunset='2027-06-30')
+        class Viejo:
+            class Pieza(Resource):
+                id: int = Field(pk=True)
+
+        application = FastAPI()
+        application.include_router(contract_router(
+            Viejo, {'Pieza': MemoryStore(contract_of(Viejo).resource('Pieza'))},
+            anonymous=True))
+        response = TestClient(application).get('/v1/piezas/')
+
+        assert response.headers['Deprecation'] == 'true'
+        assert response.headers['Sunset'] == 'Wed, 30 Jun 2027 00:00:00 GMT'
+
+
+class TestTheClientDependency:
+    def test_a_route_calls_another_service_through_depends(self):
+        import asyncio
+        pytest.importorskip('httpcore')
+        taller = fake(Taller, seed={'Pieza': [{'id': 1, 'nombre': 'eje',
+                                               'precio': Decimal('2.50')}]})
+        application = FastAPI()
+
+        catalogo = Depends(remote_client(Taller, backend=taller.async_backend(versioned=False)))
+
+        @application.get('/escaparate')
+        async def escaparate(remote=catalogo):
+            return [p.nombre async for p in remote.Pieza.objects.filter(nombre__icontains='e')]
+
+        try:
+            assert TestClient(application).get('/escaparate').json() == ['eje']
+        finally:
+            asyncio.run(close_clients())
