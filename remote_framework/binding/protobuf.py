@@ -1,0 +1,467 @@
+"""The protobuf binding: a contract as gRPC messages and methods, built in memory.
+
+Tasks 6.1 and 6.2 of the plan (ADR-025). No ``protoc``, no generated code on
+the user's side: a ``FileDescriptorProto`` is built from the ``ServiceSpec``,
+loaded into a pool of its own, and ``message_factory`` gives the classes.
+:func:`to_proto` writes the same schema as a ``.proto`` file, byte for byte
+stable, for consumers in other languages.
+
+What each resource becomes::
+
+    message Producto { ... }                   the record
+    message ProductoInput { ... }              what a write may carry, all present-able
+    message ListProductoRequest { <one field per declared filter>, limit, offset,
+                                  ordering, search }
+    message ProductoPage { int64 count; repeated Producto results; }
+    message GetProductoRequest { pk }          and Delete-
+    message CreateProductoRequest { ProductoInput values; repeated string fields; }
+    message UpdateProductoRequest { pk; ProductoInput values; repeated string fields;
+                                    bool partial; }
+    message <Action>ProductoRequest { pk; <its parameters> }
+
+and one ``rpc`` per operation and action, in ``service <Name>`` of package
+``<name>.<version>``.
+
+**Types** (the plan's table): ``int``, ``float``, ``bool``, ``str`` as
+``int64``, ``double``, ``bool``, ``string``; ``datetime`` as
+``google.protobuf.Timestamp``; ``Decimal``, ``date`` and ``UUID`` as
+``string`` in the JSON binding's form, for the same reason as there. A nullable
+field is ``optional``; a list is ``repeated``. Enumerations travel as their
+value type: the handler checks the choices, as it does over HTTP.
+
+**Writes carry a field mask.** proto3 cannot tell a list sent empty from a list
+not sent, nor a field sent as null from one left out of a PATCH. ``fields``
+names what the write carries; a named field with no value is a null.
+
+**Numbers come from a lock** (decision 6). In protobuf a field's identity is
+its number. Derived from declaration order, reordering two fields would
+silently swap their data on the wire. ``remote contract lock`` writes
+``<name>.<version>.lock.json`` next to the contract; numbers never change and a
+removed field's number is reserved forever.
+"""
+
+import datetime
+import decimal
+import json
+import os
+import uuid
+
+from ..contract import ServiceSpec, contract_of
+from ..exceptions import ConfigurationError, ContractError
+from ..openapi import filter_parameters
+
+try:
+    from google.protobuf import descriptor_pb2, descriptor_pool, message_factory, timestamp_pb2
+except ImportError as error:  # pragma: no cover - depends on the extras
+    raise ImportError(
+        "remote_framework.binding.protobuf builds gRPC messages with protobuf, which is "
+        "not installed. Install the grpc extra: "
+        "pip install 'django-remote-framework[grpc]'") from error
+
+F = descriptor_pb2.FieldDescriptorProto
+TIMESTAMP = '.google.protobuf.Timestamp'
+LOCK_FORMAT = 1
+
+_SCALARS = {bool: F.TYPE_BOOL, int: F.TYPE_INT64, float: F.TYPE_DOUBLE, str: F.TYPE_STRING,
+            decimal.Decimal: F.TYPE_STRING, datetime.date: F.TYPE_STRING,
+            uuid.UUID: F.TYPE_STRING}
+_TYPE_NAMES = {F.TYPE_BOOL: 'bool', F.TYPE_INT64: 'int64', F.TYPE_DOUBLE: 'double',
+               F.TYPE_STRING: 'string'}
+
+
+def spec_of(service):
+    spec = service if isinstance(service, ServiceSpec) else contract_of(service)
+    if not isinstance(spec, ServiceSpec):
+        raise ConfigurationError(f'{service!r} is a resource; the binding takes the service')
+    return spec
+
+
+def package(spec):
+    return f'{spec.name}.{spec.version}'
+
+
+def service_name(spec):
+    """The gRPC service's full name: ``catalogo.v1.Catalogo``."""
+    return f'{package(spec)}.{spec.name[:1].upper()}{spec.name[1:]}'
+
+
+def _camel(name):
+    return ''.join(part[:1].upper() + part[1:] for part in name.split('_'))
+
+
+# --- WHAT EACH RESOURCE BECOMES -----------------------------------------------------
+
+def methods(spec):
+    """``[(rpc, resource, operation, request, response)]``, in a stable order.
+
+    ``operation`` is ``'list'``, ``'get'``, ``'create'``, ``'update'``,
+    ``'delete'`` or ``('act', name)``.
+    """
+    found = []
+    for r in spec.resources:
+        n = r.name
+        if 'list' in r.operations:
+            found.append((f'List{n}', r, 'list', f'List{n}Request', f'{n}Page'))
+        if 'get' in r.operations:
+            found.append((f'Get{n}', r, 'get', f'Get{n}Request', n))
+        if 'create' in r.operations:
+            found.append((f'Create{n}', r, 'create', f'Create{n}Request', n))
+        if 'update' in r.operations:
+            found.append((f'Update{n}', r, 'update', f'Update{n}Request', n))
+        if 'delete' in r.operations:
+            found.append((f'Delete{n}', r, 'delete', f'Delete{n}Request', 'Empty'))
+        for act in r.actions:
+            rpc = f'{_camel(act.name)}{n}'
+            found.append((rpc, r, ('act', act.name), f'{rpc}Request',
+                          n if act.returns == 'record' else 'Empty'))
+    return found
+
+
+def _layout(spec):
+    """``{message: [(field, type, has_presence, repeated)]}``, in declaration order.
+
+    ``type`` is a Python type, ``'Timestamp'``, or the name of another message.
+    """
+    def kind(t):
+        return 'Timestamp' if t is datetime.datetime else t
+
+    layout = {}
+
+    def add(name, fields):
+        if name in layout:
+            raise ContractError(
+                f'{spec.name} {spec.version}',
+                [f'two protobuf messages would be called {name}; rename the resource '
+                 f'or action that produces it'])
+        layout[name] = fields
+
+    for r in spec.resources:
+        add(r.name, [(f.name, kind(f.type), f.nullable, f.many) for f in r.fields])
+        pk = ('pk', kind(r.pk.type), False, False)
+        if 'list' in r.operations:
+            filters = []
+            for name, (field, lookup, _negated) in filter_parameters(r).items():
+                if lookup == 'in':
+                    filters.append((name, kind(field.type), False, True))
+                elif lookup == 'isnull':
+                    filters.append((name, bool, True, False))
+                else:
+                    filters.append((name, kind(field.type), True, False))
+            filters += [('limit', int, True, False), ('offset', int, False, False),
+                        ('ordering', str, False, True)]
+            if any(f.searchable for f in r.fields):
+                filters.append(('search', str, True, False))
+            add(f'List{r.name}Request', filters)
+            add(f'{r.name}Page', [('count', int, False, False),
+                                  ('results', r.name, False, True)])
+        if 'get' in r.operations:
+            add(f'Get{r.name}Request', [pk])
+        if 'delete' in r.operations:
+            add(f'Delete{r.name}Request', [pk])
+        if 'create' in r.operations or 'update' in r.operations:
+            add(f'{r.name}Input', [(f.name, kind(f.type), True, f.many) for f in r.fields
+                                   if not f.read_only or f.pk])
+        if 'create' in r.operations:
+            add(f'Create{r.name}Request', [('values', f'{r.name}Input', False, False),
+                                           ('fields', str, False, True)])
+        if 'update' in r.operations:
+            add(f'Update{r.name}Request', [pk, ('values', f'{r.name}Input', False, False),
+                                           ('fields', str, False, True),
+                                           ('partial', bool, False, False)])
+        for act in r.actions:
+            add(f'{_camel(act.name)}{r.name}Request',
+                [pk] + [(p.name, kind(p.type), not p.many, p.many) for p in act.params])
+    add('Empty', [])
+    return layout
+
+
+# --- THE LOCK -------------------------------------------------------------------------
+
+def lock_path(service):
+    """Where the lock of a contract declared in a module lives: next to it."""
+    import inspect
+    spec = spec_of(service)
+    if isinstance(service, ServiceSpec):
+        return None
+    try:
+        where = os.path.dirname(os.path.abspath(inspect.getsourcefile(service)))
+    except (TypeError, OSError):
+        return None
+    return os.path.join(where, f'{spec.name}.{spec.version}.lock.json')
+
+
+def make_lock(service, previous=None):
+    """The lock for the contract as it stands, keeping every number ``previous`` gave.
+
+    A field new since ``previous`` gets the next free number of its message;
+    one that disappeared moves to ``reserved``, so its number is never given
+    again. Without ``previous``, numbers follow declaration order.
+    """
+    spec = spec_of(service)
+    previous = previous or {}
+    old_messages = previous.get('messages', {})
+    old_reserved = previous.get('reserved', {})
+    messages, reserved = {}, {}
+    layout = _layout(spec)
+    for message, fields in layout.items():
+        before = old_messages.get(message, {})
+        taken = set(before.values()) | set(old_reserved.get(message, ()))
+        numbers = {}
+        for name, *_ in fields:
+            if name in before:
+                numbers[name] = before[name]
+            else:
+                number = max(taken | set(numbers.values()) | {0}) + 1
+                numbers[name] = number
+                taken.add(number)
+        messages[message] = numbers
+        gone = sorted(set(old_reserved.get(message, ()))
+                      | {n for f, n in before.items() if f not in numbers})
+        if gone:
+            reserved[message] = gone
+    for message, fields in old_messages.items():
+        if message not in layout:
+            reserved[message] = sorted(set(fields.values())
+                                       | set(old_reserved.get(message, ())))
+    return {'format': LOCK_FORMAT, 'service': spec.name, 'version': spec.version,
+            'messages': messages, 'reserved': reserved}
+
+
+def dump_lock(lock):
+    """The lock as the text that is committed: sorted, stable, one trailing newline."""
+    return json.dumps(lock, indent=2, sort_keys=True, ensure_ascii=False) + '\n'
+
+
+def load_lock(service, lock=None):
+    """The lock to build the binding with: ``lock`` (a dict or a path), or the file
+    next to the contract. Refuses a missing or outdated one, naming the command."""
+    spec = spec_of(service)
+    where = None
+    if lock is None:
+        where = lock_path(service)
+        if where is None or not os.path.exists(where):
+            raise ConfigurationError(
+                f'{spec.name} {spec.version} has no protobuf lock'
+                + (f' ({where})' if where else '') + '. Field numbers are a field\'s '
+                'identity in protobuf; derived from declaration order, reordering two '
+                'fields would swap their data on the wire without an error. Write it '
+                'with `remote contract lock <module>:<Service>` and commit it, or pass '
+                'lock= (ADR-025)')
+    elif isinstance(lock, (str, os.PathLike)):
+        where = os.fspath(lock)
+    if where is not None:
+        with open(where, encoding='utf-8') as handle:
+            lock = json.load(handle)
+    if (lock.get('service'), lock.get('version')) != (spec.name, spec.version):
+        raise ConfigurationError(
+            f'the lock is for {lock.get("service")} {lock.get("version")}, not '
+            f'{spec.name} {spec.version}')
+    stale = lock_problems(spec, lock)
+    if stale:
+        raise ConfigurationError(
+            f'the protobuf lock of {spec.name} {spec.version} is out of date: '
+            + '; '.join(stale[:5]) + ('; ...' if len(stale) > 5 else '')
+            + '. Run `remote contract lock` again and commit it')
+    return lock
+
+
+def lock_problems(service, lock):
+    """What the contract has that ``lock`` gives no number, as sentences."""
+    messages = lock.get('messages', {})
+    problems = []
+    for message, fields in _layout(spec_of(service)).items():
+        numbered = messages.get(message)
+        if numbered is None:
+            problems.append(f'no message {message}')
+            continue
+        problems += [f'no number for {message}.{name}' for name, *_ in fields
+                     if name not in numbered]
+    return problems
+
+
+# --- THE DESCRIPTOR -------------------------------------------------------------------
+
+def _file(spec, lock):
+    layout = _layout(spec)
+    numbers = lock['messages']
+    built = descriptor_pb2.FileDescriptorProto(
+        name=f'{spec.name}/{spec.version}.proto', package=package(spec), syntax='proto3',
+        dependency=['google/protobuf/timestamp.proto'])
+    for message, fields in layout.items():
+        described = built.message_type.add(name=message)
+        for name, kind, presence, repeated in fields:
+            f = described.field.add(name=name, number=numbers[message][name])
+            if kind == 'Timestamp':
+                f.type, f.type_name = F.TYPE_MESSAGE, TIMESTAMP
+            elif isinstance(kind, str):
+                f.type, f.type_name = F.TYPE_MESSAGE, f'.{built.package}.{kind}'
+            else:
+                f.type = _SCALARS[kind]
+            if repeated:
+                f.label = F.LABEL_REPEATED
+                continue
+            f.label = F.LABEL_OPTIONAL
+            if presence and f.type != F.TYPE_MESSAGE:
+                # proto3 `optional`: a synthetic oneof per field.
+                f.proto3_optional = True
+                f.oneof_index = len(described.oneof_decl)
+                described.oneof_decl.add(name=f'_{name}')
+        for number in lock.get('reserved', {}).get(message, ()):
+            described.reserved_range.add(start=number, end=number + 1)
+    rpcs = built.service.add(name=service_name(spec).rsplit('.', 1)[-1])
+    for rpc, _, _, request, response in methods(spec):
+        rpcs.method.add(name=rpc, input_type=f'.{built.package}.{request}',
+                        output_type=f'.{built.package}.{response}')
+    return built
+
+
+class ProtobufBinding:
+    """A contract's messages and methods. One per contract and lock; cached."""
+
+    def __init__(self, service, lock=None):
+        self.spec = spec_of(service)
+        self.lock = load_lock(service, lock)
+        self.file = _file(self.spec, self.lock)
+        self.pool = descriptor_pool.DescriptorPool()
+        self.pool.AddSerializedFile(timestamp_pb2.DESCRIPTOR.serialized_pb)
+        self.pool.Add(self.file)
+        self.service = service_name(self.spec)
+        self.methods = {rpc: (resource, operation, request, response)
+                        for rpc, resource, operation, request, response in methods(self.spec)}
+        self._classes = {}
+
+    def message(self, name):
+        if name not in self._classes:
+            descriptor = self.pool.FindMessageTypeByName(f'{package(self.spec)}.{name}')
+            self._classes[name] = message_factory.GetMessageClass(descriptor)
+        return self._classes[name]
+
+    def path(self, rpc):
+        """``/catalogo.v1.Catalogo/ListProducto``: what is called, and signed."""
+        return f'/{self.service}/{rpc}'
+
+    def rpc_for(self, resource, operation):
+        for rpc, (r, op, _, _) in self.methods.items():
+            if r.name == resource.name and op == operation:
+                return rpc
+        raise KeyError((resource.name, operation))
+
+    # --- between a message and the contract's wire form ---
+
+    def to_message(self, name, values):
+        """A message of type ``name`` from wire values (``None`` left unset)."""
+        message = self.message(name)()
+        fields = message.DESCRIPTOR.fields_by_name
+        for key, value in values.items():
+            if value is None or key not in fields:
+                continue
+            target = fields[key]
+            if target.message_type is not None and target.message_type.full_name == \
+                    'google.protobuf.Timestamp':
+                if target.is_repeated:
+                    for item in value:
+                        getattr(message, key).add().FromDatetime(_aware(item))
+                else:
+                    getattr(message, key).FromDatetime(_aware(value))
+            elif target.is_repeated:
+                getattr(message, key).extend(value)
+            else:
+                setattr(message, key, value)
+        return message
+
+    def from_message(self, message, specs, only=None):
+        """``{name: wire value}`` for the fields of ``specs`` the message carries.
+
+        ``only``: a field mask; a named field without a value is ``None``. A
+        nullable field not set is ``None``; anything else not set is left out.
+        """
+        values = {}
+        fields = message.DESCRIPTOR.fields_by_name
+        for spec in specs:
+            if spec.name not in fields or (only is not None and spec.name not in only):
+                continue
+            field = fields[spec.name]
+            if field.is_repeated:
+                values[spec.name] = [_wire(spec, item) for item in getattr(message, spec.name)]
+            elif field.has_presence and not message.HasField(spec.name):
+                if only is not None or spec.nullable:
+                    values[spec.name] = None
+            else:
+                values[spec.name] = _wire(spec, getattr(message, spec.name))
+        return values
+
+    def record(self, resource, wire):
+        return self.to_message(resource.name, _for_message(resource.fields, wire))
+
+    def record_values(self, resource, message):
+        return self.from_message(message, resource.fields)
+
+
+def _aware(value):
+    if isinstance(value, str):
+        value = datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if value.tzinfo is None:
+        raise ValueError('a datetime travels as a Timestamp, which is UTC: give it a zone')
+    return value.astimezone(datetime.timezone.utc)
+
+
+def _wire(spec, value):
+    if spec.type is datetime.datetime:
+        # +00:00 and not Z: fromisoformat reads Z only from Python 3.11.
+        return value.ToDatetime(tzinfo=datetime.timezone.utc).isoformat()
+    return value
+
+
+def _for_message(specs, wire):
+    """Wire values as a message takes them: datetimes stay text, parsed on the way in."""
+    return {spec.name: wire.get(spec.name) for spec in specs if spec.name in wire}
+
+
+_BINDINGS = {}
+
+
+def binding(service, lock=None):
+    """The :class:`ProtobufBinding` of ``service``, built once per lock."""
+    spec = spec_of(service)
+    key = (spec, json.dumps(lock, sort_keys=True) if isinstance(lock, dict) else lock,
+           None if lock is not None else lock_path(service))
+    if key not in _BINDINGS:
+        _BINDINGS[key] = ProtobufBinding(service, lock)
+    return _BINDINGS[key]
+
+
+# --- THE .proto FILE ------------------------------------------------------------------
+
+def to_proto(service, lock=None):
+    """The contract as a ``.proto`` file, for consumers in other languages."""
+    spec = spec_of(service)
+    built = _file(spec, load_lock(service, lock))
+    lines = [f'// {spec.name} {spec.version}, generated from its contract. Do not edit.',
+             'syntax = "proto3";', '', f'package {built.package};', '',
+             'import "google/protobuf/timestamp.proto";', '']
+    for message in built.message_type:
+        lines.append(f'message {message.name} {{')
+        for f in message.field:
+            if f.type == F.TYPE_MESSAGE:
+                kind = ('google.protobuf.Timestamp' if f.type_name == TIMESTAMP
+                        else f.type_name.rsplit('.', 1)[-1])
+            else:
+                kind = _TYPE_NAMES[f.type]
+            label = ('repeated ' if f.label == F.LABEL_REPEATED
+                     else 'optional ' if f.proto3_optional else '')
+            lines.append(f'  {label}{kind} {f.name} = {f.number};')
+        if message.reserved_range:
+            numbers = ', '.join(str(r.start) for r in message.reserved_range)
+            lines.append(f'  reserved {numbers};')
+        lines += ['}', '']
+    for described in built.service:
+        lines.append(f'service {described.name} {{')
+        for m in described.method:
+            lines.append(f'  rpc {m.name}({m.input_type.rsplit(".", 1)[-1]}) returns '
+                         f'({m.output_type.rsplit(".", 1)[-1]});')
+        lines += ['}', '']
+    return '\n'.join(lines)
+
+
+__all__ = ['ProtobufBinding', 'binding', 'dump_lock', 'load_lock', 'lock_path',
+           'lock_problems', 'make_lock', 'methods', 'service_name', 'to_proto']

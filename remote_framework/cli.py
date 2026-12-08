@@ -94,6 +94,10 @@ def _build_parser():
     formats.add_argument(
         '--openapi', action='store_const', const='openapi', dest='format',
         help='OpenAPI 3.1, as JSON')
+    formats.add_argument(
+        '--proto', action='store_const', const='proto', dest='format',
+        help='a .proto file for gRPC consumers in other languages; needs the '
+             "contract's protobuf lock (remote contract lock)")
     export.add_argument(
         '-o', '--output', metavar='FILE',
         help='write to FILE instead of standard output')
@@ -124,6 +128,24 @@ def _build_parser():
         '--json', action='store_true', dest='as_json',
         help='machine-readable output')
     compare.set_defaults(handler=_contract_diff_command)
+    lock = contract_commands.add_parser(
+        'lock',
+        help="write or check the contract's protobuf field numbers",
+        description=(
+            'Write <name>.<version>.lock.json next to the module that declares '
+            'the service: the number of every protobuf field, which is its '
+            'identity on the wire. Numbers already in the lock never change; '
+            "a new field gets the next free one; a removed field's number is "
+            'reserved for good. Commit the file. With --check, change nothing '
+            'and exit 1 if the lock is missing or behind the contract, for CI.'))
+    lock.add_argument(
+        'target', metavar='TARGET',
+        help='the service class, such as contracts.catalogo:Catalogo')
+    lock.add_argument('--check', action='store_true',
+                      help='exit 1 if the lock is missing or out of date; write nothing')
+    lock.add_argument('-o', '--output', metavar='FILE',
+                      help='the lock file, if not next to the module')
+    lock.set_defaults(handler=_contract_lock_command)
 
     return parser
 
@@ -165,7 +187,16 @@ def _export_command(args):
         print(error, file=sys.stderr)
         return 2
 
-    text = openapi.dumps(spec)
+    if args.format == 'proto':
+        from .binding import protobuf
+        from .exceptions import ConfigurationError
+        try:
+            text = protobuf.to_proto(_import_target(args.target))
+        except ConfigurationError as error:
+            print(error, file=sys.stderr)
+            return 1
+    else:
+        text = openapi.dumps(spec)
     if args.output:
         # Written as UTF-8 with \n line endings everywhere, so the file a
         # Windows machine commits is the file a Linux CI compares it with.
@@ -195,6 +226,43 @@ def _contract_diff_command(args):
     else:
         _write(render_diff(result))
     return 1 if result.fails else 0
+
+
+def _contract_lock_command(args):
+    from .binding import protobuf
+    from .exceptions import ContractError
+
+    try:
+        declared = _import_target(args.target)
+        spec = _service_from_target(args.target)
+    except ContractError as error:
+        print(error, file=sys.stderr)
+        return 1
+    except LookupError as error:
+        print(error, file=sys.stderr)
+        return 2
+    where = args.output or protobuf.lock_path(declared)
+    previous = None
+    if where and os.path.exists(where):
+        with open(where, encoding='utf-8') as handle:
+            previous = json.load(handle)
+    if args.check:
+        if previous is None:
+            print(f'{spec.name} {spec.version}: no lock at {where}. Run `remote contract '
+                  f'lock {args.target}` and commit it.', file=sys.stderr)
+            return 1
+        problems = protobuf.lock_problems(spec, previous)
+        if problems:
+            print(f'{spec.name} {spec.version}: the lock is behind the contract: '
+                  + '; '.join(problems), file=sys.stderr)
+            return 1
+        _write(f'{spec.name} {spec.version}: the lock covers the contract')
+        return 0
+    text = protobuf.dump_lock(protobuf.make_lock(spec, previous))
+    with open(where, 'w', encoding='utf-8', newline='\n') as out:
+        out.write(text)
+    _write(f'{spec.name} {spec.version}: wrote {where}')
+    return 0
 
 
 def render_diff(result):

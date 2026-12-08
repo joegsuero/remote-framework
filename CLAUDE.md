@@ -126,8 +126,10 @@ instead, and restore from the copy.
   `contextvar`s, which a `ThreadPoolExecutor`, Celery or RQ do not inherit.
   `concurrency.fan_out()` copies them into threads; `capture()`/`restore()`
   carry them across a task queue (ADR-021).
-- `ProtobufBackend` is still a stub, and cannot be finished under the current
-  REST-shaped abstraction. It needs the Phase 3 contract first.
+- gRPC is the generated client's (`GrpcBackend`, `grpc_server`, ADR-025):
+  a hand-written `RemoteModel` is HTTP only. Over gRPC, a SPIFFE requirement on
+  the peer and `TLS_VERIFY=False` are refused, and certificate rotation is
+  not watched. The protobuf lock is committed next to each contract.
 
 ## Reporting back
 

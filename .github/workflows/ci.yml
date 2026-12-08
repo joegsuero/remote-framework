@@ -592,6 +592,24 @@ jobs:
               raise SystemExit("remote_framework.fastapi imported without FastAPI")
           PY
 
+      - name: The gRPC door and backend say which extra they need
+        run: |
+          /tmp/core/bin/python - <<'PY'
+          for name in ("remote_framework.grpc_server",
+                       "remote_framework.backends.grpc_backend",
+                       "remote_framework.binding.protobuf"):
+              try:
+                  __import__(name)
+              except ImportError as exc:
+                  assert "django-remote-framework[grpc]" in str(exc), exc
+              else:
+                  raise SystemExit(f"{name} imported without grpcio/protobuf")
+          # Choosing HTTP for an https:// service must not need the extra.
+          from remote_framework.backends.grpc_url import is_grpc_url
+          assert not is_grpc_url("https://catalogo/api") and is_grpc_url("grpcs://c:1")
+          print("gRPC is absent, says how to install it, and HTTP does not need it")
+          PY
+
       - name: PyJWT must stay optional
         run: |
           /tmp/clean/bin/python - <<'PY'

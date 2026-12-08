@@ -1,0 +1,322 @@
+"""The gRPC backend keeps every control of the HTTP one, or refuses to build (ADR-025).
+
+Real gRPC servers on loopback, real TLS handshakes with throwaway
+certificates; only the retry tests swap the transport for a scripted one.
+"""
+import datetime
+
+import pytest
+
+pytest.importorskip('grpc')
+
+import grpc  # noqa: E402
+from django.test import override_settings  # noqa: E402
+
+from remote_framework import Field, Resource, action, contract_of, service  # noqa: E402
+from remote_framework.backends.grpc_backend import (  # noqa: E402
+    GrpcBackend,
+    GrpcResponse,
+    GrpcTransport,
+)
+from remote_framework.binding.protobuf import make_lock  # noqa: E402
+from remote_framework.client import client, transport_of  # noqa: E402
+from remote_framework.config import RemoteSettings, ServiceSettings  # noqa: E402
+from remote_framework.deadlines import current_deadline, deadline  # noqa: E402
+from remote_framework.exceptions import (  # noqa: E402
+    ConfigurationError,
+    RemoteAuthenticationError,
+    RemoteConnectionError,
+    SecurityError,
+)
+from remote_framework.grpc_server import HEALTH_METHOD, grpc_server, health_messages  # noqa: E402
+from remote_framework.handler import MemoryStore  # noqa: E402
+from remote_framework.pipeline import TransportError  # noqa: E402
+from remote_framework.resilience import NullCircuitBreaker  # noqa: E402
+from remote_framework.serving import signed  # noqa: E402
+from tests.certs import Authority, write_pem  # noqa: E402
+
+
+@service(name='almacen', version='v1')
+class Almacen:
+    class Caja(Resource, operations=['list', 'get', 'create']):
+        id: int = Field(pk=True)
+        etiqueta: str = Field(max_length=20, filterable=True)
+
+        @action()
+        def medir(self) -> 'Caja': ...  # noqa: F821
+
+
+LOCK = make_lock(Almacen)
+CAJA = contract_of(Almacen).resource('Caja')
+SEEN = {}
+
+
+def medir(record):
+    active = current_deadline()
+    SEEN['remaining'] = None if active is None else active.remaining()
+    return None
+
+
+def store():
+    return MemoryStore(CAJA, [{'id': 1, 'etiqueta': 'a'}])
+
+
+@pytest.fixture
+def served():
+    servers = []
+
+    def start(credentials=None, **options):
+        options.setdefault('anonymous', 'authenticate' not in options)
+        server = grpc_server(Almacen, {'Caja': store()}, '127.0.0.1:0',
+                             credentials=credentials, actions={'Caja': {'medir': medir}},
+                             lock=LOCK, **options)
+        servers.append(server)
+        return server.port
+    yield start
+    for server in servers:
+        server.stop(0)
+
+
+def backend(url, signing_key=None, signing_key_id=None, **kwargs):
+    if signing_key is not None:
+        from remote_framework.signing import RequestSigner
+        kwargs['signer'] = RequestSigner(signing_key, key_id=signing_key_id)
+    kwargs.setdefault('auth_method', 'none')
+    kwargs.setdefault('max_retries', 0)
+    kwargs.setdefault('circuit_breaker', NullCircuitBreaker())
+    return GrpcBackend(Almacen, base_url=url, lock=LOCK, **kwargs)
+
+
+class TestChoosingTheTransport:
+    def section(self, **values):
+        return ServiceSettings('almacen', values, base=RemoteSettings())
+
+    def test_the_url_scheme_chooses_it(self):
+        assert transport_of(self.section(url='grpcs://almacen:9001')) == 'grpc'
+        assert transport_of(self.section(url='https://almacen/api')) == 'http'
+
+    def test_a_transport_contradicting_the_url_is_refused(self):
+        with pytest.raises(ConfigurationError, match='a gRPC url is grpc://'):
+            transport_of(self.section(url='https://almacen/api', transport='grpc'))
+
+    def test_client_builds_the_grpc_backend_from_remote_services(self, settings):
+        settings.REMOTE_SERVICES = {'almacen': {'url': 'grpc://127.0.0.1:1',
+                                                'protobuf_lock': None}}
+        with pytest.raises(ConfigurationError, match='no protobuf lock'):
+            client(Almacen)      # the scheme chose gRPC; the lock is what is missing
+
+
+class TestTheProfileStillDecides:
+    @override_settings(REMOTE_MODEL_SECURITY_PROFILE='public')
+    def test_plaintext_grpc_is_refused_where_https_is_required(self):
+        with pytest.raises(SecurityError, match='HTTPS is required'):
+            backend('grpc://almacen.example:9001').get(_model(), 1)
+
+    @override_settings(REMOTE_MODEL_SECURITY_PROFILE='public')
+    def test_a_plaintext_port_is_not_opened_where_https_is_required(self):
+        with pytest.raises(SecurityError, match='plaintext'):
+            grpc_server(Almacen, {'Caja': store()}, '127.0.0.1:0', anonymous=True,
+                        actions={'Caja': {'medir': medir}}, lock=LOCK)
+
+    @override_settings(REMOTE_MODEL_SECURITY_PROFILE='internal')
+    def test_internal_wants_an_identity_and_refuses_loopback(self):
+        with pytest.raises(SecurityError, match='authenticated identity'):
+            backend('grpc://10.0.0.7:9001')
+        signing = backend('grpc://127.0.0.1:9001', signing_key='k' * 32,
+                          signing_key_id='tienda')
+        with pytest.raises(SecurityError, match='loopback'):
+            signing.get(_model(), 1)
+
+    def test_unverified_tls_and_spiffe_are_refused_not_degraded(self, tmp_path):
+        with pytest.raises(ConfigurationError, match='cannot be turned off'):
+            backend('grpcs://localhost:9001', tls=_tls(verify=False, profile='dev'))
+        ca = Authority()
+        bundle = write_pem(tmp_path / 'ca.pem', certificate=ca.certificate)
+        with pytest.raises(ConfigurationError, match='SPIFFE'):
+            backend('grpcs://localhost:9001',
+                    tls=_tls(ca_bundle=bundle, spiffe_trust_domain='example.org'))
+
+
+class TestTheDestination:
+    class Effect:
+        def __init__(self, url, approved):
+            self.url, self.approved = url, approved
+
+    def test_the_channel_dials_the_approved_address_under_the_name(self):
+        transport = GrpcTransport(backend('grpcs://almacen.internal:9001'))
+        parts, secure, dialled, authority = transport._target(
+            self.Effect('https://almacen.internal:9001/x/Y', ('10.0.0.7',)))
+        assert (dialled, authority, secure) == ('10.0.0.7:9001', 'almacen.internal:9001', True)
+        options = dict(transport._options(parts, secure, authority))
+        # No second resolution, and the certificate is checked against the name.
+        assert options['grpc.ssl_target_name_override'] == 'almacen.internal'
+        assert options['grpc.enable_retries'] == 0
+
+    @override_settings(REMOTE_MODEL_SECURITY_PROFILE='internal')
+    def test_under_internal_the_environments_proxy_is_not_used(self):
+        built = backend('grpc://10.0.0.7:9001', signing_key='k' * 32, signing_key_id='t')
+        transport = GrpcTransport(built)
+        parts, secure, _, authority = transport._target(
+            self.Effect('http://10.0.0.7:9001/x/Y', ('10.0.0.7',)))
+        assert dict(transport._options(parts, secure, authority))['grpc.enable_http_proxy'] == 0
+
+
+class TestTls:
+    @pytest.fixture
+    def pki(self, tmp_path):
+        ca, other = Authority(), Authority('other-ca')
+        key, cert = ca.issue('almacen', dns_names=['localhost'])
+        client_key, client_cert = ca.issue('tienda')
+        return {
+            'ca': write_pem(tmp_path / 'ca.pem', certificate=ca.certificate),
+            'other': write_pem(tmp_path / 'other.pem', certificate=other.certificate),
+            'server_key': key, 'server_cert': cert,
+            'client': write_pem(tmp_path / 'client.pem', certificate=client_cert,
+                                key=client_key),
+            'ca_cert': ca.certificate,
+        }
+
+    def credentials(self, pki, mutual=False):
+        from cryptography.hazmat.primitives import serialization
+        key = pki['server_key'].private_bytes(serialization.Encoding.PEM,
+                                              serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption())
+        cert = pki['server_cert'].public_bytes(serialization.Encoding.PEM)
+        root = pki['ca_cert'].public_bytes(serialization.Encoding.PEM)
+        return grpc.ssl_server_credentials([(key, cert)], root_certificates=root,
+                                           require_client_auth=mutual)
+
+    def test_a_trusted_server_answers(self, served, pki):
+        port = served(credentials=self.credentials(pki))
+        remote = backend(f'grpcs://localhost:{port}', tls=_tls(ca_bundle=pki['ca']))
+        assert remote.get(_model(), 1).etiqueta == 'a'
+
+    def test_a_server_from_another_authority_is_not_talked_to(self, served, pki):
+        port = served(credentials=self.credentials(pki))
+        remote = backend(f'grpcs://localhost:{port}', tls=_tls(ca_bundle=pki['other']))
+        with pytest.raises(RemoteConnectionError):
+            remote.get(_model(), 1)
+
+    def test_mutual_tls_wants_the_client_certificate(self, served, pki):
+        port = served(credentials=self.credentials(pki, mutual=True))
+        without = backend(f'grpcs://localhost:{port}', tls=_tls(ca_bundle=pki['ca']))
+        with pytest.raises(RemoteConnectionError):
+            without.get(_model(), 1)
+        mutual = backend(f'grpcs://localhost:{port}',
+                         tls=_tls(ca_bundle=pki['ca'], client_cert=pki['client']))
+        assert mutual.get(_model(), 1).id == 1
+
+
+class TestThePolicyIsTheHttpOne:
+    class Scripted:
+        """Fails with a network error first, then answers."""
+        rotation = None
+
+        def __init__(self, answer):
+            self.calls, self.answer = [], answer
+
+        def send(self, effect):
+            self.calls.append(effect.method)
+            if len(self.calls) == 1:
+                raise TransportError(OSError('connection refused'))
+            return self.answer
+
+    def test_a_read_is_retried_after_a_network_failure_and_a_create_is_not(self):
+        remote = backend('grpc://127.0.0.1:1', max_retries=2)
+        record = remote.protobuf.record(CAJA, {'id': 1, 'etiqueta': 'a'})
+        remote.transport = self.Scripted(GrpcResponse(200, record.SerializeToString()))
+        assert remote.get(_model(), 1).id == 1
+        assert remote.transport.calls == ['GET', 'GET']
+
+        remote.transport = self.Scripted(GrpcResponse(200, record.SerializeToString()))
+        with pytest.raises(RemoteConnectionError, match='not retried|POST'):
+            remote.create(_model(), {'etiqueta': 'b'})
+        assert remote.transport.calls == ['POST']
+
+    def test_the_deadline_reaches_the_server(self, served):
+        port = served()
+        remote = backend(f'grpc://127.0.0.1:{port}')
+        with deadline(2.0):
+            remote.act(_model(), 1, CAJA.action('medir'), {})
+        assert 0 < SEEN['remaining'] <= 2.0
+
+    def test_a_plain_grpc_clients_own_timeout_is_the_servers_deadline(self, served):
+        # A client in another language sends no framework header: gRPC's own
+        # timeout is the only budget it gives, and the server must honour it.
+        port = served()
+        b = backend('grpc://127.0.0.1:1')
+        request = b.protobuf.to_message('MedirCajaRequest', {'pk': 1}).SerializeToString()
+        channel = grpc.insecure_channel(f'127.0.0.1:{port}')
+        channel.unary_unary('/almacen.v1.Almacen/MedirCaja')(request, timeout=1.5)
+        channel.close()
+        # gRPC rounds the timeout up when it encodes grpc-timeout, so the
+        # server can see a hair more than 1.5 s; without it, None.
+        assert SEEN['remaining'] is not None and 0 < SEEN['remaining'] < 1.6
+
+    def test_a_signature_is_for_one_method(self, served):
+        port = served(authenticate=signed({'tienda': 'k' * 32}))
+        good = backend(f'grpc://127.0.0.1:{port}', signing_key='k' * 32,
+                       signing_key_id='tienda')
+        assert good.get(_model(), 1).id == 1
+        # Signed bytes replayed against another method of the same service.
+        transport = good.transport
+        message = good.protobuf.to_message('GetCajaRequest', {'pk': 1}).SerializeToString()
+
+        class Effect:
+            url = f'http://127.0.0.1:{port}/almacen.v1.Almacen/GetCaja'
+            approved = ('127.0.0.1',)
+            kwargs = {'headers': {}}
+        metadata = transport.metadata(Effect, '/almacen.v1.Almacen/GetCaja', message)
+        call = transport.channel(Effect).unary_unary('/almacen.v1.Almacen/MedirCaja')
+        with pytest.raises(grpc.RpcError) as caught:
+            call(message, metadata=metadata, timeout=5)
+        assert caught.value.code() == grpc.StatusCode.UNAUTHENTICATED
+
+    def test_a_bad_key_is_an_authentication_error(self, served):
+        port = served(authenticate=signed({'tienda': 'k' * 32}))
+        with pytest.raises(RemoteAuthenticationError):
+            backend(f'grpc://127.0.0.1:{port}', signing_key='x' * 32,
+                    signing_key_id='tienda').get(_model(), 1)
+
+    def test_the_standard_health_check_is_open_to_a_probe(self, served):
+        port = served(authenticate=signed({'tienda': 'k' * 32}))
+        request_class, response_class = health_messages()
+        channel = grpc.insecure_channel(f'127.0.0.1:{port}')
+        check = channel.unary_unary(HEALTH_METHOD,
+                                    request_serializer=lambda m: m.SerializeToString(),
+                                    response_deserializer=response_class.FromString)
+        assert check(request_class(service=''), timeout=5).status == 1
+        assert check(request_class(service='almacen.v1.Almacen'), timeout=5).status == 1
+        with pytest.raises(grpc.RpcError) as caught:
+            check(request_class(service='otro.v1.Otro'), timeout=5)
+        assert caught.value.code() == grpc.StatusCode.NOT_FOUND
+        channel.close()
+
+
+def _model():
+    return client(Almacen, backend=object.__new__(GrpcBackend)).Caja._model
+
+
+def _tls(profile='dev', **values):
+    from remote_framework.security import get_profile
+    from remote_framework.tls import TLSConfig
+    return TLSConfig(profile=get_profile(profile), **values)
+
+
+def test_timestamps_survive_a_real_round_trip(served):
+    # Covered value by value in the conformance row; here only the unit:
+    # whole seconds and microseconds both survive.
+    moment = datetime.datetime(2024, 2, 29, 23, 59, 59, 123456, tzinfo=datetime.timezone.utc)
+    from remote_framework.binding.protobuf import ProtobufBinding
+
+    @service(name='reloj', version='v1')
+    class Reloj:
+        class Marca(Resource, operations=['get']):
+            id: int = Field(pk=True)
+            cuando: datetime.datetime
+
+    b = ProtobufBinding(Reloj, make_lock(Reloj))
+    marca = contract_of(Reloj).resource('Marca')
+    message = b.record(marca, {'id': 1, 'cuando': moment.isoformat()})
+    back = b.record_values(marca, b.message('Marca').FromString(message.SerializeToString()))
+    assert datetime.datetime.fromisoformat(back['cuando']) == moment

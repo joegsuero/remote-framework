@@ -133,6 +133,12 @@ class RemoteSettings:
     #: above, lower-case and without the prefix (``signing_key``), plus
     #: ``url`` and ``profile``. See :func:`service_settings`.
     REMOTE_SERVICES: dict = None
+    #: How the generated client reaches a service: 'http' or 'grpc'. None
+    #: means "what the URL says": grpc:// and grpcs:// are gRPC (ADR-025).
+    REMOTE_MODEL_TRANSPORT: str = None
+    #: The protobuf lock of the contract, a path, when it is not the file
+    #: committed next to the contract's module.
+    REMOTE_MODEL_PROTOBUF_LOCK: str = None
 
     def __init__(self, **kwargs):
         """Override the defaults. A name the library does not read is refused.
@@ -359,7 +365,7 @@ SETTINGS = LazySettings()
 #: the keys this service verifies with, instrumentation, the backend cache,
 #: inbound identity headers.
 SERVICE_KEYS = frozenset({
-    'url', 'profile', 'backend',
+    'url', 'profile', 'backend', 'transport', 'protobuf_lock',
     # Credentials and identity.
     'auth_method', 'auth_config', 'api_token',
     'basic_username', 'basic_password',

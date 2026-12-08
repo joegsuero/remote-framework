@@ -1,0 +1,311 @@
+"""The gRPC door: a contract served over gRPC, from the same stores (task 6.3, ADR-025).
+
+    server = grpc_server(Inventario, {'Existencia': store}, '0.0.0.0:9002',
+                         authenticate=signed(), actions=ACTIONS)
+
+or, into a ``grpc.Server`` of your own, ``server.add_generic_rpc_handlers(
+grpc_handlers(...))``. With ``grpc.aio``, give the server a
+``migration_thread_pool``: the handlers are synchronous, as the stores are.
+
+Nothing about a resource is decided here. The door builds the same
+:class:`~remote_framework.serving.ContractApp` the HTTP doors build -- with its
+refusal to start undecided about authentication, or with a store missing --
+and serves each method through its ``ResourceHandler``. A list is read with
+the REST binding's own ``parse_list``: the request's filter fields become the
+query string a client would have sent, and are checked identically. So the
+two transports cannot disagree about what a contract allows.
+
+- **Authentication** is ``authenticate(request)``, as at the HTTP doors, with a
+  request whose method is ``POST``, whose path is the method's
+  (``/inventario.v1.Inventario/ReservarExistencia``) and whose body is the
+  message's bytes. ``serving.signed()`` works unchanged, and the signature
+  covers the method called and the message.
+- **Context, trace, deadline**: the call runs under ``ContractApp.ambient``.
+  The deadline is the tightest of gRPC's own timeout, the framework's header
+  and ``REMOTE_MODEL_DEADLINE``.
+- **Errors**: 404 -> ``NOT_FOUND``; 400 -> ``INVALID_ARGUMENT``, with the
+  errors by field as JSON in the ``remote-errors`` trailing metadata; 409 ->
+  ``ABORTED``; any other status by the table below; a contract violation or an
+  unexpected error -> ``INTERNAL``, whose detail says nothing more.
+- **Health**: ``grpc.health.v1.Health/Check``, the standard protocol, answered
+  without authentication -- what Kubernetes' native gRPC probes call.
+"""
+
+import json
+import logging
+import uuid
+
+try:
+    import grpc
+    from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+except ImportError as error:  # pragma: no cover - depends on the extras
+    raise ImportError(
+        "remote_framework.grpc_server serves contracts with grpcio, which is not "
+        "installed. Install the grpc extra: pip install 'django-remote-framework[grpc]'"
+    ) from error
+
+from .binding.protobuf import binding
+from .binding.rest import QueryRefused, parse_list
+from .config import SETTINGS
+from .context import CORRELATION_HEADER
+from .deadlines import DEADLINE_HEADER
+from .exceptions import SecurityError
+from .handler import HandlerError, InvalidInput, NotFound, deprecation_headers
+from .openapi import filter_parameters
+from .serving import ContractApp, Headers, Request
+
+logger = logging.getLogger(__name__)
+
+#: Trailing metadata holding the errors by field of an INVALID_ARGUMENT, as JSON.
+ERRORS_METADATA = 'remote-errors'
+
+#: The handler's HTTP statuses, as gRPC codes; and back, in the backend.
+CODE_FOR_STATUS = {
+    400: grpc.StatusCode.INVALID_ARGUMENT,
+    401: grpc.StatusCode.UNAUTHENTICATED,
+    403: grpc.StatusCode.PERMISSION_DENIED,
+    404: grpc.StatusCode.NOT_FOUND,
+    405: grpc.StatusCode.UNIMPLEMENTED,
+    409: grpc.StatusCode.ABORTED,
+    429: grpc.StatusCode.RESOURCE_EXHAUSTED,
+    500: grpc.StatusCode.INTERNAL,
+    503: grpc.StatusCode.UNAVAILABLE,
+    504: grpc.StatusCode.DEADLINE_EXCEEDED,
+}
+
+
+class _Refused(Exception):
+    def __init__(self, code, detail, errors=None):
+        super().__init__(detail)
+        self.code, self.detail, self.errors = code, detail, errors
+
+
+def grpc_handlers(service, stores, authenticate=None, anonymous=False, actions=None,
+                  lock=None, health=True):
+    """The ``GenericRpcHandler``s serving ``service``: its methods, and health."""
+    app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
+                      actions=actions)
+    door = _Door(app, binding(service, lock))
+    handlers = [door.handler()]
+    if health:
+        handlers.append(_health_handler(door.binding.service))
+    return tuple(handlers)
+
+
+def grpc_server(service, stores, address, credentials=None, max_workers=16, **options):
+    """A started ``grpc.Server`` serving ``service`` at ``address``.
+
+    ``credentials``: ``grpc.ssl_server_credentials(...)`` for TLS (and mTLS
+    with ``require_client_auth=True``). Without it the port is plaintext,
+    which only the ``dev`` profile and a mesh that encrypts for you
+    (``internal``) should use; under ``public`` this refuses.
+    """
+    from concurrent import futures
+
+    from .security import get_profile
+    profile = get_profile(SETTINGS.get_value('REMOTE_MODEL_SECURITY_PROFILE', 'public'))
+    if credentials is None and profile.require_https:
+        raise SecurityError(
+            f"the '{profile.name}' profile requires encryption and the gRPC port would be "
+            f"plaintext: anybody on the path reads and rewrites every message. Pass "
+            f"credentials=grpc.ssl_server_credentials(...), or use the 'internal' profile "
+            f"behind a mesh that encrypts")
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers),
+                         options=[('grpc.so_reuseport', 0)])
+    server.add_generic_rpc_handlers(grpc_handlers(service, stores, **options))
+    port = (server.add_secure_port(address, credentials) if credentials is not None
+            else server.add_insecure_port(address))
+    if port == 0:
+        raise OSError(f'gRPC could not listen on {address}')
+    server.start()
+    server.port = port
+    return server
+
+
+class _Door:
+    def __init__(self, app, binding_):
+        self.app = app
+        self.binding = binding_
+
+    def handler(self):
+        methods = {}
+        for rpc, (resource, operation, request, _response) in self.binding.methods.items():
+            methods[rpc] = grpc.unary_unary_rpc_method_handler(
+                self._method(rpc, resource, operation, request),
+                # Bytes in: the signature is over them, so they are parsed after.
+                request_deserializer=None,
+                response_serializer=lambda message: message.SerializeToString())
+        return grpc.method_handlers_generic_handler(self.binding.service, methods)
+
+    def _method(self, rpc, resource, operation, request_name):
+        path = self.binding.path(rpc)
+        message_class = self.binding.message(request_name)
+        handler = self.app.handlers[resource.name]
+
+        def method(raw, context):
+            try:
+                return self._serve(path, raw, context, message_class, handler, operation)
+            except _Refused as refused:
+                if refused.errors is not None:
+                    context.set_trailing_metadata(
+                        ((ERRORS_METADATA, json.dumps(refused.errors, default=str)),))
+                context.abort(refused.code, refused.detail)
+        return method
+
+    def _serve(self, path, raw, context, message_class, handler, operation):
+        headers = Headers((key, value) for key, value in context.invocation_metadata()
+                          if not key.endswith('-bin'))
+        remaining = context.time_remaining()
+        if remaining is not None:
+            # gRPC's own timeout is a deadline too; the tighter one wins.
+            header = SETTINGS.get_value('REMOTE_MODEL_DEADLINE_HEADER', DEADLINE_HEADER)
+            inbound = headers.get(header)
+            mine = max(0, int(remaining * 1000))
+            if inbound is None or not inbound.isdigit() or int(inbound) > mine:
+                headers = Headers([(k, v) for k, v in headers.items() if k != header.lower()]
+                                  + [(header, str(mine))])
+        request = Request(method='POST', path=path, headers=headers, body=raw)
+        if self.app.authenticate is not None:
+            try:
+                request.identity = self.app.authenticate(request)
+            except SecurityError as error:
+                logger.warning('Refused %s: %s', path, error)
+                raise _Refused(grpc.StatusCode.UNAUTHENTICATED, str(error))
+        try:
+            message = message_class.FromString(raw)
+        except Exception as error:      # DecodeError, whatever the runtime calls it
+            raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, f'unreadable message: {error}')
+
+        with self.app.ambient(request) as ambient:
+            header = SETTINGS.get_value('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
+            initial = [(name.lower(), value) for name, value
+                       in deprecation_headers(self.app.spec)]
+            if header:
+                initial.append((header.lower(), ambient.correlation_id or uuid.uuid4().hex))
+            context.send_initial_metadata(tuple(initial))
+            try:
+                return self._run(handler, operation, message)
+            except (InvalidInput, QueryRefused) as error:
+                raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, str(error), error.errors)
+            except NotFound as error:
+                raise _Refused(grpc.StatusCode.NOT_FOUND, str(error))
+            except HandlerError as error:
+                code = CODE_FOR_STATUS.get(error.status, grpc.StatusCode.INTERNAL)
+                detail = 'Internal server error.' if error.status >= 500 and \
+                    code == grpc.StatusCode.INTERNAL else str(error)
+                if detail != str(error):
+                    logger.error('%s: %s', path, error)
+                raise _Refused(code, detail)
+            except _Refused:
+                raise
+            except Exception:
+                # Logged here and nowhere else; the answer says nothing a
+                # caller could use to learn about the server.
+                logger.exception('Unhandled error serving %s', path)
+                raise _Refused(grpc.StatusCode.INTERNAL, 'Internal server error.')
+
+    def _run(self, handler, operation, message):
+        resource, b = handler.resource, self.binding
+        if operation == 'list':
+            page = handler.list(parse_list(resource, _query(resource, message, b)))
+            answer = b.message(f'{resource.name}Page')(count=page.count)
+            answer.results.extend(b.record(resource, record) for record in page.records)
+            return answer
+        if operation == 'get':
+            return b.record(resource, handler.get(str(message.pk)))
+        if operation == 'delete':
+            handler.delete(str(message.pk))
+            return b.message('Empty')()
+        if operation in ('create', 'update'):
+            body = b.from_message(message.values, resource.fields, only=set(message.fields))
+            if operation == 'create':
+                return b.record(resource, handler.create(body))
+            return b.record(resource, handler.update(str(message.pk), body,
+                                                     partial=message.partial))
+        _, name = operation
+        action = resource.action(name)
+        values = b.from_message(message, action.params)
+        result = handler.act(str(message.pk), name, values)
+        return b.message('Empty')() if result is None else b.record(resource, result)
+
+
+def _text(value):
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if hasattr(value, 'ToDatetime'):
+        import datetime
+        return value.ToDatetime(tzinfo=datetime.timezone.utc).isoformat()
+    return str(value)
+
+
+def _query(resource, message, b):
+    """The list request as the query string a client would have sent."""
+    from .querystring import SEQUENCE_SEPARATOR
+    params = []
+    for name, (_field, lookup, _negated) in filter_parameters(resource).items():
+        if lookup == 'in':
+            values = list(getattr(message, name))
+            if values:
+                params.append((name, [SEQUENCE_SEPARATOR.join(_text(v) for v in values)]))
+        elif message.HasField(name):
+            params.append((name, [_text(getattr(message, name))]))
+    if message.HasField('limit'):
+        params.append(('limit', [str(message.limit)]))
+    if message.offset:
+        params.append(('offset', [str(message.offset)]))
+    if message.ordering:
+        params.append(('ordering', [','.join(message.ordering)]))
+    if 'search' in message.DESCRIPTOR.fields_by_name and message.HasField('search'):
+        params.append(('search', [message.search]))
+    return params
+
+
+# --- grpc.health.v1, the standard health protocol -------------------------------------
+
+_HEALTH = {}
+
+
+def health_messages():
+    """``(HealthCheckRequest, HealthCheckResponse)``, built once, in their own pool."""
+    if not _HEALTH:
+        F = descriptor_pb2.FieldDescriptorProto
+        built = descriptor_pb2.FileDescriptorProto(
+            name='grpc/health/v1/health.proto', package='grpc.health.v1', syntax='proto3')
+        built.message_type.add(name='HealthCheckRequest').field.add(
+            name='service', number=1, type=F.TYPE_STRING, label=F.LABEL_OPTIONAL)
+        answer = built.message_type.add(name='HealthCheckResponse')
+        status = answer.enum_type.add(name='ServingStatus')
+        for number, name in enumerate(('UNKNOWN', 'SERVING', 'NOT_SERVING',
+                                       'SERVICE_UNKNOWN')):
+            status.value.add(name=name, number=number)
+        answer.field.add(name='status', number=1, type=F.TYPE_ENUM, label=F.LABEL_OPTIONAL,
+                         type_name='.grpc.health.v1.HealthCheckResponse.ServingStatus')
+        pool = descriptor_pool.DescriptorPool()
+        pool.Add(built)
+        _HEALTH['request'] = message_factory.GetMessageClass(
+            pool.FindMessageTypeByName('grpc.health.v1.HealthCheckRequest'))
+        _HEALTH['response'] = message_factory.GetMessageClass(
+            pool.FindMessageTypeByName('grpc.health.v1.HealthCheckResponse'))
+    return _HEALTH['request'], _HEALTH['response']
+
+
+HEALTH_METHOD = '/grpc.health.v1.Health/Check'
+
+
+def _health_handler(served):
+    request_class, response_class = health_messages()
+
+    def check(request, context):
+        # '' asks about the server as a whole; the service by its full name.
+        if request.service not in ('', served):
+            context.abort(grpc.StatusCode.NOT_FOUND, f'unknown service {request.service!r}')
+        return response_class(status=1)        # SERVING
+
+    return grpc.method_handlers_generic_handler('grpc.health.v1.Health', {
+        'Check': grpc.unary_unary_rpc_method_handler(
+            check, request_deserializer=request_class.FromString,
+            response_serializer=lambda message: message.SerializeToString())})
+
+
+__all__ = ['ERRORS_METADATA', 'HEALTH_METHOD', 'grpc_handlers', 'grpc_server',
+           'health_messages']

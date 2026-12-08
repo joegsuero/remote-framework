@@ -257,8 +257,8 @@ server's to assign unless declared `Field(pk=True, read_only=False)`. Every
 `list` answers a page -- 100 records unless the resource says
 `page_size=...`, never more than `max_page_size` -- and the client follows the
 pages until the answer is whole, asking for each with its own parameters
-rather than following the URL the server names. Early
-days: the client is still a `RemoteModel` you declare by hand.
+rather than following the URL the server names. The client is generated from
+the same contract (below); a hand-written `RemoteModel` still works too.
 
 ### Enumerations and lists
 
@@ -294,8 +294,16 @@ class Pedido(Resource, operations=["list", "get"]):
 They are served at `POST /v1/pedidos/{id}/cancelar/`. A server is given each
 implementation, `fn(record, **params)`, which returns the changes to store,
 and refuses to start without one. The generated client calls
-`catalogo.Pedido.cancelar(7, motivo="...")`, with an `Idempotency-Key` only
-when the action is idempotent -- which is what lets it be retried.
+`catalogo.Pedido.cancelar(7, motivo="...")` (or `await ...acancelar(...)`),
+with an `Idempotency-Key` only when the action is idempotent -- which is what
+lets it be retried.
+
+An action never loses a concurrent write: the changes are written only if the
+record is still what the implementation saw, and otherwise the whole read,
+decide, write runs again (`REMOTE_MODEL_ACTION_CONFLICT_RETRIES`, 3) before a
+409. Two reservations of the last unit cannot both succeed. Like a database
+transaction's body, an implementation may therefore run more than once: what
+it does besides returning the changes has to be safe to repeat.
 
 ### Deprecation
 
@@ -321,6 +329,48 @@ catalogo.Producto.create(nombre="eje", precio=Decimal("2.50"))
 No Django needed. A filter, an ordering or an operation the contract does not
 declare raises `InvalidFilter` before any request is made, and values come
 back as their contract types. A fake hands out its own: `fake(Catalogo).client()`.
+`catalogo.Producto.objects.search("martillo acero")` searches the
+`searchable` fields; `catalogo.ping()` asks the service's health route
+through the same policy as a call. `client(Catalogo, asynchronous=True)` is
+awaited throughout: `async for`, `aget`, `acreate`, `aupdate`, `adelete`,
+`aact`.
+
+### gRPC
+
+The same contract, the same client, over gRPC (`[grpc]` extra). The messages
+are built from the contract in memory: there is no `protoc` and no generated
+code to keep in step.
+
+```bash
+remote contract lock contracts.inventario:Inventario    # writes inventario.v1.lock.json; commit it
+remote export --proto contracts.inventario:Inventario    # a .proto for other languages
+```
+
+```python
+from remote_framework.grpc_server import grpc_server
+
+server = grpc_server(Inventario, {"Existencia": store}, "0.0.0.0:9002",
+                     credentials=grpc.ssl_server_credentials(...),
+                     authenticate=signed(), actions=ACTIONS)
+```
+
+```python
+REMOTE_SERVICES = {"inventario": {"url": "grpcs://inventario:9002", "signing_key": ...}}
+inventario = client(Inventario)          # the scheme picks gRPC; nothing else changes
+```
+
+The protobuf field numbers come from the committed lock: a number never
+changes, and a removed field's is reserved for good. Without a lock, or with
+one behind the contract, neither side starts (`remote contract lock --check`
+is the CI step). The gRPC backend is the HTTP backend with another transport,
+so retries, the circuit breaker, deadlines, auth, request signing, traces and
+metrics are the same code; the signature covers the gRPC method and the
+message. The destination is validated and the channel dials the approved
+address; under `internal` the environment's proxy is not used. `grpcs://` is
+TLS and mTLS; `grpc://` is plaintext and refused where the profile requires
+HTTPS. A SPIFFE requirement on the peer, or TLS verification turned off, is
+refused rather than degraded. Every door answers the standard
+`grpc.health.v1.Health/Check`, unauthenticated, for Kubernetes' gRPC probes.
 
 ### Serving a contract without Django
 
@@ -360,7 +410,23 @@ to authenticate callers -- `signed()` checks request signatures -- or told
 `anonymous=True` in so many words; with neither it refuses to start. It
 installs the caller's deadline, correlation id and trace as the Django
 middlewares do. A `Store` is five methods; `MemoryStore` is one and
-`remote_framework.server.DjangoStore` another.
+`remote_framework.server.DjangoStore` another. In FastAPI,
+`Depends(remote_framework.fastapi.signed())` checks the same signatures. Every
+door also answers `GET <mount>/_health` without authentication, for liveness
+probes.
+
+Without Django settings, configure the library once at startup:
+
+```python
+from remote_framework import configure
+
+configure(REMOTE_MODEL_SECURITY_PROFILE="internal",
+          REMOTE_SERVICES={"catalogo": {"url": "https://catalogo/api", "signing_key": ...}})
+configure(from_env=True)     # or every setting read from the environment, by its name
+```
+
+A misspelt setting is an error naming the closest real one, here and in
+`RemoteSettings`; it is never ignored.
 
 ---
 

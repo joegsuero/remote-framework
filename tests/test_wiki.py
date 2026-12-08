@@ -37,7 +37,6 @@ INDEX = CONTEXT / 'INDEX.md'
 NOT_A_FLOW = {
     'remote_framework/logging.py',        # a getLogger() wrapper, and says so
     'remote_framework/utils/serializers.py',   # aliases of codec.py, kept for imports
-    'remote_framework/backends/protobuf.py',   # a stub; see STATE.md
 }
 
 #: Modules that predate the rule that a module explains itself. The list may
@@ -51,7 +50,6 @@ UNDOCUMENTED = {
     'remote_framework/backends/auth/oauth.py',
     'remote_framework/backends/auth/token.py',
     'remote_framework/backends/base.py',
-    'remote_framework/backends/protobuf.py',
     'remote_framework/manager.py',
     'remote_framework/models.py',
     'remote_framework/query.py',

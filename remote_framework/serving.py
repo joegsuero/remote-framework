@@ -26,6 +26,7 @@ The rules of the resource itself are the
 reasoning for this module.
 """
 
+import contextlib
 import json
 import logging
 import re
@@ -193,10 +194,13 @@ class ContractApp:
 
         self.spec = spec
         self.authenticate = authenticate
+        #: Resource name -> its handler: what another door (gRPC) serves through.
+        self.handlers = {}
         self._collections, self._items, self._actions = {}, [], []
         for resource in spec.resources:
             handler = ResourceHandler(resource, stores[resource.name],
                                       actions=(actions or {}).get(resource.name))
+            self.handlers[resource.name] = handler
             collection = collection_path(spec, resource)
             self._collections[collection] = handler
             self._items.append((re.compile(re.escape(collection) + r'([^/]+)/$'),
@@ -234,6 +238,20 @@ class ContractApp:
                                error)
                 return Response(401, {'detail': str(error)})
 
+        with self.ambient(request) as context:
+            response = self._route(request)
+        header = _setting('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
+        if header:
+            response.headers.append((header, context.correlation_id))
+        response.headers.extend(deprecation_headers(self.spec))
+        return response
+
+    @contextlib.contextmanager
+    def ambient(self, request):
+        """What a call runs under, in any door: the request context (correlation
+        id, the authenticated caller, a trusted tenant), the caller's trace, and
+        the tighter of its deadline and this service's own. Yields the context.
+        """
         context = current_context().merge(
             correlation_id=(request.headers.get(_setting(
                 'REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER))
@@ -244,17 +262,12 @@ class ContractApp:
             with get_instrumentation().extract(request.headers):
                 budget = _deadline(request)
                 if budget is None:
-                    response = self._route(request)
+                    yield context
                 else:
                     with deadline(budget):
-                        response = self._route(request)
+                        yield context
         finally:
             reset_context(token)
-        header = _setting('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
-        if header:
-            response.headers.append((header, context.correlation_id))
-        response.headers.extend(deprecation_headers(self.spec))
-        return response
 
     def _route(self, request):
         handler = self._collections.get(request.path)

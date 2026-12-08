@@ -34,7 +34,7 @@ import warnings
 
 from .binding.rest import parse_value
 from .contract import ServiceSpec, contract_of
-from .exceptions import InvalidFilter
+from .exceptions import ConfigurationError, InvalidFilter
 from .openapi import collection_path, filter_parameters
 from .query import RemoteQuerySet
 from .querystring import MatchesNothing, encode_filters
@@ -330,18 +330,61 @@ def _record_class(resource):
                                     '__eq__': __eq__, '__hash__': None})
 
 
-def client(service, backend=None):
+TRANSPORTS = ('http', 'grpc')
+
+
+def transport_of(config):
+    """'http' or 'grpc' for a service's settings: its ``transport`` key, else
+    its URL's scheme. Contradicting the URL is refused rather than guessed."""
+    from .backends.grpc_url import is_grpc_url
+    url = config.get_value('REMOTE_MODEL_BASE_URL')
+    chosen = config.get_value('REMOTE_MODEL_TRANSPORT')
+    implied = 'grpc' if is_grpc_url(url) else 'http'
+    if chosen is None:
+        return implied
+    if chosen not in TRANSPORTS:
+        raise ConfigurationError(
+            f"transport {chosen!r} for {getattr(config, 'name', 'this service')}: "
+            f"it is one of {', '.join(TRANSPORTS)}")
+    if url and chosen != implied:
+        raise ConfigurationError(
+            f"{getattr(config, 'name', 'this service')} says transport={chosen!r} and its "
+            f"url {url!r} says {implied}: a gRPC url is grpc:// or grpcs://")
+    return chosen
+
+
+def backend_for(service, asynchronous=False, config=None):
+    """The backend ``REMOTE_SERVICES[<name>]`` asks for: HTTP (``AsyncHttpBackend``
+    when ``asynchronous``) or gRPC, whose backend is awaitable as it is.
+
+    ``client()`` and FastAPI's ``remote_client()`` both choose here, so moving
+    a service from ``https://`` to ``grpcs://`` is one line of settings.
+    """
+    from .config import service_settings
+    spec = service if isinstance(service, ServiceSpec) else contract_of(service)
+    config = config if config is not None else service_settings(spec.name)
+    if transport_of(config) == 'grpc':
+        from .backends.grpc_backend import GrpcBackend
+        return GrpcBackend(service, config=config,
+                           lock=config.get_value('REMOTE_MODEL_PROTOBUF_LOCK'))
+    if asynchronous:
+        from .backends.async_http import AsyncHttpBackend
+        return AsyncHttpBackend(config=config)
+    from .backends.http import HttpBackend
+    return HttpBackend(config=config)
+
+
+def client(service, backend=None, asynchronous=False):
     """The client of ``service``: a class decorated with ``@service``, or its spec.
 
-    ``backend`` defaults to an HTTP backend configured from
-    ``REMOTE_SERVICES[<service name>]``.
+    ``backend`` defaults to the one ``REMOTE_SERVICES[<service name>]`` asks
+    for (:func:`backend_for`): HTTP, or gRPC for a ``grpc(s)://`` url or
+    ``transport='grpc'``. ``asynchronous=True`` gives the awaitable one.
     """
     if backend is None:
-        from .backends.http import HttpBackend
-        from .config import service_settings
-        spec = service if isinstance(service, ServiceSpec) else contract_of(service)
-        backend = HttpBackend(config=service_settings(spec.name))
+        backend = backend_for(service, asynchronous=asynchronous)
     return ServiceClient(service, backend)
 
 
-__all__ = ['ContractQuerySet', 'ResourceClient', 'ServiceClient', 'client']
+__all__ = ['ContractQuerySet', 'ResourceClient', 'ServiceClient', 'backend_for', 'client',
+           'transport_of']

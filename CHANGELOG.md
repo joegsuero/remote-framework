@@ -379,6 +379,21 @@ what they are.
 
 ### Added
 
+- **gRPC, from the contract** (`[grpc]` extra, ADR-025). `grpc_server(...)` /
+  `grpc_handlers(...)` serve a contract over gRPC from the same stores and
+  handlers as the HTTP doors; `GrpcBackend` is the generated client's backend,
+  chosen by a `grpcs://`/`grpc://` url or `transport='grpc'` in
+  `REMOTE_SERVICES`. Messages are built in memory: no `protoc`. Datetimes
+  travel as `google.protobuf.Timestamp`; writes carry a field mask. The
+  backend is the HTTP backend with another transport, so retries, the
+  breaker, deadlines, auth, signing, traces and metrics are shared; the
+  destination is validated and the channel dials the approved address.
+  `grpc.health.v1` is answered without authentication.
+- `remote contract lock TARGET [--check]` writes the committed protobuf lock
+  (field numbers never change; a removed field's is reserved), and
+  `remote export --proto` the `.proto` for other languages.
+- `client(..., asynchronous=True)`, `client.backend_for()` and
+  `transport_of()`; `transport` and `protobuf_lock` in `REMOTE_SERVICES`.
 - `remote_framework.configure(**settings)` and `configure(from_env=True)`:
   configure the library in a process without Django (FastAPI, Flask, a
   worker), refusing unknown names and bad `REMOTE_SERVICES` sections at
@@ -851,6 +866,8 @@ what they are.
 
 ### Removed
 
+- `ProtobufBackend` and the `'protobuf'` backend name: a stub that could not
+  work under a REST-shaped `RemoteModel`. gRPC is `GrpcBackend` (ADR-025).
 - **`auth_method='session'`.** It never worked: it built a Django
   `SessionStore` and asked it for HTTP headers, raising `AttributeError`
   before the first request. Asking for it now raises `RetiredAuthMethod` (an

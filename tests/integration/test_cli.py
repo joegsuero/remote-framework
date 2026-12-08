@@ -561,3 +561,46 @@ def _repo_root():
     import pathlib
 
     return pathlib.Path(__file__).resolve().parents[2]
+
+
+class TestContractLock:
+    """`remote contract lock` and `remote export --proto` (ADR-025)."""
+
+    @pytest.fixture(autouse=True)
+    def _protobuf(self):
+        pytest.importorskip('google.protobuf')
+
+    def test_it_writes_the_lock_next_to_the_module_and_check_passes(
+            self, contract, tmp_path, capsys):
+        name = contract(CONTRACT)
+        assert main(['contract', 'lock', f'{name}:Catalogo']) == 0
+        written = json.loads((tmp_path / 'catalogo.v1.lock.json').read_text())
+        assert written['messages']['Producto'] == {'id': 1, 'precio': 2}
+        assert main(['contract', 'lock', '--check', f'{name}:Catalogo']) == 0
+
+    def test_check_fails_without_a_lock_and_when_the_contract_moved_on(
+            self, contract, tmp_path, capsys):
+        name = contract(CONTRACT)
+        assert main(['contract', 'lock', '--check', f'{name}:Catalogo']) == 1
+        assert 'no lock' in capsys.readouterr().err
+        main(['contract', 'lock', f'{name}:Catalogo'])
+        grown = contract(CONTRACT.replace(
+            "        precio: Decimal = Field(filterable=['lt'])",
+            "        precio: Decimal = Field(filterable=['lt'])\n        stock: int"))
+        assert main(['contract', 'lock', '--check', f'{grown}:Catalogo']) == 1
+        assert 'Producto.stock' in capsys.readouterr().err
+        # Writing again keeps 1 and 2, and gives stock 3.
+        assert main(['contract', 'lock', f'{grown}:Catalogo']) == 0
+        written = json.loads((tmp_path / 'catalogo.v1.lock.json').read_text())
+        assert written['messages']['Producto'] == {'id': 1, 'precio': 2, 'stock': 3}
+
+    def test_export_proto_needs_the_lock_and_then_writes_the_file(self, contract, capsys):
+        name = contract(CONTRACT)
+        assert main(['export', '--proto', f'{name}:Catalogo']) == 1
+        assert 'remote contract lock' in capsys.readouterr().err
+        main(['contract', 'lock', f'{name}:Catalogo'])
+        capsys.readouterr()
+        assert main(['export', '--proto', f'{name}:Catalogo']) == 0
+        text = capsys.readouterr().out
+        assert 'package catalogo.v1;' in text
+        assert 'rpc ListProducto(ListProductoRequest) returns (ProductoPage);' in text

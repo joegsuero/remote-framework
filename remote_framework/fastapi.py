@@ -178,8 +178,9 @@ _CLIENTS = {}
 def remote_client(service, backend=None):
     """A FastAPI dependency giving the service's generated client, async.
 
-    One client per service and process, over an ``AsyncHttpBackend``
-    configured from ``REMOTE_SERVICES[<name>]`` unless ``backend`` is given.
+    One client per service and process, over the awaitable backend
+    ``REMOTE_SERVICES[<name>]`` asks for -- ``AsyncHttpBackend``, or the gRPC
+    one for a ``grpc(s)://`` url -- unless ``backend`` is given.
     Close them on shutdown with :func:`close_clients`.
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
@@ -187,13 +188,11 @@ def remote_client(service, backend=None):
     def dependency():
         client = _CLIENTS.get(spec)
         if client is None:
+            # HTTP or gRPC, as REMOTE_SERVICES says (ADR-025).
+            from .client import backend_for
             from .client import client as make_client
-            if backend is None:
-                from .backends.async_http import AsyncHttpBackend
-                from .config import service_settings
-                chosen = AsyncHttpBackend(config=service_settings(spec.name))
-            else:
-                chosen = backend
+            chosen = backend if backend is not None else backend_for(
+                service, asynchronous=True)
             client = _CLIENTS.setdefault(spec, make_client(service, backend=chosen))
         return client
     return dependency

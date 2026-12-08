@@ -72,6 +72,9 @@ async = ["httpcore[asyncio]>=1.0"]
 sqlalchemy = ["SQLAlchemy>=2.0"]
 # Serve and call contracts from a FastAPI app (remote_framework.fastapi).
 fastapi = ["fastapi>=0.100", "httpcore[asyncio]>=1.0"]
+# Serve and call contracts over gRPC (remote_framework.grpc_server and the gRPC
+# backend), with messages built from the contract in memory: no protoc.
+grpc = ["grpcio>=1.60", "protobuf>=5.26"]
 # Send spans and metrics to an OpenTelemetry collector. Only the API is needed
 # at runtime; the SDK belongs to the application that configures the exporter.
 otel = ["opentelemetry-api>=1.20"]
@@ -103,6 +106,11 @@ test = [
     # The FastAPI adapter; httpx is what its TestClient runs on.
     "fastapi>=0.100",
     "httpx>=0.24",
+    # gRPC: the door, the backend, and protoc (in grpcio-tools) to check that
+    # an exported .proto compiles, as openapi-spec-validator checks OpenAPI.
+    "grpcio>=1.60",
+    "protobuf>=5.26",
+    "grpcio-tools>=1.60",
 ]
 lint = [
     "ruff>=0.6",

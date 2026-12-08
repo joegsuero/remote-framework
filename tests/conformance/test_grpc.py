@@ -1,0 +1,162 @@
+"""gRPC, a row of the conformance suite: the same answers as HTTP (task 6.3).
+
+The client is the generated one, the same code on both sides. The reference
+is the contract's fake, reached over the real HTTP backend; against it, the
+same contract and rows served by the gRPC door over memory and over a
+SQLAlchemy table, reached by the gRPC backend. The plan's acceptance test is
+exactly this: changing the transport changes no result.
+
+The queries are those of ``test_servers.py``, written for the generated
+client; every one has to come back identical, value for value.
+"""
+import datetime
+from decimal import Decimal
+
+import pytest
+
+pytest.importorskip('grpc')
+
+from remote_framework.backends.grpc_backend import GrpcBackend  # noqa: E402
+from remote_framework.binding.protobuf import make_lock  # noqa: E402
+from remote_framework.client import client  # noqa: E402
+from remote_framework.exceptions import (  # noqa: E402
+    InvalidFilter,
+    RemoteNotFound,
+    RemoteValidationError,
+)
+from remote_framework.grpc_server import grpc_server  # noqa: E402
+from remote_framework.handler import MemoryStore  # noqa: E402
+from remote_framework.resilience import NullCircuitBreaker  # noqa: E402
+from remote_framework.testing import fake  # noqa: E402
+from tests.conformance.test_servers import (  # noqa: E402
+    ACTIONS,
+    PRODUCTO,
+    UTC,
+    Catalogo,
+    rows,
+    sqlalchemy_store,
+)
+
+LOCK = make_lock(Catalogo)
+
+
+def over_grpc(store):
+    server = grpc_server(Catalogo, {'Producto': store}, '127.0.0.1:0', anonymous=True,
+                         actions=ACTIONS, lock=LOCK)
+    backend = GrpcBackend(Catalogo, base_url=f'grpc://127.0.0.1:{server.port}', lock=LOCK,
+                          auth_method='none', max_retries=0,
+                          circuit_breaker=NullCircuitBreaker())
+    return client(Catalogo, backend=backend), server
+
+
+ROWS = {'grpc+memory': lambda: MemoryStore(PRODUCTO, rows()),
+        'grpc+sqlalchemy': sqlalchemy_store}
+
+
+@pytest.fixture(params=sorted(ROWS))
+def pair(request):
+    """``(reference over HTTP, the same over gRPC)``, each on its own rows."""
+    with fake(Catalogo, seed={'Producto': rows()}, actions=ACTIONS) as reference:
+        remote, server = over_grpc(ROWS[request.param]())
+        yield reference.client(), remote
+        remote.backend.close()
+        server.stop(0)
+
+
+def skus(queryset):
+    return [item.sku for item in queryset]
+
+
+READS = {
+    'all, across pages': lambda c: skus(c.Producto.objects.order_by('id')),
+    'a filter': lambda c: skus(c.Producto.objects.filter(sku__startswith='B').order_by('id')),
+    'in': lambda c: skus(c.Producto.objects.filter(id__in=[1, 4, 5]).order_by('id')),
+    'in, empty, answered without a request': lambda c: skus(
+        c.Producto.objects.filter(id__in=[])),
+    'a decimal comparison': lambda c: skus(
+        c.Producto.objects.filter(precio__lt=Decimal('0.5')).order_by('precio')),
+    'a boolean': lambda c: skus(c.Producto.objects.filter(activo=False).order_by('id')),
+    'null': lambda c: skus(c.Producto.objects.filter(stock=None)),
+    'exclude over a null keeps it': lambda c: skus(
+        c.Producto.objects.exclude(stock__gt=5).order_by('id')),
+    'a date-time': lambda c: skus(c.Producto.objects.filter(
+        alta__gte=datetime.datetime(2024, 1, 4, tzinfo=UTC)).order_by('id')),
+    'search': lambda c: skus(c.Producto.objects.search('tuerca').order_by('id')),
+    'icontains': lambda c: skus(
+        c.Producto.objects.filter(nombre__icontains='tuerca').order_by('id')),
+    'ordering, reversed': lambda c: skus(c.Producto.objects.order_by('-precio'))[:3],
+    'a slice spanning pages': lambda c: skus(c.Producto.objects.order_by('id')[1:4]),
+    'count': lambda c: c.Producto.objects.filter(activo=True).count(),
+    'an enumeration, in': lambda c: skus(
+        c.Producto.objects.filter(estado__in=['cerrado']).order_by('id')),
+    'whole records, every type': lambda c: [p.as_dict() for p in
+                                            c.Producto.objects.order_by('id')],
+    'get': lambda c: c.Producto.get(1).as_dict(),
+}
+
+
+@pytest.mark.parametrize('name', sorted(READS))
+def test_grpc_reads_what_http_reads(pair, name):
+    http, grpc_ = pair
+    assert READS[name](grpc_) == READS[name](http)
+
+
+def test_grpc_writes_what_http_writes(pair):
+    results = []
+    for c in pair:
+        created = c.Producto.create(sku='D-1', nombre='Perno', precio=Decimal('1.25'),
+                                    stock=None, alta=datetime.datetime(2024, 5, 1, tzinfo=UTC),
+                                    etiquetas=[])
+        changed = c.Producto.update(created.id, stock=7, etiquetas=['x'])
+        # The mask at work: a PATCH naming one field leaves the others -- a
+        # list proto3 cannot tell from an empty one, a nullable field it
+        # cannot tell from a null -- exactly as they were.
+        renamed = c.Producto.update(created.id, nombre='Perno largo')
+        emptied = c.Producto.update(created.id, etiquetas=[], stock=None)
+        c.Producto.delete(1)
+        results.append((created.as_dict(), changed.as_dict(), renamed.as_dict(),
+                        emptied.as_dict(), skus(c.Producto.objects.order_by('id'))))
+    assert results[0][2]['stock'] == 7 and results[0][2]['etiquetas'] == ['x']
+    assert results[0] == results[1]
+
+
+def test_grpc_refuses_what_http_refuses(pair):
+    for c in pair:
+        with pytest.raises(InvalidFilter):           # before the request, both
+            list(c.Producto.objects.filter(nombre='Clavo'))
+        with pytest.raises(RemoteValidationError) as caught:   # by the server
+            list(c.Producto.objects.filter(estado='perdido'))
+        assert 'estado' in caught.value.error_dict
+        with pytest.raises(RemoteValidationError) as caught:
+            c.Producto.create(sku='X', nombre='sin precio',
+                              alta=datetime.datetime(2024, 5, 1, tzinfo=UTC))
+        assert 'precio' in caught.value.error_dict
+        with pytest.raises(RemoteNotFound):
+            c.Producto.get(999)
+
+
+def test_grpc_runs_an_action_as_http_does(pair):
+    answers = []
+    for c in pair:
+        after = c.Producto.cerrar(2, motivo='roto')
+        with pytest.raises(RemoteValidationError) as caught:     # it refuses
+            c.Producto.cerrar(2, motivo='otra vez')
+        answers.append((after.estado, caught.value.error_dict))
+    assert answers[0] == answers[1] == ('cerrado', {'estado': ['ya está cerrado']})
+
+
+def test_grpc_awaits_what_http_awaits(pair):
+    import asyncio
+    pytest.importorskip('httpcore')
+    _, grpc_ = pair
+
+    async def scenario():
+        found = [p.sku async for p in grpc_.Producto.objects.filter(activo=True)
+                 .order_by('id')]
+        return (found, await grpc_.Producto.objects.acount(),
+                (await grpc_.Producto.aget(5)).nombre,
+                (await grpc_.Producto.acerrar(4, motivo='x')).estado,
+                (await grpc_.Producto.aupdate(4, stock=9)).stock,
+                (await grpc_.aping())['status'])
+
+    assert asyncio.run(scenario()) == (['A-1', 'B-1', 'B-2'], 5, 'Clavo', 'cerrado', 9, 'ok')

@@ -14,12 +14,12 @@ import importlib
 from ..config import SETTINGS
 from .exceptions import BackendError
 from .http import HttpBackend
-from .protobuf import ProtobufBackend
 
 #: Registry mapping a backend name to either a class or a dotted import path.
 _BACKENDS = {
     'http': HttpBackend,
-    'protobuf': ProtobufBackend,
+    # 'protobuf' was a stub that could never work under a REST-shaped
+    # RemoteModel; gRPC is the generated client's GrpcBackend (ADR-025).
 }
 
 DEFAULT_BACKEND = 'http'

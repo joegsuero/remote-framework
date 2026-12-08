@@ -134,6 +134,21 @@ def drive(policy, perform):
         return done.value
 
 
+async def drive_async(policy, perform):
+    """:func:`~remote_framework.pipeline.drive`, awaiting each effect."""
+    try:
+        effect = next(policy)
+        while True:
+            try:
+                outcome = await perform(effect)
+            except BaseException as error:
+                effect = policy.throw(error)
+            else:
+                effect = policy.send(outcome)
+    except StopIteration as done:
+        return done.value
+
+
 def perform_blocking(send):
     """A ``perform`` for :func:`drive` that sleeps for real and sends with ``send``."""
     def perform(effect):

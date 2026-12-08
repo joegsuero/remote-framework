@@ -44,7 +44,13 @@ from ..binding.rest import HEALTH_PATH
 from ..codec import dumps
 from ..codec import to_json as json_serializer
 from ..exceptions import AsyncOnly, ConfigurationError, RemoteConnectionError
-from ..pipeline import REMOTE_EXCEPTIONS, Sleep, TransportError, TransportTimeout
+from ..pipeline import (  # noqa: F401 -- drive_async re-exported
+    REMOTE_EXCEPTIONS,
+    Sleep,
+    TransportError,
+    TransportTimeout,
+    drive_async,
+)
 from ..querystring import MatchesNothing
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
 from .http import HttpBackend, logger
@@ -247,19 +253,7 @@ class HttpcoreTransport:
             await pool.aclose()
 
 
-async def drive_async(policy, perform):
-    """:func:`~remote_framework.pipeline.drive`, awaiting each effect."""
-    try:
-        effect = next(policy)
-        while True:
-            try:
-                outcome = await perform(effect)
-            except BaseException as error:
-                effect = policy.throw(error)
-            else:
-                effect = policy.send(outcome)
-    except StopIteration as done:
-        return done.value
+# drive_async lives in pipeline.py, next to drive(): a gRPC backend awaits it too.
 
 
 # --- THE BACKEND ---------------------------------------------------------------
