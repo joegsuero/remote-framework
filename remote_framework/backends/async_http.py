@@ -40,6 +40,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "is not installed. Install the async extra: "
         "pip install 'django-remote-framework[async]'") from error
 
+from ..binding.rest import HEALTH_PATH
 from ..codec import dumps
 from ..codec import to_json as json_serializer
 from ..exceptions import AsyncOnly, ConfigurationError, RemoteConnectionError
@@ -353,6 +354,10 @@ class AsyncHttpBackend(HttpBackend):
         headers = {'Idempotency-Key': uuid.uuid4().hex} if action.idempotent else {}
         return await self.arequest('POST', url, json=json_serializer(params), headers=headers)
 
+    async def ahealth(self):
+        """:meth:`HttpBackend.health`, awaited."""
+        return await self.arequest('GET', HEALTH_PATH.lstrip('/'))
+
     async def arequest(self, method, url, **kwargs):
         if not url.startswith(('http://', 'https://')):
             from urllib.parse import urljoin
@@ -378,6 +383,7 @@ def _async_only(name):
 # Inherited, these ran: a generated client's update() or action on an async
 # backend went out through `requests`, blocking the loop, and a fake's async
 # client sent them to the network instead of to the fake (HALLAZGOS H-10).
-for _name in ('list', 'get', 'create', 'update', 'patch', 'delete', 'request', 'act'):
+for _name in ('list', 'get', 'create', 'update', 'patch', 'delete', 'request', 'act',
+              'health'):
     setattr(AsyncHttpBackend, _name, _async_only(_name))
 del _name

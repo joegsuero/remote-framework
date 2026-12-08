@@ -132,3 +132,45 @@ class TestTheClientDependency:
             assert TestClient(application).get('/escaparate').json() == ['eje']
         finally:
             asyncio.run(close_clients())
+
+
+class TestSigned:
+    """The framework's own signature as a FastAPI dependency (H-07)."""
+
+    def signed_app(self):
+        from remote_framework.fastapi import signed
+        application = FastAPI()
+        application.include_router(contract_router(
+            Taller, {'Pieza': store()},
+            dependencies=[Depends(signed({'pedidos': 's3cret'}))]), prefix='/api')
+        return application
+
+    def test_a_signed_request_passes_and_an_unsigned_one_is_a_401(self):
+        from remote_framework.signing import RequestSigner
+        client = TestClient(self.signed_app())
+        assert client.get('/api/v1/piezas/').status_code == 401
+        headers = RequestSigner('s3cret', key_id='pedidos').headers_for(
+            'GET', '/api/v1/piezas/?nombre__icontains=e', b'')
+        answer = client.get('/api/v1/piezas/?nombre__icontains=e', headers=headers)
+        assert answer.status_code == 200 and answer.json()['count'] == 1
+
+    def test_the_signature_covers_the_body_the_route_then_reads(self):
+        from remote_framework.signing import RequestSigner
+        client = TestClient(self.signed_app())
+        body = b'{"nombre": "rueda"}'
+        headers = RequestSigner('s3cret', key_id='pedidos').headers_for(
+            'POST', '/api/v1/piezas/', body)
+        created = client.post('/api/v1/piezas/', content=body,
+                              headers={**headers, 'Content-Type': 'application/json'})
+        assert created.status_code == 201 and created.json()['nombre'] == 'rueda'
+        tampered = RequestSigner('s3cret', key_id='pedidos').headers_for(
+            'POST', '/api/v1/piezas/', body)
+        assert client.post('/api/v1/piezas/', content=b'{"nombre": "otra"}',
+                           headers={**tampered, 'Content-Type': 'application/json'}
+                           ).status_code == 401
+
+    def test_the_health_route_stays_open_to_a_probe(self):
+        client = TestClient(self.signed_app())
+        assert client.get('/api/_health').json() == {
+            'status': 'ok', 'service': 'taller', 'version': 'v1'}
+        assert '/api/_health' not in client.get('/openapi.json').json()['paths']

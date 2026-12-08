@@ -135,11 +135,15 @@ class RemoteSettings:
     REMOTE_SERVICES: dict = None
 
     def __init__(self, **kwargs):
-        """Allows overriding default values upon instantiation."""
+        """Override the defaults. A name the library does not read is refused.
+
+        It used to be dropped: ``RemoteSettings(REMOTE_MODEL_SIGNNG_KEY=...)``
+        left requests unsigned without a word, while a misspelt key in
+        ``REMOTE_SERVICES`` was already an error (HALLAZGOS H-01).
+        """
         for key, value in kwargs.items():
-            if hasattr(self, key):
-                setattr(self, key, value)
-            # else: silently ignore unknown keys
+            check_setting_name(key)
+            setattr(self, key, value)
 
     def get_value(self, setting_name: str, default: t.Any = None) -> t.Any:
         """Safe method to retrieve a configuration value.
@@ -161,7 +165,116 @@ class RemoteSettings:
         return default
 
 
+#: Settings the library reads with a default given where they are read, so
+#: they have no class attribute above: the credentials of the auth methods,
+#: and their options. Real names all the same.
+READ_WITH_A_DEFAULT = frozenset({
+    'REMOTE_MODEL_AUTH_CONFIG', 'REMOTE_MODEL_API_TOKEN',
+    'REMOTE_MODEL_BASIC_USERNAME', 'REMOTE_MODEL_BASIC_PASSWORD',
+    'REMOTE_MODEL_JWT_SECRET_KEY', 'REMOTE_MODEL_JWT_REFRESH_URL',
+    'REMOTE_MODEL_OAUTH_CLIENT_ID', 'REMOTE_MODEL_OAUTH_CLIENT_SECRET',
+    'REMOTE_MODEL_OAUTH_TOKEN_URL',
+})
+
+
+def known_settings():
+    """Every setting name the library reads."""
+    return {name for name in dir(RemoteSettings) if name.isupper()} | READ_WITH_A_DEFAULT
+
+
+def check_setting_name(name):
+    """Refuse a setting the library never reads, naming the closest one it does."""
+    known = known_settings()
+    if name in known:
+        return
+    import difflib
+    close = difflib.get_close_matches(name, known, n=1)
+    raise ConfigurationError(
+        f'{name} is not a setting of remote_framework'
+        + (f'; did you mean {close[0]}?' if close else '')
+        + ' Ignored, it would leave the default in force without a word -- for '
+          'REMOTE_MODEL_SIGNING_KEY, requests going out unsigned.')
+
+
 AGNOSTIC_SETTINGS = RemoteSettings()
+
+
+def configure(from_env=False, environ=None, **settings):
+    """Configure the library in a process without Django settings.
+
+    FastAPI, Flask, a worker, a script::
+
+        configure(REMOTE_MODEL_SECURITY_PROFILE='internal',
+                  REMOTE_SERVICES={'catalogo': {'url': ..., 'signing_key': ...}})
+
+    ``from_env=True`` reads first every setting present in the environment
+    (``environ``, by default ``os.environ``) -- see :func:`settings_from_env`
+    -- and the keyword arguments win over it. Unknown names and bad
+    ``REMOTE_SERVICES`` sections are refused here, at startup, rather than on
+    the first request. Values are added to what is configured already.
+
+    With Django settings configured this refuses: Django's settings are read
+    first, so values given here would be shadowed by any it also defines.
+    """
+    if _get_django_settings() is not None:
+        raise ConfigurationError(
+            'Django settings are configured in this process, and they are read '
+            'before anything configure() sets: put these in settings.py instead.')
+    values = settings_from_env(environ) if from_env else {}
+    values.update(settings)
+    for name in values:
+        check_setting_name(name)
+    services = values.get('REMOTE_SERVICES')
+    if services is not None:
+        if not isinstance(services, dict):
+            raise ConfigurationError(
+                f'REMOTE_SERVICES must be a dict of {{service name: settings}}, '
+                f'not {type(services).__name__}')
+        problems = [p for name, section in services.items()
+                    for p in service_section_problems(name, section)]
+        if problems:
+            raise ConfigurationError('; '.join(problems))
+    for name, value in values.items():
+        setattr(AGNOSTIC_SETTINGS, name, value)
+
+
+def settings_from_env(environ=None):
+    """Every setting of the library present in the environment, parsed.
+
+    A variable has the setting's own name (``REMOTE_MODEL_TIMEOUT=5``).
+    Booleans read ``true``/``false``/``1``/``0``/``yes``/``no``; numbers as
+    numbers; a value starting with ``{`` or ``[`` as JSON, which is how
+    ``REMOTE_SERVICES`` and lists of hosts travel. Anything else is text.
+    """
+    import json
+    import os
+    environ = os.environ if environ is None else environ
+    found = {}
+    for name in sorted(known_settings()):
+        if name not in environ:
+            continue
+        text = environ[name].strip()
+        # The declared type, not the default's: several default to None.
+        kind = RemoteSettings.__annotations__.get(name, str)
+        try:
+            if text[:1] in ('{', '['):
+                found[name] = json.loads(text)
+            elif text.lower() in ('none', 'null'):
+                found[name] = None
+            elif kind is bool:
+                lowered = text.lower()
+                if lowered not in ('true', 'false', '1', '0', 'yes', 'no'):
+                    raise ValueError(f'not a boolean: {text!r}')
+                found[name] = lowered in ('true', '1', 'yes')
+            elif kind is int:
+                found[name] = int(text)
+            elif kind is float:
+                found[name] = float(text)
+            else:
+                found[name] = text
+        except ValueError as error:
+            raise ConfigurationError(f'{name} in the environment: {error}') from None
+    return found
 
 
 def _get_django_settings():

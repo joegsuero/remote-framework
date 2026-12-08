@@ -270,6 +270,15 @@ what they are.
 
 ### Changed
 
+- **`RemoteSettings` refuses a name the library does not read**, naming the
+  closest one. It used to drop it: `REMOTE_MODEL_SIGNNG_KEY` left requests
+  unsigned without a word. Nine settings read with a default at their call
+  site (the auth methods' credentials and options) are now declared as real
+  names in `config.READ_WITH_A_DEFAULT`.
+- `contract_router` puts its `dependencies` on each contract route instead
+  of the router, so the health route stays reachable by a probe.
+- The `User-Agent` is `remote-framework/<version>`; it read a setting,
+  `REMOTE_MODEL_VERSION`, that never existed.
 - A store whose `update()` takes no `expected` can no longer serve a resource
   with actions: `ResourceHandler` refuses to build, rather than serve them
   without the guarantee. On `DjangoStore`, an action's write is a
@@ -370,6 +379,17 @@ what they are.
 
 ### Added
 
+- `remote_framework.configure(**settings)` and `configure(from_env=True)`:
+  configure the library in a process without Django (FastAPI, Flask, a
+  worker), refusing unknown names and bad `REMOTE_SERVICES` sections at
+  startup. `config.settings_from_env()` reads each setting by its name, typed
+  by its declaration; JSON for `REMOTE_SERVICES`.
+- `remote_framework.fastapi.signed()`: the framework's HMAC signature as a
+  FastAPI dependency; the caller lands in `request.state.remote_caller`.
+- `objects.search(...)` on the generated client, for `searchable` fields.
+- `GET <mount>/_health` on every door (DRF, ASGI, WSGI, FastAPI), answered
+  without authentication for liveness probes; `ping()`/`aping()` on the
+  generated client.
 - `Conflict` (409) in `remote_framework.handler`, and `expected=` on
   `Store.update` of `MemoryStore`, `SQLAlchemyStore` and `DjangoStore`.
   `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3).

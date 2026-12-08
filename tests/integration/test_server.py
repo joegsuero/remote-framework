@@ -697,3 +697,13 @@ def test_a_deprecated_version_answers_with_its_headers_through_drf(mount, rows):
 
     assert response['Deprecation'] == 'true'
     assert response['Sunset'] == 'Wed, 30 Jun 2027 00:00:00 GMT'
+
+
+def test_serve_answers_the_health_route_and_only_for_reading(mount):
+    # A plain Django view, outside DRF's authentication and permissions, as
+    # the other doors leave it out of theirs: a liveness probe cannot sign.
+    client = mount()
+    answer = client.get('/api/_health')
+    assert answer.status_code == 200
+    assert answer.json() == {'status': 'ok', 'service': 'catalogo', 'version': 'v1'}
+    assert client.post('/api/_health').status_code == 405

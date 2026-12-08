@@ -102,6 +102,31 @@ def _warn_deprecated(resource, names):
 class ContractQuerySet(RemoteQuerySet):
     """A queryset that knows what the contract allows, and checks it first."""
 
+    def search(self, *terms):
+        """Records where every word appears in some ``searchable`` field.
+
+        ``catalogo.Producto.objects.search('martillo acero')``; terms of
+        several calls add up. Refused before the request on a resource with
+        no searchable field. The server always accepted ``?search=``; the
+        client had no way to send it (HALLAZGOS H-16).
+        """
+        resource = self.model.resource
+        searched = [spec.name for spec in resource.fields if spec.searchable]
+        if not searched:
+            raise InvalidFilter(f'{resource.name} has no searchable field')
+        words = [word for term in terms for word in str(term).split()]
+        clone = self._clone()
+        if words:
+            previous = clone._filters.get('search')
+            clone._filters['search'] = ' '.join(([previous] if previous else []) + words)
+            clone._searching = True
+        return clone
+
+    def _clone(self):
+        clone = super()._clone()
+        clone._searching = getattr(self, '_searching', False)
+        return clone
+
     def _fetch_raw(self):
         if self._cached_raw is None:
             self._check()
@@ -124,7 +149,11 @@ class ContractQuerySet(RemoteQuerySet):
         _warn_deprecated(resource, [declared[name][0].name for name in encoded
                                     if name in declared]
                          + [name.lstrip('-') for name in self._ordering])
-        refused = sorted(name for name in encoded if name not in declared)
+        # `search` is put there by search(), which checked the resource; the
+        # same word in a filter() is a filter that does not exist.
+        searched = 'search' in self._filters and getattr(self, '_searching', False)
+        refused = sorted(name for name in encoded if name not in declared
+                         and not (name == 'search' and searched))
         orderable = {spec.name for spec in resource.fields if spec.orderable}
         disordered = [name for name in self._ordering if name.lstrip('-') not in orderable]
         problems = []
@@ -267,6 +296,15 @@ class ServiceClient:
             declaration = declarations.get(resource.name) or _record_class(resource)
             self._resources[resource.name] = ResourceClient(
                 _ResourceModel(spec, resource, declaration), backend)
+
+    def ping(self):
+        """Ask the service whether it is up: its ``/_health`` answer, or the
+        ``Remote*`` error that says why not. Through the backend's whole policy
+        (deadline, retries, circuit breaker), so it fails as a call would."""
+        return self.backend.health()
+
+    async def aping(self):
+        return await self.backend.ahealth()
 
     def __getattr__(self, name):
         resources = self.__dict__.get('_resources', {})

@@ -33,7 +33,7 @@ import uuid
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode
 
-from .binding.rest import QueryRefused, parse_list
+from .binding.rest import HEALTH_PATH, QueryRefused, parse_list
 from .config import SETTINGS
 from .context import (
     CORRELATION_HEADER,
@@ -217,7 +217,15 @@ class ContractApp:
                              request.path)
             return Response(500, {'detail': 'Internal server error.'})
 
+    def health(self):
+        """What ``GET <mount>/_health`` answers: the service is up, and which it is."""
+        return {'status': 'ok', 'service': self.spec.name, 'version': self.spec.version}
+
     def _handle(self, request):
+        # Before authentication: an orchestrator's liveness probe cannot sign,
+        # and the answer says nothing the OpenAPI document does not.
+        if request.path == HEALTH_PATH and request.method in ('GET', 'HEAD'):
+            return Response(200, self.health())
         if self.authenticate is not None:
             try:
                 request.identity = self.authenticate(request)

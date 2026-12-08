@@ -106,3 +106,71 @@ class TestNothingLeaks:
                             base=RemoteSettings())
 
         assert 'top-secret' not in str(excinfo.value)
+
+
+class TestAMisspeltSettingIsRefused:
+    """`RemoteSettings(**kwargs)` used to drop an unknown name in silence (H-01)."""
+
+    def test_the_closest_real_name_is_suggested(self):
+        from remote_framework.config import RemoteSettings
+        with pytest.raises(ConfigurationError,
+                           match='did you mean REMOTE_MODEL_SIGNING_KEY.*unsigned'):
+            RemoteSettings(REMOTE_MODEL_SIGNNG_KEY='k')
+
+    def test_a_setting_read_with_a_default_is_still_a_real_name(self):
+        from remote_framework.config import RemoteSettings
+        settings = RemoteSettings(REMOTE_MODEL_API_TOKEN='t')
+        assert settings.get_value('REMOTE_MODEL_API_TOKEN') == 't'
+
+
+@pytest.fixture
+def without_django(monkeypatch):
+    """A process with no Django settings, as a FastAPI or Flask service is."""
+    from remote_framework import config
+    monkeypatch.setattr(config, '_get_django_settings', lambda: None)
+    monkeypatch.setattr(config, 'AGNOSTIC_SETTINGS', config.RemoteSettings())
+    return config
+
+
+class TestConfigure:
+    def test_it_configures_a_process_without_django(self, without_django):
+        from remote_framework import configure
+        configure(REMOTE_MODEL_SECURITY_PROFILE='internal',
+                  REMOTE_SERVICES={'catalogo': {'url': 'http://catalogo/api',
+                                                'signing_key': 'k'}})
+        config = without_django
+        assert config.SETTINGS.get_value('REMOTE_MODEL_SECURITY_PROFILE') == 'internal'
+        section = config.service_settings('catalogo')
+        assert section.get_value('REMOTE_MODEL_SIGNING_KEY') == 'k'
+
+    def test_a_bad_name_or_section_is_refused_at_startup_and_nothing_is_set(
+            self, without_django):
+        from remote_framework import configure
+        with pytest.raises(ConfigurationError, match='REMOTE_MODEL_TIMEOUT'):
+            configure(REMOTE_MODEL_TIMEUOT=5, REMOTE_MODEL_DEADLINE=3)
+        with pytest.raises(ConfigurationError, match="unknown key 'signing_kye'"):
+            configure(REMOTE_SERVICES={'catalogo': {'signing_kye': 'k'}})
+        assert without_django.SETTINGS.get_value('REMOTE_MODEL_DEADLINE') is None
+
+    def test_it_refuses_where_django_settings_would_shadow_it(self):
+        from remote_framework import configure
+        with pytest.raises(ConfigurationError, match='settings.py'):
+            configure(REMOTE_MODEL_TIMEOUT=5)
+
+    def test_it_reads_the_environment_and_the_arguments_win(self, without_django):
+        from remote_framework import configure
+        configure(from_env=True, REMOTE_MODEL_TIMEOUT=9, environ={
+            'REMOTE_MODEL_TIMEOUT': '4',
+            'REMOTE_MODEL_CIRCUIT_BREAKER': 'false',
+            'REMOTE_MODEL_DEADLINE': '2.5',
+            'REMOTE_SERVICES': '{"catalogo": {"url": "http://catalogo/api"}}',
+            'UNRELATED': 'x'})
+        get = without_django.SETTINGS.get_value
+        assert (get('REMOTE_MODEL_TIMEOUT'), get('REMOTE_MODEL_CIRCUIT_BREAKER'),
+                get('REMOTE_MODEL_DEADLINE')) == (9, False, 2.5)
+        assert get('REMOTE_SERVICES') == {'catalogo': {'url': 'http://catalogo/api'}}
+
+    def test_a_value_the_environment_cannot_mean_is_refused(self):
+        from remote_framework.config import settings_from_env
+        with pytest.raises(ConfigurationError, match='REMOTE_MODEL_PIN_ADDRESS'):
+            settings_from_env({'REMOTE_MODEL_PIN_ADDRESS': 'perhaps'})

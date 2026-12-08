@@ -29,6 +29,11 @@ __all__ = ['EXCLUDE_PREFIX', 'MatchesNothing', 'collection_url', 'item_url',
            'list_params', 'page', 'Condition', 'Query', 'QueryRefused',
            'parse_list', 'parse_value']
 
+#: Where every door answers a liveness probe, under its mount point and outside
+#: any version (``GET /api/_health``), and where ``ping()`` asks. Not
+#: authenticated: an orchestrator's probe cannot sign.
+HEALTH_PATH = '/_health'
+
 
 def collection_url(base_url, endpoint):
     """``base_url`` + ``endpoint``, joined without losing either's path.

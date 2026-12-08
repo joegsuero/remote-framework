@@ -220,3 +220,15 @@ class TestADeprecatedVersion:
         _, _, headers = call(app(), 'GET', '/v1/piezas/')
 
         assert 'Deprecation' not in headers
+
+
+class TestHealth:
+    def test_a_probe_reaches_it_without_authenticating(self):
+        application = app(anonymous=False, authenticate=signed({'pedidos': 's3cret'}))
+        assert call(application, 'GET', '/v1/piezas/')[0] == 401
+        status, body, _ = call(application, 'GET', '/_health')
+        assert (status, body) == (200, {'status': 'ok', 'service': 'taller', 'version': 'v1'})
+
+    def test_only_reading_it_is_open(self):
+        application = app(anonymous=False, authenticate=signed({'pedidos': 's3cret'}))
+        assert call(application, 'POST', '/_health', body={})[0] == 401

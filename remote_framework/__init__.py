@@ -8,6 +8,7 @@ __version__ = '0.4.0'
 
 __all__ = [
     '__version__',
+    'configure',
     'RemoteModel',
     'RemoteManager',
     'RemoteQuerySet',
@@ -78,6 +79,9 @@ def __getattr__(name):
     Keeps ``import remote_framework`` free of side effects: importing the
     package must not require Django to be configured yet.
     """
+    if name == 'configure':
+        from .config import configure
+        return configure
     if name in ('RemoteModel',):
         from .models import RemoteModel
         return RemoteModel

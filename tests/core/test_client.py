@@ -335,3 +335,49 @@ class TestTheBackendCarriesTheAction:
         remoto = client(Catalogo, backend=Grabadora())
         assert remoto.Producto.avisar(5) is None
         assert seen == [('Producto', 5, 'avisar', {})]
+
+
+class TestSearch:
+    """The server took `?search=`; the generated client could not send it (H-16)."""
+
+    @pytest.fixture
+    def buscable(self):
+        @service(name='libros', version='v1')
+        class Libros:
+            class Libro(Resource):
+                id: int = Field(pk=True)
+                titulo: str = Field(max_length=80, searchable=True)
+                autor: str = Field(max_length=80, searchable=True)
+                anio: int
+
+        return fake(Libros, seed={'Libro': [
+            {'id': 1, 'titulo': 'Rayuela', 'autor': 'Cortázar', 'anio': 1963},
+            {'id': 2, 'titulo': 'Bestiario', 'autor': 'Cortázar', 'anio': 1951},
+            {'id': 3, 'titulo': 'Ficciones', 'autor': 'Borges', 'anio': 1944}]})
+
+    def test_every_word_has_to_appear_in_some_searchable_field(self, buscable):
+        remoto = buscable.client()
+        assert [b.id for b in remoto.Libro.objects.search('cortázar')] == [1, 2]
+        assert [b.id for b in remoto.Libro.objects.search('cortázar').search('rayu')] == [1]
+        assert 'search=cort%C3%A1zar+rayu' in buscable.calls[-1].query
+
+    def test_a_resource_with_no_searchable_field_refuses_it_before_the_request(
+            self, remote, catalogo):
+        with pytest.raises(InvalidFilter, match='no searchable field'):
+            remote.Producto.objects.search('x')
+
+    def test_search_written_as_a_filter_is_still_a_filter_that_does_not_exist(
+            self, buscable):
+        with pytest.raises(InvalidFilter, match='search: not a filter'):
+            list(buscable.client().Libro.objects.filter(search='x'))
+        assert buscable.calls == []
+
+
+class TestPing:
+    def test_ping_reaches_the_service_through_the_backend(self, remote):
+        assert remote.ping() == {'status': 'ok', 'service': 'catalogo', 'version': 'v1'}
+
+    def test_aping_is_awaited(self, catalogo):
+        import asyncio
+        pytest.importorskip('httpcore')
+        assert asyncio.run(catalogo.async_client().aping())['status'] == 'ok'

@@ -39,6 +39,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "remote_framework.fastapi needs FastAPI, which is not installed. Install the "
         "fastapi extra: pip install 'django-remote-framework[fastapi]'") from error
 
+from .binding.rest import HEALTH_PATH
 from .contract import ServiceSpec, contract_of
 from .exceptions import ConfigurationError
 from .openapi import to_openapi
@@ -65,13 +66,19 @@ def contract_router(service, stores, dependencies=None, anonymous=False, actions
     # because by the time it runs, FastAPI has already decided.
     app = ContractApp(spec, stores, anonymous=True, actions=actions)
     document = to_openapi(spec)
-    router = APIRouter(dependencies=list(dependencies or ()), tags=tags)
+    # The dependencies go on each contract route and not on the router, so
+    # that the liveness route below stays reachable by a probe that cannot
+    # authenticate.
+    router = APIRouter(tags=tags)
+    router.add_api_route(HEALTH_PATH, lambda: app.health(), methods=['GET'],
+                         include_in_schema=False)
     for path, item in document['paths'].items():
         for method, operation in item.items():
             if method == 'parameters':
                 continue
             router.add_api_route(
                 path, _endpoint(app, path), methods=[method.upper()],
+                dependencies=list(dependencies or ()),
                 operation_id=operation['operationId'], summary=operation.get('summary'),
                 tags=operation.get('tags'),
                 openapi_extra=_described(operation, item.get('parameters', []), document),
@@ -132,6 +139,37 @@ def _inline(value, schemas):
     return value
 
 
+# --- WHO IS CALLING --------------------------------------------------------------
+
+def signed(keys=None, max_age=None, nonce_store=None):
+    """A dependency that requires the framework's HMAC signature, as ``serving.signed()``.
+
+    ``contract_router(Inventario, stores, dependencies=[Depends(signed())])``,
+    or on any route of the app. ``keys`` defaults to
+    ``REMOTE_MODEL_SIGNING_KEYS``; the caller -- the key id it signed with --
+    is left in ``request.state.remote_caller``. A missing or bad signature is
+    a 401. The ASGI and WSGI doors had this and FastAPI did not, so every
+    FastAPI service wrote its own, reading the body by hand (HALLAZGOS H-07).
+    """
+    from fastapi import HTTPException, Request
+
+    from .exceptions import SecurityError
+    from .serving import signed as door_signed
+    authenticate = door_signed(keys=keys, max_age=max_age, nonce_store=nonce_store)
+
+    async def dependency(request: Request):
+        body = await request.body()        # Starlette keeps it for the route
+        try:
+            request.state.remote_caller = authenticate(ContractRequest(
+                method=request.method, path=request.url.path,
+                query_string=request.url.query,
+                headers=Headers(request.headers.items()), body=body))
+        except SecurityError as error:
+            raise HTTPException(status_code=401, detail=str(error))
+        return request.state.remote_caller
+    return dependency
+
+
 # --- CALLING A CONTRACT FROM A ROUTE --------------------------------------------
 
 _CLIENTS = {}
@@ -170,4 +208,4 @@ async def close_clients():
             await close()
 
 
-__all__ = ['close_clients', 'contract_router', 'remote_client']
+__all__ = ['close_clients', 'contract_router', 'remote_client', 'signed']

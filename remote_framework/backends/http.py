@@ -20,7 +20,9 @@ import requests
 from remote_framework.backends.exceptions import ConfigurationError
 from remote_framework.config import RemoteSettings
 
+from .. import __version__
 from ..binding import rest
+from ..binding.rest import HEALTH_PATH
 from ..codec import to_json as json_serializer
 from ..deadlines import DEADLINE_HEADER
 from ..exceptions import (
@@ -285,7 +287,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         """Configure default session headers"""
         default_headers = {
             'Content-Type': 'application/json',
-            'User-Agent': f'Django-RemoteModel/{self.config.get_value("REMOTE_MODEL_VERSION", "1.0")}'
+            'User-Agent': f'remote-framework/{__version__}'
         }
 
         # Merge authentication headers
@@ -378,6 +380,10 @@ class HttpBackend(RequestPolicy, BaseBackend):
         url = f'{self._build_url(model, remote_id)}{action.name}/'
         headers = {'Idempotency-Key': uuid.uuid4().hex} if action.idempotent else {}
         return self.request('POST', url, json=json_serializer(params), headers=headers)
+
+    def health(self):
+        """The service's ``GET /_health`` answer, under the base URL."""
+        return self.request('GET', HEALTH_PATH.lstrip('/'))
 
     def get(self, model, remote_id):
         """Retrieve specific resource by ID."""

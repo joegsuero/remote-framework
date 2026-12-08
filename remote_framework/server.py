@@ -66,7 +66,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "framework, and one of them is not installed. Install the server extra: "
         "pip install 'django-remote-framework[server]'") from error
 
-from .binding.rest import QueryRefused, parse_list, parse_value
+from .binding.rest import HEALTH_PATH, QueryRefused, parse_list, parse_value
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
 from .exceptions import ConfigurationError
 from .handler import (  # noqa: F401 -- ContractViolation re-exported
@@ -157,7 +157,26 @@ def serve(service, actions=None, **querysets):
                 f'{route}<{_PATH_CONVERTERS[pk.type]}:{pk.name}>/{act.name}/',
                 viewset.as_view({'post': 'act'}), {'action_name': act.name},
                 name=f'{name}-{act.name}'))
+    patterns.append(path(HEALTH_PATH.lstrip('/'), _health_view(spec),
+                         name=f'{spec.name}-{spec.version}-health'))
     return patterns
+
+
+def _health_view(spec):
+    """``GET <mount>/_health``, as the other doors answer it.
+
+    A plain Django view, outside DRF's authentication: a liveness probe cannot
+    sign. ``RemoteSignatureMiddleware`` still covers it if its prefixes do, so
+    a project that probes it leaves it out of
+    ``REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES`` or signs the probe.
+    """
+    from django.http import JsonResponse
+    from django.views.decorators.http import require_safe
+
+    @require_safe
+    def health(request):
+        return JsonResponse({'status': 'ok', 'service': spec.name, 'version': spec.version})
+    return health
 
 
 # --- CHECKS AT STARTUP ---------------------------------------------------------
