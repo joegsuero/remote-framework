@@ -274,6 +274,13 @@ class TestIdentity:
             REMOTE_MODEL_TLS_CLIENT_CERT=str(cert),
             REMOTE_MODEL_BASE_URL='http://catalog.internal/api')
 
+    def test_a_signing_key_is_an_identity(self):
+        assert 'identity.missing' not in codes(
+            REMOTE_MODEL_SECURITY_PROFILE='internal',
+            REMOTE_MODEL_SIGNING_KEY='k' * 32,
+            REMOTE_MODEL_SIGNING_KEY_ID='orders',
+            REMOTE_MODEL_BASE_URL='http://catalog.internal/api')
+
     def test_an_auth_method_is_an_identity(self):
         assert 'identity.missing' not in codes(
             REMOTE_MODEL_SECURITY_PROFILE='internal',

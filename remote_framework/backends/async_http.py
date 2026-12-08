@@ -29,6 +29,7 @@ Needs the ``async`` extra (``httpcore[asyncio]``).
 import asyncio
 import json
 import ssl
+import uuid
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 try:
@@ -40,7 +41,8 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "pip install 'django-remote-framework[async]'") from error
 
 from ..codec import dumps
-from ..exceptions import ConfigurationError, RemoteConnectionError
+from ..codec import to_json as json_serializer
+from ..exceptions import AsyncOnly, ConfigurationError, RemoteConnectionError
 from ..pipeline import REMOTE_EXCEPTIONS, Sleep, TransportError, TransportTimeout
 from ..querystring import MatchesNothing
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
@@ -274,6 +276,10 @@ class AsyncHttpBackend(HttpBackend):
     backend or a token source (``service_token``).
     """
 
+    #: Read by the queryset, which says "iterate with async for" instead of
+    #: calling the refused synchronous list().
+    async_only = True
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.async_transport = HttpcoreTransport(self)
@@ -341,6 +347,12 @@ class AsyncHttpBackend(HttpBackend):
         return await self._call(f'DELETE {model.__name__} {remote_id}', 'DELETE',
                                 self._build_url(model, remote_id))
 
+    async def aact(self, model, remote_id, action, params):
+        """:meth:`HttpBackend.act`, awaited."""
+        url = f'{self._build_url(model, remote_id)}{action.name}/'
+        headers = {'Idempotency-Key': uuid.uuid4().hex} if action.idempotent else {}
+        return await self.arequest('POST', url, json=json_serializer(params), headers=headers)
+
     async def arequest(self, method, url, **kwargs):
         if not url.startswith(('http://', 'https://')):
             from urllib.parse import urljoin
@@ -350,3 +362,22 @@ class AsyncHttpBackend(HttpBackend):
 
     async def aclose(self):
         await self.async_transport.aclose()
+
+
+def _async_only(name):
+    def refuse(self, *args, **kwargs):
+        raise AsyncOnly(
+            f'AsyncHttpBackend.{name}() is the synchronous method, inherited from '
+            f'HttpBackend: it would block the event loop on a separate requests '
+            f'session, outside the async transport (and, in a fake, reach the real '
+            f'network). Await a{name}() instead, or use an HttpBackend.')
+    refuse.__name__ = name
+    return refuse
+
+
+# Inherited, these ran: a generated client's update() or action on an async
+# backend went out through `requests`, blocking the loop, and a fake's async
+# client sent them to the network instead of to the fake (HALLAZGOS H-10).
+for _name in ('list', 'get', 'create', 'update', 'patch', 'delete', 'request', 'act'):
+    setattr(AsyncHttpBackend, _name, _async_only(_name))
+del _name

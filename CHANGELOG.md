@@ -15,6 +15,19 @@ what they are.
 
 ### Fixed
 
+- **A signing service can run under the `internal` profile.** The backend
+  demanded an auth method or a client certificate and ignored request
+  signing, though a signature names its key and proves possession of it on
+  each request, and `serving.signed()` already took it as the caller's
+  identity. A signed service had to add a bearer token, the weaker
+  credential, just to start. Signing now satisfies the requirement, in the
+  backend and in `remote doctor` (`identity.missing`).
+- **An async client no longer blocks the event loop on writes and actions.**
+  `AsyncHttpBackend` inherited `HttpBackend`'s synchronous methods, and the
+  generated client used them for `update()`, `delete()` and every action: a
+  blocking `requests` call inside the loop, outside the async transport, and
+  from a fake's async client a request to the real network. The async backend
+  now refuses synchronous calls with `AsyncOnly`, naming the method to await.
 - **A GET that fails with retries turned off no longer blames the method.**
   With `REMOTE_MODEL_MAX_RETRIES = 0` the error said "GET is not idempotent"
   and suggested an `Idempotency-Key`. It now says retries are off.
@@ -341,6 +354,13 @@ what they are.
 
 ### Added
 
+- `aupdate()`, `adelete()`, `aact()` and `a<action>()` on the generated
+  client (`await pedidos.Pedido.acancelar(7)`).
+- `backend.act(model, pk, action, params)` and `aact(...)`: how an action
+  travels belongs to the backend, so one on another transport implements
+  that method instead of URLs.
+- `AsyncOnly` (a `TypeError`), raised by a synchronous call on an async-only
+  backend and passed through the queryset untouched.
 - **FastAPI support (ADR-023).** `remote_framework.fastapi.contract_router(service,
   stores, dependencies=[...])` serves a contract as an `APIRouter` whose routes
   are FastAPI's own -- its `Depends` authenticate them and `/docs` describes

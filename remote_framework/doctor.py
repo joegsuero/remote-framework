@@ -520,6 +520,8 @@ def profile_requires_an_identity(audit):
         return
     if audit.auth_method != 'none' or audit.client_cert:
         return
+    if audit.value('REMOTE_MODEL_SIGNING_KEY'):
+        return
     yield Finding(
         CRITICAL, 'identity.missing',
         f"The '{profile.name}' profile requires an identity and none is "
@@ -528,8 +530,8 @@ def profile_requires_an_identity(audit):
         "caller's identity is the only thing separating a legitimate request "
         'from anything else that reached the pod network. HttpBackend refuses '
         'to build.',
-        'Set REMOTE_MODEL_AUTH_METHOD, or REMOTE_MODEL_TLS_CLIENT_CERT for '
-        'mTLS.')
+        'Set REMOTE_MODEL_AUTH_METHOD, REMOTE_MODEL_SIGNING_KEY to sign '
+        'requests, or REMOTE_MODEL_TLS_CLIENT_CERT for mTLS.')
 
 
 @check

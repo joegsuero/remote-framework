@@ -30,11 +30,9 @@ The transport, the policy and the binding are the HTTP backend's. A fake
 """
 
 import types
-import uuid
 import warnings
 
 from .binding.rest import parse_value
-from .codec import to_json
 from .contract import ServiceSpec, contract_of
 from .exceptions import InvalidFilter
 from .openapi import collection_path, filter_parameters
@@ -189,18 +187,20 @@ class ResourceClient:
         _warn_deprecated(self.resource, values)
         return self._backend.patch(self._model, pk, values)
 
+    async def aupdate(self, pk, **values):
+        self._require('update')
+        _warn_deprecated(self.resource, values)
+        return await self._backend.apatch(self._model, pk, values)
+
     def delete(self, pk):
         self._require('delete')
         self._backend.delete(self._model, pk)
 
-    def act(self, name, pk, **params):
-        """Run the action ``name`` on the record ``pk``: the record after it, or ``None``.
+    async def adelete(self, pk):
+        self._require('delete')
+        await self._backend.adelete(self._model, pk)
 
-        The parameters are checked against the contract before the request.
-        An idempotent action carries an ``Idempotency-Key``, one per call and
-        the same across its retries, which is what lets the backend retry it
-        after a network failure (ADR-018); any other action is sent once.
-        """
+    def _action(self, name, params):
         try:
             spec = self.resource.action(name)
         except KeyError:
@@ -215,18 +215,39 @@ class ResourceClient:
                 f"{self.resource.name}.{name}() takes {', '.join(sorted(declared)) or 'nothing'}"
                 + (f"; unknown: {', '.join(unknown)}" if unknown else '')
                 + (f"; missing: {', '.join(missing)}" if missing else ''))
-        url = f'{self._backend._build_url(self._model, pk)}{name}/'
-        headers = {'Idempotency-Key': uuid.uuid4().hex} if spec.idempotent else {}
-        result = self._backend.request('POST', url, json=to_json(params), headers=headers)
+        return spec
+
+    def _acted(self, spec, result):
         if spec.returns == 'nothing' or not isinstance(result, dict):
             return None
         return self._model(**result)
 
+    def act(self, name, pk, **params):
+        """Run the action ``name`` on the record ``pk``: the record after it, or ``None``.
+
+        The parameters are checked against the contract before the request.
+        How the action travels is the backend's (``backend.act``): an
+        idempotent one is retried after a network failure under one
+        ``Idempotency-Key``, any other is sent once (ADR-018).
+        """
+        spec = self._action(name, params)
+        return self._acted(spec, self._backend.act(self._model, pk, spec, params))
+
+    async def aact(self, name, pk, **params):
+        """:meth:`act`, awaited: ``await catalogo.Pedido.aact('cancelar', 7)``."""
+        spec = self._action(name, params)
+        return self._acted(spec, await self._backend.aact(self._model, pk, spec, params))
+
     def __getattr__(self, name):
-        # catalogo.Pedido.cancelar(7, motivo='...') for each declared action.
+        # catalogo.Pedido.cancelar(7, motivo='...') for each declared action,
+        # and acancelar(...) awaited, the a- prefix of aget and acreate.
         resource = self.__dict__.get('resource')
-        if resource is not None and name in {a.name for a in resource.actions}:
-            return lambda pk, **params: self.act(name, pk, **params)
+        if resource is not None:
+            actions = {a.name for a in resource.actions}
+            if name in actions:
+                return lambda pk, **params: self.act(name, pk, **params)
+            if name.startswith('a') and name[1:] in actions:
+                return lambda pk, **params: self.aact(name[1:], pk, **params)
         raise AttributeError(name)
 
 

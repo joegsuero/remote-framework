@@ -52,6 +52,16 @@ class InvalidFilter(RemoteModelException, ValueError):
     """
 
 
+class AsyncOnly(RemoteModelException, TypeError):
+    """A synchronous call on a backend that is only awaited (``AsyncHttpBackend``).
+
+    A ``TypeError``, and passed through untouched like ``InvalidFilter``: it is
+    a mistake in the calling code. Before it existed the inherited synchronous
+    method ran -- a blocking request in the event loop, on a session outside
+    the async transport.
+    """
+
+
 class ContractError(RemoteModelException):
     """A contract declaration that cannot be honoured.
 

@@ -11,6 +11,7 @@ address pinned and the peer verified.
 
 import logging
 import threading
+import uuid
 import warnings
 from urllib.parse import urljoin, urlsplit
 
@@ -214,6 +215,12 @@ class HttpBackend(RequestPolicy, BaseBackend):
         A client certificate satisfies this, and does it better than a header:
         it proves possession of a private key that never leaves the process,
         where a bearer token only proves that someone once obtained it.
+
+        So does request signing, for the same reason: the signature names its
+        key and proves possession of it on this request, with this method,
+        path and body, once (the nonce). It is what `serving.signed()` accepts
+        on the other side, so refusing it here forced a signed service to add
+        a bearer token -- the weaker credential -- just to start.
         """
         if not self.security_profile.require_identity:
             return
@@ -221,14 +228,18 @@ class HttpBackend(RequestPolicy, BaseBackend):
             return
         if self.tls.presents_identity:
             return
+        if self.signer is not None:
+            return
 
         raise SecurityError(
             f"Security profile '{self.security_profile.name}' requires an "
-            f"authenticated identity, but REMOTE_MODEL_AUTH_METHOD is 'none' "
-            f"and no client certificate is configured. Private-network "
+            f"authenticated identity, but REMOTE_MODEL_AUTH_METHOD is 'none', "
+            f"no client certificate is configured and requests are not "
+            f"signed. Private-network "
             f"traffic carries no transport identity, so the request must "
             f"carry one. Configure an auth method, set "
-            f"REMOTE_MODEL_TLS_CLIENT_CERT for mTLS, or use the 'dev' profile "
+            f"REMOTE_MODEL_TLS_CLIENT_CERT for mTLS, set "
+            f"REMOTE_MODEL_SIGNING_KEY to sign requests, or use the 'dev' profile "
             f"for local development."
         )
 
@@ -354,6 +365,19 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
         response = self._request_with_retry(method, url, **kwargs)
         return self._handle_response(response, f"RAW {method} {url}")
+
+    def act(self, model, remote_id, action, params):
+        """Run ``action`` (an ``ActionSpec``) on record ``remote_id``: its JSON answer.
+
+        The binding of an action lives here and not in the generated client,
+        so a backend on another transport implements this one method instead
+        of pretending to have URLs. An idempotent action carries an
+        ``Idempotency-Key``, one per call and the same across its retries:
+        it is what lets the policy retry a POST (ADR-018).
+        """
+        url = f'{self._build_url(model, remote_id)}{action.name}/'
+        headers = {'Idempotency-Key': uuid.uuid4().hex} if action.idempotent else {}
+        return self.request('POST', url, json=json_serializer(params), headers=headers)
 
     def get(self, model, remote_id):
         """Retrieve specific resource by ID."""

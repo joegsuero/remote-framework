@@ -281,3 +281,57 @@ class TestAsync:
 
         with pytest.raises(TypeError, match='is synchronous'):
             asyncio.run(scenario())
+
+    def test_writes_and_actions_are_awaited_through_the_async_transport(self, catalogo):
+        # Before, update(), delete() and every action of an async client ran
+        # the synchronous methods inherited from HttpBackend: a blocking
+        # `requests` call in the event loop, and from a fake's async client a
+        # request to the real network instead of to the fake (H-10).
+        import asyncio
+        pytest.importorskip('httpcore')
+        remote = catalogo.async_client()
+
+        async def scenario():
+            rebajado = await remote.Producto.arebajar(1, porcentaje=10)
+            por_nombre = await remote.Producto.aact('rebajar', 2, porcentaje=50)
+            nada = await remote.Producto.aavisar(3)
+            cambiado = await remote.Producto.aupdate(3, nombre='Arandela')
+            await remote.Producto.adelete(3)
+            return (rebajado.precio, por_nombre.precio, nada, cambiado.nombre,
+                    await remote.Producto.objects.acount())
+
+        assert asyncio.run(scenario()) == (Decimal('8.991'), Decimal('0.25'), None,
+                                           'Arandela', 2)
+        assert [call.path for call in catalogo.calls][:3] == [
+            '/v1/productos/1/rebajar/', '/v1/productos/2/rebajar/', '/v1/productos/3/avisar/']
+        assert 'Idempotency-Key' in catalogo.calls[0].headers
+
+    @pytest.mark.parametrize('call', [
+        lambda r: r.Producto.update(1, nombre='x'),
+        lambda r: r.Producto.delete(1),
+        lambda r: r.Producto.rebajar(1, porcentaje=1),
+        lambda r: r.Producto.get(1),
+        lambda r: list(r.Producto.objects.all()),
+    ])
+    def test_an_async_backend_refuses_the_synchronous_calls(self, catalogo, call):
+        pytest.importorskip('httpcore')
+        with pytest.raises(TypeError, match=r'Await a\w+\(\) instead|async for'):
+            call(catalogo.async_client())
+        assert catalogo.calls == []
+
+
+class TestTheBackendCarriesTheAction:
+    def test_a_backend_only_has_to_implement_act_to_serve_actions(self, catalogo):
+        # The client no longer builds a URL for an action: a backend on another
+        # transport implements act() instead of pretending to have URLs (H-03).
+        from remote_framework.client import client
+        seen = []
+
+        class Grabadora:
+            def act(self, model, pk, action, params):
+                seen.append((model.resource.name, pk, action.name, params))
+                return None
+
+        remoto = client(Catalogo, backend=Grabadora())
+        assert remoto.Producto.avisar(5) is None
+        assert seen == [('Producto', 5, 'avisar', {})]

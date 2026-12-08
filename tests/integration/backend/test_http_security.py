@@ -43,6 +43,23 @@ class TestIdentityRequirement:
 
         assert backend.security_profile.name == 'internal'
 
+    @override_settings(REMOTE_MODEL_SECURITY_PROFILE='internal',
+                       REMOTE_MODEL_AUTH_METHOD='none',
+                       REMOTE_MODEL_SIGNING_KEY='k' * 32,
+                       REMOTE_MODEL_SIGNING_KEY_ID='orders')
+    def test_internal_profile_accepts_a_signing_backend(self):
+        # A signature names its key and proves possession of it on this one
+        # request; `serving.signed()` takes it as the caller's identity. Before,
+        # a signed service could not start under `internal` without adding a
+        # bearer token, the weaker credential, next to it.
+        assert build_backend().signer is not None
+
+    @override_settings(REMOTE_MODEL_SECURITY_PROFILE='internal',
+                       REMOTE_MODEL_AUTH_METHOD='none')
+    def test_the_error_names_signing_as_a_way_out(self):
+        with pytest.raises(SecurityError, match='REMOTE_MODEL_SIGNING_KEY'):
+            build_backend()
+
     @override_settings(REMOTE_MODEL_SECURITY_PROFILE='dev',
                        REMOTE_MODEL_AUTH_METHOD='none')
     def test_dev_profile_allows_anonymous_traffic(self):

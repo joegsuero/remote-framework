@@ -2,6 +2,7 @@ from remote_framework.backends.auth.exceptions import AuthError
 
 from .deadlines import DeadlineExceeded
 from .exceptions import (
+    AsyncOnly,
     InvalidFilter,
     MultipleObjectsReturned,
     ObjectDoesNotExist,
@@ -14,7 +15,7 @@ REPR_OUTPUT_SIZE = 20
 # InvalidFilter is here so that it is re-raised as it is: a mistake in the
 # query must not be reported as a connection failure.
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError,
-                     CircuitOpen, DeadlineExceeded, InvalidFilter)
+                     CircuitOpen, DeadlineExceeded, InvalidFilter, AsyncOnly)
 
 
 def _add_conditions(conditions, new, method):
@@ -365,6 +366,13 @@ class RemoteQuerySet:
         """Fetch and cache raw results from backend."""
         if self._cached_raw is not None:
             return self._cached_raw
+        if getattr(self._backend, 'async_only', False):
+            # Said here, before the catch-all below would report a programming
+            # error as a connection failure.
+            raise AsyncOnly(
+                f'{type(self._backend).__name__} is asynchronous: iterate this '
+                f'queryset with `async for`, or await acount()/aget()/aexists(); '
+                f'or use an HttpBackend')
 
         try:
             # Merge filters and exclusion filters
