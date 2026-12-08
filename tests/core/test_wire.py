@@ -81,10 +81,30 @@ def test_max_length_is_enforced():
         'valor: longer than its max_length of 5']
 
 
+@pytest.mark.parametrize('field_type, value, options, expected', [
+    (int, -1, {'ge': 0}, 'less than its minimum of 0 (ge)'),
+    (float, 1.0, {'lt': 1}, 'not less than 1 (lt)'),
+    (Decimal, '0.00', {'gt': Decimal('0')}, 'not greater than 0 (gt)'),
+    (Decimal, '10.001', {'le': Decimal('10')}, 'more than its maximum of 10 (le)'),
+    (str, 'ab', {'min_length': 3}, 'shorter than its min_length of 3'),
+    (str, 'ab1', {'pattern': '^[a-z]+$'}, 'not a match for its pattern ^[a-z]+$'),
+])
+def test_a_value_outside_its_constraints_is_a_problem(field_type, value, options, expected):
+    # A Decimal is judged on the number its string spells, not on the text.
+    assert problems(field_type, value, **options) == [f'valor: {expected}']
+
+
+def test_a_list_is_judged_element_by_element():
+    assert problems(int, [1, 2], many=True, ge=1) == []
+    assert problems(int, [1, 0], many=True, ge=1) == [
+        'valor: an element is less than its minimum of 1 (ge)']
+
+
 def test_a_problem_never_quotes_the_value():
     # These end up in the server's log, and a record can carry anything.
     secret = 'sk-live-do-not-print-me'
-    found = problems(int, secret) + problems(str, secret * 10, max_length=5)
+    found = (problems(int, secret) + problems(str, secret * 10, max_length=5)
+             + problems(str, secret, pattern='^[0-9]+$'))
 
     assert found and not any(secret in problem for problem in found)
 

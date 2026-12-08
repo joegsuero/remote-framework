@@ -561,6 +561,33 @@ class TestItRefusesToStartWhatItCannotHonour:
         assert 'Give the column a default' in self.problems(
             contract, Producto=Producto.objects.all())
 
+    def test_an_initial_value_is_what_fills_a_column_with_no_default(
+            self, mount, settings):
+        # ADR-027: the contract says where it starts, so the column needs no
+        # default of its own, and every create stores it.
+        settings.USE_TZ = True
+        start = datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc)
+
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource, operations=['get', 'create']):
+                id: int = Field(pk=True)
+                sku: str = Field(max_length=20, pattern=r'^[A-Z]-[0-9]+$')
+                nombre: str = Field(max_length=100)
+                precio: Decimal = Field(gt=Decimal('0'))
+                alta: datetime.datetime = Field(read_only=True, initial=start)
+
+        client = mount(Catalogo)
+        created = client.post(COLLECTION, {'sku': 'A-1', 'nombre': 'Eje', 'precio': '2.50'},
+                              content_type='application/json')
+        assert created.status_code == 201, created.content
+        assert created.json()['alta'] == '2024-01-01T00:00:00Z'
+
+        refused = client.post(COLLECTION, {'sku': 'a1', 'nombre': 'Eje', 'precio': '0'},
+                              content_type='application/json')
+        assert refused.status_code == 400
+        assert set(refused.json()) == {'sku', 'precio'}
+
     def test_a_key_that_is_not_unique_is_refused(self):
         @service(name='catalogo', version='v1')
         class Catalogo:

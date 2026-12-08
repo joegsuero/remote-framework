@@ -133,6 +133,16 @@ def test_grpc_refuses_what_http_refuses(pair):
         assert 'precio' in caught.value.error_dict
         with pytest.raises(RemoteNotFound):
             c.Producto.get(999)
+        # A bound (ADR-027): refused before the request by the client, and
+        # by the server when something past the client sends it anyway.
+        bounded = {'sku': 'X', 'nombre': 'negativo', 'precio': Decimal('1'), 'stock': -1,
+                   'alta': datetime.datetime(2024, 5, 1, tzinfo=UTC)}
+        with pytest.raises(RemoteValidationError) as caught:
+            c.Producto.create(**bounded)
+        assert caught.value.status_code is None
+        with pytest.raises(RemoteValidationError) as caught:
+            c.Producto._backend.create(c.Producto._model, bounded)
+        assert 'less than its minimum of 0' in caught.value.error_dict['stock'][0]
 
 
 def test_grpc_runs_an_action_as_http_does(pair):

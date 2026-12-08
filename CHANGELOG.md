@@ -270,6 +270,11 @@ what they are.
 
 ### Changed
 
+- **`contract diff` judges a tighter `max_length` by the field, not the
+  resource.** A shorter `max_length` on a read-only field of a writable
+  resource was reported breaking, though no client writes it. It is now
+  compatible there, as the new constraints are (ADR-027).
+
 - `MemoryStore`'s `generate=` fills only what a create does not bring, so a
   create hook can compute a read-only field. Whether such a field is filled at
   all is checked by `ResourceHandler` when it is built (a create hook counts),
@@ -383,6 +388,22 @@ what they are.
 
 ### Added
 
+- **Value constraints in the contract** (ADR-027): `Field(ge=, gt=, le=, lt=,
+  min_length=, pattern=)`, on fields and on action parameters
+  (`cantidad: Annotated[int, Field(ge=1)]`, or `cantidad: int = Field(ge=1,
+  default=1)`). One judge, `contract.constraint_problem`, used by the handler
+  on every write and action (400 by field), by the check of every answer, by
+  the generated client before sending (`RemoteValidationError` with no
+  request, `status_code=None`) and on a field's default and choices. Exported
+  to OpenAPI as `minimum`/`exclusiveMinimum`/`maximum`/`exclusiveMaximum`,
+  `minLength` and `pattern` (`x-remote-ge`... for a `Decimal`, which travels
+  as text), never on filter parameters, and read back. `contract diff` calls
+  a tighter constraint on a written field breaking. `Annotated[T, Field(...)]`
+  with any other metadata is refused: nothing would enforce it.
+- **`Field(read_only=True, initial=0)`** (ADR-027): what every create stores
+  in a field no client sends. The handler sets it before any hook;
+  `MemoryStore` needs no `generate=` for it and `serve()` no column default.
+  Exported as `x-remote-initial`.
 - **Write hooks** (ADR-026): `hooks={'Pedido': {'create': fn, 'update': fn,
   'delete': fn}}` on every door and on `fake()`, run after the contract's
   checks and before the store. A generator hook compensates: what follows its

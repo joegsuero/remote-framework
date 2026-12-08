@@ -15,6 +15,8 @@ import datetime
 import decimal
 import uuid
 
+from .contract import constraint_problem
+
 
 def record_problems(resource, record):
     """Why ``record`` breaks ``resource``'s contract; empty when it does not.
@@ -63,6 +65,11 @@ def _one(field, value):
     if problem is None and field.choices and value not in field.choices:
         # Never the value itself: problems end up in logs.
         return 'not one of the choices the contract lists'
+    if problem is None and field.constrained:
+        # Judged on the value, not its wire form: a Decimal's bound is
+        # compared with the number its string spells.
+        return constraint_problem(
+            field, decimal.Decimal(value) if field.type is decimal.Decimal else value)
     return problem
 
 
@@ -97,8 +104,6 @@ def _decimal(field, value):
 def _text(field, value):
     if not isinstance(value, str):
         return 'not a string'
-    if field.max_length is not None and len(value) > field.max_length:
-        return f'longer than its max_length of {field.max_length}'
 
 
 def _date(field, value):

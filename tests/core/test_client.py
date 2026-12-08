@@ -3,6 +3,7 @@ import datetime
 import subprocess
 import sys
 import textwrap
+import typing
 import uuid
 from decimal import Decimal
 from typing import Optional
@@ -10,7 +11,7 @@ from typing import Optional
 import pytest
 
 from remote_framework import Field, Resource, action, service
-from remote_framework.exceptions import InvalidFilter, RemoteAPIError
+from remote_framework.exceptions import InvalidFilter, RemoteAPIError, RemoteValidationError
 from remote_framework.testing import fake
 
 UTC = datetime.timezone.utc
@@ -136,6 +137,60 @@ class TestActions:
             remote.Producto.rebajar(1)
 
         assert catalogo.calls == []
+
+
+class TestValueConstraints:
+    """ADR-027: what the contract rules out never leaves, and fails as the service would."""
+
+    @service(name='almacen', version='v1')
+    class Almacen:
+        class Existencia(Resource, operations=['get', 'create', 'update']):
+            sku: str = Field(pk=True, read_only=False, pattern=r'^[A-Z]{3}-[0-9]+$')
+            cantidad: int = Field(ge=0)
+            estado: typing.Literal['activa', 'baja'] = Field(default='activa')
+            reservada: int = Field(read_only=True, initial=0)
+
+            @action()
+            def reservar(self, cantidad: typing.Annotated[int, Field(ge=1)]) -> None: ...
+
+    @pytest.fixture
+    def almacen(self):
+        return fake(self.Almacen, seed={'Existencia': [
+            {'sku': 'TRN-1', 'cantidad': 3, 'estado': 'activa', 'reservada': 0}]},
+            actions={'Existencia': {'reservar': lambda record, cantidad: None}})
+
+    @pytest.mark.parametrize('call, field', [
+        (lambda c: c.Existencia.create(sku='TRN-2', cantidad=-1), 'cantidad'),
+        (lambda c: c.Existencia.create(sku='trn-2', cantidad=1), 'sku'),
+        (lambda c: c.Existencia.create(sku='TRN-2', cantidad=1, estado='rota'), 'estado'),
+        (lambda c: c.Existencia.update('TRN-1', cantidad=-1), 'cantidad'),
+        (lambda c: c.Existencia.reservar('TRN-1', cantidad=0), 'cantidad'),
+    ])
+    def test_a_value_the_contract_rules_out_never_leaves(self, almacen, call, field):
+        with pytest.raises(RemoteValidationError) as caught:
+            call(almacen.client())
+
+        assert list(caught.value.error_dict) == [field]
+        assert caught.value.status_code is None     # nothing was sent
+        assert almacen.calls == []
+
+    def test_the_service_refuses_it_in_the_same_shape(self, almacen):
+        # Caught here or there, the caller handles one exception and one dict.
+        backend = almacen.client().Existencia._backend
+        with pytest.raises(RemoteValidationError) as caught:
+            backend.request('POST', 'v1/existencias/', json={'sku': 'TRN-2', 'cantidad': -1})
+        assert list(caught.value.error_dict) == ['cantidad']
+
+    def test_a_read_only_value_is_not_judged_since_the_service_ignores_it(self, almacen):
+        created = almacen.client().Existencia.create(sku='TRN-2', cantidad=1, reservada=-9)
+        assert created.reservada == 0
+
+    def test_a_value_of_another_type_is_left_for_the_service(self, almacen):
+        # The client judges what the contract can judge on its own types;
+        # the service refuses the rest, in its own words.
+        with pytest.raises(RemoteValidationError) as caught:
+            almacen.client().Existencia.create(sku='TRN-2', cantidad='muchas')
+        assert caught.value.status_code == 400 and len(almacen.calls) == 1
 
 
 def test_a_script_with_no_django_installed_queries_a_real_server():

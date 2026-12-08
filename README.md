@@ -278,6 +278,28 @@ by equality only; a list is neither filtered, searched nor ordered, since what
 "contains" means for a list differs between databases. In Django a list is a
 `JSONField`.
 
+### Constraints and initial values
+
+```python
+class Existencia(Resource, operations=["list", "get", "create", "update"]):
+    sku: str = Field(pk=True, read_only=False, pattern=r"^[A-Z]{3}-[0-9]+$")
+    cantidad: int = Field(ge=0)
+    precio: Decimal = Field(gt=Decimal("0"), le=Decimal("9999.99"))
+    reservada: int = Field(read_only=True, initial=0)
+
+    @action()
+    def reservar(self, cantidad: Annotated[int, Field(ge=1)]) -> "Existencia": ...
+```
+
+`ge`, `gt`, `le`, `lt`, `min_length` and `pattern` are checked by every server
+on every write and action parameter (a 400 naming the field), on every answer
+before it leaves, and by the generated client before it sends -- which raises
+the same `RemoteValidationError` the server would, with no request made. They
+are exported to OpenAPI (`minimum`, `exclusiveMaximum`, `pattern`...), and
+`remote contract diff` calls a tighter one on a written field breaking.
+`initial` is where a server-set field starts: every create stores it, so no
+table default or fake `generate=` repeats it.
+
 ### Actions
 
 Business verbs that are not CRUD are methods of the resource:

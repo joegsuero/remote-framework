@@ -11,7 +11,8 @@ contract, talking to a server that now serves the new one.
   field, a lookup, a search, an ordering. So does changing a type, letting a
   field become null, or identifying records by another field.
 - Tightening what a write accepts -- a shorter ``max_length``, a field that no
-  longer takes null -- breaks only a resource that accepts writes. So does
+  longer takes null, a tighter bound, a longer ``min_length``, a new pattern
+  (ADR-027) -- breaks only a field a client writes. So does
   changing what a write means (ADR-011): a field a create now requires, a
   writable field turned read-only, a default removed or changed.
 - Adding anything, or loosening it, is compatible.
@@ -242,8 +243,93 @@ def _field_changes(where, old, new, writable):
     elif new.orderable and not old.orderable:
         changes.append(Change(COMPATIBLE, where, 'can be ordered by now'))
 
-    changes += _length_changes(where, old.max_length, new.max_length, writable)
+    # What no client writes cannot refuse a client for being tighter.
+    written = writable and not new.read_only
+    changes += _length_changes(where, old.max_length, new.max_length, written)
+    changes += _constraint_changes(where, old, new, written)
+    if old.initial != new.initial:
+        # No client writes it, so nothing a client sends is refused; a reader
+        # sees new records start elsewhere, which the report says.
+        changes.append(Change(COMPATIBLE, where,
+                              'has another initial value' if new.has_initial and old.has_initial
+                              else 'has an initial value now' if new.has_initial
+                              else 'no longer has an initial value'))
     return changes
+
+
+def _constraint_changes(where, old, new, writable):
+    """Bounds, a minimum length and a pattern: tightened on a write, a break.
+
+    As with ``max_length``, only the writing side is protected: a reader
+    that counted on a bound the service loosened is not (ADR-027).
+    """
+    changes = []
+    for side in ('lower', 'upper'):
+        before, after = _bound(old, side), _bound(new, side)
+        if before == after:
+            continue
+        word = 'minimum' if side == 'lower' else 'maximum'
+        said = (f'no longer has a {word} (was {_said(before, side)})' if after is None
+                else f'must be {_said(after, side)} now (was '
+                     f'{_said(before, side) if before else f"no {word}"})')
+        if writable and _tighter(before, after, side):
+            changes.append(Change(BREAKING, where,
+                                  f'{said}: a value that was valid is refused'))
+        else:
+            changes.append(Change(COMPATIBLE, where, said))
+    if old.min_length != new.min_length:
+        said = (f'accepts at least {new.min_length or 1} characters instead of '
+                f'{old.min_length or 1}')
+        if writable and (new.min_length or 0) > (old.min_length or 0):
+            changes.append(Change(BREAKING, where, f'{said}: a shorter value that was '
+                                                   f'valid is refused'))
+        else:
+            changes.append(Change(COMPATIBLE, where, said))
+    if old.pattern != new.pattern:
+        if new.pattern is None:
+            changes.append(Change(COMPATIBLE, where, 'no longer has a pattern'))
+        else:
+            # Whether one regular expression accepts less than another is not
+            # something to decide here: any new or changed one may refuse
+            # what used to be valid.
+            changes.append(Change(
+                BREAKING if writable else COMPATIBLE, where,
+                f'has the pattern {new.pattern} now'
+                + ('' if old.pattern is None else f' instead of {old.pattern}')
+                + (': a value that was valid may be refused' if writable else '')))
+    return changes
+
+
+def _bound(field, side):
+    """``(value, exclusive)`` of one side, or ``None`` when it is open."""
+    inclusive, exclusive = ('ge', 'gt') if side == 'lower' else ('le', 'lt')
+    if getattr(field, exclusive) is not None:
+        value = getattr(field, exclusive)
+        if field.type is int:
+            # gt=0 and ge=1 admit the same integers: not a change to report.
+            return (value + 1 if side == 'lower' else value - 1), False
+        return value, True
+    if getattr(field, inclusive) is not None:
+        return getattr(field, inclusive), False
+    return None
+
+
+def _tighter(before, after, side):
+    if after is None:
+        return False
+    if before is None:
+        return True
+    (old, old_open), (new, new_open) = before, after
+    if old == new:
+        return new_open and not old_open
+    return new > old if side == 'lower' else new < old
+
+
+def _said(bound, side):
+    value, exclusive = bound
+    if side == 'lower':
+        return f'more than {value}' if exclusive else f'at least {value}'
+    return f'less than {value}' if exclusive else f'at most {value}'
 
 
 def _action_changes(name, old, new):
@@ -279,9 +365,16 @@ def _action_changes(name, old, new):
                     new_params[param_name].many != param.many:
                 changes.append(Change(BREAKING, f'{where} {param_name}',
                                       'changed type: a client still sends the old one'))
-            elif new_params[param_name].required and not param.required:
-                changes.append(Change(BREAKING, f'{where} {param_name}',
-                                      'is required now: a client that omits it is refused'))
+            else:
+                if new_params[param_name].required and not param.required:
+                    changes.append(Change(BREAKING, f'{where} {param_name}',
+                                          'is required now: a client that omits it is '
+                                          'refused'))
+                # A parameter is always written.
+                changes += _length_changes(f'{where} {param_name}', param.max_length,
+                                           new_params[param_name].max_length, True)
+                changes += _constraint_changes(f'{where} {param_name}', param,
+                                               new_params[param_name], True)
         for param_name, param in new_params.items():
             if param_name in old_params:
                 continue

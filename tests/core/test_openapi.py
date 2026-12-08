@@ -38,6 +38,7 @@ from remote_framework.contract import (
     Resource,
     ResourceSpec,
     ServiceSpec,
+    action,
     contract_of,
     service,
 )
@@ -363,6 +364,97 @@ def test_a_reference_is_written_and_read_back():
 
     assert schema['properties']['categorias']['items']['x-remote-ref'] == 'Categoria'
     assert loads(dumps(spec)) == spec
+
+
+class TestValueConstraints:
+    """ADR-027: bounds, lengths, patterns and initial values in the document."""
+
+    @staticmethod
+    def tienda():
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Existencia(Resource, operations=['list', 'get', 'create', 'update']):
+                sku: str = Field(pk=True, read_only=False, min_length=3, max_length=12,
+                                 pattern=r'^[A-Z]{3}-[0-9]+$', filterable=['startswith'])
+                cantidad: int = Field(ge=0, filterable=['lt', 'gt'])
+                precio: Decimal = Field(gt=Decimal('0'), le=Decimal('9999.99'))
+                descuento: Optional[float] = Field(ge=0, lt=1)
+                medidas: list[int] = Field(default=[], ge=1)
+                reservada: int = Field(read_only=True, initial=0)
+
+                @action()
+                def reservar(self, cantidad: typing.Annotated[int, Field(ge=1)]) -> None: ...
+
+        return contract_of(Tienda)
+
+    def properties(self):
+        return to_openapi(self.tienda())['components']['schemas']['Existencia']['properties']
+
+    def test_a_number_that_travels_as_a_number_is_bounded_as_json_schema_says(self):
+        properties = self.properties()
+        assert properties['cantidad'] == {'type': 'integer', 'format': 'int64', 'minimum': 0}
+        assert properties['descuento'] == {'type': ['number', 'null'], 'format': 'double',
+                                           'minimum': 0, 'exclusiveMaximum': 1}
+        assert properties['medidas']['items']['minimum'] == 1
+
+    def test_a_decimal_keeps_its_bounds_exact_beside_its_string(self):
+        # JSON Schema's minimum applies to numbers, and a Decimal travels as
+        # text: a reader would skip it, or a float would round it.
+        assert self.properties()['precio'] == {
+            'type': 'string', 'format': 'decimal',
+            'x-remote-gt': '0', 'x-remote-le': '9999.99'}
+
+    def test_text_is_bounded_by_length_and_pattern(self):
+        assert self.properties()['sku'] == {
+            'type': 'string', 'maxLength': 12, 'minLength': 3,
+            'pattern': '^[A-Z]{3}-[0-9]+$'}
+
+    def test_an_initial_value_is_not_a_default(self):
+        # A default is what a client may leave out; nobody sends this field.
+        assert self.properties()['reservada'] == {
+            'type': 'integer', 'format': 'int64', 'readOnly': True, 'x-remote-initial': 0}
+
+    def test_a_filter_is_not_bounded(self):
+        # cantidad__lt=0 is a fair question about a field never below 0.
+        params = parameters(to_openapi(self.tienda()), '/v1/existencias/')
+        assert params['cantidad__lt']['schema'] == {'type': 'integer', 'format': 'int64'}
+        assert 'pattern' not in params['sku__startswith']['schema']
+
+    def test_an_action_parameter_is_bounded(self):
+        schema = to_openapi(self.tienda())['components']['schemas']['Existencia.reservar']
+        assert schema['properties']['cantidad']['minimum'] == 1
+
+    def test_json_schema_and_the_contract_agree_on_every_value(self):
+        from remote_framework.contract import constraint_problem
+        properties = self.properties()
+        resource = self.tienda().resource('Existencia')
+        for name, values in [('cantidad', [-1, 0, 5]), ('descuento', [-0.1, 0, 0.99, 1]),
+                             ('sku', ['AB-1', 'ABC-1', 'abc-1', 'ABCD-123456789'])]:
+            for value in values:
+                by_schema = jsonschema.Draft202012Validator(properties[name]).is_valid(value)
+                assert by_schema == (constraint_problem(resource.field(name), value) is None), \
+                    (name, value)
+
+    def test_it_reads_back_as_the_same_contract_and_is_valid(self):
+        validate(to_openapi(self.tienda()))
+        assert loads(dumps(self.tienda())) == self.tienda()
+
+    @pytest.mark.parametrize('field, written, expected', [
+        ('precio', {'minimum': 0}, 'minimum does not apply to Decimal'),
+        ('cantidad', {'x-remote-ge': '0'}, 'x-remote-ge does not apply to int'),
+        ('precio', {'x-remote-gt': 0}, 'x-remote-gt is a decimal number, as text'),
+        ('cantidad', {'minimum': 0.5}, 'ge has to be a finite int'),
+        ('reservada', {'x-remote-initial': 'cero'}, 'the initial value has to be a int'),
+        ('precio', {'x-remote-initial': 'cero'}, "its x-remote-initial 'cero' is not a Decimal"),
+    ])
+    def test_a_bound_written_in_the_wrong_form_is_refused_not_dropped(
+            self, field, written, expected):
+        document = to_openapi(self.tienda())
+        for schema in document['components']['schemas'].values():
+            if field in schema.get('properties', {}):
+                schema['properties'][field].update(written)
+        problems = problems_importing(document)
+        assert any(expected in problem for problem in problems), problems
 
 
 class TestTheListParameters:

@@ -310,6 +310,7 @@ def _write_problems(resource, field, model):
     writes = any(op in resource.operations for op in ('create', 'update'))
     creates = 'create' in resource.operations
     assigned = (column.get_internal_type() in _AUTO_FIELDS
+                or field.has_initial
                 or column.has_default()
                 or getattr(column, 'auto_now', False)
                 or getattr(column, 'auto_now_add', False))

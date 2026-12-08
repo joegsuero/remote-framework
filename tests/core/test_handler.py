@@ -286,6 +286,118 @@ class TestActions:
                             actions={'cerrar': lambda r, motivo: None})
 
 
+class TestValueConstraints:
+    """ADR-027: the handler refuses what the contract rules out, on the way in and out."""
+
+    class Existencia(Resource, operations=['get', 'create', 'update']):
+        sku: str = Field(pk=True, read_only=False, pattern=r'^[A-Z]{3}-[0-9]+$')
+        cantidad: int = Field(ge=0)
+        precio: Decimal = Field(gt=Decimal('0'))
+        reservada: int = Field(read_only=True, initial=0)
+        medidas: list[int] = Field(default=[], ge=1)
+
+        @action()
+        def reservar(self, cantidad: typing.Annotated[int, Field(ge=1)]) -> 'Existencia':  # noqa: F821
+            ...
+
+    def handler(self, store=None, **options):
+        resource = contract_of(self.Existencia)
+        store = store or MemoryStore(resource)
+        reservar = options.pop('reservar', lambda record, cantidad: {
+            'reservada': record['reservada'] + cantidad})
+        return ResourceHandler(resource, store, actions={'reservar': reservar}, **options)
+
+    def test_a_valid_write_passes(self):
+        created = self.handler().create({'sku': 'TRN-1', 'cantidad': 0, 'precio': '0.01'})
+        assert (created['cantidad'], created['precio']) == (0, '0.01')
+
+    @pytest.mark.parametrize('body, field, message', [
+        ({'cantidad': -1}, 'cantidad', 'less than its minimum of 0 (ge)'),
+        ({'precio': '0'}, 'precio', 'not greater than 0 (gt)'),
+        ({'precio': '-0.00001'}, 'precio', 'not greater than 0 (gt)'),
+        ({'sku': 'trn-1'}, 'sku', 'not a match for its pattern'),
+        ({'medidas': [3, 0]}, 'medidas', 'less than its minimum of 1'),
+    ])
+    def test_a_write_outside_the_constraints_is_refused(self, body, field, message):
+        valid = {'sku': 'TRN-1', 'cantidad': 1, 'precio': '1'}
+        with pytest.raises(InvalidInput) as caught:
+            self.handler().create({**valid, **body})
+        assert list(caught.value.errors) == [field]
+        assert message in caught.value.errors[field][0]
+
+    def test_a_partial_update_is_checked_as_well(self):
+        handler = self.handler()
+        handler.create({'sku': 'TRN-1', 'cantidad': 1, 'precio': '1'})
+        with pytest.raises(InvalidInput, match='minimum of 0'):
+            handler.update('TRN-1', {'cantidad': -5}, partial=True)
+
+    def test_an_action_parameter_is_checked_before_the_implementation_runs(self):
+        ran = []
+        handler = self.handler(reservar=lambda record, cantidad: ran.append(cantidad))
+        handler.create({'sku': 'TRN-1', 'cantidad': 1, 'precio': '1'})
+
+        with pytest.raises(InvalidInput, match='minimum of 1'):
+            handler.act('TRN-1', 'reservar', {'cantidad': 0})
+        assert ran == []
+
+    def test_a_stored_value_outside_the_constraints_is_not_sent(self):
+        # The store is not trusted: a row written behind the service's back
+        # is caught by the side that would have sent it.
+        resource = contract_of(self.Existencia)
+        store = MemoryStore(resource, [{'sku': 'TRN-1', 'cantidad': -3,
+                                        'precio': Decimal('1'), 'reservada': 0,
+                                        'medidas': ()}])
+        with pytest.raises(ContractViolation):
+            self.handler(store).get('TRN-1')
+
+    def test_an_action_that_breaks_a_bound_is_not_sent(self):
+        handler = self.handler(reservar=lambda record, cantidad: {'cantidad': -cantidad})
+        handler.create({'sku': 'TRN-1', 'cantidad': 1, 'precio': '1'})
+        with pytest.raises(ContractViolation):
+            handler.act('TRN-1', 'reservar', {'cantidad': 2})
+
+
+class TestInitialValues:
+    """ADR-027: a read-only field starts where the contract says, on every create."""
+
+    class Existencia(Resource, operations=['get', 'create', 'update']):
+        sku: str = Field(pk=True, read_only=False)
+        reservada: int = Field(read_only=True, initial=0)
+        etiquetas: list[str] = Field(read_only=True, initial=['nueva'])
+
+    def test_a_create_stores_the_initial_value_whatever_the_client_sent(self):
+        resource = contract_of(self.Existencia)
+        handler = ResourceHandler(resource, MemoryStore(resource))
+
+        created = handler.create({'sku': 'TRN-1', 'reservada': 99})
+        assert (created['reservada'], created['etiquetas']) == (0, ['nueva'])
+
+    def test_an_update_leaves_it_where_it_is(self):
+        resource = contract_of(self.Existencia)
+        store = MemoryStore(resource, [{'sku': 'TRN-1', 'reservada': 4, 'etiquetas': ()}])
+
+        updated = ResourceHandler(resource, store).update('TRN-1', {}, partial=True)
+        assert updated['reservada'] == 4
+
+    def test_the_memory_store_needs_no_generate_for_it(self):
+        # Without `initial`, a read-only never-null field makes the handler
+        # refuse to start unless something fills it.
+        resource = contract_of(self.Existencia)
+        assert MemoryStore(resource).unfilled() == []
+
+    def test_a_create_hook_sees_it_and_may_set_another(self):
+        resource = contract_of(self.Existencia)
+        seen = []
+
+        def apartar(values):
+            seen.append(values['reservada'])
+            return dict(values, reservada=2)
+
+        handler = ResourceHandler(resource, MemoryStore(resource), hooks={'create': apartar})
+        assert handler.create({'sku': 'TRN-1'})['reservada'] == 2
+        assert seen == [0]
+
+
 class TestHooks:
     """What happens on create, update and delete, between the contract and the store (ADR-026)."""
 

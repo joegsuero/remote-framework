@@ -48,7 +48,7 @@ class Catalogo:
                          orderable=True)
         nombre: str = Field(max_length=100, filterable=['icontains'], searchable=True)
         precio: Decimal = Field(filterable=['lt', 'gte'], orderable=True)
-        stock: Optional[int] = Field(filterable=['gt', 'isnull'])
+        stock: Optional[int] = Field(ge=0, filterable=['gt', 'isnull'])
         activo: bool = Field(default=True, filterable=True)
         alta: datetime.datetime = Field(filterable=['gte'])
         estado: Literal['abierto', 'cerrado'] = Field(default='abierto',
@@ -352,6 +352,20 @@ def test_every_server_refuses_a_value_outside_the_enumeration(server):
         list(Remoto.objects.filter(estado='perdido'))
 
     assert caught.value.status_code == 400
+
+
+def test_every_server_refuses_a_value_outside_its_bounds(server):
+    # ADR-027: the bound is the contract's, so no server needs telling.
+    from remote_framework.exceptions import RemoteValidationError
+    with pytest.raises(RemoteValidationError) as caught:
+        Remoto.objects.create(sku='F-1', nombre='Grapa', precio=Decimal('1'), stock=-1,
+                              alta=datetime.datetime(2024, 5, 2, tzinfo=UTC))
+
+    assert caught.value.status_code == 400
+    assert 'less than its minimum of 0' in caught.value.error_dict['stock'][0]
+    # A filter is a question, not a write: below the bound it matches nothing.
+    assert list(Remoto.objects.filter(stock__gt=-5).values_list('sku', flat=True)) == [
+        'A-1', 'B-1', 'B-2', 'C-1']
 
 
 def test_every_server_stores_a_list_and_the_defaults(server):

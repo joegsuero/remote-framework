@@ -33,8 +33,8 @@ import types
 import warnings
 
 from .binding.rest import parse_value
-from .contract import ServiceSpec, contract_of
-from .exceptions import ConfigurationError, InvalidFilter
+from .contract import ServiceSpec, _is_value_of, constraint_problem, contract_of
+from .exceptions import ConfigurationError, InvalidFilter, RemoteValidationError
 from .openapi import collection_path, filter_parameters
 from .query import RemoteQuerySet
 from .querystring import MatchesNothing, encode_filters
@@ -81,6 +81,36 @@ class _ResourceModel:
 
     def get_remote_base_url(self):
         return None
+
+
+def _refuse_out_of_bounds(subject, specs, values):
+    """Raise :class:`RemoteValidationError` before sending a value the contract rules out.
+
+    Only what the contract can judge from here: an enumeration's choices and
+    a field's bounds, lengths and pattern, on values of the declared type. A
+    value of another type is left for the service to refuse, which it does
+    in its own words. ``status_code`` is ``None``: nothing was sent.
+    """
+    errors = {}
+    for spec in specs:
+        value = values.get(spec.name)
+        if value is None or not (spec.constrained or spec.choices):
+            continue
+        items = value if spec.many and isinstance(value, (list, tuple)) else [value]
+        for item in items:
+            if not _is_value_of(spec.type, item):
+                continue
+            problem = ('not one of the choices the contract lists'
+                       if spec.choices and item not in spec.choices
+                       else constraint_problem(spec, item))
+            if problem:
+                errors[spec.name] = [problem]
+                break
+    if errors:
+        raise RemoteValidationError(
+            f'{subject}: not sent, the contract rules out '
+            + '; '.join(f'{name} ({messages[0]})' for name, messages in errors.items()),
+            response_data=errors)
 
 
 _WARNED = set()
@@ -203,22 +233,26 @@ class ResourceClient:
     async def acreate(self, **values):
         self._require('create')
         _warn_deprecated(self.resource, values)
+        self._writable(values)
         return await self._backend.acreate(self._model, values)
 
     def create(self, **values):
         self._require('create')
         _warn_deprecated(self.resource, values)
+        self._writable(values)
         return self._backend.create(self._model, values)
 
     def update(self, pk, **values):
         """Change the named fields of one record (a PATCH)."""
         self._require('update')
         _warn_deprecated(self.resource, values)
+        self._writable(values)
         return self._backend.patch(self._model, pk, values)
 
     async def aupdate(self, pk, **values):
         self._require('update')
         _warn_deprecated(self.resource, values)
+        self._writable(values)
         return await self._backend.apatch(self._model, pk, values)
 
     def delete(self, pk):
@@ -228,6 +262,11 @@ class ResourceClient:
     async def adelete(self, pk):
         self._require('delete')
         await self._backend.adelete(self._model, pk)
+
+    def _writable(self, values):
+        # Read-only fields are ignored by the service, so not judged here.
+        _refuse_out_of_bounds(self.resource.name,
+                              [f for f in self.resource.fields if not f.read_only], values)
 
     def _action(self, name, params):
         try:
@@ -244,6 +283,7 @@ class ResourceClient:
                 f"{self.resource.name}.{name}() takes {', '.join(sorted(declared)) or 'nothing'}"
                 + (f"; unknown: {', '.join(unknown)}" if unknown else '')
                 + (f"; missing: {', '.join(missing)}" if missing else ''))
+        _refuse_out_of_bounds(f'{self.resource.name}.{name}()', spec.params, params)
         return spec
 
     def _acted(self, spec, result):

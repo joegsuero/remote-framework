@@ -39,6 +39,27 @@ DEFAULTS = {
 CHOICES = {str: ('abierto', 'cerrado', 'anulado'), int: (1, 2, 3, 5)}
 
 
+def draw_constraints(rng, field_type, choices):
+    """Bounds, a minimum length or a pattern (ADR-027) that the field's
+    default and every one of its choices satisfy, as the contract requires."""
+    values = choices or (DEFAULTS[field_type],)
+    constraints = {}
+    if field_type in (int, float, decimal.Decimal):
+        exact = decimal.Decimal if field_type is decimal.Decimal else int
+        if rng.random() < 0.7:
+            option = rng.choice(['ge', 'gt'])
+            constraints[option] = exact(int(min(values)) - rng.randint(option == 'gt', 5))
+        if rng.random() < 0.7:
+            option = rng.choice(['le', 'lt'])
+            constraints[option] = exact(int(max(values)) + 1 + rng.randint(0, 5))
+    elif field_type is str:
+        if rng.random() < 0.5:
+            constraints['min_length'] = 1
+        if rng.random() < 0.5:
+            constraints['pattern'] = rng.choice(['.', '^[a-z]+$'])
+    return constraints
+
+
 def draw_field(rng, name, field_type, listable, pk=False, writable=True):
     nullable = not pk and rng.random() < 0.3
     # Task 2.7: enumerations and lists, now and then.
@@ -61,6 +82,8 @@ def draw_field(rng, name, field_type, listable, pk=False, writable=True):
                             else (value, value) if many else value)
     if not pk and rng.random() < 0.1:
         extra['deprecated'] = 'use otro campo'
+    if not pk and rng.random() < 0.3:
+        extra.update(draw_constraints(rng, field_type, choices))
     return FieldSpec(
         read_only=read_only, choices=choices, many=many, **extra,
         name=name, type=field_type, nullable=nullable, pk=pk,

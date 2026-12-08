@@ -13,7 +13,7 @@ a breaking one. This module is where the contract becomes an artefact::
             id: int = Field(pk=True)
             nombre: str = Field(max_length=100, filterable=True, searchable=True)
             precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
-            stock: Optional[int] = Field(filterable=['gt', 'isnull'])
+            stock: Optional[int] = Field(ge=0, filterable=['gt', 'isnull'])
             # `coste` is not declared, so it is not in the contract: nobody
             # can read it, filter on it or order by it.
 
@@ -27,8 +27,12 @@ that no Python declaration produced. Every spec validates itself on
 construction, so a contract obeys the same rules whatever it came from.
 
 Everything is checked when the declaration is imported, and every problem in
-one declaration is reported at once. Nothing is derived from a contract yet:
-no server, no client, no schema, no fakes.
+one declaration is reported at once. Everything else is derived from it: the
+servers (``server.serve``, ``asgi``, ``wsgi``, ``fastapi``, ``grpc_server``),
+the typed client (``client.client``), the fake (``testing.fake``), the OpenAPI
+document and the protobuf messages, and ``contract diff``. None of them adds
+a rule of its own: a bound, a length or a choice is judged here
+(:func:`constraint_problem`), so they cannot disagree about it.
 
 This module imports nothing from Django, on purpose. The contract is the first
 piece of the framework-free core described in ``docs/ANALISIS_PRODUCTO.md``
@@ -39,6 +43,7 @@ import datetime
 import decimal
 import enum
 import inspect
+import math
 import re
 import sys
 import types
@@ -281,6 +286,59 @@ def _unlisted_capability_problems(fields, operations):
     return problems
 
 
+#: The options that bound a number. Their order is the order messages use.
+BOUNDS = ('ge', 'gt', 'le', 'lt')
+
+#: Every option that narrows what a field's value may be, beyond its type.
+CONSTRAINTS = BOUNDS + ('min_length', 'max_length', 'pattern')
+
+#: The types a bound applies to.
+NUMBER_TYPES = (int, float, decimal.Decimal)
+
+
+def _is_bound_of(field_type, bound):
+    """Whether ``bound`` can bound a ``field_type``, exactly."""
+    if isinstance(bound, bool):
+        return False
+    if field_type is int:
+        return isinstance(bound, int)
+    if field_type is float:
+        return isinstance(bound, (int, float)) and math.isfinite(bound)
+    return (isinstance(bound, int)
+            or isinstance(bound, decimal.Decimal) and bound.is_finite())
+
+
+def constraint_problem(field, value):
+    """Why ``value`` -- one non-null value of the field's type -- breaks its
+    constraints, or ``None``.
+
+    The one place a bound, a length or a pattern is judged, so the handler,
+    the check of an answer, the client and a default agree to the character.
+    The message names the constraint and never the value: it ends up in logs.
+    """
+    if field.type is str:
+        if field.max_length is not None and len(value) > field.max_length:
+            return f'longer than its max_length of {field.max_length}'
+        if field.min_length is not None and len(value) < field.min_length:
+            return f'shorter than its min_length of {field.min_length}'
+        if field.pattern is not None and re.search(field.pattern, value) is None:
+            return f'not a match for its pattern {field.pattern}'
+        return None
+    if field.type not in NUMBER_TYPES:
+        return None
+    # `not value >= bound` rather than `value < bound`: a NaN compares false
+    # with everything, so it fails each bound instead of passing them all.
+    if field.ge is not None and not value >= field.ge:
+        return f'less than its minimum of {field.ge} (ge)'
+    if field.gt is not None and not value > field.gt:
+        return f'not greater than {field.gt} (gt)'
+    if field.le is not None and not value <= field.le:
+        return f'more than its maximum of {field.le} (le)'
+    if field.lt is not None and not value < field.lt:
+        return f'not less than {field.lt} (lt)'
+    return None
+
+
 def _is_value_of(field_type, value):
     """Whether ``value`` is exactly a ``field_type``, as a default must be.
 
@@ -403,6 +461,22 @@ class FieldSpec:
     #: it is not. Removing a field that was never deprecated fails
     #: ``contract diff`` even across a major version (ADR-019).
     deprecated: typing.Optional[str] = None
+    #: Bounds of a number (int, float, Decimal): ``ge`` and ``le`` include the
+    #: bound, ``gt`` and ``lt`` exclude it. ``None`` where there is none. A
+    #: list's bounds bound each element (ADR-027).
+    ge: object = None
+    gt: object = None
+    le: object = None
+    lt: object = None
+    #: The fewest characters a text may hold.
+    min_length: typing.Optional[int] = None
+    #: A regular expression the text has to contain a match of -- searched,
+    #: as JSON Schema's ``pattern`` is: ``^...$`` to mean the whole text.
+    pattern: typing.Optional[str] = None
+    #: What every create stores in a read-only field, or :data:`NO_DEFAULT`.
+    #: A default is what a client may leave out; this is what no client
+    #: sends, and the server starts the field at (ADR-027).
+    initial: object = NO_DEFAULT
 
     def __post_init__(self):
         if self.read_only is None:
@@ -410,8 +484,9 @@ class FieldSpec:
         # Tuples, so that two specs saying the same compare and hash the same.
         if _is_collection(self.choices):
             object.__setattr__(self, 'choices', tuple(self.choices))
-        if self.many is True and isinstance(self.default, (list, tuple)):
-            object.__setattr__(self, 'default', tuple(self.default))
+        for option in ('default', 'initial'):
+            if self.many is True and isinstance(getattr(self, option), (list, tuple)):
+                object.__setattr__(self, option, tuple(getattr(self, option)))
         problems = self._problems()
         if problems:
             raise ContractError(f'field {self.name!r}', problems)
@@ -421,6 +496,15 @@ class FieldSpec:
     @property
     def has_default(self):
         return self.default is not NO_DEFAULT
+
+    @property
+    def has_initial(self):
+        return self.initial is not NO_DEFAULT
+
+    @property
+    def constrained(self):
+        """Whether a value of the field can break a constraint besides its type."""
+        return any(getattr(self, option) is not None for option in CONSTRAINTS)
 
     @property
     def required(self):
@@ -474,17 +558,113 @@ class FieldSpec:
                 f"case-insensitive substring match. For {type_name}, list "
                 f"the lookups in filterable")
 
-        if self.max_length is not None:
-            if self.type is not str:
-                problems.append(f"{name}: max_length only applies to str, "
-                                f"not {type_name}")
-            elif (isinstance(self.max_length, bool)
-                  or not isinstance(self.max_length, int)
-                  or self.max_length < 1):
-                problems.append(f"{name}: max_length must be a positive "
-                                f"integer, not {self.max_length!r}")
-        problems += self._default_problems(type_name)
+        constraint_problems = self._constraint_problems(type_name)
+        problems += constraint_problems
+        if not constraint_problems:
+            # Each needs constraints that make sense to check a value against.
+            problems += self._choice_constraint_problems()
+            problems += self._default_problems(type_name)
+            problems += self._initial_problems(type_name)
         return problems
+
+    def _constraint_problems(self, type_name):
+        name = self.name
+        problems = []
+        for option in ('max_length', 'min_length'):
+            value = getattr(self, option)
+            if value is None:
+                continue
+            if self.type is not str:
+                problems.append(f"{name}: {option} only applies to str, "
+                                f"not {type_name}")
+            elif isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                problems.append(f"{name}: {option} must be a positive "
+                                f"integer, not {value!r}")
+        if not problems and self.min_length is not None and self.max_length is not None \
+                and self.min_length > self.max_length:
+            problems.append(f"{name}: min_length ({self.min_length}) is more than "
+                            f"max_length ({self.max_length}): no text could be stored")
+        if self.pattern is not None:
+            if self.type is not str:
+                problems.append(f"{name}: pattern only applies to str, not {type_name}")
+            elif not isinstance(self.pattern, str):
+                problems.append(f"{name}: pattern is a regular expression, as text")
+            else:
+                try:
+                    re.compile(self.pattern)
+                except re.error as error:
+                    problems.append(f"{name}: pattern is not a regular expression "
+                                    f"({error})")
+        return problems + self._bound_problems(type_name)
+
+    def _bound_problems(self, type_name):
+        name = self.name
+        given = [option for option in BOUNDS if getattr(self, option) is not None]
+        if not given:
+            return []
+        if self.type not in NUMBER_TYPES:
+            return [f"{name}: {', '.join(given)} bound a number (int, float, "
+                    f"Decimal), not {type_name}"]
+        problems = []
+        for option in given:
+            bound = getattr(self, option)
+            if not _is_bound_of(self.type, bound):
+                problems.append(
+                    f"{name}: {option} has to be a finite "
+                    f"{'int or Decimal' if self.type is decimal.Decimal else type_name}"
+                    f", not {bound!r}"
+                    + (": a float bound would be compared through its binary "
+                       "expansion" if isinstance(bound, float) else ''))
+        if problems:
+            return problems
+        if self.ge is not None and self.gt is not None:
+            problems.append(f"{name}: ge and gt both say where it starts; keep one")
+        if self.le is not None and self.lt is not None:
+            problems.append(f"{name}: le and lt both say where it ends; keep one")
+        lower = self.ge if self.ge is not None else self.gt
+        upper = self.le if self.le is not None else self.lt
+        if not problems and lower is not None and upper is not None and (
+                lower > upper
+                or lower == upper and (self.gt is not None or self.lt is not None)):
+            problems.append(f"{name}: no number is within its bounds, so no value "
+                            f"could ever be stored")
+        return problems
+
+    def _choice_constraint_problems(self):
+        # Constraints on an enumeration are for the client that reads the
+        # schema; a choice they rule out could be listed and never written.
+        if not self.choices or not _is_collection(self.choices):
+            return []
+        for choice in self.choices:
+            if _is_value_of(self.type, choice) and constraint_problem(self, choice):
+                return [f"{self.name}: the choice {choice!r} is "
+                        f"{constraint_problem(self, choice)}, so it could never be stored"]
+        return []
+
+    def _initial_problems(self, type_name):
+        name = self.name
+        if not self.has_initial:
+            return []
+        if self.read_only is not True or self.pk is True:
+            return [f"{name}: initial is what the server stores in a read-only "
+                    f"field no client sends. For a writable one, default= is what "
+                    f"a create that omits it stores"]
+        if self.has_default:
+            return [f"{name}: a field has a default or an initial value, not both"]
+        value = self.initial
+        if value is None:
+            return [] if self.nullable is True else [
+                f"{name}: initial=None on a field that is never null"]
+        if self.many is True:
+            if not isinstance(value, tuple):
+                return [f"{name}: the initial value of a list is a list of "
+                        f"{type_name}, not a {type(value).__name__}"]
+            for item in value:
+                problems = self._one_value_problems('initial value', item, type_name)
+                if problems:
+                    return problems
+            return []
+        return self._one_value_problems('initial value', value, type_name)
 
     def _choice_problems(self, type_name):
         name, choices = self.name, self.choices
@@ -506,10 +686,6 @@ class FieldSpec:
         if self.searchable is True:
             problems.append(f"{name}: an enumeration is filtered by equality, "
                             f"never searched")
-        if (self.max_length is not None and self.type is str and not wrong
-                and any(len(value) > self.max_length for value in choices)):
-            problems.append(f"{name}: a choice is longer than max_length "
-                            f"({self.max_length})")
         return problems
 
     def _ref_problems(self, type_name):
@@ -570,28 +746,27 @@ class FieldSpec:
                 return [f"{name}: the default of a list is a list of "
                         f"{type_name}, not a {type(value).__name__}"]
             for item in value:
-                problems = self._one_default_problems(item, type_name)
+                problems = self._one_value_problems('default', item, type_name)
                 if problems:
                     return problems
             return []
-        return self._one_default_problems(value, type_name)
+        return self._one_value_problems('default', value, type_name)
 
-    def _one_default_problems(self, value, type_name):
+    def _one_value_problems(self, what, value, type_name):
         name = self.name
         if self.choices and value not in self.choices:
-            return [f"{name}: the default {value!r} is not one of its choices"]
+            return [f"{name}: the {what} {value!r} is not one of its choices"]
         if not _is_value_of(self.type, value):
-            return [f"{name}: the default has to be a {type_name}, not a "
+            return [f"{name}: the {what} has to be a {type_name}, not a "
                     f"{type(value).__name__}: it is stored as it is, and sent "
                     f"back in the field's wire form"]
         if (self.type is datetime.datetime and value.utcoffset() is None):
-            return [f"{name}: a datetime default needs a time zone. The wire "
+            return [f"{name}: a datetime {what} needs a time zone. The wire "
                     f"form of a datetime carries its offset (RFC 3339), and a "
                     f"naive one has none to send"]
-        if (self.type is str and self.max_length is not None
-                and len(value) > self.max_length):
-            return [f"{name}: the default is longer than max_length "
-                    f"({self.max_length}), so it could never be stored"]
+        problem = constraint_problem(self, value)
+        if problem:
+            return [f"{name}: the {what} is {problem}, so it could never be stored"]
         return []
 
     def _lookup_problems(self, type_name):
@@ -907,15 +1082,19 @@ class Field:
     """
 
     __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length',
-                 'read_only', 'default', 'ref', 'deprecated')
+                 'read_only', 'default', 'ref', 'deprecated', 'ge', 'gt', 'le',
+                 'lt', 'min_length', 'pattern', 'initial')
 
     _DEFAULTS = {'pk': False, 'filterable': False, 'searchable': False,
                  'orderable': False, 'max_length': None, 'read_only': None,
-                 'default': NO_DEFAULT, 'ref': None, 'deprecated': None}
+                 'default': NO_DEFAULT, 'ref': None, 'deprecated': None,
+                 'ge': None, 'gt': None, 'le': None, 'lt': None,
+                 'min_length': None, 'pattern': None, 'initial': NO_DEFAULT}
 
     def __init__(self, *, pk=False, filterable=False, searchable=False,
                  orderable=False, max_length=None, read_only=None,
-                 default=NO_DEFAULT, ref=None, deprecated=None):
+                 default=NO_DEFAULT, ref=None, deprecated=None, ge=None, gt=None,
+                 le=None, lt=None, min_length=None, pattern=None, initial=NO_DEFAULT):
         # Stored as written and validated with the type, which is not known
         # until the resource that holds this field is complete.
         self.pk = pk
@@ -927,6 +1106,15 @@ class Field:
         self.default = default
         self.ref = ref
         self.deprecated = deprecated
+        self.ge, self.gt, self.le, self.lt = ge, gt, le, lt
+        self.min_length = min_length
+        self.pattern = pattern
+        self.initial = initial
+
+    def _given(self):
+        """The options this declaration sets, away from their defaults."""
+        return {option for option, default in self._DEFAULTS.items()
+                if getattr(self, option) is not default and getattr(self, option) != default}
 
     def __repr__(self):
         options = ', '.join(f'{option}={getattr(self, option)!r}'
@@ -1054,6 +1242,37 @@ def _split_optional(annotation):
     return None, False
 
 
+def _annotated(name, annotation, declared):
+    """``(type, declaration, problem)`` once ``Annotated[T, Field(...)]`` is unwrapped.
+
+    The two declarations are merged when they set different options. One
+    option set in both would leave a reader to guess which one the contract
+    took, so that is refused.
+    """
+    if typing.get_origin(annotation) is not typing.Annotated:
+        return annotation, declared, None
+    inner, *extras = typing.get_args(annotation)
+    fields = [extra for extra in extras if isinstance(extra, Field)]
+    if len(fields) != 1 or len(extras) != 1:
+        # Other metadata -- annotated_types.Ge(1), a pydantic Field -- would
+        # be read by nothing here, and a bound the reader sees in it would
+        # not be enforced. Better refused than silently decorative.
+        return inner, declared, (
+            f"{name}: Annotated carries one Field(...) and nothing else here: "
+            f"other metadata would be ignored, and a constraint written in it "
+            f"would not be enforced. Write Annotated[{_type_name(inner)}, Field(ge=1)]")
+    written = fields[0]
+    both = sorted(written._given() & declared._given())
+    if both:
+        return inner, declared, (f"{name}: {', '.join(both)} set both in Annotated[...] "
+                                 f"and after the '=': say it once")
+    merged = Field()
+    for option in Field._DEFAULTS:
+        source = written if option in written._given() else declared
+        setattr(merged, option, getattr(source, option))
+    return inner, merged, None
+
+
 def _field_from_declaration(cls, name, annotation, declared):
     """Return ``(FieldSpec or None, problems)`` for one annotated attribute."""
     try:
@@ -1068,7 +1287,14 @@ def _field_from_declaration(cls, name, annotation, declared):
         # name can.
         return None, _field_name_problems(name) + [problem]
 
+    # Annotated[int, Field(ge=1)] -- outside Optional or inside it -- is the
+    # form a parameter needs, whose default slot holds the default itself.
+    resolved, declared, problem = _annotated(name, resolved, declared)
     field_type, nullable = _split_optional(resolved)
+    if field_type is not None and problem is None:
+        field_type, declared, problem = _annotated(name, field_type, declared)
+    if problem:
+        return None, _field_name_problems(name) + [problem]
     if field_type is None:
         return None, _field_name_problems(name) + [
             f"{name}: {_type_name(resolved)} has no single wire form. The "
@@ -1111,7 +1337,10 @@ def _field_from_declaration(cls, name, annotation, declared):
                          max_length=declared.max_length,
                          read_only=declared.read_only,
                          default=declared.default, choices=choices, many=many,
-                         ref=declared.ref, deprecated=declared.deprecated)
+                         ref=declared.ref, deprecated=declared.deprecated,
+                         ge=declared.ge, gt=declared.gt, le=declared.le,
+                         lt=declared.lt, min_length=declared.min_length,
+                         pattern=declared.pattern, initial=declared.initial)
     except ContractError as error:
         return None, list(error.problems) + problems
     if problems:
@@ -1229,8 +1458,13 @@ def _actions_from_class(cls):
                 problems.append(f'{attr}: {parameter.name} has no annotation, '
                                 f'so it has no type')
                 continue
-            declared = (Field() if parameter.default is parameter.empty
-                        else Field(default=parameter.default))
+            # `cantidad: int = Field(ge=1, default=1)` declares as a field
+            # does; `cantidad: Annotated[int, Field(ge=1)] = 1` as a function does.
+            if isinstance(parameter.default, Field):
+                declared = parameter.default
+            else:
+                declared = (Field() if parameter.default is parameter.empty
+                            else Field(default=parameter.default))
             probe = type(cls.__name__, (), {'__module__': cls.__module__})
             spec, field_problems = _field_from_declaration(
                 probe, parameter.name, parameter.annotation, declared)

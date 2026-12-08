@@ -203,11 +203,35 @@ def _value_schema(field, nullable=None):
     return schema
 
 
-def _item_schema(field):
-    """The schema of one value: the field's, or one element of a list."""
+#: A bound as JSON Schema says it, for a number that travels as a number.
+_BOUND_KEYWORDS = {'ge': 'minimum', 'gt': 'exclusiveMinimum',
+                   'le': 'maximum', 'lt': 'exclusiveMaximum'}
+
+
+def _item_schema(field, constraints=True):
+    """The schema of one value: the field's, or one element of a list.
+
+    ``constraints=False`` for a filter's value: ``cantidad__lt=0`` is a fair
+    question about a field that is never below 1, with an empty answer.
+    """
     schema = dict(TYPE_SCHEMAS[field.type])
     if field.max_length is not None:
         schema['maxLength'] = field.max_length
+    if constraints:
+        if field.min_length is not None:
+            schema['minLength'] = field.min_length
+        if field.pattern is not None:
+            schema['pattern'] = field.pattern
+        for option, keyword in _BOUND_KEYWORDS.items():
+            bound = getattr(field, option)
+            if bound is None:
+                continue
+            if field.type is decimal.Decimal:
+                # A Decimal travels as a string, which JSON Schema's
+                # minimum does not apply to; its own words keep it exact.
+                schema[f'x-remote-{option}'] = str(bound)
+            else:
+                schema[keyword] = bound
     if field.choices:
         schema['enum'] = list(field.choices)
     if field.ref is not None:
@@ -229,6 +253,13 @@ def _resource_schemas(resource):
             # write schemas, so it survives an export and import even for a
             # resource that accepts no writes.
             properties[field.name] = {**properties[field.name], 'readOnly': True}
+        if field.has_initial:
+            # Not `default`: to every OpenAPI tool that is what a client may
+            # leave out, and no client sends this field at all.
+            properties[field.name]['x-remote-initial'] = (
+                None if field.initial is None
+                else [_json_value(v) for v in field.initial] if field.many
+                else _json_value(field.initial))
     schemas = {
         resource.name: {
             'type': 'object',
@@ -482,9 +513,9 @@ def _filter_parameter(name, field, lookup, negated):
         # last of those.
         return _query(name,
                       {'type': 'array', 'minItems': 1,
-                       'items': _item_schema(field)},
+                       'items': _item_schema(field, constraints=False)},
                       description, style='form', explode=False)
-    return _query(name, _item_schema(field), description)
+    return _query(name, _item_schema(field, constraints=False), description)
 
 
 def _query(name, schema, description, **serialization):
@@ -857,6 +888,23 @@ class _Reader:
                     f"{where}.{name}: its default {defaults[name]!r} is not a "
                     f"{field_type.__name__} in the field's wire form")
                 return None
+        bounds = self._bounds(f'{where}.{name}', field_type, item)
+        initial = NO_DEFAULT
+        if 'x-remote-initial' in schema:
+            written = schema['x-remote-initial']
+            if many and isinstance(written, list):
+                initial = tuple(_from_wire(field_type, value) for value in written)
+                if _INVALID in initial:
+                    initial = _INVALID
+            else:
+                initial = _from_wire(field_type, written)
+            if initial is _INVALID:
+                self.problems.append(
+                    f"{where}.{name}: its x-remote-initial {written!r} is not a "
+                    f"{field_type.__name__} in the field's wire form")
+                return None
+        if bounds is None:
+            return None
         try:
             return FieldSpec(
                 name=name, type=field_type, nullable=nullable, pk=name == pk,
@@ -864,10 +912,40 @@ class _Reader:
                 searchable=name in searchable, orderable=name in orderable,
                 max_length=item.get('maxLength'), read_only=read_only,
                 default=default, choices=choices, many=many,
-                ref=item.get('x-remote-ref'), deprecated=schema.get('x-remote-deprecated'))
+                ref=item.get('x-remote-ref'), deprecated=schema.get('x-remote-deprecated'),
+                min_length=item.get('minLength'), pattern=item.get('pattern'),
+                initial=initial, **bounds)
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None
+
+    def _bounds(self, where, field_type, item):
+        """``ge``/``gt``/``le``/``lt`` from a value's schema, or ``None`` after a problem.
+
+        A bound written in the other form -- ``minimum`` on a Decimal, which
+        travels as a string, or ``x-remote-ge`` on an integer -- is refused,
+        not dropped: dropping it would loosen the contract without a word.
+        """
+        exact = field_type is decimal.Decimal
+        bounds = {}
+        for option, keyword in _BOUND_KEYWORDS.items():
+            mine, other = ((f'x-remote-{option}', keyword) if exact
+                           else (keyword, f'x-remote-{option}'))
+            if other in item:
+                self.problems.append(
+                    f"{where}: {other} does not apply to {field_type.__name__}; "
+                    f"its bound is written {mine}")
+                return None
+            if mine not in item:
+                continue
+            bound = item[mine]
+            if exact:
+                bound = _from_wire(decimal.Decimal, bound) if isinstance(bound, str) else _INVALID
+                if bound is _INVALID:
+                    self.problems.append(f"{where}: {mine} is a decimal number, as text")
+                    return None
+            bounds[option] = bound
+        return bounds
 
     def _capabilities(self, resource, properties, listings):
         """Lookups, searchable and orderable fields, read from list's parameters."""

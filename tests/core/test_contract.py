@@ -1,9 +1,9 @@
 """The contract in memory: what a declaration produces, and what it refuses.
 
-Nothing is derived from a contract yet, so everything here is about the two
-things this layer owns: that a declaration reads back exactly as written, and
-that one which could not be served, faked or exported fails where it is
-written, saying why and how to fix it. The refusals are most of the file,
+What is derived from a contract is tested beside each derivation. This file
+is about the two things this layer owns: that a declaration reads back exactly
+as written, and that one which could not be served, faked or exported fails
+where it is written, saying why and how to fix it. The refusals are most of the file,
 because a contract that accepts something it cannot honour is a promise the
 rest of Phase 3 would have to break.
 """
@@ -300,7 +300,6 @@ class TestTypes:
         Slug,                            # a subclass is not the type
         bytes,
         typing.Union[int, str],
-        typing.Annotated[int, 'meta'],
         typing.ClassVar[int],
         type(None),
     ])
@@ -677,7 +676,7 @@ class TestWriteSemantics:
             self.resource(alta=(int, Field(read_only=True, default=0)))
 
     def test_a_default_longer_than_max_length_is_refused(self):
-        with pytest.raises(ContractError, match='longer than max_length'):
+        with pytest.raises(ContractError, match='longer than its max_length'):
             self.resource(nombre=(str, Field(max_length=3, default='abcd')))
 
     def test_read_only_must_be_a_boolean(self):
@@ -696,6 +695,173 @@ class TestWriteSemantics:
         one = self.resource(stock=(int, Field(default=0)))
         other = self.resource(stock=(int, Field(default=1)))
         assert one != other
+
+
+class TestValueConstraints:
+    """ADR-027: what a value may be, beyond its type, said once in the contract."""
+
+    def test_bounds_lengths_and_a_pattern_read_back_as_written(self):
+        class Existencia(Resource):
+            sku: str = Field(pk=True, read_only=False, min_length=3, max_length=12,
+                             pattern=r'^[A-Z0-9-]+$')
+            cantidad: int = Field(ge=0)
+            precio: Decimal = Field(gt=Decimal('0'), le=Decimal('9999.99'))
+            descuento: float = Field(ge=0, lt=1)
+
+        sku, cantidad, precio, descuento = contract_of(Existencia).fields
+        assert (sku.min_length, sku.max_length, sku.pattern) == (3, 12, r'^[A-Z0-9-]+$')
+        assert (cantidad.ge, cantidad.gt, cantidad.le, cantidad.lt) == (0, None, None, None)
+        assert (precio.gt, precio.le) == (Decimal('0'), Decimal('9999.99'))
+        assert (descuento.ge, descuento.lt) == (0, 1)
+        assert cantidad.constrained and not FieldSpec(name='x', type=int).constrained
+
+    @pytest.mark.parametrize('options, expected', [
+        ({'type': str, 'ge': 1}, 'bound a number'),
+        ({'type': bool, 'le': 1}, 'bound a number'),
+        ({'ge': 1.5}, 'ge has to be a finite int'),
+        ({'ge': True}, 'ge has to be a finite int'),
+        ({'type': float, 'le': float('inf')}, 'le has to be a finite float'),
+        ({'type': float, 'le': float('nan')}, 'le has to be a finite float'),
+        ({'type': Decimal, 'ge': 0.1}, 'binary expansion'),
+        ({'type': Decimal, 'ge': Decimal('NaN')}, 'finite int or Decimal'),
+        ({'ge': 0, 'gt': 0}, 'ge and gt both'),
+        ({'le': 9, 'lt': 9}, 'le and lt both'),
+        ({'ge': 5, 'le': 4}, 'no number is within its bounds'),
+        ({'type': float, 'gt': 1, 'le': 1}, 'no number is within its bounds'),
+        ({'min_length': 2}, 'min_length only applies to str'),
+        ({'type': str, 'min_length': 0}, 'min_length must be a positive integer'),
+        ({'type': str, 'min_length': 5, 'max_length': 4}, 'more than max_length'),
+        ({'pattern': 'x'}, 'pattern only applies to str'),
+        ({'type': str, 'pattern': 7}, 'as text'),
+        ({'type': str, 'pattern': '(unclosed'}, 'not a regular expression'),
+    ])
+    def test_a_constraint_that_could_not_be_honoured_is_refused(self, options, expected):
+        problems = field_problems(**options)
+        assert any(expected in problem for problem in problems), problems
+
+    def test_equal_inclusive_bounds_admit_exactly_one_value(self):
+        assert FieldSpec(name='precio', type=int, ge=3, le=3).ge == 3
+
+    @pytest.mark.parametrize('options', [
+        {'default': -1, 'ge': 0},
+        {'type': str, 'default': 'ab', 'min_length': 3},
+        {'type': str, 'default': 'abc', 'pattern': '^[0-9]+$'},
+        {'type': int, 'many': True, 'default': (1, 0), 'gt': 0},
+    ])
+    def test_a_default_outside_the_constraints_is_refused(self, options):
+        problems = field_problems(**options)
+        assert any('the default is' in p and 'could never be stored' in p
+                   for p in problems), problems
+
+    def test_a_choice_outside_the_constraints_is_refused(self):
+        problems = field_problems(type=int, choices=(1, 2, 30), le=10)
+        assert list(problems) == ['precio: the choice 30 is more than its maximum of 10 (le), '
+                            'so it could never be stored']
+
+    def test_a_pattern_is_searched_as_json_schema_does(self):
+        from remote_framework.contract import constraint_problem
+        loose = FieldSpec(name='sku', type=str, pattern='[0-9]')
+        whole = FieldSpec(name='sku', type=str, pattern='^[0-9]+$')
+
+        assert constraint_problem(loose, 'abc1') is None
+        assert constraint_problem(whole, 'abc1') == 'not a match for its pattern ^[0-9]+$'
+
+    def test_a_nan_is_outside_any_bound(self):
+        # NaN compares false with everything: without this it passes them all.
+        from remote_framework.contract import constraint_problem
+        assert constraint_problem(FieldSpec(name='x', type=float, le=1), float('nan'))
+
+    def test_a_list_bounds_each_element(self):
+        class Lote(Resource):
+            id: int = Field(pk=True)
+            medidas: list[int] = Field(ge=1)
+
+        assert contract_of(Lote).field('medidas').ge == 1
+
+
+class TestConstrainedParameters:
+    def test_a_parameter_is_constrained_with_annotated(self):
+        class Existencia(Resource, operations=['get']):
+            sku: str = Field(pk=True, read_only=False)
+
+            @action()
+            def reservar(self, cantidad: typing.Annotated[int, Field(ge=1)],
+                         nota: typing.Annotated[str, Field(max_length=20)] = '') -> None: ...
+
+        cantidad, nota = contract_of(Existencia).action('reservar').params
+        assert (cantidad.ge, cantidad.required) == (1, True)
+        assert (nota.max_length, nota.default, nota.required) == (20, '', False)
+
+    def test_or_with_a_field_as_its_default(self):
+        class Existencia(Resource, operations=['get']):
+            sku: str = Field(pk=True, read_only=False)
+
+            @action()
+            def reservar(self, cantidad: int = Field(ge=1, default=1)) -> None: ...
+
+        (cantidad,) = contract_of(Existencia).action('reservar').params
+        assert (cantidad.ge, cantidad.default) == (1, 1)
+
+    def test_annotated_also_declares_a_field(self):
+        class Existencia(Resource):
+            sku: str = Field(pk=True, read_only=False)
+            cantidad: Optional[typing.Annotated[int, Field(ge=0)]] = Field(filterable=True)
+
+        cantidad = contract_of(Existencia).field('cantidad')
+        assert (cantidad.ge, cantidad.nullable, cantidad.lookups) == (0, True, ('exact', 'in'))
+
+    def test_an_option_said_twice_is_refused(self):
+        with pytest.raises(ContractError) as caught:
+            class Existencia(Resource):
+                sku: str = Field(pk=True, read_only=False)
+                cantidad: typing.Annotated[int, Field(ge=0)] = Field(ge=1)
+
+        assert 'ge set both in Annotated[...]' in only_problem(caught)
+
+    @pytest.mark.parametrize('metadata', ["'meta'", 'Field(ge=0), Field(le=9)',
+                                          "Field(ge=0), 'meta'"])
+    def test_annotated_carries_one_field_and_nothing_else(self, metadata, declare):
+        # Metadata nobody reads would look like a constraint and enforce none.
+        with pytest.raises(ContractError) as caught:
+            declare(f"""
+                import typing
+                from remote_framework.contract import Field, Resource
+
+                class Existencia(Resource):
+                    sku: str = Field(pk=True, read_only=False)
+                    cantidad: typing.Annotated[int, {metadata}]
+            """)
+        assert 'carries one Field(...) and nothing else' in only_problem(caught)
+
+
+class TestInitialValues:
+    """ADR-027: where a read-only field starts, which the server sets on every create."""
+
+    def test_a_read_only_field_states_where_it_starts(self):
+        class Existencia(Resource, operations=['get', 'create']):
+            sku: str = Field(pk=True, read_only=False)
+            reservada: int = Field(read_only=True, initial=0)
+            marcas: list[str] = Field(read_only=True, initial=['nueva'])
+
+        reservada, marcas = contract_of(Existencia).fields[1:]
+        assert (reservada.initial, reservada.has_initial, reservada.required) == (0, True, False)
+        assert marcas.initial == ('nueva',)
+
+    @pytest.mark.parametrize('options, expected', [
+        ({'initial': 0}, 'initial is what the server stores in a read-only field'),
+        ({'pk': True, 'initial': 1}, 'initial is what the server stores'),
+        ({'read_only': True, 'initial': 'x'}, 'the initial value has to be a int'),
+        ({'read_only': True, 'initial': -1, 'ge': 0}, 'the initial value is less than'),
+        ({'read_only': True, 'initial': None}, 'initial=None on a field that is never null'),
+        ({'read_only': True, 'many': True, 'initial': 3}, 'a list of int'),
+    ])
+    def test_an_initial_value_that_could_not_apply_is_refused(self, options, expected):
+        problems = field_problems(**options)
+        assert any(expected in problem for problem in problems), problems
+
+    def test_null_is_an_initial_value_only_of_a_nullable_field(self):
+        assert FieldSpec(name='x', type=int, read_only=True, nullable=True,
+                         initial=None).has_initial
 
 
 class TestPageSizes:

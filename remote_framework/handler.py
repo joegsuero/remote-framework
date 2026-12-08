@@ -26,6 +26,7 @@ import threading
 import uuid
 
 from .binding.rest import Query, parse_value
+from .contract import constraint_problem
 from .exceptions import ConfigurationError
 from .wire import record_problems
 
@@ -119,6 +120,9 @@ def _one_from_wire(spec, value):
     parsed = _scalar_from_wire(spec, value)
     if spec.choices and parsed not in spec.choices:
         raise ValueError(f"not one of {', '.join(map(str, spec.choices))}")
+    problem = constraint_problem(spec, parsed)
+    if problem:
+        raise ValueError(problem)
     return parsed
 
 
@@ -139,8 +143,6 @@ def _scalar_from_wire(spec, value):
     if kind is str:
         if not isinstance(value, str):
             raise ValueError('not a string')
-        if spec.max_length is not None and len(value) > spec.max_length:
-            raise ValueError(f'longer than its max_length of {spec.max_length}')
         return value
     if kind is decimal.Decimal and isinstance(value, (int, float)) \
             and not isinstance(value, bool):
@@ -581,6 +583,11 @@ class ResourceHandler:
             raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
         errors, values = {}, {}
         for spec in self.resource.fields:
+            if spec.read_only and creating and spec.has_initial:
+                # The contract's word for where it starts. Before any hook,
+                # which sees it and may still set another value.
+                values[spec.name] = spec.initial
+                continue
             if spec.read_only or (spec.pk and not creating):
                 continue    # a body cannot move a record to another key
             if spec.name not in body:
@@ -742,7 +749,7 @@ class MemoryStore(Store):
         """
         return [spec.name for spec in self.resource.fields
                 if spec.read_only and not spec.pk and not spec.nullable
-                and spec.name not in self.generate]
+                and not spec.has_initial and spec.name not in self.generate]
 
     def _insert(self, values):
         pk = self.resource.pk

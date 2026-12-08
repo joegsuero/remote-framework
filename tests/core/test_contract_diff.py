@@ -323,6 +323,79 @@ class TestActions:
         assert only_verdict(old, optional)[0] == COMPATIBLE
 
 
+class TestValueConstraints:
+    """ADR-027: tightening what a write accepts breaks it; the rest is compatible."""
+
+    @staticmethod
+    def change(old, new, field_type=int, operations=WRITABLE, **common):
+        return only_verdict(
+            catalogo(producto(field('cantidad', field_type, **common, **old),
+                              operations=operations)),
+            catalogo(producto(field('cantidad', field_type, **common, **new),
+                              operations=operations)))
+
+    @pytest.mark.parametrize('old, new, said', [
+        ({}, {'ge': 0}, 'must be at least 0 now (was no minimum)'),
+        ({'ge': 0}, {'ge': 1}, 'must be at least 1 now (was at least 0)'),
+        ({'le': 9}, {'lt': 9}, 'must be at most 8 now (was at most 9)'),
+        ({}, {'lt': 100}, 'must be at most 99 now (was no maximum)'),
+    ])
+    def test_a_tighter_bound_on_a_writable_field_breaks(self, old, new, said):
+        assert self.change(old, new) == (BREAKING, 'Producto.cantidad', said)
+
+    def test_an_exclusive_bound_on_a_real_number_is_tighter_at_the_same_value(self):
+        assert self.change({'ge': 0}, {'gt': 0}, float) == (
+            BREAKING, 'Producto.cantidad', 'must be more than 0 now (was at least 0)')
+        assert self.change({'gt': 0}, {'ge': 0}, float)[0] == COMPATIBLE
+
+    def test_the_same_integers_said_another_way_is_no_change(self):
+        assert verdicts(catalogo(producto(field('cantidad', ge=1), operations=WRITABLE)),
+                        catalogo(producto(field('cantidad', gt=0), operations=WRITABLE))) == []
+
+    @pytest.mark.parametrize('old, new', [({'ge': 1}, {'ge': 0}), ({'le': 5}, {}),
+                                          ({'ge': 0}, {})])
+    def test_a_looser_bound_is_compatible(self, old, new):
+        assert self.change(old, new)[0] == COMPATIBLE
+
+    def test_a_tighter_bound_on_a_field_nobody_writes_is_compatible(self):
+        assert self.change({}, {'ge': 0}, operations=READ_ONLY)[0] == COMPATIBLE
+        assert self.change({}, {'ge': 0}, read_only=True)[0] == COMPATIBLE
+
+    def test_a_longer_minimum_length_breaks_a_write(self):
+        assert self.change({}, {'min_length': 2}, str) == (
+            BREAKING, 'Producto.cantidad', 'accepts at least 2 characters instead of 1')
+        assert self.change({'min_length': 2}, {}, str)[0] == COMPATIBLE
+
+    def test_a_new_or_changed_pattern_breaks_a_write_and_dropping_one_does_not(self):
+        # Whether one expression accepts less than another is not decided:
+        # any new one may refuse what was valid.
+        assert self.change({}, {'pattern': '^a'}, str)[0] == BREAKING
+        assert self.change({'pattern': '^a'}, {'pattern': '^b'}, str)[0] == BREAKING
+        assert self.change({'pattern': '^a'}, {}, str)[0] == COMPATIBLE
+        assert self.change({}, {'pattern': '^a'}, str, operations=READ_ONLY)[0] == COMPATIBLE
+
+    def test_an_initial_value_changing_is_reported_and_breaks_nothing(self):
+        assert self.change({'initial': 0}, {'initial': 1}, read_only=True) == (
+            COMPATIBLE, 'Producto.cantidad', 'has another initial value')
+        assert self.change({}, {'initial': 0}, read_only=True)[0] == COMPATIBLE
+
+    def test_a_parameter_is_always_written(self):
+        from remote_framework.contract import ActionSpec
+
+        def with_param(**options):
+            return catalogo(ResourceSpec(
+                name='Producto', fields=[field('id', pk=True)],
+                actions=[ActionSpec(name='reservar',
+                                    params=[field('cantidad', **options)])]))
+
+        assert only_verdict(with_param(), with_param(ge=1)) == (
+            BREAKING, 'Producto.reservar() cantidad',
+            'must be at least 1 now (was no minimum)')
+        assert only_verdict(with_param(ge=1), with_param())[0] == COMPATIBLE
+        assert only_verdict(with_param(field_type=str, max_length=9),
+                            with_param(field_type=str, max_length=5))[0] == BREAKING
+
+
 class TestPages:
     def test_a_lower_ceiling_breaks(self):
         old = catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
