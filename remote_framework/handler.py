@@ -18,6 +18,7 @@ ADR-013 has the reasoning.
 import datetime
 import decimal
 import enum
+import inspect
 import itertools
 import logging
 import threading
@@ -52,6 +53,17 @@ class InvalidInput(HandlerError):
     def __init__(self, errors):
         super().__init__('; '.join(f'{k}: {" ".join(v)}' for k, v in errors.items()))
         self.errors = errors
+
+
+class Conflict(HandlerError):
+    """The record changed between reading it and writing it; nothing was written.
+
+    A 409. Raised by a conditional :meth:`Store.update` whose ``expected``
+    values no longer hold, and by :meth:`ResourceHandler.act` when that kept
+    happening for every attempt it makes (ADR-024).
+    """
+
+    status = 409
 
 
 class ContractViolation(HandlerError):
@@ -170,6 +182,13 @@ class Store:
     ``delete`` return ``None`` / ``False`` for a key no record has. Values are
     Python values of the contract's types. Uniqueness a store enforces is
     reported as :class:`InvalidInput`, not as an exception of its own.
+
+    ``update(pk, values, expected=None)``: with ``expected`` -- field to
+    value -- the write happens only if the record still holds those values,
+    checked and written as one step; otherwise it raises :class:`Conflict`
+    and writes nothing. It is what lets an action read, decide and write
+    without a lock and without losing a concurrent write (ADR-024). A store
+    may leave out list fields from the comparison, and has to say so.
     """
 
     def list(self, query, limit, offset):  # pragma: no cover - protocol
@@ -181,7 +200,7 @@ class Store:
     def create(self, values):  # pragma: no cover - protocol
         raise NotImplementedError
 
-    def update(self, pk, values):  # pragma: no cover - protocol
+    def update(self, pk, values, expected=None):  # pragma: no cover - protocol
         raise NotImplementedError
 
     def delete(self, pk):  # pragma: no cover - protocol
@@ -196,6 +215,15 @@ class Store:
         ``None`` for a create.
         """
         return {}
+
+
+def _updates_conditionally(store):
+    try:
+        parameters = inspect.signature(store.update).parameters
+    except (TypeError, ValueError):     # a builtin or a C callable: take its word
+        return True
+    return 'expected' in parameters or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters.values())
 
 
 # --- THE HANDLER --------------------------------------------------------------
@@ -229,10 +257,22 @@ class ResourceHandler:
     400 ("already cancelled").
     """
 
+    #: How many times an action is run again after a :class:`Conflict` before
+    #: the caller gets the 409. ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES``.
+    conflict_retries = None
+
     def __init__(self, resource, store, actions=None):
         self.resource = resource
         self.store = store
         self.actions = dict(actions or {})
+        if resource.actions and not _updates_conditionally(store):
+            raise ConfigurationError(
+                f'{resource.name}: {type(store).__name__}.update() takes no `expected`, '
+                f'so an action could not tell that the record changed while it ran: two '
+                f'at once would both read the same value and the second write would '
+                f'erase the first (two reservations of the last unit both succeed). '
+                f'Implement update(pk, values, expected=None) as Store documents it '
+                f'(ADR-024)')
         declared = {act.name for act in resource.actions}
         missing = sorted(declared - set(self.actions))
         unknown = sorted(set(self.actions) - declared)
@@ -280,25 +320,65 @@ class ResourceHandler:
             raise NotFound(self._not_found())
 
     def act(self, pk_text, name, body):
-        """Run the action ``name`` on one record; the record after it, or ``None``."""
+        """Run the action ``name`` on one record; the record after it, or ``None``.
+
+        Read, decide, write -- and the write is conditional on the record
+        still being what the implementation saw (``Store.update(...,
+        expected=...)``). If another write landed in between, nothing is
+        written and the whole cycle runs again on the fresh record, up to
+        ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES`` times; then a 409. So an
+        implementation may run more than once under contention, as a
+        database transaction's body may: whatever it does besides returning
+        the changes has to be safe to repeat (ADR-024).
+        """
         try:
             spec = self.resource.action(name)
         except KeyError:
             raise NotFound(f'{self.resource.name} has no action {name!r}.')
         pk = self._pk(pk_text)
-        record = self.store.get(pk)
-        if record is None:
-            raise NotFound(self._not_found())
-        params = self._params(spec, {} if body is None else body)
-        changes = self.actions[name](dict(record), **params)
-        if changes:
+        params = None
+        retries = self._conflict_retries()
+        for attempt in itertools.count():
+            record = self.store.get(pk)
+            if record is None:
+                raise NotFound(self._not_found())
+            if params is None:
+                params = self._params(spec, {} if body is None else body)
+            changes = self.actions[name](dict(record), **params)
+            if not changes:
+                break
             if not isinstance(changes, dict):
                 raise TypeError(f'the {name} action returned {type(changes).__name__}; '
                                 f'it returns the changes to store, as a dict, or None')
-            record = self.store.update(pk, changes)
+            try:
+                written = self.store.update(pk, changes, expected=self._seen(record))
+            except Conflict:
+                if attempt >= retries:
+                    raise Conflict(
+                        f'{self.resource.name} {pk}: the record kept changing while '
+                        f'{name} ran ({attempt + 1} attempts); nothing was written. '
+                        f'Retry it.')
+                continue
+            if written is None:
+                raise NotFound(self._not_found())
+            record = written
+            break
         if spec.returns == 'nothing':
             return None
-        return self._out(self.store.get(pk) if not changes else record)
+        return self._out(record)
+
+    def _seen(self, record):
+        # Every scalar field the implementation was shown, not only the ones it
+        # changes: a reservation writes `reserved` but decided on `quantity`.
+        # The key is in the WHERE already; lists are left to the store.
+        return {f.name: record[f.name] for f in self.resource.fields
+                if not f.pk and not f.many and f.name in record}
+
+    def _conflict_retries(self):
+        if self.conflict_retries is not None:
+            return self.conflict_retries
+        from .config import SETTINGS
+        return max(0, int(SETTINGS.get_value('REMOTE_MODEL_ACTION_CONFLICT_RETRIES', 3)))
 
     def _params(self, spec, body):
         if not isinstance(body, dict):
@@ -558,11 +638,13 @@ class MemoryStore(Store):
         with self._lock:
             return self._insert(values)
 
-    def update(self, pk, values):
+    def update(self, pk, values, expected=None):
         with self._lock:
             record = self._find(pk)
             if record is None:
                 return None
+            if expected and any(record.get(k) != v for k, v in expected.items()):
+                raise Conflict(f'{self.resource.name} {pk} changed since it was read')
             record.update(values)
             return dict(record)
 

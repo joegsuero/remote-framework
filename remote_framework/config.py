@@ -113,6 +113,9 @@ class RemoteSettings:
     #: one. Doubles as the ceiling for an inbound deadline header: an upstream
     #: service can shrink this service's budget, never inflate it.
     REMOTE_MODEL_DEADLINE: float = None
+    #: How many times a server runs an action again when the record changed
+    #: between reading and writing it, before answering 409 (ADR-024).
+    REMOTE_MODEL_ACTION_CONFLICT_RETRIES: int = 3
     #: Header carrying the remaining budget, in integer milliseconds.
     REMOTE_MODEL_DEADLINE_HEADER: str = 'X-Request-Deadline-Ms'
     #: Send the remaining budget to the callee. Turn it off for services that

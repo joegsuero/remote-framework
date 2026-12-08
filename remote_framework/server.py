@@ -54,6 +54,7 @@ try:
     from django.core.exceptions import ValidationError as DjangoValidationError
     from django.db.models import Q
     from django.urls import path
+    from django.utils.timezone import now as django_now
     from rest_framework import viewsets
     from rest_framework.parsers import JSONParser
     from rest_framework.renderers import JSONRenderer
@@ -69,6 +70,7 @@ from .binding.rest import QueryRefused, parse_list, parse_value
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
 from .exceptions import ConfigurationError
 from .handler import (  # noqa: F401 -- ContractViolation re-exported
+    Conflict,
     ContractViolation,
     HandlerError,
     InvalidInput,
@@ -387,7 +389,9 @@ class DjangoStore(Store):
         self._save(instance)
         return self._record(instance)
 
-    def update(self, pk, values):
+    def update(self, pk, values, expected=None):
+        if expected:
+            return self._update_if_unchanged(pk, values, expected)
         instance = self._one(pk)
         if instance is None:
             return None
@@ -395,6 +399,35 @@ class DjangoStore(Store):
             setattr(instance, name, value)
         self._save(instance)
         return self._record(instance)
+
+    def _update_if_unchanged(self, pk, values, expected):
+        """``UPDATE ... WHERE pk AND <what was read>``, as one statement (ADR-024).
+
+        ``QuerySet.update()`` and not ``save()``: reading the row, comparing
+        in Python and saving leaves a window between the two that only a row
+        lock closes, and SQLite has none (``select_for_update`` is a no-op
+        there). The cost is that ``save()``, its signals and an overridden
+        ``_save`` do not run for an action's write; ``auto_now`` columns are
+        set here as ``save()`` would. List fields (``JSONField``) are left out
+        of the condition, as in every store.
+        """
+        columns = self._column_values(values)
+        for field in self.model._meta.concrete_fields:
+            if getattr(field, 'auto_now', False) and field.attname not in columns:
+                columns[field.attname] = django_now()
+        condition = {self.resource.pk.name: pk}
+        scalars = {name: value for name, value in expected.items()
+                   if not self.resource.field(name).many}
+        for column, value in self._column_values(scalars).items():
+            if value is None:
+                condition[f'{column}__isnull'] = True
+            else:
+                condition[column] = value
+        if self.queryset.all().filter(**condition).update(**columns) == 0:
+            if self._one(pk) is None:
+                return None
+            raise Conflict(f'{self.resource.name} {pk} changed since it was read')
+        return self.get(pk)
 
     def delete(self, pk):
         instance = self._one(pk)

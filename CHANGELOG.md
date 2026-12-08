@@ -15,6 +15,17 @@ what they are.
 
 ### Fixed
 
+- **An action no longer loses a concurrent write.** `ResourceHandler.act`
+  read the record, ran the implementation and wrote what it returned, with
+  nothing tying the three together: two reservations at once read the same
+  value and the second write erased the first. A four-service shop sold its
+  last ten units thirty times over, without an error. The write is now
+  conditional on the record being what the implementation saw
+  (`Store.update(pk, values, expected=...)`, one statement in SQL), and the
+  cycle runs again on a conflict, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES`
+  times, before a 409. An implementation may therefore run more than once;
+  what it does besides returning the changes has to be safe to repeat
+  (ADR-024).
 - **A signing service can run under the `internal` profile.** The backend
   demanded an auth method or a client certificate and ignored request
   signing, though a signature names its key and proves possession of it on
@@ -259,6 +270,11 @@ what they are.
 
 ### Changed
 
+- A store whose `update()` takes no `expected` can no longer serve a resource
+  with actions: `ResourceHandler` refuses to build, rather than serve them
+  without the guarantee. On `DjangoStore`, an action's write is a
+  `QuerySet.update()` and no longer runs `save()` or its signals; `auto_now`
+  columns are still set.
 - **The generated server runs on a framework-free core (ADR-013).**
   `remote_framework.handler.ResourceHandler` decides everything that is not
   HTTP and not storage -- page sizes, what a write carries, wire forms, output
@@ -354,6 +370,9 @@ what they are.
 
 ### Added
 
+- `Conflict` (409) in `remote_framework.handler`, and `expected=` on
+  `Store.update` of `MemoryStore`, `SQLAlchemyStore` and `DjangoStore`.
+  `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3).
 - `aupdate()`, `adelete()`, `aact()` and `a<action>()` on the generated
   client (`await pedidos.Pedido.acancelar(7)`).
 - `backend.act(model, pk, action, params)` and `aact(...)`: how an action

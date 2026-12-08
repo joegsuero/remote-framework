@@ -44,7 +44,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 from .binding.rest import parse_value
 from .contract import _TYPE_NAMES, ResourceSpec, contract_of
 from .exceptions import ConfigurationError
-from .handler import InvalidInput, Store, to_wire
+from .handler import Conflict, InvalidInput, Store, to_wire
 
 #: The SQLAlchemy type classes that hold each contract type. Checked with
 #: isinstance, so a dialect's subclass (postgresql.UUID) counts.
@@ -180,11 +180,30 @@ class SQLAlchemyStore(Store):
             pk = values.get(self.resource.pk.name) or result.inserted_primary_key[0]
         return self.get(pk)
 
-    def update(self, pk, values):
+    def update(self, pk, values, expected=None):
+        """The write, and with ``expected`` only where the row still holds it.
+
+        One ``UPDATE ... WHERE pk = ? AND col = ?``: atomic in every database,
+        with no lock held between reading and writing (ADR-024). List fields
+        live in a JSON column, whose equality no portable SQL offers, so they
+        are left out of the condition; the scalar fields around them are not.
+        """
+        condition = [self._pk == pk]
+        if expected:
+            scalars = {name: value for name, value in expected.items()
+                       if not self.resource.field(name).many}
+            # `== None` is rendered as IS NULL by SQLAlchemy, which is what
+            # a null read back has to match (`= NULL` is never true).
+            condition += [self.table.c[name] == value
+                          for name, value in self._in(scalars).items()]
         with self.engine.begin() as connection:
             result = connection.execute(
-                sa.update(self.table).where(self._pk == pk).values(**self._in(values)))
-        return None if result.rowcount == 0 else self.get(pk)
+                sa.update(self.table).where(*condition).values(**self._in(values)))
+        if result.rowcount == 0:
+            if expected and self.get(pk) is not None:
+                raise Conflict(f'{self.resource.name} {pk} changed since it was read')
+            return None
+        return self.get(pk)
 
     def delete(self, pk):
         with self.engine.begin() as connection:
