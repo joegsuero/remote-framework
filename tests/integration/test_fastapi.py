@@ -174,3 +174,30 @@ class TestSigned:
         assert client.get('/api/_health').json() == {
             'status': 'ok', 'service': 'taller', 'version': 'v1'}
         assert '/api/_health' not in client.get('/openapi.json').json()['paths']
+
+
+class TestInstallErrorHandlers:
+    """Another service's error escaping a route of the app (H-18)."""
+
+    @pytest.mark.parametrize('raised, status', [
+        (lambda e: e.RemoteValidationError('no', 400, {'cantidad': ['solo 2']}), 400),
+        (lambda e: e.RemoteNotFound('gone', 404), 404),
+        (lambda e: e.RemoteConflict('taken', 409), 409),
+        (lambda e: e.RemoteUnavailable('down', 503), 503),
+        (lambda e: e.RemoteConnectionError('refused'), 503),
+        (lambda e: e.RemoteTimeout('slow'), 504),
+        (lambda e: e.RemoteAuthenticationError('bad key', 401), 502),
+    ])
+    def test_it_is_answered_by_whose_fault_it_is(self, raised, status):
+        from remote_framework import exceptions
+        from remote_framework.fastapi import install_error_handlers
+        application = install_error_handlers(FastAPI())
+
+        @application.get('/escaparate')
+        def escaparate():
+            raise raised(exceptions)
+
+        answer = TestClient(application, raise_server_exceptions=False).get('/escaparate')
+        assert answer.status_code == status
+        if status == 400:
+            assert answer.json() == {'detail': {'cantidad': ['solo 2']}}

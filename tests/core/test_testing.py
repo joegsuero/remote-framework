@@ -94,3 +94,17 @@ class TestItIsStrict:
         from remote_framework.exceptions import ConfigurationError
         with pytest.raises(ConfigurationError, match="generate={'alta'"):
             fake(Taller)
+
+
+def test_a_fake_runs_the_hooks_it_is_given():
+    # A fake is the server, hooks included: the same create hook serves the
+    # real table and the fake (ADR-026). The hook fills `alta`, so the fake
+    # needs no generate= for it.
+    moment = datetime.datetime(2024, 6, 1, tzinfo=datetime.timezone.utc)
+
+    def dated_and_priced(values):
+        return dict(values, alta=moment, precio=Decimal('3.00'))
+
+    taller = fake(Taller, hooks={'Pieza': {'create': dated_and_priced}})
+    created = taller.client().Pieza.create(nombre='eje', precio=Decimal('9'))
+    assert (created.precio, created.alta) == (Decimal('3.00'), moment)

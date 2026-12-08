@@ -430,7 +430,7 @@ class FakeResource:
 class Fake:
     """A contract served from memory. Use :func:`fake`."""
 
-    def __init__(self, service, seed=None, generate=None, actions=None):
+    def __init__(self, service, seed=None, generate=None, actions=None, hooks=None):
         from .contract import ServiceSpec, contract_of
         from .handler import MemoryStore
         from .serving import ContractApp
@@ -449,7 +449,7 @@ class Fake:
                                 generate=generate.get(resource.name))
             self._resources[resource.name] = FakeResource(store)
         self.app = ContractApp(spec, {name: r.store for name, r in self._resources.items()},
-                               anonymous=True, actions=actions)
+                               anonymous=True, actions=actions, hooks=hooks)
         self._attached = []
 
     def __getattr__(self, name):
@@ -544,7 +544,7 @@ def _models_of(service_name):
             if getattr(model, 'remote_service', None) == service_name]
 
 
-def fake(service, seed=None, generate=None, actions=None):
+def fake(service, seed=None, generate=None, actions=None, hooks=None):
     """A fake of ``service``: its contract, served from memory, in process.
 
     Used as a context manager, it attaches to every ``RemoteModel`` declaring
@@ -554,5 +554,5 @@ def fake(service, seed=None, generate=None, actions=None):
     fields the server fills in (a creation date). ``actions`` maps a resource
     name to ``{action: implementation}``, as a server takes them.
     """
-    return Fake(service, seed=seed, generate=generate, actions=actions)
+    return Fake(service, seed=seed, generate=generate, actions=actions, hooks=hooks)
 

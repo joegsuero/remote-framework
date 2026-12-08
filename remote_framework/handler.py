@@ -15,6 +15,7 @@ only turns a request into one of these calls and the result into a response.
 ADR-013 has the reasoning.
 """
 
+import contextlib
 import datetime
 import decimal
 import enum
@@ -217,6 +218,104 @@ class Store:
         return {}
 
 
+#: What a hook can wrap. ``create(values)``, ``update(record, changes)`` and
+#: ``delete(record)``; see :func:`_hooked` (ADR-026).
+HOOKS = ('create', 'update', 'delete')
+
+
+def _hooked(hook, args, write):
+    """Run ``hook(*args)`` around ``write``: what it returns is what is written.
+
+    A plain function returns the values to write (``create``, ``update``) or
+    ``None`` (``delete``). A generator yields them instead, and what follows
+    its ``yield`` runs after the write -- or, when the write fails, receives
+    the exception at the ``yield``, which is where it compensates (release a
+    reservation it made). The failure is raised either way: a hook cannot
+    turn a failed write into a success.
+    """
+    with _dependencies():
+        produced = hook(*args)
+    if not inspect.isgenerator(produced):
+        return write(produced if produced is not None else args[-1])
+    with _dependencies():
+        try:
+            values = next(produced)
+        except StopIteration:
+            raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook ended without '
+                            f'yielding the values to write') from None
+    try:
+        written = write(values if values is not None else args[-1])
+    except BaseException as error:
+        with _dependencies():
+            try:
+                produced.throw(error)
+            except StopIteration:
+                pass
+            except BaseException as raised:
+                if raised is not error:
+                    raise
+        raise
+    with _dependencies():
+        try:
+            next(produced)
+        except StopIteration:
+            return written
+    raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook yielded twice')
+
+
+class DependencyFailed(HandlerError):
+    """A service this one calls failed while serving the request: 502, 503 or 504."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+@contextlib.contextmanager
+def _dependencies():
+    """Answer for another service's failure that escapes a hook or an action.
+
+    Without it, the error from the generated client was a 500 here, and every
+    service wrote the same translation by hand (HALLAZGOS H-18): the other
+    service's 400 is this request's 400, with its errors by field; its 409 a
+    409; down, cut by the breaker or out of time, a 503 or 504 -- the caller
+    may retry later; anything else (it refused this service's credentials,
+    or answered 404 to something the hook did not handle) a 502, since it is
+    not the caller's doing.
+    """
+    from .deadlines import DeadlineExceeded
+    from .exceptions import (
+        RemoteAPIError,
+        RemoteConflict,
+        RemoteConnectionError,
+        RemoteServerError,
+        RemoteTimeout,
+        RemoteValidationError,
+    )
+    from .resilience import CircuitOpen
+    try:
+        yield
+    except RemoteValidationError as error:
+        errors = error.error_dict
+        if not isinstance(errors, dict) or not errors:
+            errors = {'non_field_errors': [str(error)]}
+        raise InvalidInput({str(k): (v if isinstance(v, list) else [str(v)])
+                            for k, v in errors.items()}) from error
+    except RemoteConflict as error:
+        conflict = Conflict(str(error))
+        conflict.downstream = True
+        raise conflict from error
+    except (RemoteTimeout, DeadlineExceeded) as error:
+        raise DependencyFailed(504, f'a service this one depends on did not answer in '
+                                    f'time: {type(error).__name__}') from error
+    except (RemoteConnectionError, RemoteServerError, CircuitOpen) as error:
+        raise DependencyFailed(503, f'a service this one depends on is unavailable: '
+                                    f'{type(error).__name__}') from error
+    except RemoteAPIError as error:
+        raise DependencyFailed(502, f'a service this one depends on refused the request: '
+                                    f'{type(error).__name__}') from error
+
+
 def _updates_conditionally(store):
     try:
         parameters = inspect.signature(store.update).parameters
@@ -261,11 +360,25 @@ class ResourceHandler:
     #: the caller gets the 409. ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES``.
     conflict_retries = None
 
-    def __init__(self, resource, store, actions=None):
+    def __init__(self, resource, store, actions=None, hooks=None):
         self.resource = resource
         self.store = store
         self.actions = dict(actions or {})
-        if resource.actions and not _updates_conditionally(store):
+        self.hooks = dict(hooks or {})
+        odd = sorted(set(self.hooks) - set(HOOKS))
+        if odd:
+            raise ConfigurationError(
+                f'{resource.name}: no hook is called {", ".join(map(repr, odd))}; the '
+                f'hooks are {", ".join(HOOKS)}')
+        unfilled = getattr(store, 'unfilled', None)
+        missing = unfilled() if unfilled is not None else []
+        if missing and 'create' in resource.operations and 'create' not in self.hooks:
+            raise ConfigurationError('; '.join(
+                f'{resource.name}.{name}: read-only and never null, so the server has '
+                f'to fill it on every create. Pass generate={{{name!r}: callable}}, or '
+                f'fill it in a create hook' for name in missing))
+        needs_condition = resource.actions or 'update' in self.hooks or 'delete' in self.hooks
+        if needs_condition and not _updates_conditionally(store):
             raise ConfigurationError(
                 f'{resource.name}: {type(store).__name__}.update() takes no `expected`, '
                 f'so an action could not tell that the record changed while it ran: two '
@@ -305,19 +418,41 @@ class ResourceHandler:
 
     def create(self, body):
         values = self._in(body, creating=True, partial=False, pk=None)
-        return self._out(self.store.create(values))
+        hook = self.hooks.get('create')
+        if hook is None:
+            return self._out(self.store.create(values))
+        return self._out(_hooked(hook, (dict(values),), self.store.create))
 
     def update(self, pk_text, body, partial=False):
         pk = self._pk(pk_text)
         values = self._in(body, creating=False, partial=partial, pk=pk)
-        record = self.store.update(pk, values)
-        if record is None:
-            raise NotFound(self._not_found())
-        return self._out(record)
+        hook = self.hooks.get('update')
+        if hook is None:
+            record = self.store.update(pk, values)
+            if record is None:
+                raise NotFound(self._not_found())
+            return self._out(record)
+        # With a hook, a read-decide-write like an action's: the hook decides
+        # on the record it was shown, and the write holds only if it still is.
+        return self._out(self._cycle(
+            pk, 'update', lambda record, write: _hooked(
+                hook, (dict(record), dict(values)), write)))
 
     def delete(self, pk_text):
-        if not self.store.delete(self._pk(pk_text)):
+        pk = self._pk(pk_text)
+        hook = self.hooks.get('delete')
+        if hook is None:
+            if not self.store.delete(pk):
+                raise NotFound(self._not_found())
+            return
+        record = self.store.get(pk)
+        if record is None:
             raise NotFound(self._not_found())
+
+        def remove(_):
+            if not self.store.delete(pk):
+                raise NotFound(self._not_found())
+        _hooked(hook, (dict(record),), remove)
 
     def act(self, pk_text, name, body):
         """Run the action ``name`` on one record; the record after it, or ``None``.
@@ -336,36 +471,49 @@ class ResourceHandler:
         except KeyError:
             raise NotFound(f'{self.resource.name} has no action {name!r}.')
         pk = self._pk(pk_text)
-        params = None
+        params = {}
+
+        def decide(record, write):
+            if not params:
+                params.update(self._params(spec, {} if body is None else body))
+            with _dependencies():
+                changes = self.actions[name](dict(record), **params)
+            if not changes:
+                return record
+            if not isinstance(changes, dict):
+                raise TypeError(f'the {name} action returned {type(changes).__name__}; '
+                                f'it returns the changes to store, as a dict, or None')
+            return write(changes)
+        record = self._cycle(pk, name, decide)
+        if spec.returns == 'nothing':
+            return None
+        return self._out(record)
+
+    def _cycle(self, pk, what, decide):
+        """Read, ``decide(record, write)``, and write only if nothing changed in
+        between; on a conflict, all of it again (ADR-024). The written record."""
         retries = self._conflict_retries()
         for attempt in itertools.count():
             record = self.store.get(pk)
             if record is None:
                 raise NotFound(self._not_found())
-            if params is None:
-                params = self._params(spec, {} if body is None else body)
-            changes = self.actions[name](dict(record), **params)
-            if not changes:
-                break
-            if not isinstance(changes, dict):
-                raise TypeError(f'the {name} action returned {type(changes).__name__}; '
-                                f'it returns the changes to store, as a dict, or None')
+            seen = self._seen(record)
+
+            def write(changes, seen=seen):
+                written = self.store.update(pk, changes, expected=seen)
+                if written is None:
+                    raise NotFound(self._not_found())
+                return written
             try:
-                written = self.store.update(pk, changes, expected=self._seen(record))
-            except Conflict:
+                return decide(record, write)
+            except Conflict as conflict:
+                if getattr(conflict, 'downstream', False):
+                    raise           # another service's 409, not this record's
                 if attempt >= retries:
                     raise Conflict(
                         f'{self.resource.name} {pk}: the record kept changing while '
-                        f'{name} ran ({attempt + 1} attempts); nothing was written. '
+                        f'{what} ran ({attempt + 1} attempts); nothing was written. '
                         f'Retry it.')
-                continue
-            if written is None:
-                raise NotFound(self._not_found())
-            record = written
-            break
-        if spec.returns == 'nothing':
-            return None
-        return self._out(record)
 
     def _seen(self, record):
         # Every scalar field the implementation was shown, not only the ones it
@@ -562,8 +710,9 @@ class MemoryStore(Store):
     It applies exactly the contract's lookups and nothing else, and assigns
     keys the way a database would: an increasing integer, or a random UUID.
     A read-only field that is never null -- a creation date -- has to come
-    from somewhere: ``generate`` maps its name to a callable, called on each
-    create, as a database default would be.
+    from somewhere: ``generate`` maps its name to a callable, called on a
+    create that does not bring the value, as a database default would be; or
+    a create hook fills it (ADR-026). A create with neither is refused.
     """
 
     def __init__(self, resource, records=(), generate=None):
@@ -575,14 +724,6 @@ class MemoryStore(Store):
                 f'assigns it, and a text key has no next value to assign. '
                 f'Declare it Field(pk=True, read_only=False)')
         self.generate = dict(generate or {})
-        if 'create' in resource.operations:
-            problems += [
-                f'{resource.name}.{spec.name}: read-only and never null, so the '
-                f'server has to fill it on every create. Pass '
-                f'generate={{{spec.name!r}: callable}}'
-                for spec in resource.fields
-                if spec.read_only and not spec.pk and not spec.nullable
-                and spec.name not in self.generate]
         if problems:
             raise ConfigurationError('; '.join(problems))
         self.resource = resource
@@ -591,6 +732,17 @@ class MemoryStore(Store):
         self._ids = itertools.count(1)
         for record in records:
             self._insert(dict(record))
+
+    def unfilled(self):
+        """Read-only, never-null fields nothing here fills on a create.
+
+        Asked by :class:`ResourceHandler` when it is built: without a create
+        hook to fill them, every created record would break the contract, and
+        that is better said at startup than as a 500 on the first create.
+        """
+        return [spec.name for spec in self.resource.fields
+                if spec.read_only and not spec.pk and not spec.nullable
+                and spec.name not in self.generate]
 
     def _insert(self, values):
         pk = self.resource.pk
@@ -634,7 +786,20 @@ class MemoryStore(Store):
     def create(self, values):
         values = dict(values)
         for name, make in self.generate.items():
-            values[name] = make()
+            # What a hook computed wins, as a column default yields to a value.
+            if values.get(name) is None:
+                values[name] = make()
+        # Checked here and no longer when the store is built: a create hook
+        # may be what fills these, and the store cannot know of it.
+        missing = [spec.name for spec in self.resource.fields
+                   if spec.read_only and not spec.pk and not spec.nullable
+                   and values.get(spec.name) is None]
+        if missing:
+            raise ConfigurationError(
+                f'{self.resource.name}: {", ".join(missing)} read-only and never null, so '
+                f'the server has to fill it on every create, and nothing did. Pass '
+                f'generate={{{missing[0]!r}: callable}} to the store, or fill it in a '
+                f'create hook')
         with self._lock:
             return self._insert(values)
 

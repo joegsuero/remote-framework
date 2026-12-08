@@ -17,6 +17,7 @@ from remote_framework.binding.rest import QueryRefused, parse_list
 from remote_framework.exceptions import ConfigurationError
 from remote_framework.handler import (
     ContractViolation,
+    HandlerError,
     InvalidInput,
     MemoryStore,
     NotFound,
@@ -164,7 +165,16 @@ class TestTheStoreIsNotTrusted:
     def test_a_read_only_field_nobody_fills_is_refused_up_front(self):
         # It would make every created record break the contract.
         with pytest.raises(ConfigurationError, match="generate={'alta'"):
-            MemoryStore(RESOURCE)
+            ResourceHandler(RESOURCE, MemoryStore(RESOURCE))
+
+    def test_a_create_hook_may_be_what_fills_it(self):
+        def dated(values):
+            return dict(values, alta=MOMENT)
+
+        built = ResourceHandler(RESOURCE, MemoryStore(RESOURCE), hooks={'create': dated})
+        assert built.create({'nombre': 'Clavo', 'precio': '1'})['alta'].startswith('2024-06-01')
+        with pytest.raises(ConfigurationError, match='nothing did'):
+            MemoryStore(RESOURCE).create({'nombre': 'Clavo', 'precio': Decimal('1')})
 
     def test_a_text_key_the_server_cannot_assign_is_refused(self):
         class Etiqueta(Resource):
@@ -274,3 +284,155 @@ class TestActions:
         with pytest.raises(ConfigurationError, match="no implementation for the action 'avisar'"):
             ResourceHandler(resource, MemoryStore(resource),
                             actions={'cerrar': lambda r, motivo: None})
+
+
+class TestHooks:
+    """What happens on create, update and delete, between the contract and the store (ADR-026)."""
+
+    def test_a_create_hook_fills_what_the_server_decides(self, store):
+        def precio_de_lista(values):
+            return dict(values, precio=Decimal('1.00'))
+
+        built = ResourceHandler(RESOURCE, store, hooks={'create': precio_de_lista})
+        created = built.create({'nombre': 'Clavo', 'precio': '7'})
+        assert created['precio'] == '1.00'
+
+    def test_a_generator_hook_compensates_when_the_write_fails(self, store):
+        log = []
+
+        class Failing(MemoryStore):
+            def create(self, values):
+                raise RuntimeError('disk full')
+
+        def reserve(values):
+            log.append('reserved')
+            try:
+                yield values
+            except RuntimeError:
+                log.append('released')
+                raise
+            log.append('confirmed')
+
+        failing = ResourceHandler(RESOURCE, Failing(RESOURCE, generate={'alta': lambda: MOMENT}),
+                                  hooks={'create': reserve})
+        with pytest.raises(RuntimeError, match='disk full'):
+            failing.create({'nombre': 'Clavo', 'precio': '1'})
+        assert log == ['reserved', 'released']
+
+        log.clear()
+        ResourceHandler(RESOURCE, store, hooks={'create': reserve}).create(
+            {'nombre': 'Clavo', 'precio': '1'})
+        assert log == ['reserved', 'confirmed']
+
+    def test_a_hook_cannot_swallow_a_failed_write(self):
+        class Failing(MemoryStore):
+            def create(self, values):
+                raise RuntimeError('disk full')
+
+        def forgiving(values):
+            try:
+                yield values
+            except RuntimeError:
+                pass             # does not re-raise
+
+        with pytest.raises(RuntimeError):
+            ResourceHandler(RESOURCE, Failing(RESOURCE, generate={'alta': lambda: MOMENT}),
+                            hooks={'create': forgiving}).create(
+                {'nombre': 'Clavo', 'precio': '1'})
+
+    def test_an_update_hook_decides_on_the_record_and_holds_only_if_unchanged(self, store):
+        seen = []
+
+        def solo_si_hay_stock(record, changes):
+            seen.append(record['stock'])
+            if len(seen) == 1:
+                store.update(1, {'stock': 0})          # another request, in between
+            if not record['stock']:
+                raise InvalidInput({'stock': ['sin stock, no se cambia el precio']})
+            return changes
+
+        built = ResourceHandler(RESOURCE, store, hooks={'update': solo_si_hay_stock})
+        with pytest.raises(InvalidInput, match='sin stock'):
+            built.update('1', {'precio': '1'}, partial=True)
+        assert seen == [10, 0] and store.get(1)['precio'] == Decimal('9.99')
+
+    def test_a_delete_hook_sees_the_record_and_can_refuse(self, store):
+        def solo_inactivos(record):
+            if record['activo']:
+                raise InvalidInput({'activo': ['desactívalo primero']})
+
+        built = ResourceHandler(RESOURCE, store, hooks={'delete': solo_inactivos})
+        with pytest.raises(InvalidInput):
+            built.delete('1')
+        built.delete('2')
+        assert store.get(2) is None and store.get(1) is not None
+
+    def test_an_unknown_hook_or_resource_is_refused(self, store):
+        with pytest.raises(ConfigurationError, match="'crear'"):
+            ResourceHandler(RESOURCE, store, hooks={'crear': lambda v: v})
+        from remote_framework import service
+        from remote_framework.serving import ContractApp
+
+        @service(name='tienda', version='v1')
+        class Tienda:
+            Producto = Producto
+
+        with pytest.raises(ConfigurationError, match='hooks for Prodcto'):
+            ContractApp(Tienda, {'Producto': store}, anonymous=True,
+                        hooks={'Prodcto': {'create': lambda v: v}})
+
+
+class TestAnotherServicesFailure:
+    """Errors from the generated client, escaping a hook or an action (H-18)."""
+
+    @pytest.mark.parametrize('error, status', [
+        (lambda e: e.RemoteUnavailable('down', 503), 503),
+        (lambda e: e.RemoteConnectionError('refused'), 503),
+        (lambda e: e.RemoteTimeout('slow'), 504),
+        (lambda e: e.RemoteAuthenticationError('bad key', 401), 502),
+        (lambda e: e.RemoteNotFound('gone', 404), 502),
+    ])
+    def test_it_is_answered_with_the_status_that_says_whose_fault_it_is(
+            self, store, error, status):
+        from remote_framework import exceptions
+
+        def calls_out(values):
+            raise error(exceptions)
+
+        built = ResourceHandler(RESOURCE, store, hooks={'create': calls_out})
+        with pytest.raises(HandlerError) as caught:
+            built.create({'nombre': 'Clavo', 'precio': '1'})
+        assert caught.value.status == status
+
+    def test_its_400_is_this_requests_400_with_the_fields(self, store):
+        from remote_framework.exceptions import RemoteValidationError
+
+        def reserva(values):
+            raise RemoteValidationError('no', 400, {'cantidad': ['solo hay 2']})
+
+        built = ResourceHandler(RESOURCE, store, hooks={'create': reserva})
+        with pytest.raises(InvalidInput) as caught:
+            built.create({'nombre': 'Clavo', 'precio': '1'})
+        assert caught.value.errors == {'cantidad': ['solo hay 2']}
+
+    def test_its_409_is_a_409_and_not_a_reason_to_run_the_action_again(self):
+        from remote_framework.exceptions import RemoteConflict
+
+        class Cosa(Resource, operations=['get']):
+            id: int = Field(pk=True)
+            n: int
+
+            @action()
+            def tocar(self) -> 'Cosa': ...  # noqa: F821
+
+        calls = []
+
+        def tocar(record):
+            calls.append(1)
+            raise RemoteConflict('taken', 409)
+
+        built = ResourceHandler(contract_of(Cosa), MemoryStore(contract_of(Cosa), [
+            {'id': 1, 'n': 0}]), actions={'tocar': tocar})
+        with pytest.raises(HandlerError) as caught:
+            built.act('1', 'tocar', None)
+        assert caught.value.status == 409 and calls == [1]

@@ -270,6 +270,10 @@ what they are.
 
 ### Changed
 
+- `MemoryStore`'s `generate=` fills only what a create does not bring, so a
+  create hook can compute a read-only field. Whether such a field is filled at
+  all is checked by `ResourceHandler` when it is built (a create hook counts),
+  no longer by the store's constructor.
 - **`RemoteSettings` refuses a name the library does not read**, naming the
   closest one. It used to drop it: `REMOTE_MODEL_SIGNNG_KEY` left requests
   unsigned without a word. Nine settings read with a default at their call
@@ -379,6 +383,15 @@ what they are.
 
 ### Added
 
+- **Write hooks** (ADR-026): `hooks={'Pedido': {'create': fn, 'update': fn,
+  'delete': fn}}` on every door and on `fake()`, run after the contract's
+  checks and before the store. A generator hook compensates: what follows its
+  `yield` runs after the write, or receives the exception if it failed.
+  `update`/`delete` hooks run in the same conditional cycle as actions.
+- **Another service's failure is answered, not a 500.** A generated-client
+  error escaping a hook or an action becomes this request's 400 (with the
+  other service's errors by field), 409, 503, 504 or 502.
+  `fastapi.install_error_handlers(app)` does the same for an app's own routes.
 - **gRPC, from the contract** (`[grpc]` extra, ADR-025). `grpc_server(...)` /
   `grpc_handlers(...)` serve a contract over gRPC from the same stores and
   handlers as the HTTP doors; `GrpcBackend` is the generated client's backend,

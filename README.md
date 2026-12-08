@@ -298,6 +298,30 @@ and refuses to start without one. The generated client calls
 with an `Idempotency-Key` only when the action is idempotent -- which is what
 lets it be retried.
 
+What happens on a write lives next to the actions, as hooks: after the
+contract has checked the request, before the store. A generator hook
+compensates: what follows its `yield` runs after the write, and receives the
+exception if the write failed.
+
+```python
+def crear_pedido(values):
+    producto = catalogo.Producto.get(values["producto"])
+    inventario.Existencia.reservar(producto.sku, cantidad=values["cantidad"])
+    try:
+        yield dict(values, sku=producto.sku, total=producto.precio * values["cantidad"])
+    except Exception:
+        inventario.Existencia.liberar(producto.sku, cantidad=values["cantidad"])
+        raise
+
+wsgi_app(Pedidos, {"Pedido": store}, authenticate=signed(),
+         hooks={"Pedido": {"create": crear_pedido}})
+```
+
+Another service's error escaping a hook or an action is answered for you: its
+400 is this request's 400 with its errors by field, its 409 a 409; down or cut
+by the breaker, a 503; out of time, a 504; anything else, a 502. In a FastAPI
+app, `install_error_handlers(app)` does the same for your own routes.
+
 An action never loses a concurrent write: the changes are written only if the
 record is still what the implementation saw, and otherwise the whole read,
 decide, write runs again (`REMOTE_MODEL_ACTION_CONFLICT_RETRIES`, 3) before a

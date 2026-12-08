@@ -47,7 +47,7 @@ from .serving import ContractApp, Headers
 from .serving import Request as ContractRequest
 
 
-def contract_router(service, stores, dependencies=None, anonymous=False, actions=None,
+def contract_router(service, stores, dependencies=None, anonymous=False, actions=None, hooks=None,
                     tags=None):
     """An ``APIRouter`` serving ``service`` over ``stores`` (resource name -> Store).
 
@@ -64,7 +64,7 @@ def contract_router(service, stores, dependencies=None, anonymous=False, actions
             f'authenticate the caller, or told anonymous=True in so many words')
     # Authentication is the dependencies' job here; the app is anonymous
     # because by the time it runs, FastAPI has already decided.
-    app = ContractApp(spec, stores, anonymous=True, actions=actions)
+    app = ContractApp(spec, stores, anonymous=True, actions=actions, hooks=hooks)
     document = to_openapi(spec)
     # The dependencies go on each contract route and not on the router, so
     # that the liveness route below stays reachable by a probe that cannot
@@ -170,6 +170,57 @@ def signed(keys=None, max_age=None, nonce_store=None):
     return dependency
 
 
+# --- ANSWERING FOR ANOTHER SERVICE -------------------------------------------------
+
+def install_error_handlers(app):
+    """Answer the generated client's errors from the app's own routes.
+
+    A route that calls another service and lets its error escape gets a 500
+    from FastAPI. With these handlers: the other service's 400 is a 400 with
+    its errors by field, its 404 a 404, its 409 a 409; down, out of time or
+    cut by the breaker, a 503 or 504; anything else -- it refused this
+    service's credentials -- a 502. What every route of the shop's front
+    wrote by hand (HALLAZGOS H-18). The contract's own routes need none of
+    this: a hook or an action's dependency errors are answered by the handler.
+    """
+    from fastapi.responses import JSONResponse
+
+    from .deadlines import DeadlineExceeded
+    from .exceptions import (
+        RemoteAPIError,
+        RemoteConflict,
+        RemoteConnectionError,
+        RemoteNotFound,
+        RemoteServerError,
+        RemoteTimeout,
+        RemoteValidationError,
+    )
+    from .resilience import CircuitOpen
+
+    def answer(status, detail):
+        async def handler(request, error):
+            body = detail(error) if callable(detail) else {'detail': detail}
+            return JSONResponse(status_code=status, content=body)
+        return handler
+
+    def by_field(error):
+        errors = error.error_dict
+        return {'detail': errors if isinstance(errors, dict) and errors else str(error)}
+
+    for kind, status, detail in (
+            (RemoteValidationError, 400, by_field),
+            (RemoteNotFound, 404, 'Not found.'),
+            (RemoteConflict, 409, lambda e: {'detail': str(e)}),
+            (RemoteTimeout, 504, 'A service this one depends on did not answer in time.'),
+            (DeadlineExceeded, 504, 'The request ran out of time.'),
+            (RemoteConnectionError, 503, 'A service this one depends on is unavailable.'),
+            (RemoteServerError, 503, 'A service this one depends on is unavailable.'),
+            (CircuitOpen, 503, 'A service this one depends on is unavailable.'),
+            (RemoteAPIError, 502, 'A service this one depends on refused the request.')):
+        app.add_exception_handler(kind, answer(status, detail))
+    return app
+
+
 # --- CALLING A CONTRACT FROM A ROUTE --------------------------------------------
 
 _CLIENTS = {}
@@ -207,4 +258,5 @@ async def close_clients():
             await close()
 
 
-__all__ = ['close_clients', 'contract_router', 'remote_client', 'signed']
+__all__ = ['close_clients', 'contract_router', 'install_error_handlers', 'remote_client',
+           'signed']

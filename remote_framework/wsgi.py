@@ -34,13 +34,14 @@ def _text(value):
         return value
 
 
-def wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None):
+def wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None,
+             hooks=None):
     """A WSGI application serving ``service`` over ``stores`` (name -> Store).
 
     ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018).
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions)
+                      actions=actions, hooks=hooks)
 
     def application(environ, start_response):
         try:

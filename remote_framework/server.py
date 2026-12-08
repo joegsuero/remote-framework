@@ -103,12 +103,13 @@ MODEL_FIELD_TYPES = {
 _PATH_CONVERTERS = {int: 'int', uuid.UUID: 'uuid', str: 'str'}
 
 
-def serve(service, actions=None, **querysets):
+def serve(service, actions=None, hooks=None, **querysets):
     """URL patterns serving ``service``, one queryset per resource.
 
     ``service`` is a class decorated with ``@service``, or its ``ServiceSpec``.
     Mount the patterns under the prefix the clients' ``base_url`` ends in.
-    ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018).
+    ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018),
+    ``hooks`` to ``{'create' | 'update' | 'delete': function}`` (ADR-026).
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not isinstance(spec, ServiceSpec):
@@ -117,9 +118,13 @@ def serve(service, actions=None, **querysets):
             f'decorated with @service')
 
     problems = _configuration_problems(spec, querysets)
-    if 'actions' in {resource.name for resource in spec.resources}:
-        problems.append("a resource called 'actions' cannot be passed to serve(), "
-                        "whose actions= argument has that name")
+    for taken in ('actions', 'hooks'):
+        if taken in {resource.name for resource in spec.resources}:
+            problems.append(f"a resource called {taken!r} cannot be passed to serve(), "
+                            f"whose {taken}= argument has that name")
+    names = [resource.name for resource in spec.resources]
+    problems += [f'hooks for {name}: no resource of {spec.name} {spec.version} has that '
+                 f'name' for name in sorted(set(hooks or {}) - set(names))]
     if problems:
         listing = '\n'.join(f'  - {problem}' for problem in problems)
         raise ImproperlyConfigured(
@@ -129,7 +134,8 @@ def serve(service, actions=None, **querysets):
     for resource in spec.resources:
         try:
             viewset = _viewset(resource, querysets[resource.name],
-                               (actions or {}).get(resource.name), spec)
+                               (actions or {}).get(resource.name), spec,
+                               hooks=(hooks or {}).get(resource.name))
         except ConfigurationError as error:
             raise ImproperlyConfigured(str(error))
         route = collection_path(spec, resource).lstrip('/')
@@ -552,7 +558,8 @@ def _link(url, limit, offset):
     return replace_query_param(url, 'offset', offset)
 
 
-def _viewset(resource, queryset, actions=None, service=None):
-    handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions)
+def _viewset(resource, queryset, actions=None, service=None, hooks=None):
+    handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions,
+                              hooks=hooks)
     return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),
                 {'contract_handler': handler, 'contract_service': service})

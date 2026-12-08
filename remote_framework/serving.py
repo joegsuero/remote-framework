@@ -169,7 +169,8 @@ class ContractApp:
     resource that does not exist, refuses to start.
     """
 
-    def __init__(self, service, stores, authenticate=None, anonymous=False, actions=None):
+    def __init__(self, service, stores, authenticate=None, anonymous=False, actions=None,
+                 hooks=None):
         spec = service if isinstance(service, ServiceSpec) else contract_of(service)
         if not isinstance(spec, ServiceSpec):
             raise ConfigurationError(f'{service!r} is a resource; serve the service')
@@ -188,6 +189,10 @@ class ContractApp:
         problems += [f'{name}: no resource of {spec.name} {spec.version} has that '
                      f'name. It has {", ".join(names)}'
                      for name in sorted(set(stores) - set(names))]
+        # A hook under a misspelt resource name would simply never run.
+        problems += [f'hooks for {name}: no resource of {spec.name} {spec.version} has '
+                     f'that name. It has {", ".join(names)}'
+                     for name in sorted(set(hooks or {}) - set(names))]
         if problems:
             raise ConfigurationError(
                 f'{spec.name} {spec.version} cannot be served: ' + '; '.join(problems))
@@ -199,7 +204,8 @@ class ContractApp:
         self._collections, self._items, self._actions = {}, [], []
         for resource in spec.resources:
             handler = ResourceHandler(resource, stores[resource.name],
-                                      actions=(actions or {}).get(resource.name))
+                                      actions=(actions or {}).get(resource.name),
+                                      hooks=(hooks or {}).get(resource.name))
             self.handlers[resource.name] = handler
             collection = collection_path(spec, resource)
             self._collections[collection] = handler

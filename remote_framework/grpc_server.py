@@ -80,11 +80,11 @@ class _Refused(Exception):
         self.code, self.detail, self.errors = code, detail, errors
 
 
-def grpc_handlers(service, stores, authenticate=None, anonymous=False, actions=None,
+def grpc_handlers(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None,
                   lock=None, health=True):
     """The ``GenericRpcHandler``s serving ``service``: its methods, and health."""
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions)
+                      actions=actions, hooks=hooks)
     door = _Door(app, binding(service, lock))
     handlers = [door.handler()]
     if health:
