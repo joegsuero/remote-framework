@@ -276,3 +276,19 @@ class TestTLS:
         with pytest.raises(SecurityError, match='not accepted'):
             run(remote.arequest('GET', 'ping'))
         assert httpd.received == []
+
+
+def test_a_list_parameter_is_repeated_as_requests_repeats_it():
+    # H-17: a member of an `in` with a comma travels as repeated parameters,
+    # and the async transport has to encode them as the sync one does.
+    from requests.models import RequestEncodingMixin
+
+    from remote_framework.backends.async_http import AsyncHttpBackend, _query_string
+    from remote_framework.pipeline import Send
+    params = {'sku__in': ['G,1', 'A-1'], 'limit': 5, 'nombre': 'año'}
+    assert _query_string(params) == RequestEncodingMixin._encode_params(params)
+
+    backend = AsyncHttpBackend(base_url='http://127.0.0.1:9/', auth_method='none')
+    url = backend.async_transport._prepare(
+        Send('GET', 'http://127.0.0.1:9/v1/x/', (), None, {'params': params}))[0]
+    assert url.endswith('?' + RequestEncodingMixin._encode_params(params))

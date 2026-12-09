@@ -60,6 +60,12 @@ _REDIRECTS = (301, 302, 303, 307, 308)
 
 # --- THE NETWORK: PINNED, AND VERIFIED ---------------------------------------
 
+
+def _query_string(params):
+    """``params`` as requests encodes them: a list value is a repeated parameter."""
+    return urlencode([(key, str(item)) for key, value in params.items()
+                      for item in (value if isinstance(value, list) else [value])])
+
 class _VerifiedStream(httpcore.AsyncNetworkStream):
     """A stream whose TLS handshake is followed by the workload identity check."""
 
@@ -225,7 +231,7 @@ class HttpcoreTransport:
         kwargs = effect.kwargs
         target = urlsplit(effect.url)
         params = kwargs.get('params') or {}
-        query = urlencode({k: str(v) for k, v in params.items()}) if params else target.query
+        query = _query_string(params) if params else target.query
         url = urlunsplit((target.scheme, target.netloc, target.path or '/', query, ''))
         headers = {**self.backend.session.headers, **(kwargs.get('headers') or {})}
         # requests asks for gzip and decompresses; httpcore does neither, so
@@ -299,14 +305,15 @@ class AsyncHttpBackend(HttpBackend):
     async def alist(self, model, filters=None, limit=None, offset=None, ordering=None):
         """:meth:`HttpBackend.list`, following pages the same way."""
         try:
-            self._build_query_params(filters, limit, offset, ordering)
+            repeat = getattr(model, 'resource', None) is not None
+            self._build_query_params(filters, limit, offset, ordering, repeat)
         except MatchesNothing:
             return {'results': [], 'count': 0}
         url = self._build_url(model)
         items, total, position = [], None, offset
         while True:
             wanted = None if limit is None else limit - len(items)
-            params = self._build_query_params(filters, wanted, position, ordering)
+            params = self._build_query_params(filters, wanted, position, ordering, repeat)
             data = await self._call(f'LIST {model.__name__}', 'GET', url, params=params)
             page, total = self._extract_list_data(data)
             items += page

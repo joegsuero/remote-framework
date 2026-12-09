@@ -11,6 +11,31 @@ from remote_framework.exceptions import InvalidFilter
 from remote_framework.querystring import MatchesNothing, encode_filters
 
 
+class TestARepeatedIn:
+    """H-17: a member with a comma, for a server generated from a contract."""
+
+    def test_it_travels_as_one_parameter_per_member(self):
+        assert encode_filters({'sku__in': ['A,1', 'B']}, repeat=True) == {
+            'sku__in': ['A,1', 'B']}
+
+    def test_a_lone_member_is_sent_twice_so_it_is_not_split(self):
+        # Once alone it would be read as a comma-separated sequence.
+        assert encode_filters({'sku__in': ['A,1']}, repeat=True) == {
+            'sku__in': ['A,1', 'A,1']}
+
+    def test_without_a_comma_it_travels_as_it_always_did(self):
+        assert encode_filters({'sku__in': ['A', 'B']}, repeat=True) == {'sku__in': 'A,B'}
+
+    def test_a_hand_written_model_still_refuses_it(self):
+        # dj-url-filter keeps the last repeated key: wrong rows, silently.
+        with pytest.raises(InvalidFilter, match='separates the values'):
+            encode_filters({'sku__in': ['A,1', 'B']})
+
+    def test_a_range_is_never_repeated(self):
+        with pytest.raises(InvalidFilter):
+            encode_filters({'sku__range': ('A,1', 'B')}, repeat=True)
+
+
 class TestSequences:
     @pytest.mark.parametrize('values', [['ana', 'bea'], ('ana', 'bea')])
     def test_a_sequence_travels_comma_separated(self, values):

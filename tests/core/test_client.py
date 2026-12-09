@@ -193,6 +193,32 @@ class TestValueConstraints:
         assert caught.value.status_code == 400 and len(almacen.calls) == 1
 
 
+class TestAMemberWithAComma:
+    """H-17: the generated client sends it repeated, and the server reads it so."""
+
+    def test_it_is_found(self):
+        @service(name='almacen', version='v1')
+        class Almacen:
+            class Existencia(Resource, operations=['list']):
+                sku: str = Field(pk=True, read_only=False, filterable=True)
+
+        almacen = fake(Almacen, seed={'Existencia': [{'sku': 'A,1'}, {'sku': 'B'},
+                                                     {'sku': 'C'}]})
+        existencias = almacen.client().Existencia
+        assert sorted(e.sku for e in existencias.objects.filter(sku__in=['A,1', 'B'])) == ['A,1', 'B']
+        assert [e.sku for e in existencias.objects.filter(sku__in=['A,1'])] == ['A,1']
+        assert almacen.calls[0].query.count('sku__in=') == 2
+
+        import asyncio
+        pytest.importorskip('httpcore')
+        awaited = almacen.async_client().Existencia
+
+        async def scenario():
+            return [e.sku async for e in awaited.objects.filter(sku__in=['A,1'])]
+
+        assert asyncio.run(scenario()) == ['A,1']
+
+
 class TestACallersIdempotencyKey:
     """ADR-028: a key of the caller's makes any write safe to send again."""
 

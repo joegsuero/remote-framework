@@ -317,8 +317,11 @@ class HttpBackend(RequestPolicy, BaseBackend):
         validator would only see after the fact -- and following it would
         hand a compromised service a way to make this one fetch for it.
         """
+        # A model generated from a contract talks to a server that reads a
+        # repeated `in`; a hand-written one may not (H-17).
+        repeat = getattr(model, 'resource', None) is not None
         try:
-            self._build_query_params(filters, limit, offset, ordering)
+            self._build_query_params(filters, limit, offset, ordering, repeat)
         except MatchesNothing:
             return {'results': [], 'count': 0}
 
@@ -329,7 +332,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             while True:
                 wanted = None if limit is None else limit - len(items)
                 params = self._build_query_params(filters, wanted, position,
-                                                  ordering)
+                                                  ordering, repeat)
                 response = self._request_with_retry('GET', url, params=params)
                 data = self._handle_response(response, f"LIST {model.__name__}")
                 page, total = self._extract_list_data(data)
@@ -494,9 +497,10 @@ class HttpBackend(RequestPolicy, BaseBackend):
         """``(items, total)`` from a list response. See :func:`rest.page`."""
         return rest.page(data)
 
-    def _build_query_params(self, filters=None, limit=None, offset=None, ordering=None):
+    def _build_query_params(self, filters=None, limit=None, offset=None, ordering=None,
+                            repeat=False):
         """The query string of a list. See :func:`rest.list_params`."""
-        return rest.list_params(filters, limit, offset, ordering)
+        return rest.list_params(filters, limit, offset, ordering, repeat=repeat)
 
     def _validate_model_config(self, model):
         """Ensure the model has a remote endpoint configured."""

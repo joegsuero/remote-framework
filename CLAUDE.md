@@ -1,7 +1,7 @@
 # Working on django-remote-framework
 
 Consume other services' REST APIs through the Django ORM you already know.
-Python 3.9–3.13, Django 4.2–5.2. Version `0.4.0`, alpha — the number was
+Python 3.9–3.13, Django 4.2–6.1. Version `0.4.0`, alpha — the number was
 deliberately moved *down* from `1.0.0`, and `CHANGELOG.md` says why.
 
 ## Read these first

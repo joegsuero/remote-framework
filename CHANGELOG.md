@@ -391,6 +391,13 @@ what they are.
 
 ### Added
 
+- **Django 6.0 and 6.1** in the CI matrix (Python 3.12 and 3.13) and the
+  classifiers. The whole suite passed on 6.0.11 and 6.1.4 before the change.
+- **An `in` member with a comma** (H-17): a server generated from a contract
+  reads an `__in` parameter sent more than once as one member per occurrence,
+  unsplit, and the generated client (HTTP, async, gRPC) sends such a member
+  that way. A hand-written `RemoteModel` still refuses it: dj-url-filter
+  would keep the last parameter and answer with the wrong rows.
 - **Every server keeps the `Idempotency-Key` promise** (ADR-028, task 7.1).
   A `create` or action sent again under the same key gets the first answer
   without running again, on every door (DRF, ASGI, WSGI, FastAPI, gRPC by

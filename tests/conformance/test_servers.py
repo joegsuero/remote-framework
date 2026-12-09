@@ -386,6 +386,16 @@ def test_every_server_answers_a_repeated_write_once(server):
     assert skus(Remoto.objects.filter(sku__startswith='G')) == ['G-1']
 
 
+def test_every_server_reads_a_repeated_in_member_by_member(server):
+    # H-17: how a member with a comma in it travels, unsplit.
+    backend = Remoto.objects.get_backend()
+    backend.request('POST', 'productos/', json={
+        'sku': 'G,1', 'nombre': 'Grapa', 'precio': '0.20', 'alta': '2024-05-02T00:00:00Z'})
+    found = backend.request('GET', 'productos/', params={'sku__in': ['G,1', 'A-1']})
+
+    assert sorted(row['sku'] for row in found['results']) == ['A-1', 'G,1']
+
+
 def test_every_server_stores_a_list_and_the_defaults(server):
     created = Remoto.objects.create(sku='E-1', nombre='Grapa', precio=Decimal('0.01'),
                                     stock=1, etiquetas=['inox', 'caja'],

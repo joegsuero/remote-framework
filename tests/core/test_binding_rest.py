@@ -76,7 +76,7 @@ class TestTheServerReadsWhatTheClientWrote:
             bool: [True, False], int: [0, -7, 123456789], float: [1.5, -0.25],
             decimal.Decimal: [decimal.Decimal('19.99'),
                               decimal.Decimal('1234567890.1234567891')],
-            str: ['plain', 'año', 'with space', '50%', 'a&b=c'],
+            str: ['plain', 'año', 'with space', '50%', 'a&b=c', 'a,b'],
             datetime.date: [datetime.date(2024, 2, 29)],
             datetime.datetime: [datetime.datetime(2024, 1, 1, 9, 30, 15,
                                                   tzinfo=datetime.timezone.utc)],
@@ -91,7 +91,7 @@ class TestTheServerReadsWhatTheClientWrote:
         from tests.contracts import random_service
 
         rng = random.Random(20261115)
-        checked = 0
+        checked = commas = 0
         for attempt in range(200):
             for resource in random_service(rng).resources:
                 if 'list' not in resource.operations:
@@ -103,20 +103,28 @@ class TestTheServerReadsWhatTheClientWrote:
                             continue
                         negated = rng.random() < 0.3
                         if lookup == 'in':
-                            value = [self.draw_value(rng, spec) for _ in range(2)]
-                            if any(',' in str(v) for v in value):
-                                continue
-                            wanted = tuple(value)
+                            # A member with a comma travels repeated (H-17).
+                            value = [self.draw_value(rng, spec)
+                                     for _ in range(rng.choice([1, 2]))]
+                            comma = any(',' in str(v) for v in value)
+                            # Repeated members are read as a set of them.
+                            wanted = tuple(dict.fromkeys(value)) if comma else tuple(value)
+                            commas += comma
                         else:
                             value = wanted = self.draw_value(rng, spec)
                         name = spec.name if lookup == 'exact' else f'{spec.name}__{lookup}'
                         filters[('exclude__' if negated else '') + name] = value
                         expected.append(rest.Condition(spec.name, lookup, negated, wanted))
-                params = rest.list_params(filters)
-                # As requests sends it: every value through str().
-                query_string = urlencode({k: str(v) for k, v in params.items()})
-                received = [(k, [v]) for k, v in
-                            parse_qsl(query_string, keep_blank_values=True)]
+                params = rest.list_params(filters, repeat=True)
+                # As requests sends it: every value through str(), a list as
+                # a repeated parameter; and as a server groups it.
+                query_string = urlencode([
+                    (k, str(item)) for k, v in params.items()
+                    for item in (v if isinstance(v, list) else [v])])
+                received = {}
+                for k, v in parse_qsl(query_string, keep_blank_values=True):
+                    received.setdefault(k, []).append(v)
+                received = list(received.items())
 
                 query = rest.parse_list(resource, received)
 
@@ -124,3 +132,4 @@ class TestTheServerReadsWhatTheClientWrote:
                     attempt, filters)
                 checked += len(expected)
         assert checked > 300   # the property was actually exercised
+        assert commas > 2      # and so was a member with a comma

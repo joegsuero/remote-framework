@@ -241,13 +241,14 @@ def _text(value):
 
 def _query(resource, message, b):
     """The list request as the query string a client would have sent."""
-    from .querystring import SEQUENCE_SEPARATOR
     params = []
     for name, (_field, lookup, _negated) in filter_parameters(resource).items():
         if lookup == 'in':
-            values = list(getattr(message, name))
-            if values:
-                params.append((name, [SEQUENCE_SEPARATOR.join(_text(v) for v in values)]))
+            texts = [_text(v) for v in getattr(message, name)]
+            if texts:
+                # Repeated, one member each and never split, so a member with
+                # a comma stays one (H-17); a lone member is sent twice.
+                params.append((name, texts if len(texts) > 1 else texts * 2))
         elif message.HasField(name):
             params.append((name, [_text(getattr(message, name))]))
     if message.HasField('limit'):

@@ -382,7 +382,9 @@ class _FakeTransport:
         marker = f'/{self.fake.spec.version}/'
         path = url.path[url.path.index(marker):] if marker in url.path else url.path
         params = effect.kwargs.get('params') or {}
-        query = urlencode({k: str(v) for k, v in params.items()}) if params else url.query
+        query = urlencode([(k, str(item)) for k, v in params.items()
+                           for item in (v if isinstance(v, list) else [v])]) \
+            if params else url.query
         body = effect.kwargs.get('json')
         raw = b'' if body is None else dumps(body).encode('utf-8')
         headers = dict(effect.kwargs.get('headers') or {})

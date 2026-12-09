@@ -18,6 +18,12 @@ rows rather than an error. Against the library's own server
 The rules below are the ones the server applies: sequences travel
 comma-separated, ``None`` travels as ``isnull``, and what cannot be encoded is
 refused rather than sent.
+
+A server generated from a contract reads one thing more (H-17): an ``in``
+parameter sent more than once carries one member per occurrence, unsplit. So
+for it, and only for it, a member with a comma travels as repeated
+parameters; dj-url-filter would keep the last one and answer with the wrong
+rows, so a hand-written ``RemoteModel`` still refuses it.
 """
 
 from .exceptions import InvalidFilter
@@ -52,8 +58,12 @@ class MatchesNothing(Exception):
     """
 
 
-def encode_filters(filters):
+def encode_filters(filters, repeat=False):
     """Return ``filters`` as the query parameters the server reads correctly.
+
+    ``repeat=True`` for a server that reads a repeated ``in`` member by member
+    (one generated from a contract): a member with a comma is then sent, with
+    the others, as a list -- one parameter each -- instead of refused.
 
     Raises :class:`MatchesNothing` when the answer is empty without asking,
     and :class:`~remote_framework.exceptions.InvalidFilter` for a filter that
@@ -71,7 +81,7 @@ def encode_filters(filters):
         if value is None:
             key, value = _encode_null(key, parts, lookup)
         elif isinstance(value, (list, tuple, set, frozenset)):
-            value = _encode_sequence(key, lookup, value)
+            value = _encode_sequence(key, lookup, value, repeat)
             if value is None:
                 if excluded:
                     # Excluding the members of an empty set excludes nothing.
@@ -103,14 +113,22 @@ def _encode_null(key, parts, lookup):
         f"'null' instead. Use {field}__isnull=True")
 
 
-def _encode_sequence(key, lookup, values):
-    """The comma-joined sequence, or ``None`` when an ``in`` has no members."""
+def _encode_sequence(key, lookup, values, repeat=False):
+    """The comma-joined sequence, or ``None`` when an ``in`` has no members.
+
+    With ``repeat``, an ``in`` with a member that holds a comma is a list of
+    its members, each its own parameter. One member is sent twice: once alone
+    would be read as a comma-separated sequence, and a member twice changes
+    nothing in an ``in``.
+    """
     # The ORM drops None from `in`: NULL is never equal to anything.
     members = [v for v in values if not (lookup == 'in' and v is None)]
     if lookup == 'in' and not members:
         return None
 
     texts = [str(_encode_scalar(member)) for member in members]
+    if repeat and lookup == 'in' and any(SEQUENCE_SEPARATOR in text for text in texts):
+        return texts if len(texts) > 1 else texts * 2
     for text in texts:
         if SEQUENCE_SEPARATOR in text:
             raise InvalidFilter(

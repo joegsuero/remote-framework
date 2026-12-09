@@ -49,15 +49,16 @@ def item_url(base_url, endpoint, pk):
     return urljoin(f"{collection_url(base_url, endpoint).rstrip('/')}/", f'{pk}/')
 
 
-def list_params(filters=None, limit=None, offset=None, ordering=None):
-    """The query string of a ``list``, as a dict.
+def list_params(filters=None, limit=None, offset=None, ordering=None, repeat=False):
+    """The query string of a ``list``, as a dict; a list value is a repeated
+    parameter (``repeat``: see :func:`~remote_framework.querystring.encode_filters`).
 
     Raises :class:`MatchesNothing` when the filters can match no row at all
     (an empty ``__in``), so the caller can answer without a request.
     """
     params = {}
     if filters:
-        params.update(encode_filters(filters))
+        params.update(encode_filters(filters, repeat=repeat))
     if limit is not None:
         params['limit'] = limit
     if offset is not None:
@@ -145,8 +146,20 @@ def parse_list(resource, parameters):
     limit, offset = None, 0
     for name, values in parameters:
         if len(values) > 1:
+            if name in declared and declared[name][1] == 'in':
+                # One member per occurrence, unsplit: how a member with a
+                # comma in it travels (H-17).
+                spec, lookup, negated = declared[name]
+                try:
+                    # A member sent twice is one member: how a lone one is sent.
+                    members = tuple(dict.fromkeys(_value(spec, v) for v in values))
+                    conditions.append(Condition(spec.name, lookup, negated, members))
+                except ValueError as error:
+                    errors[name] = [str(error)]
+                continue
             errors[name] = ['sent more than once. A parameter carries one value; '
-                            'a sequence goes comma-separated in one parameter']
+                            'a sequence goes comma-separated in one parameter, or '
+                            'repeated only for an __in']
             continue
         value = values[0]
         try:

@@ -120,6 +120,27 @@ def test_grpc_writes_what_http_writes(pair):
     assert results[0] == results[1]
 
 
+def test_a_member_with_a_comma_is_one_member_on_both(pair):
+    # H-17: a repeated field over gRPC, repeated parameters over HTTP.
+    found = []
+    for c in pair:
+        c.Producto.create(sku='G,1', nombre='Grapa', precio=Decimal('0.2'), stock=None,
+                          alta=datetime.datetime(2024, 5, 1, tzinfo=UTC), etiquetas=[])
+        found.append((skus(c.Producto.objects.filter(sku__in=['G,1', 'A-1']).order_by('sku')),
+                      skus(c.Producto.objects.filter(sku__in=['G,1']))))
+    assert found[0] == found[1] == (['A-1', 'G,1'], ['G,1'])
+
+
+def test_a_lone_member_from_any_grpc_client_is_not_split():
+    # Our client repeats a lone member; another gRPC client sends it once,
+    # and the door must still not read 'G,1' as two members.
+    from remote_framework.binding.protobuf import binding
+    from remote_framework.grpc_server import _query
+    b = binding(Catalogo, LOCK)
+    message = b.message('ListProductoRequest')(sku__in=['G,1'])
+    assert dict(_query(PRODUCTO, message, b))['sku__in'] == ['G,1', 'G,1']
+
+
 def test_grpc_refuses_what_http_refuses(pair):
     for c in pair:
         with pytest.raises(InvalidFilter):           # before the request, both

@@ -336,13 +336,15 @@ class GrpcBackend(HttpBackend):
     def _list_request(self, resource, filters, ordering):
         declared = filter_parameters(resource)
         values = {}
-        for name, value in encode_filters(dict(filters or {})).items():
+        for name, value in encode_filters(dict(filters or {}), repeat=True).items():
             if name == 'search':
                 values['search'] = value
                 continue
             field, lookup, _ = declared[name]       # the client checked it is declared
             if lookup == 'in':
-                values[name] = [_typed(field, part) for part in str(value).split(',')]
+                # A list already holds one member each (a member with a comma).
+                members = value if isinstance(value, list) else str(value).split(',')
+                values[name] = [_typed(field, part) for part in members]
             elif lookup == 'isnull':
                 values[name] = str(value).lower() == 'true'
             else:

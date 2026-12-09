@@ -178,7 +178,7 @@ class ContractQuerySet(RemoteQuerySet):
         merged = dict(self._filters)
         merged.update({f'exclude__{key}': value for key, value in self._excludes.items()})
         try:
-            encoded = encode_filters(merged)
+            encoded = encode_filters(merged, repeat=True)
         except MatchesNothing:
             return        # answered empty without a request; nothing to check
         declared = filter_parameters(resource)

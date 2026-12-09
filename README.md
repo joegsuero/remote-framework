@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/joegsuero/django-remote-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/joegsuero/django-remote-framework/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://pypi.org/project/django-remote-framework/)
-[![Django](https://img.shields.io/badge/django-4.2%20%E2%80%93%205.2-092E20)](https://pypi.org/project/django-remote-framework/)
+[![Django](https://img.shields.io/badge/django-4.2%20%E2%80%93%206.1-092E20)](https://pypi.org/project/django-remote-framework/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 > **Status: 0.4.0, alpha.** The API will change before 1.0. See [CHANGELOG.md](CHANGELOG.md).
