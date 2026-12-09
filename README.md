@@ -260,6 +260,31 @@ pages until the answer is whole, asking for each with its own parameters
 rather than following the URL the server names. The client is generated from
 the same contract (below); a hand-written `RemoteModel` still works too.
 
+### A Django model from the contract
+
+```python
+from remote_framework.models import RemoteModel
+from inventario.contrato import Inventario
+
+class Existencia(RemoteModel, contract=Inventario.Existencia):
+    class Meta:
+        verbose_name_plural = "existencias"
+
+Existencia.objects.filter(sku__in=["A-1", "B-2"])   # refused before sending if undeclared
+existencia = Existencia.objects.get(pk="A-1")       # by key; a 404 is DoesNotExist
+existencia.reservar(cantidad=2)                     # an action is a method
+```
+
+The Django fields, the key, the endpoint (with the version) and the service
+come from the contract, so a `ModelForm` shows the writable fields with their
+choices and defaults, and names what the contract rules out next to each
+field. The model uses its service's transport -- gRPC if `REMOTE_SERVICES`
+says so -- and checks a filter, an ordering, a write or an action's
+parameters before any request, as the generated client does. The class body
+holds `Meta`, methods and configuration; a field declared there is refused
+when the module is imported, because it could only contradict the contract.
+A list or a message is a `JSONField` holding its wire form.
+
 ### Enumerations and lists
 
 ```python

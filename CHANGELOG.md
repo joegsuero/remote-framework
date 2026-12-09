@@ -270,6 +270,14 @@ what they are.
 
 ### Changed
 
+- **A hand-written `RemoteModel` whose `REMOTE_SERVICES` section is gRPC**
+  is refused with the reason (it speaks HTTP; declare it with `contract=`),
+  instead of failing on the first request.
+- **`fake().attach()`** serves a model declared with `contract=` at the
+  versioned path its endpoint carries, and one written by hand as before.
+- **The generated client's `objects.create()`** checks the operation and
+  judges the values before the request, as `.create()` on the resource did;
+  `objects.get(pk=...)` alone fetches the record by its key.
 - **An action's implementation gets a deep copy of the record**, and
   `MemoryStore` hands out and keeps deep copies. A nested value edited in
   place inside a shallow copy reached the answer without being stored.
@@ -406,6 +414,24 @@ what they are.
 
 ### Added
 
+- **`RemoteModel(contract=...)`: the Django model of another service's
+  resource, from its contract** (ADR-031). `class Existencia(RemoteModel,
+  contract=Inventario.Existencia)` gets a Django field per field of the
+  contract (`model_fields.django_field`: kind, null/blank, default, choices,
+  `editable`, a `Decimal` without invented precision, lists and messages as
+  `JSONField`), and its key, endpoint and service from it. It uses its
+  service's transport, gRPC included; its queryset is the generated client's,
+  so an undeclared filter or ordering is refused before the request; `save()`,
+  `objects.create()` and `delete()` check the operation and judge the
+  writable values before sending, and send only writable fields; `clean()`
+  gives a form the same problems field by field; each action is a method
+  (`existencia.reservar(cantidad=2)`); `objects.get(pk=...)` fetches by key
+  and a 404 is `Model.DoesNotExist`. A field, `pk_field`, `remote_endpoint`
+  or `remote_service` declared in the class body, or `managed = True`, is
+  refused when the module is imported.
+- **`remote_framework.E001`**: a hand-written `RemoteModel` with a
+  `primary_key=True` field is told to use `pk_field`, instead of Django's
+  `models.E026`.
 - **Messages: structures without identity in the contract** (ADR-030).
   `class Linea(Message)` declares fields as a resource does, without a key or
   operations. A message can be a field (`lineas: list[Linea]`, `envio:

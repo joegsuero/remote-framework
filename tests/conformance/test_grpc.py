@@ -215,3 +215,55 @@ def test_grpc_awaits_what_http_awaits(pair):
                 (await grpc_.aping())['status'])
 
     assert asyncio.run(scenario()) == (['A-1', 'B-1', 'B-2'], 5, 'Clavo', 'cerrado', 9, 'ok')
+
+
+# --- a RemoteModel declared from the contract (ADR-031) -------------------------
+
+from remote_framework.models import RemoteModel  # noqa: E402
+
+
+class Declarado(RemoteModel, contract=Catalogo.Producto):
+    """Its transport is its service's: gRPC when REMOTE_SERVICES says so."""
+
+    class Meta:
+        app_label = 'tests'
+
+
+@pytest.fixture(params=sorted(ROWS))
+def declared_over_grpc(request, settings):
+    store = ROWS[request.param]()
+    server = grpc_server(Catalogo, {'Producto': store}, '127.0.0.1:0', anonymous=True,
+                         actions=ACTIONS, lock=LOCK)
+    settings.REMOTE_SERVICES = {'catalogo': {
+        'url': f'grpc://127.0.0.1:{server.port}', 'protobuf_lock': LOCK,
+        'auth_method': 'none', 'max_retries': 0}}
+    Declarado.objects.reset_backend()
+    yield
+    Declarado.objects.reset_backend()
+    server.stop(0)
+
+
+def read_and_act():
+    from tests.conformance.test_servers import Direccion
+    one = Declarado.objects.get(pk=1)
+    created = Declarado.objects.create(
+        sku='M-1', nombre='Grapa', precio=Decimal('0.2'),
+        alta=datetime.datetime(2024, 5, 1, tzinfo=UTC), envio=Direccion(calle='Sol 2'))
+    closed = Declarado.objects.get(pk=2)
+    closed.cerrar(motivo='roto')
+    return (one.sku, one.precio, one.envio, one.destino(),
+            [r.sku for r in Declarado.objects.filter(sku__in=['B-2', 'A-1']).order_by('sku')],
+            created.envio, closed.estado, Declarado.objects.get(pk=2).estado)
+
+
+def test_a_model_from_the_contract_answers_the_same_over_grpc(declared_over_grpc):
+    from remote_framework.backends.grpc_backend import GrpcBackend as Chosen
+    assert type(Declarado.objects.get_backend()) is Chosen
+    over_grpc_answers = read_and_act()
+    with fake(Catalogo, seed={'Producto': rows()}, actions=ACTIONS):   # attaches it
+        over_http_answers = read_and_act()
+
+    assert over_grpc_answers == over_http_answers
+    assert over_grpc_answers[:2] == ('A-1', Decimal('9.99'))
+    assert over_grpc_answers[4:] == (['A-1', 'B-2'], {'calle': 'Sol 2', 'cp': None},
+                                     'cerrado', 'cerrado')

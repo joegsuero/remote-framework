@@ -99,6 +99,7 @@ NOT_YET_CORE = {
 DJANGO = {
     'remote_framework.manager',      # a models.Manager
     'remote_framework.models',       # a models.Model
+    'remote_framework.model_fields',  # the Django field of each contract field
     'remote_framework.mixins',       # a DRF ViewSet mixin
     'remote_framework.server',       # serve(): DRF views over querysets
     # Imports without Django, but reads request.META and builds an

@@ -515,11 +515,17 @@ class Fake:
 
     def attach(self, *models):
         """Point these models at the fake until :meth:`detach`."""
-        backend = self.backend()
+        backends = {}
         for model in models:
+            # A model declared with contract= has the version in its endpoint,
+            # as the generated client does (ADR-031); one written by hand
+            # expects it in the base URL.
+            versioned = getattr(model, 'remote_contract', None) is None
+            if versioned not in backends:
+                backends[versioned] = self.backend(versioned=versioned)
             manager = model.objects
             self._attached.append((manager, manager._backend_override))
-            manager.set_backend(backend)
+            manager.set_backend(backends[versioned])
         return self
 
     def detach(self):

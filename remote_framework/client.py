@@ -41,7 +41,13 @@ from .contract import (
     contract_of,
     message_class,
 )
-from .exceptions import ConfigurationError, InvalidFilter, RemoteValidationError
+from .exceptions import (
+    ConfigurationError,
+    InvalidFilter,
+    ObjectDoesNotExist,
+    RemoteNotFound,
+    RemoteValidationError,
+)
 from .openapi import collection_path, filter_parameters
 from .query import RemoteQuerySet
 from .querystring import MatchesNothing, encode_filters
@@ -191,6 +197,56 @@ def _warn_deprecated(resource, names):
                           DeprecationWarning, stacklevel=4)
 
 
+def checked_action(resource, name, params):
+    """The ``ActionSpec`` of ``name``, once ``params`` are what it takes.
+
+    Unknown or missing parameters are :class:`InvalidFilter`, and a value the
+    contract rules out is :class:`RemoteValidationError`, both before any
+    request. The generated client and ``RemoteModel(contract=...)`` share it.
+    """
+    try:
+        spec = resource.action(name)
+    except KeyError:
+        raise InvalidFilter(
+            f"{resource.name} has no action {name!r}; it has "
+            f"{', '.join(a.name for a in resource.actions) or 'none'}")
+    declared = {param.name for param in spec.params}
+    unknown = sorted(set(params) - declared)
+    missing = [p.name for p in spec.params if p.required and p.name not in params]
+    if unknown or missing:
+        raise InvalidFilter(
+            f"{resource.name}.{name}() takes {', '.join(sorted(declared)) or 'nothing'}"
+            + (f"; unknown: {', '.join(unknown)}" if unknown else '')
+            + (f"; missing: {', '.join(missing)}" if missing else ''))
+    _refuse_out_of_bounds(f'{resource.name}.{name}()', spec.params, params)
+    return spec
+
+
+def acted(model, spec, result):
+    """An action's answer as the caller gets it: a record of ``model``, the
+    declared message, or ``None``."""
+    if spec.returns == 'nothing' or not isinstance(result, dict):
+        return None
+    if spec.message is not None:
+        return _from_wire(FieldSpec(name=spec.name, type=spec.message), result)
+    return model(**result)
+
+
+def require(resource, operation):
+    """:class:`InvalidFilter` unless the contract allows ``operation``."""
+    if operation not in resource.operations:
+        raise InvalidFilter(
+            f"{resource.name} does not allow '{operation}'; it allows "
+            f"{', '.join(resource.operations)}")
+
+
+def refuse_unwritable(resource, values):
+    """:class:`RemoteValidationError` for a value the contract rules out in a write."""
+    # Read-only fields are ignored by the service, so not judged here.
+    _refuse_out_of_bounds(resource.name, [f for f in resource.fields if not f.read_only],
+                          values)
+
+
 class ContractQuerySet(RemoteQuerySet):
     """A queryset that knows what the contract allows, and checks it first."""
 
@@ -218,6 +274,29 @@ class ContractQuerySet(RemoteQuerySet):
         clone = super()._clone()
         clone._searching = getattr(self, '_searching', False)
         return clone
+
+    def create(self, **values):
+        """A new record, refused before the request if the contract rules it out."""
+        resource = self.model.resource
+        require(resource, 'create')
+        _warn_deprecated(resource, values)
+        refuse_unwritable(resource, values)
+        return super().create(**values)
+
+    def get(self, **kwargs):
+        """One record. By its key alone, ``get(pk=7)``, fetched from its own
+        URL (or RPC) rather than found by a filter the contract may not
+        declare -- which is how a form or the admin asks for one."""
+        resource = self.model.resource
+        keys = {'pk', 'remote_id', resource.pk.name}
+        if len(kwargs) != 1 or not keys & set(kwargs) or self._filters or self._excludes \
+                or 'get' not in resource.operations:
+            return super().get(**kwargs)
+        try:
+            return self._backend.get(self.model, next(iter(kwargs.values())))
+        except RemoteNotFound:
+            raise getattr(self.model, 'DoesNotExist', ObjectDoesNotExist)(
+                f'{resource.name} matching query does not exist.') from None
 
     def _fetch_raw(self):
         if self._cached_raw is None:
@@ -278,10 +357,7 @@ class ResourceClient:
         return ContractQuerySet(self._model, backend=self._backend)
 
     def _require(self, operation):
-        if operation not in self.resource.operations:
-            raise InvalidFilter(
-                f"{self.resource.name} does not allow '{operation}'; it allows "
-                f"{', '.join(self.resource.operations)}")
+        require(self.resource, operation)
 
     def get(self, pk):
         """The record with key ``pk``, fetched from its item URL."""
@@ -334,34 +410,13 @@ class ResourceClient:
         await self._backend.adelete(self._model, pk)
 
     def _writable(self, values):
-        # Read-only fields are ignored by the service, so not judged here.
-        _refuse_out_of_bounds(self.resource.name,
-                              [f for f in self.resource.fields if not f.read_only], values)
+        refuse_unwritable(self.resource, values)
 
     def _action(self, name, params):
-        try:
-            spec = self.resource.action(name)
-        except KeyError:
-            raise InvalidFilter(
-                f"{self.resource.name} has no action {name!r}; it has "
-                f"{', '.join(a.name for a in self.resource.actions) or 'none'}")
-        declared = {param.name for param in spec.params}
-        unknown = sorted(set(params) - declared)
-        missing = [p.name for p in spec.params if p.required and p.name not in params]
-        if unknown or missing:
-            raise InvalidFilter(
-                f"{self.resource.name}.{name}() takes {', '.join(sorted(declared)) or 'nothing'}"
-                + (f"; unknown: {', '.join(unknown)}" if unknown else '')
-                + (f"; missing: {', '.join(missing)}" if missing else ''))
-        _refuse_out_of_bounds(f'{self.resource.name}.{name}()', spec.params, params)
-        return spec
+        return checked_action(self.resource, name, params)
 
     def _acted(self, spec, result):
-        if spec.returns == 'nothing' or not isinstance(result, dict):
-            return None
-        if spec.message is not None:
-            return _from_wire(FieldSpec(name=spec.name, type=spec.message), result)
-        return self._model(**result)
+        return acted(self._model, spec, result)
 
     def act(self, name, pk, idempotency_key=None, **params):
         """Run the action ``name`` on the record ``pk``: the record after it, or ``None``.

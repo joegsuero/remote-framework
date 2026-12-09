@@ -11,7 +11,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "contract and the CLI work without it.") from error
 
 from .backends import build_backend
-from .backends.exceptions import BackendError
+from .backends.exceptions import BackendError, ConfigurationError
 from .config import SETTINGS, service_settings
 from .context import current_context
 from .exceptions import RemoteConnectionError
@@ -57,6 +57,20 @@ def build_backend_for_model(model, overrides=None):
 
     backend_name = getattr(model, 'remote_backend', None)
     if backend_name is None and config is not None:
+        # The transport first, as client() chooses it: a gRPC section means
+        # gRPC whatever backend class the settings name for HTTP.
+        from .client import transport_of
+        if transport_of(config) == 'grpc':
+            contract = getattr(model, 'remote_contract', None)
+            if contract is None:
+                raise ConfigurationError(
+                    f"{model.__name__} is a RemoteModel written by hand, which speaks "
+                    f"HTTP, and REMOTE_SERVICES[{service!r}] says gRPC. Declare it with "
+                    f"contract= to use the service's transport (ADR-031), or give it "
+                    f"an HTTP section of its own with remote_service")
+            from .backends.grpc_backend import GrpcBackend
+            return GrpcBackend(contract, lock=config.get_value('REMOTE_MODEL_PROTOBUF_LOCK'),
+                               **kwargs)
         backend_name = config.get_value('REMOTE_MODEL_BACKEND')
     return build_backend(backend_name, **kwargs)
 
@@ -157,8 +171,16 @@ class RemoteManager(models.Manager):
             self._backends.clear()
 
     def get_queryset(self):
-        """Django hook to get the base QuerySet instance."""
+        """Django hook to get the base QuerySet instance.
+
+        A model declared with ``contract=`` gets the generated client's
+        queryset, which refuses what the contract does not declare before
+        the request (ADR-031).
+        """
         backend = self.get_backend()
+        if getattr(self.model, 'resource', None) is not None:
+            from .client import ContractQuerySet
+            return ContractQuerySet(self.model, backend=backend)
         return RemoteQuerySet(self.model, backend=backend)
 
     def create(self, **kwargs):
