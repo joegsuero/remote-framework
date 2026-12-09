@@ -574,10 +574,12 @@ def _link(url, limit, offset):
 
 
 def _once(request):
-    """A write's ``Idempotency-Key`` and its caller, as DRF authenticated it."""
+    """A write's ``Idempotency-Key`` and its caller: the key id that signed it
+    (``RemoteSignatureMiddleware``), else the user DRF authenticated."""
+    caller = getattr(request, 'signed_by', None)
     user = getattr(request, 'user', None)
-    caller = (getattr(user, 'pk', None) or str(user)
-              if getattr(user, 'is_authenticated', False) else None)
+    if caller is None and getattr(user, 'is_authenticated', False):
+        caller = getattr(user, 'pk', None) or str(user)
     return {'idempotency_key': request.headers.get('Idempotency-Key'), 'caller': caller}
 
 

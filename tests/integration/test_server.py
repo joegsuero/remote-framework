@@ -757,3 +757,19 @@ def test_serve_answers_the_health_route_and_only_for_reading(mount):
     assert answer.status_code == 200
     assert answer.json() == {'status': 'ok', 'service': 'catalogo', 'version': 'v1'}
     assert client.post('/api/_health').status_code == 405
+
+
+def test_a_writes_caller_is_who_signed_it_else_the_user():
+    # ADR-028: a key is scoped by caller, so one service's key never answers
+    # another's request; behind the signature middleware DRF has no user.
+    from types import SimpleNamespace
+
+    from remote_framework.server import _once
+    user = SimpleNamespace(is_authenticated=True, pk=7)
+    signed = SimpleNamespace(signed_by='pedidos', user=None, headers={'Idempotency-Key': 'k'})
+    logged = SimpleNamespace(user=user, headers={})
+    anonymous = SimpleNamespace(user=SimpleNamespace(is_authenticated=False), headers={})
+
+    assert _once(signed) == {'idempotency_key': 'k', 'caller': 'pedidos'}
+    assert _once(logged)['caller'] == 7
+    assert _once(anonymous)['caller'] is None

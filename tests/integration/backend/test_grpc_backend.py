@@ -110,8 +110,10 @@ class TestChoosingTheTransport:
 class TestTheProfileStillDecides:
     @override_settings(REMOTE_MODEL_SECURITY_PROFILE='public')
     def test_plaintext_grpc_is_refused_where_https_is_required(self):
-        with pytest.raises(SecurityError, match='HTTPS is required'):
-            backend('grpc://almacen.example:9001').get(_model(), 1)
+        # At once, and in gRPC's words: the check every request makes would
+        # speak of an http URL nobody wrote.
+        with pytest.raises(SecurityError, match='plaintext gRPC.*Use grpcs://'):
+            backend('grpc://almacen.example:9001')
 
     @override_settings(REMOTE_MODEL_SECURITY_PROFILE='public')
     def test_a_plaintext_port_is_not_opened_where_https_is_required(self):
@@ -360,3 +362,4 @@ def test_timestamps_survive_a_real_round_trip(served):
     message = b.record(marca, {'id': 1, 'cuando': moment.isoformat()})
     back = b.record_values(marca, b.message('Marca').FromString(message.SerializeToString()))
     assert datetime.datetime.fromisoformat(back['cuando']) == moment
+

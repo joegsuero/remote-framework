@@ -270,6 +270,14 @@ what they are.
 
 ### Changed
 
+- **Plaintext gRPC under a profile that requires TLS is refused when the
+  backend is built**, naming `grpcs://`. It used to be refused at the first
+  call, in words about an `http` URL nobody wrote.
+- **DRF scopes an `Idempotency-Key` by the key id that signed the request**
+  (`request.signed_by`), then by the authenticated user. Behind
+  `RemoteSignatureMiddleware` DRF has no user, so every caller shared one
+  scope (ADR-028).
+
 - **`idempotency_key` is a reserved field and parameter name**: the generated
   client takes it as the write's key.
 

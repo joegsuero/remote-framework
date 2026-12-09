@@ -277,6 +277,15 @@ class GrpcBackend(HttpBackend):
                 f'a gRPC backend needs a grpcs:// or grpc:// URL, not {url!r}')
         self.grpc_url = url.rstrip('/')
         super().__init__(*args, base_url=http_equivalent(self.grpc_url), **kwargs)
+        if self.security_profile.require_https and not self.grpc_url.startswith('grpcs://'):
+            # Said here, in gRPC's words: the check every request makes
+            # would only speak of an 'http' URL nobody wrote.
+            from ..exceptions import SecurityError
+            raise SecurityError(
+                f"{self.grpc_url} is plaintext gRPC, and the {self.security_profile.name!r} "
+                f"profile requires TLS: anyone on the path could read and rewrite every "
+                f"call. Use grpcs://, or the 'internal' profile inside a mesh that "
+                f"encrypts for you")
         if not self.tls.verify:
             raise ConfigurationError(
                 'TLS verification cannot be turned off for gRPC: grpcio has no such '
