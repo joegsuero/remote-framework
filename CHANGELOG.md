@@ -15,6 +15,11 @@ what they are.
 
 ### Fixed
 
+- **A `RemoteModel(contract=...)` over gRPC finds its committed protobuf
+  lock.** It handed the backend the contract's spec, which does not know the
+  module the lock sits next to, so every such model without `protobuf_lock`
+  in its settings refused to build. It now keeps the `@service` class in
+  `remote_contract`. Found by the microservices demo.
 - **An action no longer loses a concurrent write.** `ResourceHandler.act`
   read the record, ran the implementation and wrote what it returned, with
   nothing tying the three together: two reservations at once read the same

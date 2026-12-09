@@ -196,6 +196,21 @@ class TestDeclaredFromAContract:
         assert not Existencia._meta.managed
         assert Existencia.check() == []
 
+    def test_over_grpc_it_finds_the_lock_next_to_the_contracts_module(self, settings):
+        # The committed lock is looked for beside the module that declares the
+        # @service class; handed only the spec, the backend could not know
+        # where, and every model without lock= in its settings failed.
+        import os
+        settings.REMOTE_SERVICES = {'almacen': {'url': 'grpc://127.0.0.1:1'}}
+        Existencia.objects.reset_backend()
+        try:
+            with pytest.raises(Exception) as caught:
+                Existencia.objects.get_backend()
+        finally:
+            Existencia.objects.reset_backend()
+        expected = os.path.join(os.path.dirname(__file__), 'almacen.v2.lock.json')
+        assert f'has no protobuf lock ({expected})' in str(caught.value)
+
     def test_the_fields_are_the_contracts_and_no_others(self):
         names = [f.name for f in Existencia._meta.fields]
         # No `id`: RemoteModel's default key field is not this contract's key.

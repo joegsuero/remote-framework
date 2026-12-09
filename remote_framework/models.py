@@ -112,7 +112,9 @@ def _from_contract(name, attrs, contract):
     if not hasattr(meta, 'managed'):
         meta = type('Meta', (meta,), {'managed': False})
     attrs['Meta'] = meta
-    attrs.update(resource=resource, remote_contract=service, pk_field=resource.pk.name,
+    # The @service class, not its spec: the protobuf lock is found next to the
+    # module that declares it, which a spec does not know.
+    attrs.update(resource=resource, remote_contract=service_class, pk_field=resource.pk.name,
                  remote_service=service.name,
                  remote_endpoint=collection_path(service, resource).lstrip('/'))
     return attrs
@@ -202,7 +204,7 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
 
     #: The ``ResourceSpec`` of a model declared with ``contract=``, else None.
     resource = None
-    #: Its ``ServiceSpec``.
+    #: Its ``@service`` class (``contract_of()`` gives the ``ServiceSpec``).
     remote_contract = None
 
     class Meta:
