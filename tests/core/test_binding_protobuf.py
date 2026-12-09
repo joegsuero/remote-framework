@@ -11,7 +11,7 @@ import pytest
 
 pytest.importorskip('google.protobuf')
 
-from remote_framework import Field, Resource, action, contract_of, service  # noqa: E402
+from remote_framework import Field, Message, Resource, action, contract_of, service  # noqa: E402
 from remote_framework.binding.protobuf import (  # noqa: E402
     ProtobufBinding,
     dump_lock,
@@ -148,6 +148,113 @@ class TestTheMessages:
 
         with pytest.raises(ContractError, match='ProductoPage'):
             make_lock(Raro)
+
+
+class Paso(Message):
+    cuando: datetime.datetime
+    nota: Optional[str]
+
+
+class Envio(Message):
+    calle: str
+    importe: Decimal
+    pasos: list[Paso] = Field(default=[])
+
+
+def pedidos():
+    @service(name='pedidos', version='v1')
+    class Pedidos:
+        class Pedido(Resource, operations=['get', 'create']):
+            id: int = Field(pk=True)
+            envio: Optional[Envio] = Field(default=None)
+            pasos: list[Paso] = Field(default=[])
+
+            @action()
+            def rastrear(self, desde: Paso) -> Envio: ...
+
+    return Pedidos
+
+
+class TestMessagesOfTheContract:
+    """ADR-030: each Message is a protobuf message of its own name."""
+
+    @pytest.fixture
+    def b(self):
+        declared = pedidos()
+        return ProtobufBinding(declared, make_lock(declared))
+
+    def test_each_one_is_a_message_the_lock_numbers(self):
+        lock = make_lock(pedidos())
+        assert lock['messages']['Envio'] == {'calle': 1, 'importe': 2, 'pasos': 3}
+        assert lock['messages']['Paso'] == {'cuando': 1, 'nota': 2}
+
+    def test_the_proto_file_says_so(self):
+        text = to_proto(pedidos(), make_lock(pedidos()))
+        assert 'message Envio {\n  string calle = 1;\n  string importe = 2;\n' \
+               '  repeated Paso pasos = 3;\n}' in text
+        assert '  Envio envio = 2;\n  repeated Paso pasos = 3;' in text
+        assert 'rpc RastrearPedido(RastrearPedidoRequest) returns (Envio);' in text
+
+    def test_protoc_compiles_it(self, tmp_path):
+        pytest.importorskip('grpc_tools')
+        import grpc_tools
+        (tmp_path / 'pedidos').mkdir()
+        (tmp_path / 'pedidos' / 'v1.proto').write_text(to_proto(pedidos(), make_lock(pedidos())))
+        include = str(__import__('pathlib').Path(grpc_tools.__file__).parent / '_proto')
+        result = subprocess.run(
+            [sys.executable, '-m', 'grpc_tools.protoc', f'-I{tmp_path}', f'-I{include}',
+             f'--python_out={tmp_path}', 'pedidos/v1.proto'], capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+
+    def test_a_record_holding_them_round_trips_at_any_depth(self, b):
+        pedido = contract_of(pedidos()).resource('Pedido')
+        wire = {'id': 1, 'pasos': [{'cuando': '2024-01-01T10:00:00+00:00', 'nota': None}],
+                'envio': {'calle': 'Mayor 1', 'importe': '9.99', 'pasos': [
+                    {'cuando': '2024-01-02T10:00:00+00:00', 'nota': 'salió'}]}}
+        message = b.record(pedido, wire)
+        assert message.envio.pasos[0].cuando.seconds == 1704189600     # a Timestamp
+        assert b.record_values(pedido, b.message('Pedido').FromString(
+            message.SerializeToString())) == wire
+
+    def test_an_absent_optional_message_is_null(self, b):
+        pedido = contract_of(pedidos()).resource('Pedido')
+        message = b.record(pedido, {'id': 1, 'envio': None, 'pasos': []})
+        assert not message.HasField('envio')
+        assert b.record_values(pedido, message) == {'id': 1, 'envio': None, 'pasos': []}
+
+    def test_an_answer_and_a_parameter_are_built_the_same_way(self, b):
+        answer = b.to_message('Envio', {'calle': 'A', 'importe': '1', 'pasos': []})
+        request = b.to_message('RastrearPedidoRequest', {
+            'pk': 1, 'desde': {'cuando': '2024-01-01T10:00:00+00:00', 'nota': None}})
+        assert (answer.calle, request.desde.cuando.seconds) == ('A', 1704103200)
+
+    def test_a_message_named_as_a_generated_one_is_refused(self):
+        class PedidoPage(Message):
+            n: int
+
+        @service(name='raro', version='v1')
+        class Raro:
+            class Pedido(Resource):
+                id: int = Field(pk=True)
+                pagina: Optional[PedidoPage]
+
+        with pytest.raises(ContractError, match='PedidoPage'):
+            make_lock(Raro)
+
+    def test_every_random_contract_builds_and_compiles_into_a_binding(self):
+        import random
+
+        from tests.contracts import random_service
+        rng = random.Random(3)
+        for attempt in range(60):
+            spec = random_service(rng)
+            try:
+                binding = ProtobufBinding(spec, make_lock(spec))
+            except ContractError as error:
+                # A random name can clash with a generated one; nothing else may.
+                assert all('two protobuf messages' in p for p in error.problems), attempt
+                continue
+            assert lock_problems(spec, binding.lock) == [], attempt
 
 
 class TestTheProtoFile:

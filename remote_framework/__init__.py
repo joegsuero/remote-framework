@@ -17,6 +17,7 @@ __all__ = [
     # The contract
     'service',
     'Resource',
+    'Message',
     'Field',
     'contract_of',
     'action',
@@ -94,7 +95,7 @@ def __getattr__(name):
     if name in ('MockBackend', 'mock_remote_model'):
         from . import testing
         return getattr(testing, name)
-    if name in ('service', 'Resource', 'Field', 'contract_of', 'action'):
+    if name in ('service', 'Resource', 'Message', 'Field', 'contract_of', 'action'):
         from . import contract
         return getattr(contract, name)
     if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded'):

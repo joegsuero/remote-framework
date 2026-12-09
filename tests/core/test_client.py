@@ -10,7 +10,7 @@ from typing import Optional
 
 import pytest
 
-from remote_framework import Field, Resource, action, service
+from remote_framework import Field, Message, Resource, action, contract_of, service
 from remote_framework.exceptions import InvalidFilter, RemoteAPIError, RemoteValidationError
 from remote_framework.testing import fake
 
@@ -191,6 +191,84 @@ class TestValueConstraints:
         with pytest.raises(RemoteValidationError) as caught:
             almacen.client().Existencia.create(sku='TRN-2', cantidad='muchas')
         assert caught.value.status_code == 400 and len(almacen.calls) == 1
+
+
+class Renglon(Message):
+    producto: int
+    cantidad: int = Field(ge=1)
+    precio: Decimal = Field(default=Decimal('0'))
+
+
+class Recibo(Message):
+    total: Decimal
+    renglones: list[Renglon]
+
+
+class TestMessages:
+    """ADR-030: answered as instances of the declared Message, judged before leaving."""
+
+    @service(name='ventas', version='v1')
+    class Ventas:
+        class Pedido(Resource, operations=['get', 'create']):
+            id: int = Field(pk=True)
+            renglones: list[Renglon]
+
+            @action()
+            def cobrar(self, propina: Optional[Renglon] = None) -> Recibo: ...
+
+    @pytest.fixture
+    def ventas(self):
+        def cobrar(record, propina):
+            lines = record['renglones'] + ([propina] if propina else [])
+            return {'total': sum(r['precio'] * r['cantidad'] for r in lines),
+                    'renglones': lines}
+        return fake(self.Ventas, actions={'Pedido': {'cobrar': cobrar}})
+
+    def test_a_record_holds_instances_of_the_declared_message(self, ventas):
+        pedidos = ventas.client().Pedido
+        created = pedidos.create(renglones=[Renglon(producto=1, cantidad=2,
+                                                    precio=Decimal('1.25'))])
+        line = pedidos.get(created.id).renglones[0]
+        assert type(line) is Renglon
+        assert (line.cantidad, line.precio) == (2, Decimal('1.25'))
+
+    def test_a_dict_is_sent_as_well_as_an_instance(self, ventas):
+        created = ventas.client().Pedido.create(renglones=[{'producto': 1, 'cantidad': 1}])
+        assert created.renglones == [Renglon(producto=1, cantidad=1)]
+
+    def test_an_action_answers_an_instance_of_its_message(self, ventas):
+        pedidos = ventas.client().Pedido
+        pk = pedidos.create(renglones=[Renglon(producto=1, cantidad=2, precio=Decimal(3))]).id
+        recibo = pedidos.cobrar(pk, propina=Renglon(producto=9, cantidad=1, precio=Decimal(1)))
+
+        assert type(recibo) is Recibo
+        assert recibo.total == Decimal(7) and [r.producto for r in recibo.renglones] == [1, 9]
+
+    def test_what_a_message_rules_out_never_leaves(self, ventas):
+        with pytest.raises(RemoteValidationError) as caught:
+            ventas.client().Pedido.create(renglones=[Renglon(producto=1, cantidad=1),
+                                                     {'producto': 1, 'cantidad': 0}])
+        assert caught.value.status_code is None and ventas.calls == []
+        assert caught.value.error_dict == {
+            'renglones': ['element 1: cantidad: less than its minimum of 1 (ge)']}
+
+    def test_a_contract_read_from_openapi_answers_the_class_that_says_the_same(self, ventas):
+        from remote_framework.client import client
+        from remote_framework.openapi import from_openapi, to_openapi
+        read = from_openapi(to_openapi(contract_of(self.Ventas)))
+        pedidos = client(read, backend=ventas.client().backend).Pedido
+        line = pedidos.create(renglones=[{'producto': 1, 'cantidad': 3}]).renglones[0]
+        assert type(line) is Renglon
+
+    def test_a_message_nobody_declared_is_a_plain_value(self):
+        # Read from a document with no class behind it.
+        from remote_framework.client import _from_wire
+        from remote_framework.contract import FieldSpec, MessageSpec
+        suelto = MessageSpec(name='Suelto', fields=[FieldSpec(name='n', type=int)])
+        value = _from_wire(FieldSpec(name='x', type=suelto), {'n': 3})
+        assert (type(value).__name__, value.n, value.as_dict()) == ('Suelto', 3, {'n': 3})
+        assert repr(value) == '<Suelto>' and value == _from_wire(
+            FieldSpec(name='x', type=suelto), {'n': 3})
 
 
 class TestAMemberWithAComma:

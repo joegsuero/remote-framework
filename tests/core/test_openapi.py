@@ -35,6 +35,7 @@ from remote_framework.contract import (
     SCALAR_TYPES,
     Field,
     FieldSpec,
+    Message,
     Resource,
     ResourceSpec,
     ServiceSpec,
@@ -466,6 +467,109 @@ class TestValueConstraints:
         for schema in document['components']['schemas'].values():
             if field in schema.get('properties', {}):
                 schema['properties'][field].update(written)
+        problems = problems_importing(document)
+        assert any(expected in problem for problem in problems), problems
+
+
+class Linea(Message):
+    producto: int = Field(ref='catalogo.Producto')
+    cantidad: int = Field(ge=1)
+    nota: str = Field(default='')
+
+
+class Direccion(Message):
+    calle: str
+    cp: Optional[str]
+
+
+class Cotizacion(Message):
+    total: Decimal
+    lineas: list[Linea]
+
+
+class TestMessages:
+    """ADR-030: a component of its own, referred to by every field that holds it."""
+
+    @staticmethod
+    def pedidos():
+        @service(name='pedidos', version='v1')
+        class Pedidos:
+            class Pedido(Resource, operations=['list', 'get', 'create', 'update']):
+                id: int = Field(pk=True)
+                lineas: list[Linea]
+                envio: Optional[Direccion] = Field(default=None)
+                historial: Optional[list[Direccion]] = Field(read_only=True)
+
+                @action()
+                def cotizar(self, destino: Direccion) -> Cotizacion: ...
+
+        return contract_of(Pedidos)
+
+    def schemas(self):
+        return to_openapi(self.pedidos())['components']['schemas']
+
+    def test_a_message_is_a_component_marked_as_one(self):
+        assert self.schemas()['Linea'] == {
+            'type': 'object', 'x-remote-message': True,
+            'properties': {
+                'producto': {'type': 'integer', 'format': 'int64',
+                             'x-remote-ref': 'catalogo.Producto'},
+                'cantidad': {'type': 'integer', 'format': 'int64', 'minimum': 1},
+                'nota': {'type': 'string', 'default': ''}},
+            'description': 'A Linea: a structure without identity.',
+            'required': ['producto', 'cantidad']}
+
+    def test_a_field_refers_to_it_alone_in_a_list_or_or_null(self):
+        properties = self.schemas()['Pedido']['properties']
+        ref = '#/components/schemas/'
+        assert properties['lineas'] == {'type': 'array', 'items': {'$ref': ref + 'Linea'}}
+        assert properties['envio'] == {'anyOf': [{'$ref': ref + 'Direccion'},
+                                                 {'type': 'null'}]}
+        assert properties['historial'] == {'type': ['array', 'null'],
+                                           'items': {'$ref': ref + 'Direccion'},
+                                           'readOnly': True}
+
+    def test_an_action_answers_with_a_reference_to_its_message(self):
+        operation = to_openapi(self.pedidos())['paths']['/v1/pedidos/{id}/cotizar/']['post']
+        assert operation['responses']['200']['content']['application/json']['schema'] == {
+            '$ref': '#/components/schemas/Cotizacion'}
+
+    def test_it_is_valid_and_reads_back_as_the_same_contract(self):
+        validate(to_openapi(self.pedidos()))
+        assert from_openapi(to_openapi(self.pedidos())) == self.pedidos()
+
+    def test_a_value_json_schema_accepts_is_one_the_contract_accepts(self):
+        # The document is what other tools validate with: it has to agree.
+        from remote_framework.wire import value_problem
+        document = to_openapi(self.pedidos())
+        lineas = self.pedidos().resource('Pedido').field('lineas')
+        # The field's schema, with the components its $ref points into.
+        schema = {'$ref': '#/components/x', 'components': {
+            **document['components'],
+            'x': document['components']['schemas']['Pedido']['properties']['lineas']}}
+        for value in ([{'producto': 1, 'cantidad': 1, 'nota': ''}],
+                      [{'producto': 1, 'cantidad': 0, 'nota': ''}],
+                      [{'producto': 'x', 'cantidad': 1, 'nota': ''}]):
+            accepted = jsonschema.Draft202012Validator(schema).is_valid(value)
+            assert accepted == (value_problem(lineas, value) is None), value
+
+    @pytest.mark.parametrize('change, expected', [
+        (lambda d: d['components']['schemas']['Linea'].pop('x-remote-message'),
+         "refers to 'Linea', which is not a schema marked x-remote-message"),
+        (lambda d: d['components']['schemas']['Pedido']['properties']['lineas'].update(
+            items={'$ref': 'https://example.com/linea.json'}),
+         'this reads references to its own components only'),
+        (lambda d: d['components']['schemas']['Linea'].update(required=['producto']),
+         'schema Linea: its required fields are not the ones'),
+        (lambda d: d['components']['schemas']['Linea']['properties'].update(
+            otra={'$ref': '#/components/schemas/Cotizacion'}) or
+            d['components']['schemas']['Cotizacion']['properties'].update(
+                lineas={'type': 'array', 'items': {'$ref': '#/components/schemas/Linea'}}),
+         'Linea -> Cotizacion -> Linea holds itself'),
+    ])
+    def test_a_message_written_otherwise_is_refused(self, change, expected):
+        document = to_openapi(self.pedidos())
+        change(document)
         problems = problems_importing(document)
         assert any(expected in problem for problem in problems), problems
 

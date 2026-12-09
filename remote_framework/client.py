@@ -33,7 +33,14 @@ import types
 import warnings
 
 from .binding.rest import parse_value
-from .contract import ServiceSpec, _is_value_of, constraint_problem, contract_of
+from .contract import (
+    FieldSpec,
+    ServiceSpec,
+    _is_value_of,
+    constraint_problem,
+    contract_of,
+    message_class,
+)
 from .exceptions import ConfigurationError, InvalidFilter, RemoteValidationError
 from .openapi import collection_path, filter_parameters
 from .query import RemoteQuerySet
@@ -50,9 +57,41 @@ def _from_wire(spec, value):
 
 
 def _one_from_wire(spec, value):
+    if spec.message is not None:
+        # An instance of the declared Message, as a record is one of its
+        # Resource: `pedido.lineas[0].cantidad` (ADR-030).
+        values = {field.name: _from_wire(field, value.get(field.name))
+                  for field in spec.message.fields}
+        return _value_class(spec.message)(**values)
     if spec.type in (bool, int, float, str):
         return value
     return parse_value(spec, str(value))
+
+
+_VALUE_CLASSES = {}
+
+
+def _value_class(message):
+    """The class a message is answered as: its declaration, or for one read
+    from OpenAPI a plain class with its fields."""
+    declared = message_class(message)
+    if declared is not None:
+        return declared
+    if message not in _VALUE_CLASSES:
+        def __init__(self, **values):
+            for field in message.fields:
+                setattr(self, field.name, values.get(field.name))
+
+        def as_dict(self):
+            from .contract import _plain
+            return {field.name: _plain(getattr(self, field.name)) for field in message.fields}
+
+        _VALUE_CLASSES[message] = type(message.name, (), {
+            '__init__': __init__, 'as_dict': as_dict, '__remote_message__': True,
+            '__eq__': lambda self, other: type(other) is type(self)
+            and other.as_dict() == self.as_dict(),
+            '__hash__': None, '__repr__': lambda self: f'<{message.name}>'})
+    return _VALUE_CLASSES[message]
 
 
 class _ResourceModel:
@@ -93,24 +132,41 @@ def _refuse_out_of_bounds(subject, specs, values):
     """
     errors = {}
     for spec in specs:
-        value = values.get(spec.name)
-        if value is None or not (spec.constrained or spec.choices):
-            continue
-        items = value if spec.many and isinstance(value, (list, tuple)) else [value]
-        for item in items:
-            if not _is_value_of(spec.type, item):
-                continue
-            problem = ('not one of the choices the contract lists'
-                       if spec.choices and item not in spec.choices
-                       else constraint_problem(spec, item))
-            if problem:
-                errors[spec.name] = [problem]
-                break
+        problem = _out_of_bounds(spec, values.get(spec.name))
+        if problem:
+            errors[spec.name] = [problem]
     if errors:
         raise RemoteValidationError(
             f'{subject}: not sent, the contract rules out '
             + '; '.join(f'{name} ({messages[0]})' for name, messages in errors.items()),
             response_data=errors)
+
+
+def _out_of_bounds(spec, value):
+    """Why the contract rules ``value`` out, judged from here, or ``None``."""
+    if value is None:
+        return None
+    items = value if spec.many and isinstance(value, (list, tuple)) else [value]
+    for index, item in enumerate(items):
+        if spec.message is not None:
+            # Inside a message too: a line with cantidad=0 never leaves.
+            if hasattr(item, 'as_dict'):
+                item = item.as_dict()
+            if not isinstance(item, dict):
+                continue
+            inner = [f'{field.name}: {problem}' for field in spec.message.fields
+                     for problem in [_out_of_bounds(field, item.get(field.name))] if problem]
+            if inner:
+                return (f'element {index}: ' if spec.many else '') + '; '.join(inner)
+            continue
+        if not (spec.constrained or spec.choices) or not _is_value_of(spec.type, item):
+            continue
+        problem = ('not one of the choices the contract lists'
+                   if spec.choices and item not in spec.choices
+                   else constraint_problem(spec, item))
+        if problem:
+            return problem
+    return None
 
 
 def _keyed(idempotency_key):
@@ -303,6 +359,8 @@ class ResourceClient:
     def _acted(self, spec, result):
         if spec.returns == 'nothing' or not isinstance(result, dict):
             return None
+        if spec.message is not None:
+            return _from_wire(FieldSpec(name=spec.name, type=spec.message), result)
         return self._model(**result)
 
     def act(self, name, pk, idempotency_key=None, **params):

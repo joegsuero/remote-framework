@@ -19,6 +19,9 @@ the server, the client and the fakes share. The reasons behind them are in
   :mod:`remote_framework.querystring` sends it.
 - A ``Decimal`` is a string, a ``datetime`` is RFC 3339 with its offset, and a
   nullable field is ``[type, "null"]``.
+- A Message is a component schema of its own name, marked
+  ``x-remote-message``, which the fields that hold it refer to with ``$ref``
+  (ADR-030).
 
 The same contract always produces the same document, byte for byte, so the
 exported file can be committed and its diff read.
@@ -43,6 +46,7 @@ from .contract import (
     NO_DEFAULT,
     ActionSpec,
     FieldSpec,
+    MessageSpec,
     ResourceSpec,
     ServiceSpec,
     _service_identity_problems,
@@ -143,6 +147,8 @@ def to_openapi(service):
     for resource in service.resources:
         schemas.update(_resource_schemas(resource))
         paths.update(_resource_paths(service, resource))
+    for message in service.messages:
+        schemas[message.name] = _message_schema(message)
 
     schemas[ERROR_SCHEMA] = {
         'type': 'object',
@@ -191,6 +197,14 @@ def _value_schema(field, nullable=None):
         # `deprecated` is what OpenAPI tools show; the reason, which they
         # have nowhere to put, travels beside it.
         'deprecated': True, 'x-remote-deprecated': field.deprecated}
+    if field.message is not None:
+        # A reference has no `type` to add "null" to: a nullable one is
+        # either the message or null.
+        if field.many:
+            schema = {'type': ['array', 'null'] if nullable else 'array', 'items': schema}
+        elif nullable:
+            schema = {'anyOf': [schema, {'type': 'null'}]}
+        return {**schema, **deprecation}
     if field.many:
         schema = {'type': 'array', 'items': schema}
     elif nullable and field.choices:
@@ -214,6 +228,8 @@ def _item_schema(field, constraints=True):
     ``constraints=False`` for a filter's value: ``cantidad__lt=0`` is a fair
     question about a field that is never below 1, with an empty answer.
     """
+    if field.message is not None:
+        return _ref(field.message.name)
     schema = dict(TYPE_SCHEMAS[field.type])
     if field.max_length is not None:
         schema['maxLength'] = field.max_length
@@ -302,6 +318,35 @@ def _resource_schemas(resource):
             description=f'The fields changing a {resource.name} may carry; '
                         f'none is required.')
     return schemas
+
+
+def _message_schema(message):
+    """A message as a component: its fields, their defaults, what is required.
+
+    One schema for both directions, since nothing in a message is read-only:
+    ``required`` is what a write has to send, and an answer carries every
+    field anyway.
+    """
+    properties = {}
+    for field in message.fields:
+        schema = _value_schema(field)
+        if field.has_default:
+            schema['default'] = _json_default(field)
+        properties[field.name] = schema
+    schema = {'type': 'object', 'x-remote-message': True, 'properties': properties,
+              'description': f'A {message.name}: a structure without identity.'}
+    required = [field.name for field in message.fields if field.required]
+    if required:
+        schema['required'] = required
+    return schema
+
+
+def _json_default(field):
+    if field.default is None:
+        return None
+    if field.many:
+        return [_json_value(item) for item in field.default]
+    return _json_value(field.default)
 
 
 def _params_schema(resource, act):
@@ -407,10 +452,14 @@ def _resource_paths(service, resource):
 
 
 def _action_operation(resource, act):
-    responses = (
-        {'200': _json_response(f'The {resource.name}, after {act.name}.',
-                               _ref(resource.name))}
-        if act.returns == 'record' else {'204': {'description': 'Done.'}})
+    if act.message is not None:
+        responses = {'200': _json_response(f'What {act.name} answers.',
+                                           _ref(act.message.name))}
+    elif act.returns == 'record':
+        responses = {'200': _json_response(f'The {resource.name}, after {act.name}.',
+                                           _ref(resource.name))}
+    else:
+        responses = {'204': {'description': 'Done.'}}
     responses['400'] = _json_response('The parameters were refused.',
                                       _ref(VALIDATION_ERROR_SCHEMA))
     responses['404'] = _not_found(resource)
@@ -596,6 +645,12 @@ class _Reader:
         schemas = self._mapping(schemas, 'components.schemas')
         paths = self._mapping(self.document.get('paths', {}), 'paths')
 
+        self._message_schemas = {name: schema for name, schema in schemas.items()
+                                 if isinstance(schema, dict)
+                                 and schema.get('x-remote-message') is True}
+        self._messages, self._reading = {}, []
+        for name in self._message_schemas:
+            self._message(name, f'schema {name}')
         declared = self._declared_resources(schemas)
         served = self._served_paths(declared, paths)
         resources = [self._resource(name, declared[name], served.get(name, {}),
@@ -653,7 +708,77 @@ class _Reader:
     def _declared_resources(self, schemas):
         """Resource name -> its schema. Generated schemas carry a dot."""
         return {name: schema for name, schema in schemas.items()
-                if '.' not in name}
+                if '.' not in name and name not in self._message_schemas}
+
+    # --- messages (ADR-030) ---
+
+    def _message(self, name, where):
+        """The :class:`MessageSpec` of the schema ``name``, or ``None`` after a problem."""
+        if name in self._messages:
+            return self._messages[name]
+        if name in self._reading:
+            self.problems.append(f"{where}: {' -> '.join(self._reading + [name])} holds "
+                                 f"itself; a message cannot, since it travels whole")
+            return None
+        schema = self._message_schemas.get(name)
+        if schema is None:
+            self.problems.append(f"{where}: refers to {name!r}, which is not a schema "
+                                 f"marked x-remote-message in this document")
+            return None
+        self._reading.append(name)
+        try:
+            spec = self._read_message(name, schema)
+        finally:
+            self._reading.pop()
+        self._messages[name] = spec
+        return spec
+
+    def _read_message(self, name, schema):
+        where = f'schema {name}'
+        properties = self._mapping(schema.get('properties', {}), f'{where}.properties')
+        defaults = {key: value['default'] for key, value in properties.items()
+                    if isinstance(value, dict) and 'default' in value}
+        fields = [self._field(where, key, value, None, {}, set(), set(), defaults)
+                  for key, value in properties.items()]
+        if None in fields:
+            return None
+        try:
+            spec = MessageSpec(name=name, fields=fields)
+        except ContractError as error:
+            self.problems += [f'{where}: {problem}' for problem in error.problems]
+            return None
+        if sorted(schema.get('required', [])) != sorted(f.name for f in fields if f.required):
+            self.problems.append(f"{where}: its required fields are not the ones their "
+                                 f"defaults and nullability imply")
+        return spec
+
+    def _held_message(self, where, schema):
+        """``(message, nullable, many)`` when ``schema`` holds a message;
+        ``None`` when it holds something else; ``_INVALID`` after a problem."""
+        nullable = many = False
+        options = schema.get('anyOf')
+        if isinstance(options, list):
+            refs = [o for o in options if isinstance(o, dict) and '$ref' in o]
+            if len(options) == 2 and len(refs) == 1 and {'type': 'null'} in options:
+                schema, nullable = refs[0], True
+            else:
+                return None
+        if schema.get('type') in ('array', ['array', 'null']):
+            items = schema.get('items')
+            if not (isinstance(items, dict) and '$ref' in items):
+                return None
+            many, nullable = True, schema.get('type') == ['array', 'null']
+            schema = items
+        ref = schema.get('$ref')
+        if not isinstance(ref, str):
+            return None
+        prefix = '#/components/schemas/'
+        if not ref.startswith(prefix):
+            self.problems.append(f"{where}: refers to {ref}; this reads references to "
+                                 f"its own components only")
+            return _INVALID
+        message = self._message(ref[len(prefix):], where)
+        return _INVALID if message is None else (message, nullable, many)
 
     def _served_paths(self, declared, paths):
         """Resource name -> {operation: (method, path, operation object)}."""
@@ -714,6 +839,13 @@ class _Reader:
             where = f'POST {path}'
             responses = self._mapping(operation.get('responses', {}), where)
             returns = 'record' if '200' in responses else 'nothing'
+            answer = (((responses.get('200') or {}).get('content') or {})
+                      .get('application/json') or {}).get('schema') or {}
+            if isinstance(answer, dict) and answer.get('$ref', '').rsplit('/', 1)[-1] \
+                    in self._message_schemas:
+                returns = self._message(answer['$ref'].rsplit('/', 1)[-1], where)
+                if returns is None:
+                    continue
             body = (operation.get('requestBody') or {}).get('content', {}) \
                 .get('application/json', {}).get('schema', {})
             params = []
@@ -853,6 +985,22 @@ class _Reader:
     def _field(self, where, name, schema, pk, lookups, searchable, orderable,
                defaults):
         schema = self._mapping(schema, f'{where}.{name}')
+        held = self._held_message(f'{where}.{name}', schema)
+        if held is _INVALID:
+            return None
+        if held is not None:
+            message, nullable, many = held
+            default = NO_DEFAULT
+            if name in defaults:
+                default = () if defaults[name] == [] else defaults[name]
+            try:
+                return FieldSpec(
+                    name=name, type=message, nullable=nullable, many=many,
+                    read_only=(schema.get('readOnly') is True if self.binding >= 2 else None),
+                    default=default, deprecated=schema.get('x-remote-deprecated'))
+            except ContractError as error:
+                self.problems += [f'{where}: {problem}' for problem in error.problems]
+                return None
         written = schema.get('type')
         nullable = isinstance(written, list) and 'null' in written
         if nullable:

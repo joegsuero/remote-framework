@@ -130,7 +130,7 @@ def test_requirements_file_is_utf8_readable():
     'Instrumentation', 'Span', 'TraceContext', 'set_instrumentation',
     'TLSConfig', 'SpiffeVerifier', 'ConfigurationError',
     'ServiceToken', 'TokenManager', 'RequestSigner', 'SignatureVerifier',
-    'service', 'Resource', 'Field', 'contract_of', 'ContractError',
+    'service', 'Resource', 'Message', 'Field', 'contract_of', 'ContractError',
     'InvalidFilter',
 ])
 def test_public_names_are_reachable_from_the_root_package(name):

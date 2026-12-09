@@ -278,6 +278,36 @@ by equality only; a list is neither filtered, searched nor ordered, since what
 "contains" means for a list differs between databases. In Django a list is a
 `JSONField`.
 
+### Messages
+
+```python
+class Linea(Message):
+    producto: int = Field(ref="catalogo.Producto")
+    cantidad: int = Field(ge=1)
+    precio: Decimal = Field(default=Decimal("0"))
+
+class Cotizacion(Message):
+    total: Decimal
+    lineas: list[Linea]
+
+class Pedido(Resource, operations=["get", "create"]):
+    id: int = Field(pk=True)
+    lineas: list[Linea]
+    envio: Optional[Direccion] = Field(default=None)
+
+    @action()
+    def cotizar(self, recargo: Decimal = Decimal("0")) -> Cotizacion: ...
+```
+
+A `Message` is a structure without identity: fields and their rules, no key,
+no URL. It can be a field, an action parameter or what an action answers. It
+is written whole and stored in a JSON column (a `JSONField` in Django), so it
+is not filtered by what is inside. Every server judges it field by field and
+names the element that fails (`element 1: cantidad: less than its minimum of
+1 (ge)`); the generated client answers `Linea(...)` instances and accepts
+them or plain dicts. An action that answers a message returns it, or
+`(changes, message)` when it also changes the record.
+
 ### Constraints and initial values
 
 ```python

@@ -492,6 +492,8 @@ class GrpcBackend(HttpBackend):
     def _acted(self, model, action, message):
         if action.returns == 'nothing':
             return None
+        if action.message is not None:
+            return self.protobuf.from_message(message, action.message.fields)
         return self.protobuf.record_values(model.resource, message)
 
     def act(self, model, remote_id, action, params, idempotency_key=None):

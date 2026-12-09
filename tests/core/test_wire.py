@@ -10,7 +10,7 @@ from decimal import Decimal
 
 import pytest
 
-from remote_framework.contract import FieldSpec, ResourceSpec
+from remote_framework.contract import FieldSpec, MessageSpec, ResourceSpec
 from remote_framework.wire import record_problems
 
 
@@ -112,3 +112,29 @@ def test_a_problem_never_quotes_the_value():
 def test_something_that_is_not_a_record_is_a_problem():
     assert record_problems(resource(int), ['id', 1]) == [
         'the record is not a JSON object']
+
+
+DIRECCION = MessageSpec(name='Direccion', fields=[
+    FieldSpec(name='calle', type=str, min_length=1),
+    FieldSpec(name='cp', type=str, nullable=True),
+    FieldSpec(name='coords', type=float, many=True, default=[])])
+
+
+@pytest.mark.parametrize('value, expected', [
+    ({'calle': 'Mayor', 'cp': None, 'coords': [1.0]}, []),
+    ({'calle': 'Mayor', 'cp': None, 'coords': [], 'piso': 3}, []),    # open, as a record
+    ('Mayor', ['valor: not a JSON object, as a Direccion is']),
+    ({'calle': '', 'coords': ['x']},
+     ['valor: a Direccion with calle shorter than its min_length of 1; cp missing; '
+      'coords an element is not a number']),
+    ({'calle': None, 'cp': None, 'coords': []},
+     ['valor: a Direccion with calle null, and it never is']),
+])
+def test_a_message_is_judged_field_by_field(value, expected):
+    # ADR-030: as a record is, every declared field there, extra keys allowed.
+    assert problems(DIRECCION, value) == expected
+
+
+def test_a_list_of_messages_is_judged_element_by_element():
+    assert problems(DIRECCION, [{'calle': 'A', 'cp': None, 'coords': []}, 3], many=True) == [
+        'valor: an element is not a JSON object, as a Direccion is']

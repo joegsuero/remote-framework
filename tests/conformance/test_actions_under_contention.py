@@ -20,7 +20,7 @@ import pytest
 from remote_framework.exceptions import ConfigurationError
 from remote_framework.handler import Conflict, MemoryStore, ResourceHandler, Store
 from remote_framework.server import DjangoStore
-from tests.conformance.test_servers import PRODUCTO, rows, sqlalchemy_store
+from tests.conformance.test_servers import PRODUCTO, destino, rows, sqlalchemy_store
 from tests.serverapp.models import Producto as Tabla
 
 
@@ -52,7 +52,8 @@ def take_one(record, motivo=''):
 
 
 def handler(store, implementation, retries=None):
-    built = ResourceHandler(PRODUCTO, store, actions={'cerrar': implementation})
+    built = ResourceHandler(PRODUCTO, store, actions={'cerrar': implementation,
+                                                       'destino': destino})
     built.conflict_retries = retries
     return built
 
@@ -175,7 +176,8 @@ class TestAStoreThatCannotWriteConditionally:
 
     def test_it_cannot_serve_an_action(self):
         with pytest.raises(ConfigurationError, match=r'expected.*erase the first'):
-            ResourceHandler(PRODUCTO, self.Plain(), actions={'cerrar': take_one})
+            ResourceHandler(PRODUCTO, self.Plain(),
+                            actions={'cerrar': take_one, 'destino': destino})
 
     def test_it_still_serves_a_resource_without_actions(self):
         from remote_framework import Field, Resource, contract_of, service

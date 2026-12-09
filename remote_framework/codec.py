@@ -81,6 +81,9 @@ def default(value):
         return str(value)
     if isinstance(value, enum.Enum):
         return value.value
+    if getattr(value, '__remote_message__', False):
+        # A contract Message (ADR-030): its fields, encoded in turn.
+        return value.as_dict()
     django_value = _django_value(value)
     if django_value is not _NOT_DJANGO:
         return django_value

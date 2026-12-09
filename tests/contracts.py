@@ -21,6 +21,7 @@ from remote_framework.contract import (
     SCALAR_TYPES,
     ActionSpec,
     FieldSpec,
+    MessageSpec,
     ResourceSpec,
     ServiceSpec,
 )
@@ -96,6 +97,28 @@ def draw_field(rng, name, field_type, listable, pk=False, writable=True):
                     if field_type is str and rng.random() < 0.5 else None))
 
 
+def draw_message(rng, name, depth=0):
+    """A Message (ADR-030): fields of any type, now and then another message
+    inside, never anything a message refuses (a key, read-only, a filter)."""
+    fields = [dataclasses.replace(draw_field(rng, f'parte{n}', rng.choice(SCALAR_TYPES), False),
+                                  read_only=False)
+              for n in range(rng.randint(1, 4))]
+    if depth < 1 and rng.random() < 0.4:
+        fields.append(holding(rng, 'detalle', draw_message(rng, f'{name}Detalle', depth + 1)))
+    return MessageSpec(name=name, fields=fields)
+
+
+def holding(rng, name, message, writable=True):
+    """A field holding ``message``: one, Optional, or a list, now and then
+    with the one default a message field may have."""
+    many = rng.random() < 0.4
+    nullable = rng.random() < 0.3
+    extra = {}
+    if writable and rng.random() < 0.3 and (many or nullable):
+        extra['default'] = () if many else None
+    return FieldSpec(name=name, type=message, many=many, nullable=nullable, **extra)
+
+
 def random_service(rng):
     """A valid contract drawn at random: any type, nullability, lookup,
     capability and subset of operations the contract admits."""
@@ -116,6 +139,13 @@ def random_service(rng):
                   and rng.random() < 0.4 else field
                   for field in fields]
         fields.insert(rng.randint(0, len(fields)), pk)
+        # Messages (ADR-030), held by a field now and then.
+        messages = [draw_message(rng, f'Mensaje{index}{n}') for n in range(rng.choice([0, 1, 2]))]
+        for n, message in enumerate(messages):
+            if rng.random() < 0.6:
+                field = holding(rng, f'estructura{n}', message, writable=writable)
+                fields.append(dataclasses.replace(field, read_only=rng.random() < 0.2
+                                                  and not field.has_default))
         pages = {}
         if listable and rng.random() < 0.5:
             pages['max_page_size'] = rng.randint(1, 5000)
@@ -126,9 +156,11 @@ def random_service(rng):
             params = [dataclasses.replace(
                 draw_field(rng, f'param{n}', rng.choice(SCALAR_TYPES), False),
                 read_only=False) for n in range(rng.randint(0, 3))]
+            if messages and rng.random() < 0.4:
+                params.append(holding(rng, 'datos', rng.choice(messages)))
+            returns = rng.choice(['record', 'nothing'] + messages[:1])
             actions.append(ActionSpec(name=f'accion{number}', params=params,
-                                      returns=rng.choice(['record', 'nothing']),
-                                      idempotent=rng.random() < 0.5))
+                                      returns=returns, idempotent=rng.random() < 0.5))
         resources.append(ResourceSpec(name=f'Recurso{index}', fields=fields,
                                       operations=operations, actions=actions, **pages))
         targets.setdefault(pk.type, []).append(f'Recurso{index}')

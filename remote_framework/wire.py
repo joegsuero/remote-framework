@@ -61,6 +61,8 @@ def value_problem(field, value):
 
 
 def _one(field, value):
+    if field.message is not None:
+        return _message_problem(field.message, value)
     problem = _CHECKS[field.type](field, value)
     if problem is None and field.choices and value not in field.choices:
         # Never the value itself: problems end up in logs.
@@ -71,6 +73,28 @@ def _one(field, value):
         return constraint_problem(
             field, decimal.Decimal(value) if field.type is decimal.Decimal else value)
     return problem
+
+
+def _message_problem(message, value):
+    """Why a value breaks a message, field by field, or ``None`` (ADR-030).
+
+    As a record: every field it declares is there, and keys it does not
+    declare are allowed, so adding a field to a message stays compatible.
+    """
+    if not isinstance(value, dict):
+        return f'not a JSON object, as a {message.name} is'
+    problems = []
+    for field in message.fields:
+        if field.name not in value:
+            problems.append(f'{field.name} missing')
+        elif value[field.name] is None:
+            if not field.nullable:
+                problems.append(f'{field.name} null, and it never is')
+        else:
+            problem = value_problem(field, value[field.name])
+            if problem:
+                problems.append(f'{field.name} {problem}')
+    return f'a {message.name} with ' + '; '.join(problems) if problems else None
 
 
 def _boolean(field, value):

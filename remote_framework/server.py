@@ -66,7 +66,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "framework, and one of them is not installed. Install the server extra: "
         "pip install 'django-remote-framework[server]'") from error
 
-from .binding.rest import HEALTH_PATH, QueryRefused, parse_list, parse_value
+from .binding.rest import HEALTH_PATH, QueryRefused, parse_list
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
 from .exceptions import ConfigurationError
 from .handler import (  # noqa: F401 -- ContractViolation re-exported
@@ -78,6 +78,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     ResourceHandler,
     Store,
     deprecation_headers,
+    from_json,
     to_wire,
 )
 from .idempotency import store_for
@@ -242,15 +243,16 @@ def _field_problems(resource, field, model):
         return _relation_problems(where, field, model, column)
 
     kind = column.get_internal_type()
-    if field.many:
+    if field.stored_as_json:
+        what = 'a list' if field.many else f'a {field.message.name}'
         if kind != 'JSONField':
-            return [f'{where}: the contract says it is a list, and '
-                    f'{model.__name__}.{field.name} is a {kind}. A list is '
-                    f'stored in a JSONField, each element in its wire form']
+            return [f'{where}: the contract says it is {what}, and '
+                    f'{model.__name__}.{field.name} is a {kind}. It is '
+                    f'stored in a JSONField, in its wire form']
         if column.null and not field.nullable:
-            return [f'{where}: the column admits NULL and the contract says the '
-                    f'list is never null. Make the column NOT NULL, or declare '
-                    f'it Optional[list[...]]']
+            return [f'{where}: the column admits NULL and the contract says '
+                    f'{what} is never null there. Make the column NOT NULL, or '
+                    f'declare it Optional[...]']
         return []
     holds = MODEL_FIELD_TYPES.get(kind)
     if holds is None:
@@ -379,17 +381,16 @@ class DjangoStore(Store):
 
     @staticmethod
     def _stored(spec, value):
-        # A list lives in a JSONField in its wire form, so that a list of
-        # decimals or dates survives JSON; read back as Python values.
-        if spec.many and value is not None:
-            return [parse_value(spec, item) if isinstance(item, str)
-                    and spec.type is not str else item for item in value]
+        # A list or a message lives in a JSONField in its wire form, so that a
+        # decimal or a date inside survives JSON; read back as Python values.
+        if spec.stored_as_json:
+            return from_json(spec, value)
         return value
 
     def _column_values(self, values):
         out = dict(values)
         for spec in self.resource.fields:
-            if spec.many and out.get(spec.name) is not None:
+            if spec.stored_as_json and out.get(spec.name) is not None:
                 out[spec.name] = to_wire(spec, out[spec.name])
         return {self._attnames.get(name, name): value for name, value in out.items()}
 
@@ -446,8 +447,8 @@ class DjangoStore(Store):
         lock closes, and SQLite has none (``select_for_update`` is a no-op
         there). The cost is that ``save()``, its signals and an overridden
         ``_save`` do not run for an action's write; ``auto_now`` columns are
-        set here as ``save()`` would. List fields (``JSONField``) are left out
-        of the condition, as in every store.
+        set here as ``save()`` would. Lists and messages (``JSONField``) are
+        left out of the condition, as in every store.
         """
         columns = self._column_values(values)
         for field in self.model._meta.concrete_fields:
@@ -455,7 +456,7 @@ class DjangoStore(Store):
                 columns[field.attname] = django_now()
         condition = {self.resource.pk.name: pk}
         scalars = {name: value for name, value in expected.items()
-                   if not self.resource.field(name).many}
+                   if not self.resource.field(name).stored_as_json}
         for column, value in self._column_values(scalars).items():
             if value is None:
                 condition[f'{column}__isnull'] = True

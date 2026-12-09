@@ -270,6 +270,13 @@ what they are.
 
 ### Changed
 
+- **An action's implementation gets a deep copy of the record**, and
+  `MemoryStore` hands out and keeps deep copies. A nested value edited in
+  place inside a shallow copy reached the answer without being stored.
+- **A `Resource` used as a field's type** is refused with
+  `Field(ref='Categoria')` as the advice, now that a nested structure has its
+  own name (`Message`).
+
 - **Plaintext gRPC under a profile that requires TLS is refused when the
   backend is built**, naming `grpcs://`. It used to be refused at the first
   call, in words about an `http` URL nobody wrote.
@@ -399,6 +406,18 @@ what they are.
 
 ### Added
 
+- **Messages: structures without identity in the contract** (ADR-030).
+  `class Linea(Message)` declares fields as a resource does, without a key or
+  operations. A message can be a field (`lineas: list[Linea]`, `envio:
+  Optional[Direccion]`), an action parameter, or what an action answers
+  (`-> Cotizacion`; the implementation returns it, or `(changes, message)`).
+  It is written whole, stored in a JSON column in its wire form, and judged
+  field by field everywhere a field is: the handler names the element and the
+  field (`element 1: cantidad: ...`), every answer is checked, and the
+  generated client judges before sending and answers instances of the
+  declared class. Exported to OpenAPI as a `components` schema with
+  `x-remote-message` and read back; a nested protobuf message, in the lock;
+  `contract diff` compares it field by field where it is used.
 - **A reference to another service** (ADR-029): `Field(ref='catalogo.Producto')`.
   Checked for its spelling only (the other contract is not here), exported as
   `x-remote-ref` and read back. This service's own name with a dot is refused;

@@ -338,8 +338,13 @@ jobs:
           mkdir -p /tmp/project
           cat > /tmp/project/shop_contracts.py <<'PY'
           from decimal import Decimal
+          from typing import Optional
 
-          from remote_framework import Field, Resource, service
+          from remote_framework import Field, Message, Resource, service
+
+
+          class Direccion(Message):
+              calle: str = Field(min_length=1)
 
 
           @service(name="catalogo", version="v1")
@@ -347,6 +352,7 @@ jobs:
               class Producto(Resource):
                   id: int = Field(pk=True, filterable=["in"])
                   precio: Decimal = Field(filterable=["lt"])
+                  envio: Optional[Direccion]
           PY
           cd /tmp/project
           /tmp/clean/bin/remote export --openapi shop_contracts:Catalogo -o openapi.json
@@ -360,6 +366,7 @@ jobs:
           names = [p["name"] for p in
                    document["paths"]["/v1/productos/"]["get"]["parameters"]]
           assert "id__in" in names and "exclude__precio__lt" in names, names
+          assert document["components"]["schemas"]["Direccion"]["x-remote-message"]
 
           # And the document reads back as the very contract it came from.
           import shop_contracts

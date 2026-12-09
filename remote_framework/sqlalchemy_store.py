@@ -41,10 +41,9 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "Install the sqlalchemy extra: pip install 'django-remote-framework[sqlalchemy]'"
     ) from error
 
-from .binding.rest import parse_value
 from .contract import _TYPE_NAMES, ResourceSpec, contract_of
 from .exceptions import ConfigurationError
-from .handler import Conflict, InvalidInput, Store, to_wire
+from .handler import Conflict, InvalidInput, Store, from_json, to_wire
 
 #: The SQLAlchemy type classes that hold each contract type. Checked with
 #: isinstance, so a dialect's subclass (postgresql.UUID) counts.
@@ -88,9 +87,8 @@ class SQLAlchemyStore(Store):
         for spec in self.resource.fields:
             value = row._mapping[spec.name]
             if value is not None:
-                if spec.many:
-                    value = [parse_value(spec, item) if isinstance(item, str)
-                             and spec.type is not str else item for item in value]
+                if spec.stored_as_json:
+                    value = from_json(spec, value)
                 elif spec.type is datetime.datetime and value.tzinfo is None:
                     value = value.replace(tzinfo=_UTC)
                 elif spec.type is decimal.Decimal and not isinstance(value, decimal.Decimal):
@@ -103,7 +101,7 @@ class SQLAlchemyStore(Store):
         for name, value in values.items():
             spec = self.resource.field(name)
             column = self.table.c[name]
-            if value is not None and spec.many:
+            if value is not None and spec.stored_as_json:
                 value = to_wire(spec, value)
             elif (value is not None and spec.type is datetime.datetime
                   and not getattr(column.type, 'timezone', False)):
@@ -184,14 +182,15 @@ class SQLAlchemyStore(Store):
         """The write, and with ``expected`` only where the row still holds it.
 
         One ``UPDATE ... WHERE pk = ? AND col = ?``: atomic in every database,
-        with no lock held between reading and writing (ADR-024). List fields
-        live in a JSON column, whose equality no portable SQL offers, so they
-        are left out of the condition; the scalar fields around them are not.
+        with no lock held between reading and writing (ADR-024). Lists and
+        messages live in a JSON column, whose equality no portable SQL offers,
+        so they are left out of the condition; the scalar fields around them
+        are not.
         """
         condition = [self._pk == pk]
         if expected:
             scalars = {name: value for name, value in expected.items()
-                       if not self.resource.field(name).many}
+                       if not self.resource.field(name).stored_as_json}
             # `== None` is rendered as IS NULL by SQLAlchemy, which is what
             # a null read back has to match (`= NULL` is never true).
             condition += [self.table.c[name] == value
@@ -236,10 +235,14 @@ def _problems(resource, table):
             problems.append(f'{where}: {table.name} has no column {spec.name}')
             continue
         column = table.c[spec.name]
-        if spec.many:
+        if spec.stored_as_json:
             if not isinstance(column.type, sa.JSON):
-                problems.append(f'{where}: a list is stored in a JSON column, and '
-                                f'{spec.name} is {column.type!r}')
+                problems.append(f'{where}: a {"list" if spec.many else spec.message.name} '
+                                f'is stored in a JSON column, and {spec.name} is '
+                                f'{column.type!r}')
+            elif column.nullable and not spec.nullable and not column.primary_key:
+                problems.append(f'{where}: the column admits NULL and the contract says it '
+                                f'is never null, so a row holding one could never be sent')
             continue
         if not isinstance(column.type, _COLUMN_TYPES[spec.type]):
             problems.append(f'{where}: the contract says {_TYPE_NAMES[spec.type]}, and the '

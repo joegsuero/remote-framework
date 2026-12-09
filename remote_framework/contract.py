@@ -186,6 +186,8 @@ NO_DEFAULT = _NoDefault()
 def _type_name(value):
     if isinstance(value, type) and value in _TYPE_NAMES:
         return _TYPE_NAMES[value]
+    if isinstance(value, MessageSpec):
+        return value.name
     # A generic alias such as list[int] pretends to be a class on 3.9 and 3.10,
     # and would print as plain "list".
     if typing.get_origin(value) is None and isinstance(value, type):
@@ -428,7 +430,8 @@ def _flag_problems(name, **flags):
 class FieldSpec:
     """One field of a resource, as the contract states it.
 
-    ``type`` is one of :data:`SCALAR_TYPES`; ``nullable`` says whether the value
+    ``type`` is one of :data:`SCALAR_TYPES`, or a :class:`MessageSpec` for a
+    structure without identity (ADR-030); ``nullable`` says whether the value
     may be null. ``lookups`` is always a tuple in the order of :data:`LOOKUPS`,
     whatever order it was given in, so two specs allowing the same lookups
     compare and print the same.
@@ -501,6 +504,17 @@ class FieldSpec:
         return self.default is not NO_DEFAULT
 
     @property
+    def message(self):
+        """The :class:`MessageSpec` the field holds, or ``None`` for a scalar."""
+        return self.type if isinstance(self.type, MessageSpec) else None
+
+    @property
+    def stored_as_json(self):
+        """Whether a database keeps it in a JSON column, in its wire form:
+        a list, or a message (ADR-016, ADR-030)."""
+        return self.many is True or self.message is not None
+
+    @property
     def ref_service(self):
         """The other service a reference points into, or ``None`` (ADR-029)."""
         if isinstance(self.ref, str) and '.' in self.ref:
@@ -534,6 +548,8 @@ class FieldSpec:
                                    orderable=self.orderable,
                                    read_only=self.read_only, many=self.many)
 
+        if isinstance(self.type, MessageSpec):
+            return problems + self._message_problems()
         if self.type not in SCALAR_TYPES:
             problems.append(_unsupported_type(name, self.type))
             # Every rule below depends on the type.
@@ -575,6 +591,43 @@ class FieldSpec:
             problems += self._choice_constraint_problems()
             problems += self._default_problems(type_name)
             problems += self._initial_problems(type_name)
+        return problems
+
+    def _message_problems(self):
+        """What a field holding a message cannot be (ADR-030)."""
+        name, message = self.name, self.type.name
+        problems = []
+        if self.pk is True:
+            problems.append(f"{name}: a primary key is one scalar value, not a {message}")
+        if not _is_collection(self.lookups) or self.lookups or self.searchable is True \
+                or self.orderable is True:
+            problems.append(
+                f"{name}: a {message} can be neither filtered, searched nor ordered by: "
+                f"it is stored as one JSON value, whose parts no portable SQL reaches")
+        if self.choices:
+            problems.append(f"{name}: choices go on the fields of {message}")
+        given = [option for option in CONSTRAINTS if getattr(self, option) is not None]
+        if given:
+            problems.append(f"{name}: {', '.join(given)} constrain a value of {message}'s "
+                            f"own fields; declare them there")
+        if self.ref is not None:
+            problems.append(f"{name}: a reference holds a key, and a {message} is a "
+                            f"structure; declare ref= on the field of it that holds one")
+        if self.has_initial:
+            problems.append(f"{name}: a {message} has no initial value; the server "
+                            f"stores what it computes")
+        problems += _deprecation_problems(name, self.deprecated)
+        if self.has_default and self.read_only is True:
+            problems.append(f"{name}: it is read-only, so no write carries it and a "
+                            f"default would never apply")
+        elif self.has_default:
+            empty = () if self.many is True else None
+            if self.default != empty or (empty is None and self.nullable is not True):
+                problems.append(
+                    f"{name}: the default of a {message} field is "
+                    + ("an empty list" if self.many is True else
+                       "None, on an Optional one")
+                    + ": a structure's defaults live on its own fields")
         return problems
 
     def _constraint_problems(self, type_name):
@@ -817,12 +870,77 @@ class FieldSpec:
 
 
 @dataclass(frozen=True)
+class MessageSpec:
+    """A structure without identity, held by a field, a parameter or an
+    action's answer: the lines of an order, an address, a quote (ADR-030).
+
+    Its fields are written whole with the record or the call that carries
+    them: none is a key, none is read-only, none is filtered on. A message may
+    hold other messages, and lists of them.
+    """
+
+    name: str
+    fields: tuple
+
+    def __post_init__(self):
+        fields = tuple(self.fields) if _is_collection(self.fields) else None
+        problems = list(_resource_name_problems(self.name))
+        if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
+            problems.append('fields must be a list of FieldSpec')
+        else:
+            if not fields:
+                problems.append('it has no fields, so it would always travel empty')
+            problems += _message_field_problems(fields)
+        if problems:
+            raise ContractError(f'message {self.name!r}', problems)
+        object.__setattr__(self, 'fields', fields)
+
+    def field(self, name):
+        for candidate in self.fields:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(f"{self.name} has no field {name!r}; it has "
+                       f"{', '.join(f.name for f in self.fields)}")
+
+    def messages(self):
+        """Every message this one holds, at any depth, itself last."""
+        found = {}
+        for field in self.fields:
+            if field.message is not None:
+                for inner in field.message.messages():
+                    found.setdefault(inner.name, inner)
+        found.setdefault(self.name, self)
+        return list(found.values())
+
+
+def _message_field_problems(fields):
+    problems = []
+    for field in fields:
+        if field.pk:
+            problems.append(f"{field.name}: a message has no identity, so no key; "
+                            f"a structure with one is a resource")
+        if field.read_only:
+            problems.append(f"{field.name}: a message is written whole; make the "
+                            f"field that holds it read-only instead")
+        if field.lookups or field.searchable or field.orderable:
+            problems.append(f"{field.name}: nothing inside a message is filtered, "
+                            f"searched or ordered by")
+        if field.has_initial:
+            problems.append(f"{field.name}: initial= is for a read-only field of a "
+                            f"resource")
+    names = [f.name for f in fields]
+    problems += [f"field {n!r} is declared more than once"
+                 for n in sorted({n for n in names if names.count(n) > 1})]
+    return problems
+
+
+@dataclass(frozen=True)
 class ActionSpec:
     """An operation on one record that is not CRUD: ``POST .../{pk}/<name>/``.
 
     ``params`` are the body, as fields (``read_only`` and ``pk`` never apply).
-    ``returns`` is ``'record'`` -- the record, as it stands after the action --
-    or ``'nothing'``. ``idempotent`` says repeating it is safe, which is what
+    ``returns`` is ``'record'`` -- the record, as it stands after the action --,
+    ``'nothing'``, or a :class:`MessageSpec` the action answers with (ADR-030). ``idempotent`` says repeating it is safe, which is what
     lets the client retry it after a network failure (ADR-018).
     """
 
@@ -847,8 +965,9 @@ class ActionSpec:
             names = [p.name for p in params]
             problems += [f'parameter {n!r} is declared more than once'
                          for n in sorted({n for n in names if names.count(n) > 1})]
-        if self.returns not in ('record', 'nothing'):
-            problems.append(f"returns is 'record' or 'nothing', not {self.returns!r}")
+        if not (isinstance(self.returns, MessageSpec) or self.returns in ('record', 'nothing')):
+            problems.append(f"returns is 'record', 'nothing' or a message, not "
+                            f"{self.returns!r}")
         problems += _flag_problems(self.name, idempotent=self.idempotent)
         if problems:
             raise ContractError(f'action {self.name!r}', problems)
@@ -856,6 +975,11 @@ class ActionSpec:
 
     def param(self, name):
         return next(p for p in self.params if p.name == name)
+
+    @property
+    def message(self):
+        """The :class:`MessageSpec` it answers with, or ``None``."""
+        return self.returns if isinstance(self.returns, MessageSpec) else None
 
 
 def action(_function=None, *, idempotent=False):
@@ -980,6 +1104,42 @@ class ServiceSpec:
             f"service {self.name} {self.version} has no resource {name!r}; it "
             f"has {', '.join(r.name for r in self.resources)}")
 
+    @property
+    def messages(self):
+        """Every message the service uses, by name, inner ones first (ADR-030).
+
+        Derived from the resources, so it cannot list one nobody uses, nor
+        miss one somebody does.
+        """
+        return _messages_of(self.resources)
+
+    def message(self, name):
+        for candidate in self.messages:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(f"service {self.name} {self.version} uses no message {name!r}")
+
+
+def _holders(resources):
+    """``(where, FieldSpec or MessageSpec)``: every field, parameter and answer
+    of the resources that can hold a message."""
+    for resource in resources:
+        for field in resource.fields:
+            yield f'{resource.name}.{field.name}', field.message
+        for act in resource.actions:
+            for param in act.params:
+                yield f'{resource.name}.{act.name}() {param.name}', param.message
+            yield f'{resource.name}.{act.name}()', act.message
+
+
+def _messages_of(resources):
+    found = {}
+    for _where, message in _holders(resources):
+        if message is not None:
+            for inner in message.messages():
+                found.setdefault(inner.name, inner)
+    return tuple(found.values())
+
 
 def _sunset_problems(deprecated, sunset):
     if sunset is None:
@@ -1018,33 +1178,42 @@ def _service_identity_problems(name, version):
     return problems
 
 
+def _referring_fields(resources):
+    """``(where, field)`` for every field that may hold a reference: the
+    resources' own, and those of every message they use, at any depth."""
+    for resource in resources:
+        for field in resource.fields:
+            yield f'{resource.name}.{field.name}', field
+    for message in _messages_of(resources):
+        for field in message.fields:
+            yield f'{message.name}.{field.name}', field
+
+
 def _reference_problems(resources, service_name=None):
     """Every ``ref`` names a resource of the service, by a key of its type."""
     by_name = {resource.name: resource for resource in resources}
     problems = []
-    for resource in resources:
-        for field in resource.fields:
-            if field.ref is not None and field.ref_service == service_name:
-                problems.append(
-                    f"{resource.name}.{field.name}: {field.ref} is in this service; "
-                    f"write ref={field.ref.split('.', 1)[1]!r}, so one resource is "
-                    f"never named two ways")
-                continue
-            if field.ref is None or field.ref_service is not None:
-                continue    # another service's: nothing here to check it against
-            target = by_name.get(field.ref)
-            where = f'{resource.name}.{field.name}'
-            if target is None:
-                problems.append(
-                    f"{where} refers to {field.ref}, which this service does not "
-                    f"declare. A resource of another service is named with its "
-                    f"service: ref='catalogo.{field.ref}'")
-            elif target.pk.type is not field.type:
-                problems.append(
-                    f"{where} holds a {_TYPE_NAMES[field.type]}, and "
-                    f"{target.name}.{target.pk.name} is a "
-                    f"{_TYPE_NAMES[target.pk.type]}: a reference holds the key "
-                    f"of what it refers to")
+    for where, field in _referring_fields(resources):
+        if field.ref is not None and field.ref_service == service_name:
+            problems.append(
+                f"{where}: {field.ref} is in this service; "
+                f"write ref={field.ref.split('.', 1)[1]!r}, so one resource is "
+                f"never named two ways")
+            continue
+        if field.ref is None or field.ref_service is not None:
+            continue    # another service's: nothing here to check it against
+        target = by_name.get(field.ref)
+        if target is None:
+            problems.append(
+                f"{where} refers to {field.ref}, which this service does not "
+                f"declare. A resource of another service is named with its "
+                f"service: ref='catalogo.{field.ref}'")
+        elif target.pk.type is not field.type:
+            problems.append(
+                f"{where} holds a {_TYPE_NAMES[field.type]}, and "
+                f"{target.name}.{target.pk.name} is a "
+                f"{_TYPE_NAMES[target.pk.type]}: a reference holds the key "
+                f"of what it refers to")
     return problems
 
 
@@ -1056,6 +1225,7 @@ def _service_resource_problems(resources, service_name=None):
         return ["it declares no resources, so it has nothing to serve"]
 
     problems = _reference_problems(resources, service_name)
+    problems += _message_name_problems(resources)
     seen = {}
     for resource in resources:
         key = resource.name.lower()
@@ -1071,6 +1241,38 @@ def _service_resource_problems(resources, service_name=None):
     return problems
 
 
+def _message_name_problems(resources):
+    """One name, one structure: two messages called the same, or a message
+    called as a resource, would be one schema and one protobuf message for
+    two different things."""
+    problems = []
+    taken = {resource.name.lower(): ('resource', resource.name, None)
+             for resource in resources}
+    for where, holder in _holders(resources):
+        if holder is None:
+            continue
+        for message in holder.messages():
+            kind, name, spec = taken.setdefault(message.name.lower(),
+                                                ('message', message.name, message))
+            if kind == 'resource':
+                problem = (f"{where}: the message {message.name} is named as the "
+                           f"resource {name}; a schema and a protobuf message would "
+                           f"be both. Rename the message")
+            elif spec is not message:
+                if spec == message:
+                    continue
+                problem = (f"{where}: two different messages are called "
+                           f"{message.name}" if name == message.name else
+                           f"{where}: the messages {name} and {message.name} differ only "
+                           f"in case")
+                problem += "; each name is one structure"
+            else:
+                continue
+            if problem not in problems:
+                problems.append(problem)
+    return problems
+
+
 def _unsupported_type(name, value):
     if isinstance(value, Field):
         return (f"{name}: the annotation resolved to the field itself, which "
@@ -1078,12 +1280,16 @@ def _unsupported_type(name, value):
                 f"(date: date = Field()). Refer to the type some other way, "
                 f"such as through its module: import datetime; "
                 f"date: datetime.date")
+    if isinstance(value, type) and issubclass(value, Resource):
+        return (f"{name}: {value.__name__} is a resource, which has an identity of its "
+                f"own; a field holds its key: {name}: int = Field(ref="
+                f"{value.__name__!r}). A structure without identity is a Message")
     supported = ', '.join(_TYPE_NAMES[t] for t in SCALAR_TYPES)
     return (f"{name}: {_type_name(value)} is not a type a contract can carry. "
             f"Each field needs one JSON form, an OpenAPI type and a protobuf "
-            f"type, which {supported} have, alone or as Optional[...]. "
-            f"Relations, lists, enums and free-form dicts are not part of the "
-            f"contract yet")
+            f"type, which {supported} have, alone, as Optional[...] or as "
+            f"list[...]; so do enumerations (Literal, Enum) and structures "
+            f"declared as a Message subclass. A free-form dict has none")
 
 
 # --- THE SYNTAX -------------------------------------------------------------
@@ -1210,6 +1416,142 @@ class Resource:
         return f'<{type(self).__name__} {pk}={getattr(self, pk, None)!r}>'
 
 
+class Message:
+    """A structure without identity, declared once and used by name (ADR-030)::
+
+        class Linea(Message):
+            producto: int = Field(ref='catalogo.Producto')
+            cantidad: int = Field(ge=1)
+
+        class Pedido(Resource, operations=['list', 'get', 'create']):
+            id: int = Field(pk=True)
+            lineas: list[Linea]
+
+    Declared at module level, not inside the service: a class body does not
+    see the names of the class around it. A field, an action parameter and an
+    action's answer can hold one, ``Optional[...]`` or ``list[...]``. Its
+    fields take every option a resource field does except the ones that need
+    an identity or a column: ``pk``, ``read_only``, ``initial``, filters.
+
+    An instance is a value of it: what the generated client answers, and what
+    it may send. Fields with a default may be left out.
+    """
+
+    #: How the JSON encoder (``remote_framework.codec``) knows one without
+    #: importing the contract.
+    __remote_message__ = True
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        cls.__remote_contract__ = _message_from_class(cls)
+        _MESSAGE_CLASSES.setdefault(cls.__remote_contract__, cls)
+
+    def __new__(cls, *args, **values):
+        if cls is Message:
+            raise TypeError('Message is the base of a declaration; declare a '
+                            'subclass and build values of that')
+        return super().__new__(cls)
+
+    def __init__(self, *args, **values):
+        if args:
+            raise TypeError(f'{type(self).__name__} takes its fields by name')
+        fields = contract_of(type(self)).fields
+        names = [field.name for field in fields]
+        unknown = sorted(set(values) - set(names))
+        missing = [f.name for f in fields
+                   if f.name not in values and not f.has_default and not f.nullable]
+        if unknown or missing:
+            raise TypeError(
+                f"a {type(self).__name__} has the fields {', '.join(names)}"
+                + (f"; unknown: {', '.join(unknown)}" if unknown else '')
+                + (f"; missing: {', '.join(missing)}" if missing else ''))
+        for field in fields:
+            value = values.get(field.name, field.default if field.has_default else None)
+            # A list default is a tuple in the spec; a value gets its own list.
+            object.__setattr__(self, field.name,
+                               list(value) if field.many and isinstance(value, tuple)
+                               else value)
+
+    def as_dict(self):
+        """Its values by field name; a message inside, as a dict too."""
+        return {field.name: _plain(getattr(self, field.name))
+                for field in contract_of(type(self)).fields}
+
+    def __eq__(self, other):
+        return type(other) is type(self) and other.as_dict() == self.as_dict()
+
+    __hash__ = None   # mutable, like a record
+
+    def __repr__(self):
+        # The name only: a value can hold anything, and reprs end up in logs.
+        return f'<{type(self).__name__}>'
+
+
+#: The class declared for each message, so that the client answers with
+#: instances of it. Keyed by the spec: two declarations saying the same are
+#: interchangeable, and the first one is used.
+_MESSAGE_CLASSES = {}
+
+
+def message_class(spec):
+    """The :class:`Message` subclass declared for ``spec``, or ``None`` (a
+    message read from an OpenAPI document has no class)."""
+    return _MESSAGE_CLASSES.get(spec)
+
+
+def _plain(value):
+    if isinstance(value, Message):
+        return value.as_dict()
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _is_message_class(value):
+    return (isinstance(value, type) and issubclass(value, Message) and value is not Message
+            and isinstance(value.__dict__.get('__remote_contract__'), MessageSpec))
+
+
+def _message_from_class(cls):
+    problems = []
+    if cls.__bases__ != (Message,):
+        bases = ', '.join(base.__qualname__ for base in cls.__bases__)
+        problems.append(f"it inherits from {bases}; a message derives from Message alone, "
+                        f"and declares its fields in full")
+    annotations = _own_annotations(cls)
+    for attr, value in cls.__dict__.items():
+        if attr.startswith('_') or attr in annotations:
+            continue
+        if getattr(value, '__remote_action__', None) is not None:
+            problems.append(f"{attr}: an action acts on a record; a message has none")
+        elif isinstance(value, _METHOD_TYPES):
+            continue
+        else:
+            problem = _stray_attribute_problem(attr, value)
+            if problem:
+                problems.append(problem.replace('A resource', 'A message')
+                                .replace('a resource', 'a message'))
+    fields = []
+    for name, annotation in annotations.items():
+        declared = cls.__dict__.get(name, _UNSET)
+        if declared is _UNSET:
+            declared = Field()
+        elif not isinstance(declared, Field):
+            problems.append(f"{name} has a plain value ({type(declared).__name__}). A "
+                            f"default goes in Field(default=...)")
+            continue
+        spec, field_problems = _field_from_declaration(cls, name, annotation, declared)
+        problems += field_problems
+        if spec is not None:
+            fields.append(spec)
+    if problems:
+        raise ContractError(cls.__qualname__, problems)
+    try:
+        return MessageSpec(name=cls.__name__, fields=tuple(fields))
+    except ContractError as error:
+        raise ContractError(cls.__qualname__, list(error.problems))
+
+
 def _own_annotations(cls):
     # From the class itself: on Python 3.9, `cls.__annotations__` falls
     # through to a base class's when the class declares none of its own.
@@ -1330,6 +1672,8 @@ def _field_from_declaration(cls, name, annotation, declared):
             return None, _field_name_problems(name) + [
                 f"{name}: a list says what it holds: list[int], list[str]"]
         field_type = arguments[0]
+    if _is_message_class(field_type):
+        field_type = field_type.__remote_contract__
     field_type, choices, problem = _enumeration(name, field_type)
     if problem:
         return None, _field_name_problems(name) + [problem]
@@ -1495,8 +1839,8 @@ def _actions_from_class(cls):
                 params.append(spec)
         returns = _action_returns(cls, attr, value, signature)
         if returns is None:
-            problems.append(f'{attr}: an action returns the resource ({cls.__name__}) '
-                            f'or None')
+            problems.append(f'{attr}: an action returns the resource ({cls.__name__}), '
+                            f'a Message, or None')
             continue
         try:
             actions.append(ActionSpec(name=attr, params=tuple(params), returns=returns,
@@ -1512,6 +1856,12 @@ def _action_returns(cls, attr, function, signature):
         return 'nothing'
     if annotation is cls or annotation == cls.__name__:
         return 'record'
+    if isinstance(annotation, str):
+        # A forward reference to a message: looked up where the resource is
+        # declared, as typing would.
+        annotation = vars(sys.modules.get(cls.__module__, types)).get(annotation)
+    if _is_message_class(annotation):
+        return annotation.__remote_contract__
     return None
 
 

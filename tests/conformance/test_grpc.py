@@ -120,6 +120,30 @@ def test_grpc_writes_what_http_writes(pair):
     assert results[0] == results[1]
 
 
+def test_a_message_travels_the_same_on_both(pair):
+    # ADR-030: a nested protobuf message on one side, a JSON object on the
+    # other, the same Direccion instance out of both.
+    from tests.conformance.test_servers import Direccion
+    answers = []
+    for c in pair:
+        created = c.Producto.create(sku='M-1', nombre='Grapa', precio=Decimal('0.2'),
+                                    alta=datetime.datetime(2024, 5, 1, tzinfo=UTC),
+                                    envio=Direccion(calle='Sol 2'))
+        answers.append((created.envio, c.Producto.get(created.id).envio,
+                        c.Producto.get(1).envio, c.Producto.get(2).envio))
+    assert answers[0] == answers[1]
+    assert answers[0][:3] == (Direccion(calle='Sol 2'), Direccion(calle='Sol 2'),
+                              Direccion(calle='Mayor 1', cp='28001'))
+    assert answers[0][3] is None
+
+
+def test_an_action_answers_a_message_the_same_on_both(pair):
+    from tests.conformance.test_servers import Direccion
+    answers = [(c.Producto.destino(1), c.Producto.destino(2)) for c in pair]
+    assert answers[0] == answers[1] == (Direccion(calle='Mayor 1', cp='28001'),
+                                        Direccion(calle='Recogida en tienda'))
+
+
 def test_a_member_with_a_comma_is_one_member_on_both(pair):
     # H-17: a repeated field over gRPC, repeated parameters over HTTP.
     found = []

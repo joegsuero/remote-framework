@@ -12,7 +12,7 @@ from typing import Optional
 
 import pytest
 
-from remote_framework import Field, Resource, action, contract_of
+from remote_framework import Field, Message, Resource, action, contract_of
 from remote_framework.binding.rest import QueryRefused, parse_list
 from remote_framework.exceptions import ConfigurationError
 from remote_framework.handler import (
@@ -396,6 +396,172 @@ class TestInitialValues:
         handler = ResourceHandler(resource, MemoryStore(resource), hooks={'create': apartar})
         assert handler.create({'sku': 'TRN-1'})['reservada'] == 2
         assert seen == [0]
+
+
+class Linea(Message):
+    producto: int
+    cantidad: int = Field(ge=1)
+    precio: Decimal = Field(default=Decimal('0'))
+
+
+class Direccion(Message):
+    calle: str
+    cp: Optional[str]
+
+
+class Cotizacion(Message):
+    total: Decimal
+    lineas: list[Linea]
+
+
+class TestMessages:
+    """ADR-030: a message is parsed field by field, stored whole and checked on the way out."""
+
+    class Pedido(Resource, operations=['get', 'create', 'update']):
+        id: int = Field(pk=True)
+        lineas: list[Linea]
+        envio: Optional[Direccion] = Field(default=None)
+
+        @action()
+        def cotizar(self, recargo: Decimal = Decimal('0')) -> Cotizacion: ...
+
+        @action()
+        def agregar(self, linea: Linea) -> 'Pedido':  # noqa: F821
+            ...
+
+    @staticmethod
+    def cotizar(record, recargo):
+        total = sum(line['precio'] * line['cantidad'] for line in record['lineas']) + recargo
+        return Cotizacion(total=total, lineas=[Linea(**line) for line in record['lineas']])
+
+    @staticmethod
+    def agregar(record, linea):
+        return {'lineas': record['lineas'] + [linea]}
+
+    def handler(self, **actions):
+        resource = contract_of(self.Pedido)
+        self.store = MemoryStore(resource)
+        return ResourceHandler(resource, self.store, actions={
+            'cotizar': actions.get('cotizar', self.cotizar),
+            'agregar': actions.get('agregar', self.agregar)})
+
+    def test_a_write_stores_python_values_and_answers_the_wire_form(self):
+        handler = self.handler()
+        created = handler.create({'lineas': [{'producto': 1, 'cantidad': 2, 'precio': '1.50'}],
+                                  'envio': {'calle': 'Mayor 1'}})
+
+        assert created['lineas'] == [{'producto': 1, 'cantidad': 2, 'precio': '1.50'}]
+        assert created['envio'] == {'calle': 'Mayor 1', 'cp': None}
+        stored = self.store.get(created['id'])
+        assert stored['lineas'][0]['precio'] == Decimal('1.50')
+
+    def test_an_implementation_that_edits_a_message_in_place_changes_nothing(self):
+        # A message is a dict inside the record. With a shallow copy the edit
+        # would reach the record the handler answers with when no changes are
+        # returned: a change shown to the caller and never stored.
+        def careless(record, linea):
+            record['envio']['calle'] = 'Otra 9'
+            record['lineas'][0]['cantidad'] = 7
+        handler = self.handler(agregar=careless)
+        created = handler.create({'lineas': [{'producto': 1, 'cantidad': 2}],
+                                  'envio': {'calle': 'Mayor 1'}})
+        answer = handler.act(str(created['id']), 'agregar',
+                             {'linea': {'producto': 2, 'cantidad': 1}})
+
+        assert answer['envio']['calle'] == 'Mayor 1'
+        assert answer['lineas'][0]['cantidad'] == 2
+        assert answer == handler.get(str(created['id']))
+
+    def test_a_field_left_out_takes_its_default_or_null(self):
+        created = self.handler().create({'lineas': [{'producto': 1, 'cantidad': 2}]})
+        assert created['lineas'][0]['precio'] == '0'
+
+    def test_every_problem_is_named_by_its_element_and_field(self):
+        with pytest.raises(InvalidInput) as caught:
+            self.handler().create({'lineas': [{'producto': 1, 'cantidad': 1},
+                                              {'producto': 'x', 'cantidad': 0}],
+                                   'envio': {'cp': None}})
+        assert caught.value.errors == {
+            'lineas': ['element 1: producto: not an integer; '
+                       'cantidad: less than its minimum of 1 (ge)'],
+            'envio': ['calle: required']}
+
+    @pytest.mark.parametrize('value, expected', [
+        ('Mayor 1', 'not a JSON object, as a Direccion is'),
+        ({'calle': None}, 'calle: may not be null'),
+    ])
+    def test_a_value_that_is_not_one_is_refused(self, value, expected):
+        with pytest.raises(InvalidInput) as caught:
+            self.handler().create({'lineas': [], 'envio': value})
+        assert caught.value.errors == {'envio': [expected]}
+
+    def test_a_key_it_does_not_declare_is_ignored(self):
+        # As a write ignores an undeclared field: a newer client may send one.
+        created = self.handler().create({'lineas': [], 'envio': {'calle': 'A', 'piso': 3}})
+        assert created['envio'] == {'calle': 'A', 'cp': None}
+
+    def test_an_action_answers_with_its_message(self):
+        handler = self.handler()
+        pk = handler.create({'lineas': [{'producto': 1, 'cantidad': 2, 'precio': '1.5'}]})['id']
+
+        answer = handler.act(pk, 'cotizar', {'recargo': '0.5'})
+        assert answer == {'total': '3.5', 'lineas': [
+            {'producto': 1, 'cantidad': 2, 'precio': '1.5'}]}
+
+    def test_an_action_may_change_the_record_and_answer_too(self):
+        def cotizar(record, recargo):
+            return {'envio': {'calle': 'cotizado', 'cp': None}}, {'total': Decimal(1),
+                                                                   'lineas': []}
+        handler = self.handler(cotizar=cotizar)
+        pk = handler.create({'lineas': []})['id']
+
+        assert handler.act(pk, 'cotizar', {}) == {'total': '1', 'lineas': []}
+        assert handler.get(pk)['envio'] == {'calle': 'cotizado', 'cp': None}
+
+    def test_a_message_parameter_is_parsed_like_a_field(self):
+        handler = self.handler()
+        pk = handler.create({'lineas': []})['id']
+        after = handler.act(pk, 'agregar', {'linea': {'producto': 7, 'cantidad': 1}})
+        assert after['lineas'] == [{'producto': 7, 'cantidad': 1, 'precio': '0'}]
+        with pytest.raises(InvalidInput, match='cantidad: less than'):
+            handler.act(pk, 'agregar', {'linea': {'producto': 7, 'cantidad': 0}})
+
+    @pytest.mark.parametrize('answer', [
+        {'total': 'mucho', 'lineas': []},
+        {'lineas': []},
+        None,
+        'nada',
+    ])
+    def test_an_answer_that_breaks_the_contract_is_not_sent(self, answer):
+        handler = self.handler(cotizar=lambda record, recargo: answer)
+        pk = handler.create({'lineas': []})['id']
+        with pytest.raises(ContractViolation):
+            handler.act(pk, 'cotizar', {})
+
+    def test_a_stored_message_that_breaks_the_contract_is_not_sent(self):
+        handler = self.handler()
+        self.store.create({'id': 9, 'lineas': [{'producto': 1, 'cantidad': 0,
+                                                'precio': Decimal(1)}], 'envio': None})
+        with pytest.raises(ContractViolation):
+            handler.get(9)
+
+    def test_an_implementation_cannot_change_what_is_stored_behind_the_write(self):
+        # It gets a copy: changing a line in place would skip the conditional
+        # write, and every check that comes with it.
+        def sneaky(record, linea):
+            record['lineas'][0]['cantidad'] = 99
+            return None
+        handler = self.handler(agregar=sneaky)
+        pk = handler.create({'lineas': [{'producto': 1, 'cantidad': 1}]})['id']
+        handler.act(pk, 'agregar', {'linea': {'producto': 2, 'cantidad': 1}})
+        assert handler.get(pk)['lineas'][0]['cantidad'] == 1
+
+    def test_the_memory_store_hands_out_copies(self):
+        handler = self.handler()
+        pk = handler.create({'lineas': [{'producto': 1, 'cantidad': 1}]})['id']
+        self.store.get(pk)['lineas'][0]['cantidad'] = 50
+        self.store.records()[0]['lineas'].clear()
+        assert handler.get(pk)['lineas'][0]['cantidad'] == 1
 
 
 class TestHooks:

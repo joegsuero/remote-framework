@@ -227,6 +227,8 @@ class _Door:
         action = resource.action(name)
         values = b.from_message(message, action.params)
         result = handler.act(str(message.pk), name, values, **_once(request))
+        if action.message is not None:
+            return b.to_message(action.message.name, result)
         return b.message('Empty')() if result is None else b.record(resource, result)
 
 

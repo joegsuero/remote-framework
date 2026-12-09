@@ -29,6 +29,8 @@ from remote_framework.contract import (
     SCALAR_TYPES,
     Field,
     FieldSpec,
+    Message,
+    MessageSpec,
     Resource,
     ResourceSpec,
     ServiceSpec,
@@ -383,7 +385,7 @@ class TestEnumerationsAndLists:
 
         assert problems[0].startswith('precio: list[int] is not a type')
 
-    def test_a_relation_to_another_resource_is_refused_for_now(self):
+    def test_a_resource_is_held_by_its_key_not_inline(self):
         class Categoria(Resource):
             id: int = Field(pk=True)
 
@@ -392,7 +394,7 @@ class TestEnumerationsAndLists:
                 id: int = Field(pk=True)
                 categoria: Categoria
 
-        assert 'Relations' in only_problem(caught)
+        assert "Field(ref='Categoria')" in only_problem(caught)
 
     def test_a_bool_is_not_an_int_primary_key(self):
         # `issubclass(bool, int)` is true. Membership has to be by identity.
@@ -862,6 +864,215 @@ class TestInitialValues:
     def test_null_is_an_initial_value_only_of_a_nullable_field(self):
         assert FieldSpec(name='x', type=int, read_only=True, nullable=True,
                          initial=None).has_initial
+
+
+class Linea(Message):
+    producto: int = Field(ref='catalogo.Producto')
+    cantidad: int = Field(ge=1)
+    nota: str = Field(default='', max_length=40)
+
+
+class Direccion(Message):
+    calle: str
+    cp: Optional[str]
+
+
+class Cotizacion(Message):
+    total: Decimal
+    lineas: list[Linea]
+
+
+class TestMessages:
+    """ADR-030: structures without identity, declared once and used by name."""
+
+    @staticmethod
+    def pedidos():
+        @service(name='pedidos', version='v1')
+        class Pedidos:
+            class Pedido(Resource, operations=['list', 'get', 'create']):
+                id: int = Field(pk=True)
+                lineas: list[Linea]
+                envio: Optional[Direccion] = Field(default=None)
+
+                @action()
+                def cotizar(self, destino: Direccion) -> Cotizacion: ...
+
+        return contract_of(Pedidos)
+
+    def test_a_field_a_parameter_and_an_answer_hold_one(self):
+        pedido = self.pedidos().resource('Pedido')
+        lineas, envio = pedido.field('lineas'), pedido.field('envio')
+        cotizar = pedido.action('cotizar')
+
+        assert (lineas.message, lineas.many, lineas.required) == (contract_of(Linea), True, True)
+        assert (envio.message.name, envio.nullable, envio.default) == ('Direccion', True, None)
+        assert cotizar.param('destino').message == contract_of(Direccion)
+        assert cotizar.message == contract_of(Cotizacion)
+        assert lineas.stored_as_json and not pedido.field('id').stored_as_json
+
+    def test_the_service_lists_every_message_it_uses_inner_ones_first(self):
+        assert [m.name for m in self.pedidos().messages] == ['Linea', 'Direccion', 'Cotizacion']
+
+    def test_its_fields_take_a_resource_fields_options(self):
+        linea = contract_of(Linea)
+        assert (linea.field('cantidad').ge, linea.field('nota').default) == (1, '')
+        assert linea.field('producto').ref_service == 'catalogo'
+
+    def test_a_value_fills_what_has_a_default_and_refuses_what_is_missing(self):
+        assert Linea(producto=1, cantidad=2).as_dict() == {
+            'producto': 1, 'cantidad': 2, 'nota': ''}
+        assert Direccion(calle='Mayor 1').cp is None       # Optional: None
+        with pytest.raises(TypeError, match='missing: cantidad'):
+            Linea(producto=1)
+        with pytest.raises(TypeError, match='unknown: cantidd'):
+            Linea(producto=1, cantidad=2, cantidd=3)
+
+    def test_a_value_inside_a_value_comes_out_as_a_dict(self):
+        cotizacion = Cotizacion(total=Decimal('3'), lineas=[Linea(producto=1, cantidad=3)])
+        assert cotizacion.as_dict()['lineas'] == [{'producto': 1, 'cantidad': 3, 'nota': ''}]
+        assert cotizacion == Cotizacion(total=Decimal('3'),
+                                        lineas=[Linea(producto=1, cantidad=3)])
+
+    def test_its_repr_names_it_and_nothing_it_holds(self):
+        # A value can hold anything, and reprs end up in logs.
+        assert repr(Direccion(calle='secreto')) == '<Direccion>'
+
+    def test_the_base_class_is_not_a_value(self):
+        with pytest.raises(TypeError, match='declare a subclass'):
+            Message()
+
+    @pytest.mark.parametrize('body, expected', [
+        ("id: int = Field(pk=True)", 'a message has no identity'),
+        ("total: int = Field(read_only=True)", 'a message is written whole'),
+        ("total: int = Field(filterable=True)", 'nothing inside a message is filtered'),
+        ("total: int = Field(read_only=True, initial=0)", 'a message is written whole'),
+        ("total: dict", 'dict is not a type a contract can carry'),
+    ])
+    def test_what_needs_an_identity_or_a_column_is_refused_inside(self, body, expected, declare):
+        with pytest.raises(ContractError) as caught:
+            declare(f"""
+                from remote_framework.contract import Field, Message
+
+                class Suelto(Message):
+                    {body}
+            """)
+        assert expected in str(caught.value)
+
+    def test_an_empty_one_is_refused(self):
+        with pytest.raises(ContractError, match='it has no fields'):
+            MessageSpec(name='Vacio', fields=[])
+
+    def test_an_action_inside_is_refused(self):
+        with pytest.raises(ContractError, match='a message has none'):
+            class ConAccion(Message):
+                total: int
+
+                @action()
+                def recalcular(self) -> None: ...
+
+    def test_it_derives_from_message_alone(self):
+        with pytest.raises(ContractError, match='derives from Message alone'):
+            class Hija(Direccion):
+                piso: int
+
+    @pytest.mark.parametrize('options, expected', [
+        ({'filterable': True}, 'can be neither filtered'),
+        ({'ge': 1}, "constrain a value of Direccion's own fields"),
+        ({'default': {'calle': 'x'}}, 'None, on an Optional one'),
+        ({'pk': True}, 'a primary key is one scalar value'),
+    ])
+    def test_a_field_holding_one_refuses_what_belongs_to_its_fields(self, options,
+                                                                    expected):
+        with pytest.raises(ContractError) as caught:
+            class Pedido(Resource):
+                id: int = Field(pk=True) if not options.get('pk') else Field()
+                envio: Direccion = Field(**options)
+
+        assert expected in str(caught.value)
+
+    def test_a_list_of_them_defaults_to_an_empty_one_only(self):
+        with pytest.raises(ContractError, match='an empty list'):
+            FieldSpec(name='lineas', type=contract_of(Linea), many=True,
+                      default=({'producto': 1, 'cantidad': 1},))
+        assert FieldSpec(name='lineas', type=contract_of(Linea), many=True,
+                         default=[]).default == ()
+
+    def test_an_answer_is_named_by_class_or_by_text(self, declare):
+        module = declare("""
+            from remote_framework.contract import Field, Message, Resource, action
+
+            class Recibo(Message):
+                total: int
+
+            class Pedido(Resource):
+                id: int = Field(pk=True)
+
+                @action()
+                def pagar(self) -> 'Recibo': ...
+        """)
+        assert module.Pedido.__remote_contract__.action('pagar').message.name == 'Recibo'
+
+    def test_anything_else_as_an_answer_is_refused(self):
+        with pytest.raises(ContractError, match=r'returns the resource \(Pedido\), a Message'):
+            class Pedido(Resource):
+                id: int = Field(pk=True)
+
+                @action()
+                def pagar(self) -> int: ...
+
+    def test_two_different_messages_cannot_share_a_name(self, declare):
+        with pytest.raises(ContractError, match='two different messages are called Linea'):
+            declare("""
+                from remote_framework.contract import Field, Message, Resource, service
+
+                class Linea(Message):
+                    cantidad: int
+
+                A = Linea
+
+                class Linea(Message):
+                    unidades: int
+
+                @service(name='pedidos', version='v1')
+                class Pedidos:
+                    class Pedido(Resource):
+                        id: int = Field(pk=True)
+                        lineas: list[A]
+                        otras: list[Linea]
+            """)
+
+    def test_a_message_named_as_a_resource_is_refused(self, declare):
+        with pytest.raises(ContractError, match='named as the resource Pedido'):
+            declare("""
+                from remote_framework.contract import Field, Message, Resource, service
+
+                class Pedido(Message):
+                    total: int
+
+                @service(name='pedidos', version='v1')
+                class Pedidos:
+                    class Factura(Resource):
+                        id: int = Field(pk=True)
+                        pedido: Pedido
+
+                    class Pedido(Resource):
+                        id: int = Field(pk=True)
+            """)
+
+    def test_a_reference_inside_one_is_checked_like_any_other(self, declare):
+        with pytest.raises(ContractError, match='Renglon.producto refers to Producto'):
+            declare("""
+                from remote_framework.contract import Field, Message, Resource, service
+
+                class Renglon(Message):
+                    producto: int = Field(ref='Producto')
+
+                @service(name='pedidos', version='v1')
+                class Pedidos:
+                    class Pedido(Resource):
+                        id: int = Field(pk=True)
+                        lineas: list[Renglon]
+            """)
 
 
 class TestPageSizes:

@@ -16,6 +16,7 @@ ADR-013 has the reasoning.
 """
 
 import contextlib
+import copy
 import datetime
 import decimal
 import enum
@@ -28,9 +29,9 @@ import threading
 import uuid
 
 from .binding.rest import Query, parse_value
-from .contract import constraint_problem
+from .contract import FieldSpec, constraint_problem
 from .exceptions import ConfigurationError
-from .wire import record_problems
+from .wire import record_problems, value_problem
 
 logger = logging.getLogger('remote_framework.server')
 
@@ -105,6 +106,8 @@ def to_wire(spec, value):
 
 
 def _one_to_wire(spec, value):
+    if spec.message is not None:
+        return _message_to_wire(spec.message, value)
     if isinstance(value, enum.Enum):
         value = value.value
     if spec.type is decimal.Decimal:
@@ -119,6 +122,14 @@ def _one_to_wire(spec, value):
     return value
 
 
+def _message_to_wire(message, value):
+    if hasattr(value, 'as_dict'):
+        value = value.as_dict()       # a Message instance, from an implementation
+    if not isinstance(value, dict):
+        return value                  # left for the check of the answer to name
+    return {field.name: to_wire(field, value.get(field.name)) for field in message.fields}
+
+
 def _from_wire(spec, value):
     """A value received in a request body, as the stored Python type, or ValueError."""
     if spec.many:
@@ -126,11 +137,74 @@ def _from_wire(spec, value):
             raise ValueError('not a list')
         if any(item is None for item in value):
             raise ValueError('a list cannot hold null')
-        return [_one_from_wire(spec, item) for item in value]
+        if spec.message is None:
+            return [_one_from_wire(spec, item) for item in value]
+        parsed = []
+        for index, item in enumerate(value):
+            try:
+                parsed.append(_one_from_wire(spec, item))
+            except ValueError as error:
+                # Which line of the order, not only what is wrong with it.
+                raise ValueError(f'element {index}: {error}') from None
+        return parsed
     return _one_from_wire(spec, value)
 
 
+def _message_from_wire(message, value):
+    """A message from a request body: a dict of Python values, or ValueError
+    naming every field of it that was refused.
+
+    Keys it does not declare are ignored, as a write ignores undeclared
+    fields: a newer client may send one an older server does not know yet.
+    """
+    if hasattr(value, 'as_dict'):
+        value = value.as_dict()
+    if not isinstance(value, dict):
+        raise ValueError(f'not a JSON object, as a {message.name} is')
+    parsed, problems = {}, []
+    for field in message.fields:
+        if value.get(field.name) is None:
+            if field.name not in value and field.has_default:
+                parsed[field.name] = field.default
+            elif field.nullable:
+                parsed[field.name] = None
+            else:
+                problems.append(f'{field.name}: ' + (
+                    'may not be null' if field.name in value else 'required'))
+            continue
+        try:
+            parsed[field.name] = _from_wire(field, value[field.name])
+        except ValueError as error:
+            problems.append(f'{field.name}: {error}')
+    if problems:
+        raise ValueError('; '.join(problems))
+    return parsed
+
+
+def from_json(spec, value):
+    """A value read back from its JSON form, without judging it: from a JSON
+    column a store wrote, or from an answer the server already checked."""
+    if value is None:
+        return None
+    if spec.many:
+        return [_one_from_json(spec, item) for item in value]
+    return _one_from_json(spec, value)
+
+
+def _one_from_json(spec, value):
+    if spec.message is not None:
+        if not isinstance(value, dict):
+            return value
+        return {field.name: from_json(field, value.get(field.name))
+                for field in spec.message.fields}
+    if isinstance(value, str) and spec.type is not str:
+        return parse_value(spec, value)
+    return value
+
+
 def _one_from_wire(spec, value):
+    if spec.message is not None:
+        return _message_from_wire(spec.message, value)
     parsed = _scalar_from_wire(spec, value)
     if spec.choices and parsed not in spec.choices:
         raise ValueError(f"not one of {', '.join(map(str, spec.choices))}")
@@ -506,23 +580,50 @@ class ResourceHandler:
                           lambda: self._act(spec, pk, name, body))
 
     def _act(self, spec, pk, name, body):
-        params = {}
+        params, answered = {}, {}
 
         def decide(record, write):
             if not params:
                 params.update(self._params(spec, {} if body is None else body))
             with _dependencies():
-                changes = self.actions[name](dict(record), **params)
+                # A deep copy: with no changes returned, `record` is the answer,
+                # and a message edited in place inside a shallow copy would be
+                # shown to the caller without ever being stored.
+                result = self.actions[name](copy.deepcopy(record), **params)
+            changes = result
+            if spec.message is not None:
+                # It answers with a message; changes to the record, if any,
+                # come first: `return changes, Cotizacion(...)` (ADR-030).
+                changes, answered['message'] = (
+                    result if isinstance(result, tuple) and len(result) == 2
+                    else (None, result))
             if not changes:
                 return record
             if not isinstance(changes, dict):
                 raise TypeError(f'the {name} action returned {type(changes).__name__}; '
-                                f'it returns the changes to store, as a dict, or None')
+                                f'it returns the changes to store, as a dict, or None'
+                                + (f', and its {spec.message.name}: (changes, answer)'
+                                   if spec.message is not None else ''))
             return write(changes)
         record = self._cycle(pk, name, decide)
+        if spec.message is not None:
+            return self._answer(spec, answered.get('message'))
         if spec.returns == 'nothing':
             return None
         return self._out(record)
+
+    def _answer(self, spec, message):
+        """An action's message as it goes on the wire, or ContractViolation."""
+        holder = FieldSpec(name=spec.name, type=spec.message)
+        wire = to_wire(holder, message)
+        problem = 'missing' if wire is None else value_problem(holder, wire)
+        if problem:
+            logger.error('%s.%s answered something that breaks the contract, so it was '
+                         'not sent: %s', self.resource.name, spec.name, problem)
+            raise ContractViolation(
+                'The service produced an answer that breaks its own contract, and did '
+                'not send it. The details are in its log.')
+        return wire
 
     def _once(self, key, caller, what, body, run):
         """``run()`` once per ``Idempotency-Key``; a repeat gets its answer (ADR-028).
@@ -603,7 +704,7 @@ class ResourceHandler:
         # changes: a reservation writes `reserved` but decided on `quantity`.
         # The key is in the WHERE already; lists are left to the store.
         return {f.name: record[f.name] for f in self.resource.fields
-                if not f.pk and not f.many and f.name in record}
+                if not f.pk and not f.stored_as_json and f.name in record}
 
     def _conflict_retries(self):
         if self.conflict_retries is not None:
@@ -842,9 +943,10 @@ class MemoryStore(Store):
             self._ids = itertools.count(max(values[pk.name] + 1, next(self._ids)))
         if self._find(values[pk.name]) is not None:
             raise InvalidInput({pk.name: ['a record with this key already exists']})
-        record = {spec.name: values.get(spec.name) for spec in self.resource.fields}
+        record = {spec.name: copy.deepcopy(values.get(spec.name))
+                  for spec in self.resource.fields}
         self._records.append(record)
-        return dict(record)
+        return copy.deepcopy(record)
 
     def _find(self, pk):
         name = self.resource.pk.name
@@ -864,12 +966,14 @@ class MemoryStore(Store):
                      and _searched(r, query)]
         found.sort(key=_sort_key(query.ordering))
         page = [] if limit == 0 else found[offset:offset + limit]
-        return [dict(r) for r in page], len(found)
+        # Deep copies: a list or a message handed out is not the one stored,
+        # or changing it would change the record behind every check.
+        return [copy.deepcopy(r) for r in page], len(found)
 
     def get(self, pk):
         with self._lock:
             record = self._find(pk)
-            return dict(record) if record is not None else None
+            return copy.deepcopy(record) if record is not None else None
 
     def create(self, values):
         values = dict(values)
@@ -898,8 +1002,8 @@ class MemoryStore(Store):
                 return None
             if expected and any(record.get(k) != v for k, v in expected.items()):
                 raise Conflict(f'{self.resource.name} {pk} changed since it was read')
-            record.update(values)
-            return dict(record)
+            record.update(copy.deepcopy(values))
+            return copy.deepcopy(record)
 
     def delete(self, pk):
         with self._lock:
@@ -912,7 +1016,7 @@ class MemoryStore(Store):
     def records(self):
         """Every record, for a test to look at."""
         with self._lock:
-            return [dict(r) for r in self._records]
+            return [copy.deepcopy(r) for r in self._records]
 
 
 __all__ = ['ContractViolation', 'HandlerError', 'InvalidInput', 'MemoryStore',

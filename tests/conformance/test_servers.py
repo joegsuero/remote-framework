@@ -25,9 +25,9 @@ from django.db import models
 from django.test import Client
 from django.urls import include, path
 
-from remote_framework import Field, Resource, action, service
+from remote_framework import Field, Message, Resource, action, service
 from remote_framework.asgi import asgi_app
-from remote_framework.handler import InvalidInput, MemoryStore
+from remote_framework.handler import InvalidInput, MemoryStore, ResourceHandler
 from remote_framework.models import RemoteModel
 from remote_framework.server import DjangoStore, serve
 from remote_framework.testing import fake
@@ -37,6 +37,12 @@ from tests.serverapp.models import Producto as Tabla
 UTC = datetime.timezone.utc
 BASE = django_settings.REMOTE_MODEL_BASE_URL          # http://testserver/api/v1
 MOUNT = urlsplit(BASE).path.rsplit('/v1', 1)[0]        # /api
+
+
+class Direccion(Message):
+    """A structure without identity (ADR-030), stored whole in a JSON column."""
+    calle: str = Field(min_length=1)
+    cp: Optional[str] = Field(default=None, pattern=r'^[0-9]{5}$')
 
 
 @service(name='catalogo', version='v1')
@@ -54,9 +60,13 @@ class Catalogo:
         estado: Literal['abierto', 'cerrado'] = Field(default='abierto',
                                                        filterable=True)
         etiquetas: list[str] = Field(default=[])
+        envio: Optional[Direccion] = Field(default=None)
 
         @action(idempotent=True)
         def cerrar(self, motivo: str) -> 'Producto': ...  # noqa: F821 -- read by name
+
+        @action()
+        def destino(self) -> Direccion: ...
 
 
 def cerrar(record, motivo):
@@ -66,7 +76,12 @@ def cerrar(record, motivo):
     return {'estado': 'cerrado'}
 
 
-ACTIONS = {'Producto': {'cerrar': cerrar}}
+def destino(record):
+    """An answer that is a message (ADR-030), not the record."""
+    return record['envio'] or Direccion(calle='Recogida en tienda')
+
+
+ACTIONS = {'Producto': {'cerrar': cerrar, 'destino': destino}}
 
 
 PRODUCTO = Catalogo.Producto.__remote_contract__
@@ -82,6 +97,7 @@ class Remoto(RemoteModel):
     alta = models.DateTimeField()
     estado = models.CharField(max_length=10, default='abierto')
     etiquetas = models.JSONField(default=list)
+    envio = models.JSONField(null=True)
 
     remote_endpoint = 'productos/'
 
@@ -96,7 +112,7 @@ def rows():
     return [
         {'id': 1, 'sku': 'A-1', 'nombre': 'Tornillo', 'precio': Decimal('9.99'),
          'stock': 10, 'activo': True, 'alta': at(0), 'estado': 'cerrado',
-         'etiquetas': ['acero', 'm8']},
+         'etiquetas': ['acero', 'm8'], 'envio': {'calle': 'Mayor 1', 'cp': '28001'}},
         {'id': 2, 'sku': 'A-2', 'nombre': 'Tuerca', 'precio': Decimal('0.50'),
          'stock': None, 'activo': False, 'alta': at(1), 'estado': 'abierto',
          'etiquetas': []},
@@ -230,7 +246,8 @@ def sqlalchemy_store():
         sa.Column('activo', sa.Boolean, nullable=False),
         sa.Column('alta', sa.DateTime, nullable=False),    # UTC, no time zone
         sa.Column('estado', sa.String(10), nullable=False),
-        sa.Column('etiquetas', sa.JSON, nullable=False))
+        sa.Column('etiquetas', sa.JSON, nullable=False),
+        sa.Column('envio', sa.JSON, nullable=True))
     metadata.create_all(engine)
     store = SQLAlchemyStore(Catalogo.Producto, table, engine)
     for row in rows():
@@ -394,6 +411,88 @@ def test_every_server_reads_a_repeated_in_member_by_member(server):
     found = backend.request('GET', 'productos/', params={'sku__in': ['G,1', 'A-1']})
 
     assert sorted(row['sku'] for row in found['results']) == ['A-1', 'G,1']
+
+
+def test_every_server_stores_and_answers_a_message(server):
+    # ADR-030: whole, with the defaults of its own fields filled, back in its
+    # wire form from a JSON column, a dict or a Django JSONField.
+    created = Remoto.objects.create(sku='M-1', nombre='Grapa', precio=Decimal('1'),
+                                    alta=datetime.datetime(2024, 5, 2, tzinfo=UTC),
+                                    envio={'calle': 'Sol 2'})
+    assert created.envio == {'calle': 'Sol 2', 'cp': None}
+    assert Remoto.objects.get(sku='M-1').envio == {'calle': 'Sol 2', 'cp': None}
+    assert Remoto.objects.get(sku='A-1').envio == {'calle': 'Mayor 1', 'cp': '28001'}
+    assert Remoto.objects.get(sku='A-2').envio is None
+
+
+def test_every_server_judges_a_message_field_by_field(server):
+    from remote_framework.exceptions import RemoteValidationError
+    with pytest.raises(RemoteValidationError) as caught:
+        Remoto.objects.create(sku='M-2', nombre='Grapa', precio=Decimal('1'),
+                              alta=datetime.datetime(2024, 5, 2, tzinfo=UTC),
+                              envio={'calle': '', 'cp': '5'})
+    problem = caught.value.error_dict['envio'][0]
+    assert 'calle: shorter than its min_length of 1' in problem
+    assert 'cp: not a match for its pattern' in problem
+
+
+def test_every_server_answers_an_action_with_a_message(server):
+    pk = Remoto.objects.get(sku='A-2').id
+    assert Remoto.objects.raw('productos/1/destino/', method='POST', json={}) == {
+        'calle': 'Mayor 1', 'cp': '28001'}
+    assert Remoto.objects.raw(f'productos/{pk}/destino/', method='POST', json={}) == {
+        'calle': 'Recogida en tienda', 'cp': None}
+
+
+def json_store(name):
+    """``(store, write)``: a store whose messages live in a JSON column, and a
+    way to put a value in that column behind the store's back."""
+    if name == 'django':
+        for row in rows():
+            Tabla.objects.create(**row)
+
+        def write(sku, envio):
+            Tabla.objects.filter(sku=sku).update(envio=envio)
+        return DjangoStore(PRODUCTO, Tabla.objects.all()), write
+    import sqlalchemy as sa
+    store = sqlalchemy_store()
+
+    def write(sku, envio):
+        with store.engine.begin() as connection:
+            connection.execute(sa.update(store.table).where(
+                store.table.c.sku == sku).values(envio=envio))
+    return store, write
+
+
+@pytest.mark.parametrize('name', ['django', 'sqlalchemy'])
+def test_a_json_store_reads_a_message_written_before_a_field_existed(db, settings, name):
+    # A column keeps the shape it was written in. A field added to the message
+    # since (compatible: optional, ADR-007) is read as its null, so that an
+    # implementation can read every declared field without a KeyError.
+    settings.USE_TZ = True
+    store, write = json_store(name)
+    write('A-1', {'calle': 'Vieja 3'})
+    handler = ResourceHandler(PRODUCTO, store, actions={
+        'cerrar': cerrar,
+        'destino': lambda record: Direccion(calle=record['envio']['calle'],
+                                            cp=record['envio']['cp'] or '00000')})
+
+    assert handler.get('1')['envio'] == {'calle': 'Vieja 3', 'cp': None}
+    assert handler.act('1', 'destino', {}) == {'calle': 'Vieja 3', 'cp': '00000'}
+
+
+@pytest.mark.parametrize('name', ['django', 'sqlalchemy'])
+def test_a_json_store_leaves_a_message_out_of_the_expected_condition(db, settings, name):
+    # JSON has no portable equality: the same object written with its keys in
+    # another order is a different text, and the write would be a false
+    # conflict. Only the scalar fields around it are compared.
+    settings.USE_TZ = True
+    store, write = json_store(name)
+    write('A-1', {'cp': '28001', 'calle': 'Mayor 1'})
+
+    store.update(1, {'nombre': 'Otro'},
+                 expected={'nombre': 'Tornillo', 'envio': {'calle': 'Mayor 1', 'cp': '28001'}})
+    assert store.get(1)['nombre'] == 'Otro'
 
 
 def test_every_server_stores_a_list_and_the_defaults(server):

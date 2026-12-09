@@ -16,6 +16,9 @@ contract, talking to a server that now serves the new one.
   changing what a write means (ADR-011): a field a create now requires, a
   writable field turned read-only, a default removed or changed.
 - Adding anything, or loosening it, is compatible.
+- A Message is compared field by field wherever it is used, with the same
+  rules, under ``Pedido.lineas.cantidad``; renaming it is compatible, since
+  neither JSON nor protobuf carries the name (ADR-030).
 
 Within one version a breaking change fails; that is what ``remote contract
 diff`` exits 1 for in CI. Across a new major version the same changes are
@@ -26,7 +29,7 @@ is what tells the clients of the old version to stop using it.
 
 from dataclasses import dataclass
 
-from .contract import _TYPE_NAMES
+from .contract import _type_name
 
 BREAKING = 'breaking'
 COMPATIBLE = 'compatible'
@@ -177,11 +180,17 @@ def _resource_changes(old, new):
     return changes
 
 
+def _same_type(old, new):
+    if old.message is not None and new.message is not None:
+        return True       # compared field by field, below
+    return old.type is new.type
+
+
 def _field_changes(where, old, new, writable):
-    if old.type is not new.type:
+    if not _same_type(old, new):
         # Lookups and lengths are then compared across types, which says
         # nothing a reader can use: the type change is the news.
-        before, after = _TYPE_NAMES[old.type], _TYPE_NAMES[new.type]
+        before, after = _type_name(old.type), _type_name(new.type)
         return [Change(BREAKING, where,
                        f'changed from {before} to {after}: a client still '
                        f'reads and sends {before}')]
@@ -245,6 +254,8 @@ def _field_changes(where, old, new, writable):
 
     # What no client writes cannot refuse a client for being tighter.
     written = writable and not new.read_only
+    if new.message is not None:
+        changes += _message_changes(where, old.message, new.message, written)
     changes += _length_changes(where, old.max_length, new.max_length, written)
     changes += _constraint_changes(where, old, new, written)
     if old.initial != new.initial:
@@ -254,6 +265,44 @@ def _field_changes(where, old, new, writable):
                               'has another initial value' if new.has_initial and old.has_initial
                               else 'has an initial value now' if new.has_initial
                               else 'no longer has an initial value'))
+    return changes
+
+
+def _message_changes(where, old, new, written):
+    """A message's fields, compared as a resource's are, under ``where``.
+
+    ``written``: whether a client sends this message, so that what tightens a
+    write breaks it. A field added to it breaks a writer only if it is
+    required; removing one breaks a reader, and has to be deprecated first.
+    """
+    changes = []
+    if old.name != new.name:
+        changes.append(Change(COMPATIBLE, where,
+                              f'holds {new.name} instead of {old.name}, with the same rules '
+                              f'for every field below'))
+    old_fields = {f.name: f for f in old.fields}
+    new_fields = {f.name: f for f in new.fields}
+    for name, before in old_fields.items():
+        after = new_fields.get(name)
+        inner = f'{where}.{name}'
+        if after is None:
+            changes.append(Change(
+                BREAKING, inner,
+                'was removed: a client that reads it finds it missing'
+                + ('' if before.deprecated else
+                   '. It was never deprecated: deprecate it first, in a version '
+                   'its clients run, and remove it in a later one'),
+                unannounced=before.deprecated is None))
+            continue
+        changes += _field_changes(inner, before, after, written)
+        changes += _write_changes(inner, before, after, written, creates=written)
+    for name, added in new_fields.items():
+        if name not in old_fields:
+            changes.append(
+                Change(BREAKING, f'{where}.{name}',
+                       'was added as required: a client that does not send it is refused')
+                if written and added.required else
+                Change(COMPATIBLE, f'{where}.{name}', 'was added'))
     return changes
 
 
@@ -345,10 +394,16 @@ def _action_changes(name, old, new):
         if after is None:
             continue
         where = f'{name}.{action_name}()'
-        if before.returns != after.returns:
+        if before.message is not None and after.message is not None:
+            # Read, never written: only removing or changing a field breaks.
+            changes += _message_changes(f'{where} answer', before.message, after.message,
+                                        written=False)
+        elif before.returns != after.returns:
+            said = (after.message.name if after.message is not None
+                    else 'the record' if after.returns == 'record' else 'nothing')
             changes.append(Change(BREAKING, where,
-                                  f'returns {"the record" if after.returns == "record" else "nothing"} '
-                                  f'now: a client still reads what it returned before'))
+                                  f'returns {said} now: a client still reads what it '
+                                  f'returned before'))
         if before.idempotent and not after.idempotent:
             changes.append(Change(BREAKING, where,
                                   'is no longer idempotent: a client retries it after a '
@@ -361,10 +416,17 @@ def _action_changes(name, old, new):
             if param_name not in new_params:
                 changes.append(Change(BREAKING, f'{where} {param_name}',
                                       'was removed: what a client sends in it is ignored'))
-            elif new_params[param_name].type is not param.type or \
+            elif not _same_type(param, new_params[param_name]) or \
                     new_params[param_name].many != param.many:
                 changes.append(Change(BREAKING, f'{where} {param_name}',
                                       'changed type: a client still sends the old one'))
+            elif param.message is not None:
+                changes += _field_changes(f'{where} {param_name}', param,
+                                          new_params[param_name], True)
+                if new_params[param_name].required and not param.required:
+                    changes.append(Change(BREAKING, f'{where} {param_name}',
+                                          'is required now: a client that omits it is '
+                                          'refused'))
             else:
                 if new_params[param_name].required and not param.required:
                     changes.append(Change(BREAKING, f'{where} {param_name}',

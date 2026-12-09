@@ -12,7 +12,13 @@ from decimal import Decimal
 
 import pytest
 
-from remote_framework.contract import FieldSpec, ResourceSpec, ServiceSpec
+from remote_framework.contract import (
+    ActionSpec,
+    FieldSpec,
+    MessageSpec,
+    ResourceSpec,
+    ServiceSpec,
+)
 from remote_framework.contract_diff import BREAKING, COMPATIBLE, diff
 from tests.contracts import random_service
 
@@ -394,6 +400,74 @@ class TestValueConstraints:
         assert only_verdict(with_param(ge=1), with_param())[0] == COMPATIBLE
         assert only_verdict(with_param(field_type=str, max_length=9),
                             with_param(field_type=str, max_length=5))[0] == BREAKING
+
+
+class TestMessages:
+    """ADR-030: a message is compared field by field, where it is used."""
+
+    @staticmethod
+    def direccion(*extra, name='Direccion', **calle):
+        return MessageSpec(name=name, fields=[field('calle', str, **calle), *extra])
+
+    def change(self, old, new, operations=WRITABLE, **options):
+        return verdicts(catalogo(producto(field('envio', old, **options), operations=operations)),
+                        catalogo(producto(field('envio', new, **options), operations=operations)))
+
+    def test_the_same_message_is_no_change(self):
+        assert self.change(self.direccion(), self.direccion()) == []
+
+    def test_a_required_field_added_to_a_written_one_breaks(self):
+        assert self.change(self.direccion(), self.direccion(field('cp', str))) == [
+            (BREAKING, 'Producto.envio.cp', 'was added as required')]
+
+    def test_an_optional_one_or_one_nobody_writes_does_not(self):
+        optional = self.direccion(field('cp', str, nullable=True))
+        assert self.change(self.direccion(), optional) == [
+            (COMPATIBLE, 'Producto.envio.cp', 'was added')]
+        assert self.change(self.direccion(), self.direccion(field('cp', str)),
+                           operations=READ_ONLY)[0][0] == COMPATIBLE
+
+    def test_removing_a_field_of_it_breaks_and_names_the_missing_deprecation(self):
+        old = catalogo(producto(field('envio', self.direccion(field('cp', str)))))
+        new = catalogo(producto(field('envio', self.direccion())))
+        report = diff(old, new)
+        assert [c.where for c in report.breaking] == ['Producto.envio.cp']
+        assert report.changes[0].unannounced
+
+    def test_a_field_inside_follows_every_rule_a_field_does(self):
+        assert self.change(self.direccion(), self.direccion(max_length=5)) == [
+            (BREAKING, 'Producto.envio.calle',
+             'accepts at most 5 characters instead of any length')]
+        assert self.change(self.direccion(field('cp', str, default='0')),
+                           self.direccion(field('cp', str, default='1')))[0][0] == BREAKING
+
+    def test_renaming_it_is_compatible_since_no_wire_carries_the_name(self):
+        assert self.change(self.direccion(), self.direccion(name='Domicilio')) == [
+            (COMPATIBLE, 'Producto.envio',
+             'holds Domicilio instead of Direccion, with the same rules for every '
+             'field below')]
+
+    def test_a_message_and_a_scalar_are_different_types(self):
+        assert self.change(self.direccion(), str)[0] == (
+            BREAKING, 'Producto.envio', 'changed from Direccion to str')
+
+    def test_an_answer_is_read_and_never_written(self):
+        def answering(message):
+            return catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                         actions=[ActionSpec(name='cotizar',
+                                                             returns=message)]))
+        assert verdicts(answering(self.direccion()),
+                        answering(self.direccion(field('cp', str)))) == [
+            (COMPATIBLE, 'Producto.cotizar() answer.cp', 'was added')]
+        assert verdicts(answering(self.direccion()), answering('record'))[0][0] == BREAKING
+
+    def test_a_parameter_holding_one_is_always_written(self):
+        def taking(message):
+            return catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                         actions=[ActionSpec(name='enviar', params=[
+                                             field('destino', message)])]))
+        assert verdicts(taking(self.direccion()), taking(self.direccion(field('cp', str)))) == [
+            (BREAKING, 'Producto.enviar() destino.cp', 'was added as required')]
 
 
 class TestPages:

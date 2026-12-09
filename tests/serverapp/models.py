@@ -35,6 +35,8 @@ class Producto(models.Model):
     # An enumeration and a list (task 2.7).
     estado = models.CharField(max_length=10, default='abierto')
     etiquetas = models.JSONField(default=list)
+    # A message (ADR-030), in its wire form.
+    envio = models.JSONField(null=True, blank=True)
     # A reference (task 2.7), served by a ForeignKey.
     categoria = models.ForeignKey(Categoria, null=True, blank=True,
                                   on_delete=models.SET_NULL)

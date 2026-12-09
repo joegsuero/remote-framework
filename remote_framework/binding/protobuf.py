@@ -19,7 +19,9 @@ What each resource becomes::
                                     bool partial; }
     message <Action>ProductoRequest { pk; <its parameters> }
 
-and one ``rpc`` per operation and action, in ``service <Name>`` of package
+and each Message the service uses becomes a ``message`` of its own name, which
+the fields, parameters and answers that hold it refer to (ADR-030). One ``rpc``
+per operation and action, in ``service <Name>`` of package
 ``<name>.<version>``.
 
 **Types** (the plan's table): ``int``, ``float``, ``bool``, ``str`` as
@@ -46,7 +48,7 @@ import json
 import os
 import uuid
 
-from ..contract import ServiceSpec, contract_of
+from ..contract import MessageSpec, ServiceSpec, contract_of
 from ..exceptions import ConfigurationError, ContractError
 from ..openapi import filter_parameters
 
@@ -112,8 +114,9 @@ def methods(spec):
             found.append((f'Delete{n}', r, 'delete', f'Delete{n}Request', 'Empty'))
         for act in r.actions:
             rpc = f'{_camel(act.name)}{n}'
-            found.append((rpc, r, ('act', act.name), f'{rpc}Request',
-                          n if act.returns == 'record' else 'Empty'))
+            answer = (act.message.name if act.message is not None
+                      else n if act.returns == 'record' else 'Empty')
+            found.append((rpc, r, ('act', act.name), f'{rpc}Request', answer))
     return found
 
 
@@ -123,6 +126,8 @@ def _layout(spec):
     ``type`` is a Python type, ``'Timestamp'``, or the name of another message.
     """
     def kind(t):
+        if isinstance(t, MessageSpec):
+            return t.name
         return 'Timestamp' if t is datetime.datetime else t
 
     layout = {}
@@ -171,6 +176,8 @@ def _layout(spec):
         for act in r.actions:
             add(f'{_camel(act.name)}{r.name}Request',
                 [pk] + [(p.name, kind(p.type), not p.many, p.many) for p in act.params])
+    for message in spec.messages:
+        add(message.name, [(f.name, kind(f.type), f.nullable, f.many) for f in message.fields])
     add('Empty', [])
     return layout
 
@@ -325,6 +332,7 @@ class ProtobufBinding:
         self.pool = descriptor_pool.DescriptorPool()
         self.pool.AddSerializedFile(timestamp_pb2.DESCRIPTOR.serialized_pb)
         self.pool.Add(self.file)
+        self.file_descriptor = self.pool.FindFileByName(self.file.name)
         self.service = service_name(self.spec)
         self.methods = {rpc: (resource, operation, request, response)
                         for rpc, resource, operation, request, response in methods(self.spec)}
@@ -356,13 +364,23 @@ class ProtobufBinding:
             if value is None or key not in fields:
                 continue
             target = fields[key]
-            if target.message_type is not None and target.message_type.full_name == \
-                    'google.protobuf.Timestamp':
+            inner = target.message_type
+            if inner is not None and inner.full_name == 'google.protobuf.Timestamp':
                 if target.is_repeated:
                     for item in value:
                         getattr(message, key).add().FromDatetime(_aware(item))
                 else:
                     getattr(message, key).FromDatetime(_aware(value))
+            elif inner is not None and inner.file is self.file_descriptor:
+                # One of the contract's messages, given as its wire dict; an
+                # already-built message (a page's records) is taken as it is.
+                items = value if target.is_repeated else [value]
+                built = [item if not isinstance(item, dict)
+                         else self.to_message(inner.name, item) for item in items]
+                if target.is_repeated:
+                    getattr(message, key).extend(built)
+                else:
+                    getattr(message, key).CopyFrom(built[0])
             elif target.is_repeated:
                 getattr(message, key).extend(value)
             else:
@@ -382,13 +400,20 @@ class ProtobufBinding:
                 continue
             field = fields[spec.name]
             if field.is_repeated:
-                values[spec.name] = [_wire(spec, item) for item in getattr(message, spec.name)]
+                values[spec.name] = [self._wire(spec, item)
+                                     for item in getattr(message, spec.name)]
             elif field.has_presence and not message.HasField(spec.name):
                 if only is not None or spec.nullable:
                     values[spec.name] = None
             else:
-                values[spec.name] = _wire(spec, getattr(message, spec.name))
+                values[spec.name] = self._wire(spec, getattr(message, spec.name))
         return values
+
+    def _wire(self, spec, value):
+        if spec.message is not None:
+            # Every field of it, as an answer carries them all.
+            return self.from_message(value, spec.message.fields)
+        return _wire(spec, value)
 
     def record(self, resource, wire):
         return self.to_message(resource.name, _for_message(resource.fields, wire))
