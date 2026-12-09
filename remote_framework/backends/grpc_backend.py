@@ -45,7 +45,6 @@ import asyncio
 import json
 import os
 import threading
-import uuid
 from urllib.parse import urlsplit
 
 try:
@@ -59,7 +58,14 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 from ..binding.protobuf import binding
 from ..exceptions import ConfigurationError, RemoteAPIError
 from ..openapi import filter_parameters
-from ..pipeline import REMOTE_EXCEPTIONS, Sleep, TransportError, TransportTimeout, drive_async
+from ..pipeline import (
+    REMOTE_EXCEPTIONS,
+    Sleep,
+    TransportError,
+    TransportTimeout,
+    drive_async,
+    idempotency_headers,
+)
 from ..querystring import MatchesNothing, encode_filters
 from .grpc_url import http_equivalent, is_grpc_url
 from .http import HttpBackend
@@ -293,9 +299,9 @@ class GrpcBackend(HttpBackend):
     def _url(self, rpc):
         return f'{self.base_url.rstrip("/")}{self.protobuf.path(rpc)}'
 
-    def _prepare(self, resource, operation, message, verb, idempotent):
+    def _prepare(self, resource, operation, message, verb, idempotent, key=None):
         rpc = self.protobuf.rpc_for(resource, operation)
-        headers = {'Idempotency-Key': uuid.uuid4().hex} if idempotent else {}
+        headers = idempotency_headers(key, idempotent)
         return rpc, self._url(rpc), {'data': message.SerializeToString(), 'headers': headers}
 
     def _answer(self, rpc, response):
@@ -306,16 +312,16 @@ class GrpcBackend(HttpBackend):
         _warn_if_deprecated(response)
         return self.protobuf.message(response_name).FromString(response.content)
 
-    def _call(self, resource, operation, message, verb, idempotent=False):
-        rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent)
+    def _call(self, resource, operation, message, verb, idempotent=False, key=None):
+        rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key)
         try:
             response = self._request_with_retry(verb, url, **kwargs)
         except REMOTE_EXCEPTIONS:
             raise
         return self._answer(rpc, response)
 
-    async def _acall(self, resource, operation, message, verb, idempotent=False):
-        rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent)
+    async def _acall(self, resource, operation, message, verb, idempotent=False, key=None):
+        rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key)
 
         async def perform(effect):
             if isinstance(effect, Sleep):
@@ -420,15 +426,17 @@ class GrpcBackend(HttpBackend):
         message.fields.extend(data)
         return message
 
-    def create(self, model, data):
+    def create(self, model, data, idempotency_key=None):
         r = model.resource
         message = self._write(r, f'Create{r.name}Request', data)
-        return self._record(model, self._call(r, 'create', message, 'POST'))
+        return self._record(model, self._call(r, 'create', message, 'POST',
+                                              key=idempotency_key))
 
-    async def acreate(self, model, data):
+    async def acreate(self, model, data, idempotency_key=None):
         r = model.resource
         message = self._write(r, f'Create{r.name}Request', data)
-        return self._record(model, await self._acall(r, 'create', message, 'POST'))
+        return self._record(model, await self._acall(r, 'create', message, 'POST',
+                                                     key=idempotency_key))
 
     def update(self, model, remote_id, data):
         r = model.resource
@@ -475,16 +483,16 @@ class GrpcBackend(HttpBackend):
             return None
         return self.protobuf.record_values(model.resource, message)
 
-    def act(self, model, remote_id, action, params):
+    def act(self, model, remote_id, action, params, idempotency_key=None):
         message = self._action_message(model, remote_id, action, params)
         answer = self._call(model.resource, ('act', action.name), message, 'POST',
-                            idempotent=action.idempotent)
+                            idempotent=action.idempotent, key=idempotency_key)
         return self._acted(model, action, answer)
 
-    async def aact(self, model, remote_id, action, params):
+    async def aact(self, model, remote_id, action, params, idempotency_key=None):
         message = self._action_message(model, remote_id, action, params)
         answer = await self._acall(model.resource, ('act', action.name), message, 'POST',
-                                   idempotent=action.idempotent)
+                                   idempotent=action.idempotent, key=idempotency_key)
         return self._acted(model, action, answer)
 
     # --- health, by the standard protocol ---

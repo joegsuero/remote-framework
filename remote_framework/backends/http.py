@@ -11,7 +11,6 @@ address pinned and the peer verified.
 
 import logging
 import threading
-import uuid
 import warnings
 from urllib.parse import urljoin, urlsplit
 
@@ -40,6 +39,7 @@ from ..pipeline import (  # noqa: F401 -- re-exported: imported from here before
     SERVER_ERROR_STATUS,
     RequestPolicy,
     drive,
+    idempotency_headers,
     perform_blocking,
 )
 from ..querystring import MatchesNothing
@@ -84,6 +84,12 @@ def _warn_if_deprecated(response):
     logger.warning(message)
     warnings.warn(message, DeprecationWarning, stacklevel=3)
 
+
+
+def _keyed(idempotency_key):
+    """``headers=`` for a write the caller keyed, or nothing: a request
+    without the header is the same request it always was."""
+    return {} if idempotency_key is None else {'headers': idempotency_headers(idempotency_key)}
 
 class HttpBackend(RequestPolicy, BaseBackend):
 
@@ -368,17 +374,19 @@ class HttpBackend(RequestPolicy, BaseBackend):
         response = self._request_with_retry(method, url, **kwargs)
         return self._handle_response(response, f"RAW {method} {url}")
 
-    def act(self, model, remote_id, action, params):
+    def act(self, model, remote_id, action, params, idempotency_key=None):
         """Run ``action`` (an ``ActionSpec``) on record ``remote_id``: its JSON answer.
 
         The binding of an action lives here and not in the generated client,
         so a backend on another transport implements this one method instead
         of pretending to have URLs. An idempotent action carries an
         ``Idempotency-Key``, one per call and the same across its retries:
-        it is what lets the policy retry a POST (ADR-018).
+        it is what lets the policy retry a POST (ADR-018). Any action takes
+        the caller's own ``idempotency_key``, and is then retried as safely:
+        the server answers a repeat without running it again (ADR-028).
         """
         url = f'{self._build_url(model, remote_id)}{action.name}/'
-        headers = {'Idempotency-Key': uuid.uuid4().hex} if action.idempotent else {}
+        headers = idempotency_headers(idempotency_key, action.idempotent)
         return self.request('POST', url, json=json_serializer(params), headers=headers)
 
     def health(self):
@@ -399,13 +407,13 @@ class HttpBackend(RequestPolicy, BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during get operation: {e}")
 
-    def create(self, model, data):
-        """Create new resource (POST)."""
+    def create(self, model, data, idempotency_key=None):
+        """Create new resource (POST); with ``idempotency_key``, retried safely (ADR-028)."""
         try:
             url = self._build_url(model)
             serialized_data = json_serializer(data)
             response = self._request_with_retry(
-                'POST', url, json=serialized_data)
+                'POST', url, json=serialized_data, **_keyed(idempotency_key))
             result = self._handle_response(
                 response, f"CREATE {model.__name__}")
             return model(**result)

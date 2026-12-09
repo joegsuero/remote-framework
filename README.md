@@ -320,6 +320,18 @@ and refuses to start without one. The generated client calls
 with an `Idempotency-Key` only when the action is idempotent -- which is what
 lets it be retried.
 
+Any write becomes safe to retry with a key of your own, derived from what
+makes it one write:
+
+```python
+inventario.Existencia.reservar("TRN-1", cantidad=2, idempotency_key=f"pedido-{pedido.id}")
+```
+
+Every server this library generates keeps the answer to a keyed `create` or
+action, and answers a repeat with it instead of running it again: a timeout
+followed by a retry reserves once. The default store is per process; behind
+several workers pass `idempotency=DjangoCacheIdempotencyStore()` to the door.
+
 What happens on a write lives next to the actions, as hooks: after the
 contract has checked the request, before the store. A generator hook
 compensates: what follows its `yield` runs after the write, and receives the
@@ -807,7 +819,8 @@ request. Retrying a `POST` on that basis is how one order becomes two, so:
 
 - `GET`, `HEAD`, `OPTIONS`, `TRACE`, `PUT` and `DELETE` are retried.
 - `POST` and `PATCH` are **not** — unless you send an `Idempotency-Key` header,
-  which asserts the server deduplicates by it.
+  which asserts the server deduplicates by it. Every server this library
+  generates does.
 - Backoff is exponential with **full jitter**: the delay is drawn from
   `[0, base * 2**attempt]`, not fixed. A fixed delay re-synchronises every
   client that failed together, which is a retry storm with extra steps.

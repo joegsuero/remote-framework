@@ -270,6 +270,9 @@ what they are.
 
 ### Changed
 
+- **`idempotency_key` is a reserved field and parameter name**: the generated
+  client takes it as the write's key.
+
 - **`contract diff` judges a tighter `max_length` by the field, not the
   resource.** A shorter `max_length` on a read-only field of a writable
   resource was reported breaking, though no client writes it. It is now
@@ -388,6 +391,18 @@ what they are.
 
 ### Added
 
+- **Every server keeps the `Idempotency-Key` promise** (ADR-028, task 7.1).
+  A `create` or action sent again under the same key gets the first answer
+  without running again, on every door (DRF, ASGI, WSGI, FastAPI, gRPC by
+  metadata, `fake()`). Keys are scoped by resource, operation, record and
+  caller, tied to the body (another body is a 422), held while running (a
+  repeat is a 409) and released on failure. `remote_framework.idempotency`:
+  `MemoryIdempotencyStore` (per process, the default) and
+  `DjangoCacheIdempotencyStore`; each door takes `idempotency=True | False |
+  store`.
+- **The generated client takes the caller's key**: `create(...,
+  idempotency_key=...)` and any action, sync and async, over HTTP and gRPC.
+  With a key, the POST is retried after a network failure.
 - **Value constraints in the contract** (ADR-027): `Field(ge=, gt=, le=, lt=,
   min_length=, pattern=)`, on fields and on action parameters
   (`cantidad: Annotated[int, Field(ge=1)]`, or `cantidad: int = Field(ge=1,

@@ -21,6 +21,7 @@ share: ``status_code``, ``headers``, ``is_redirect`` and ``url``.
 import logging
 import random
 import time
+import uuid
 from dataclasses import dataclass, field
 from urllib.parse import urljoin, urlparse
 
@@ -64,8 +65,21 @@ IDEMPOTENT_METHODS = frozenset(
     {'GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'})
 
 #: A caller who sets this header asserts the server deduplicates by it, which
-#: makes a non-idempotent method safe to retry.
+#: makes a non-idempotent method safe to retry. Every door of this library
+#: does (ADR-028).
 IDEMPOTENCY_KEY_HEADER = 'idempotency-key'
+
+
+def idempotency_headers(key=None, idempotent=False):
+    """The ``Idempotency-Key`` of one write: the caller's, a fresh one for an
+    idempotent action, or none.
+
+    One per call, the same across its retries: it is what lets the policy
+    retry a POST, and the server answer the repeat without running it again.
+    """
+    if key is not None:
+        return {'Idempotency-Key': str(key)}
+    return {'Idempotency-Key': uuid.uuid4().hex} if idempotent else {}
 
 
 # --- WHAT A TRANSPORT RAISES -----------------------------------------------

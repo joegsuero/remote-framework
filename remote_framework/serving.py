@@ -55,6 +55,7 @@ from .handler import (
     ResourceHandler,
     deprecation_headers,
 )
+from .idempotency import store_for
 from .observability import get_instrumentation
 from .openapi import collection_path
 
@@ -161,6 +162,16 @@ def signed(keys=None, max_age=None, nonce_store=None):
     return authenticate
 
 
+#: The header a client sends a write's key in (draft-ietf-httpapi-idempotency-key-header).
+IDEMPOTENCY_HEADER = 'Idempotency-Key'
+
+
+def _once(request):
+    """What a write needs to run once: its ``Idempotency-Key``, and who sent it."""
+    return {'idempotency_key': request.headers.get(IDEMPOTENCY_HEADER),
+            'caller': request.identity}
+
+
 class ContractApp:
     """A contract, served over a :class:`~remote_framework.handler.Store` per resource.
 
@@ -170,7 +181,7 @@ class ContractApp:
     """
 
     def __init__(self, service, stores, authenticate=None, anonymous=False, actions=None,
-                 hooks=None):
+                 hooks=None, idempotency=True):
         spec = service if isinstance(service, ServiceSpec) else contract_of(service)
         if not isinstance(spec, ServiceSpec):
             raise ConfigurationError(f'{service!r} is a resource; serve the service')
@@ -202,10 +213,14 @@ class ContractApp:
         #: Resource name -> its handler: what another door (gRPC) serves through.
         self.handlers = {}
         self._collections, self._items, self._actions = {}, [], []
+        # One per door, so repeats are recognised whichever resource they hit;
+        # the handler scopes each key by resource, operation and caller.
+        kept = store_for(idempotency)
         for resource in spec.resources:
             handler = ResourceHandler(resource, stores[resource.name],
                                       actions=(actions or {}).get(resource.name),
-                                      hooks=(hooks or {}).get(resource.name))
+                                      hooks=(hooks or {}).get(resource.name),
+                                      idempotency=kept)
             self.handlers[resource.name] = handler
             collection = collection_path(spec, resource)
             self._collections[collection] = handler
@@ -306,7 +321,7 @@ class ContractApp:
             if isinstance(body, Response):
                 return body
         try:
-            result = handler.act(key, name, body)
+            result = handler.act(key, name, body, **_once(request))
         except InvalidInput as error:
             return Response(400, error.errors)
         except NotFound as error:
@@ -331,7 +346,7 @@ class ContractApp:
             if isinstance(body, Response):
                 return body
             if request.method == 'POST':
-                return Response(201, handler.create(body))
+                return Response(201, handler.create(body, **_once(request)))
             return Response(200, handler.update(key, body,
                                                 partial=request.method == 'PATCH'))
         except (InvalidInput, QueryRefused) as error:

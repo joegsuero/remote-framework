@@ -48,7 +48,7 @@ from .serving import Request as ContractRequest
 
 
 def contract_router(service, stores, dependencies=None, anonymous=False, actions=None, hooks=None,
-                    tags=None):
+                    tags=None, idempotency=True):
     """An ``APIRouter`` serving ``service`` over ``stores`` (resource name -> Store).
 
     ``dependencies`` are FastAPI dependencies run before every route -- where
@@ -64,7 +64,8 @@ def contract_router(service, stores, dependencies=None, anonymous=False, actions
             f'authenticate the caller, or told anonymous=True in so many words')
     # Authentication is the dependencies' job here; the app is anonymous
     # because by the time it runs, FastAPI has already decided.
-    app = ContractApp(spec, stores, anonymous=True, actions=actions, hooks=hooks)
+    app = ContractApp(spec, stores, anonymous=True, actions=actions, hooks=hooks,
+                      idempotency=idempotency)
     document = to_openapi(spec)
     # The dependencies go on each contract route and not on the router, so
     # that the liveness route below stays reachable by a probe that cannot

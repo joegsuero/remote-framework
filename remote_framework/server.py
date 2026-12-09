@@ -80,6 +80,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     deprecation_headers,
     to_wire,
 )
+from .idempotency import store_for
 from .openapi import collection_path
 
 logger = logging.getLogger('remote_framework.server')
@@ -103,13 +104,17 @@ MODEL_FIELD_TYPES = {
 _PATH_CONVERTERS = {int: 'int', uuid.UUID: 'uuid', str: 'str'}
 
 
-def serve(service, actions=None, hooks=None, **querysets):
+def serve(service, actions=None, hooks=None, idempotency=True, **querysets):
     """URL patterns serving ``service``, one queryset per resource.
 
     ``service`` is a class decorated with ``@service``, or its ``ServiceSpec``.
     Mount the patterns under the prefix the clients' ``base_url`` ends in.
     ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018),
     ``hooks`` to ``{'create' | 'update' | 'delete': function}`` (ADR-026).
+    ``idempotency`` is where answers to ``Idempotency-Key`` writes are kept:
+    this process's own by default, a shared one such as
+    ``DjangoCacheIdempotencyStore()`` behind several workers, or ``False``
+    for none (ADR-028).
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not isinstance(spec, ServiceSpec):
@@ -118,7 +123,7 @@ def serve(service, actions=None, hooks=None, **querysets):
             f'decorated with @service')
 
     problems = _configuration_problems(spec, querysets)
-    for taken in ('actions', 'hooks'):
+    for taken in ('actions', 'hooks', 'idempotency'):
         if taken in {resource.name for resource in spec.resources}:
             problems.append(f"a resource called {taken!r} cannot be passed to serve(), "
                             f"whose {taken}= argument has that name")
@@ -130,12 +135,13 @@ def serve(service, actions=None, hooks=None, **querysets):
         raise ImproperlyConfigured(
             f'{spec.name} {spec.version} cannot be served:\n{listing}')
 
+    kept = store_for(idempotency)
     patterns = []
     for resource in spec.resources:
         try:
             viewset = _viewset(resource, querysets[resource.name],
                                (actions or {}).get(resource.name), spec,
-                               hooks=(hooks or {}).get(resource.name))
+                               hooks=(hooks or {}).get(resource.name), idempotency=kept)
         except ConfigurationError as error:
             raise ImproperlyConfigured(str(error))
         route = collection_path(spec, resource).lstrip('/')
@@ -524,7 +530,8 @@ class _ContractViewSet(viewsets.ViewSet):
         return Response(self.contract_handler.get(self._key(kwargs)))
 
     def create(self, request, **kwargs):
-        return Response(self.contract_handler.create(request.data), status=201)
+        return Response(self.contract_handler.create(request.data, **_once(request)),
+                        status=201)
 
     def update(self, request, **kwargs):
         return Response(self.contract_handler.update(self._key(kwargs), request.data))
@@ -539,7 +546,8 @@ class _ContractViewSet(viewsets.ViewSet):
 
     def act(self, request, action_name, **kwargs):
         result = self.contract_handler.act(self._key(kwargs), action_name,
-                                           request.data if request.body else None)
+                                           request.data if request.body else None,
+                                           **_once(request))
         return Response(status=204) if result is None else Response(result)
 
     def handle_exception(self, exc):
@@ -559,8 +567,16 @@ def _link(url, limit, offset):
     return replace_query_param(url, 'offset', offset)
 
 
-def _viewset(resource, queryset, actions=None, service=None, hooks=None):
+def _once(request):
+    """A write's ``Idempotency-Key`` and its caller, as DRF authenticated it."""
+    user = getattr(request, 'user', None)
+    caller = (getattr(user, 'pk', None) or str(user)
+              if getattr(user, 'is_authenticated', False) else None)
+    return {'idempotency_key': request.headers.get('Idempotency-Key'), 'caller': caller}
+
+
+def _viewset(resource, queryset, actions=None, service=None, hooks=None, idempotency=None):
     handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions,
-                              hooks=hooks)
+                              hooks=hooks, idempotency=idempotency)
     return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),
                 {'contract_handler': handler, 'contract_service': service})

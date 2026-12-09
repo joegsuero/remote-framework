@@ -35,13 +35,15 @@ def _text(value):
 
 
 def wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None,
-             hooks=None):
+             hooks=None, idempotency=True):
     """A WSGI application serving ``service`` over ``stores`` (name -> Store).
 
     ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018).
+    ``idempotency``: where answers to ``Idempotency-Key`` writes are kept
+    (``remote_framework.idempotency``, ADR-028); ``False`` keeps none.
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions, hooks=hooks)
+                      actions=actions, hooks=hooks, idempotency=idempotency)
 
     def application(environ, start_response):
         try:

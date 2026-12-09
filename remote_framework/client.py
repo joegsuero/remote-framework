@@ -113,6 +113,12 @@ def _refuse_out_of_bounds(subject, specs, values):
             response_data=errors)
 
 
+def _keyed(idempotency_key):
+    # Passed only when given: a backend written before ADR-028 still serves
+    # every call that does not ask for a key.
+    return {} if idempotency_key is None else {'idempotency_key': idempotency_key}
+
+
 _WARNED = set()
 
 
@@ -230,17 +236,25 @@ class ResourceClient:
         self._require('get')
         return await self._backend.aget(self._model, pk)
 
-    async def acreate(self, **values):
+    async def acreate(self, idempotency_key=None, **values):
         self._require('create')
         _warn_deprecated(self.resource, values)
         self._writable(values)
-        return await self._backend.acreate(self._model, values)
+        return await self._backend.acreate(self._model, values, **_keyed(idempotency_key))
 
-    def create(self, **values):
+    def create(self, idempotency_key=None, **values):
+        """A new record from ``values``.
+
+        ``idempotency_key`` makes it safe to send again: the request is
+        retried after a network failure, and the service answers a repeat
+        with the record it created the first time (ADR-028). Derive it from
+        what makes the write one write -- ``f'pedido-{pedido.id}'`` -- so that
+        a repeat from your own code is recognised too.
+        """
         self._require('create')
         _warn_deprecated(self.resource, values)
         self._writable(values)
-        return self._backend.create(self._model, values)
+        return self._backend.create(self._model, values, **_keyed(idempotency_key))
 
     def update(self, pk, **values):
         """Change the named fields of one record (a PATCH)."""
@@ -291,21 +305,28 @@ class ResourceClient:
             return None
         return self._model(**result)
 
-    def act(self, name, pk, **params):
+    def act(self, name, pk, idempotency_key=None, **params):
         """Run the action ``name`` on the record ``pk``: the record after it, or ``None``.
 
         The parameters are checked against the contract before the request.
         How the action travels is the backend's (``backend.act``): an
         idempotent one is retried after a network failure under one
-        ``Idempotency-Key``, any other is sent once (ADR-018).
+        ``Idempotency-Key``, any other is sent once (ADR-018) -- unless the
+        caller gives its own ``idempotency_key``, after which any action is
+        retried, and a repeat is answered without running again (ADR-028)::
+
+            inventario.Existencia.reservar(sku, cantidad=2,
+                                           idempotency_key=f'pedido-{pedido.id}')
         """
         spec = self._action(name, params)
-        return self._acted(spec, self._backend.act(self._model, pk, spec, params))
+        return self._acted(spec, self._backend.act(self._model, pk, spec, params,
+                                                   **_keyed(idempotency_key)))
 
-    async def aact(self, name, pk, **params):
+    async def aact(self, name, pk, idempotency_key=None, **params):
         """:meth:`act`, awaited: ``await catalogo.Pedido.aact('cancelar', 7)``."""
         spec = self._action(name, params)
-        return self._acted(spec, await self._backend.aact(self._model, pk, spec, params))
+        return self._acted(spec, await self._backend.aact(self._model, pk, spec, params,
+                                                          **_keyed(idempotency_key)))
 
     def __getattr__(self, name):
         # catalogo.Pedido.cancelar(7, motivo='...') for each declared action,

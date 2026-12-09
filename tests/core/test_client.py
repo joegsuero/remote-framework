@@ -193,6 +193,79 @@ class TestValueConstraints:
         assert caught.value.status_code == 400 and len(almacen.calls) == 1
 
 
+class TestACallersIdempotencyKey:
+    """ADR-028: a key of the caller's makes any write safe to send again."""
+
+    @service(name='almacen', version='v1')
+    class Almacen:
+        class Existencia(Resource, operations=['get', 'create']):
+            sku: str = Field(pk=True, read_only=False)
+            cantidad: int = Field(ge=0)
+            reservada: int = Field(read_only=True, initial=0)
+
+            @action()
+            def reservar(self, cantidad: int) -> 'Existencia': ...  # noqa: F821
+
+    @pytest.fixture
+    def almacen(self):
+        return fake(self.Almacen, seed={'Existencia': [
+            {'sku': 'TRN-1', 'cantidad': 9, 'reservada': 0}]},
+            actions={'Existencia': {'reservar': lambda record, cantidad: {
+                'reservada': record['reservada'] + cantidad}}})
+
+    def test_it_travels_as_the_header(self, almacen):
+        existencias = almacen.client().Existencia
+        existencias.reservar('TRN-1', cantidad=2, idempotency_key='pedido-7')
+        existencias.create(sku='TRN-2', cantidad=1, idempotency_key='alta-2')
+
+        assert [call.headers.get('Idempotency-Key') for call in almacen.calls] == [
+            'pedido-7', 'alta-2']
+
+    def test_an_action_that_is_not_idempotent_sends_none_of_its_own(self, almacen):
+        almacen.client().Existencia.reservar('TRN-1', cantidad=2)
+        assert 'Idempotency-Key' not in almacen.calls[0].headers
+
+    def test_a_repeat_from_the_callers_own_code_reserves_once(self, almacen):
+        existencias = almacen.client().Existencia
+        for _ in range(2):
+            existencias.reservar('TRN-1', cantidad=2, idempotency_key='pedido-7')
+        assert existencias.get('TRN-1').reservada == 2
+
+    def test_a_lost_answer_is_retried_and_reserves_once(self, almacen):
+        # The answer to the first request never arrives; the policy retries
+        # the POST because it carries a key, and the service answers the
+        # repeat with the reservation it already made.
+        from remote_framework.pipeline import TransportTimeout
+        existencias = almacen.client().Existencia
+        backend = existencias._backend
+        real, lost = backend.transport, []
+
+        class LosesTheFirstAnswer:
+            def send(self, effect):
+                response = real.send(effect)
+                if not lost:
+                    lost.append(effect)
+                    raise TransportTimeout('read timed out')
+                return response
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+
+        backend.transport = LosesTheFirstAnswer()
+        backend.max_retries, backend.retry_backoff = 1, 0     # the fake retries nothing
+        answer = existencias.reservar('TRN-1', cantidad=2, idempotency_key='pedido-7')
+
+        assert answer.reservada == 2 and len(almacen.calls) == 2
+        assert existencias.get('TRN-1').reservada == 2
+
+    def test_no_field_or_parameter_can_take_its_name(self):
+        from remote_framework.exceptions import ContractError
+        with pytest.raises(ContractError, match="the write's Idempotency-Key"):
+            class Existencia(Resource):
+                sku: str = Field(pk=True, read_only=False)
+                idempotency_key: str
+
+
 def test_a_script_with_no_django_installed_queries_a_real_server():
     # The plan's acceptance test for task 2.6: a WSGI server on a real
     # socket, a generated client over the real HTTP backend, and Django made

@@ -430,7 +430,8 @@ class FakeResource:
 class Fake:
     """A contract served from memory. Use :func:`fake`."""
 
-    def __init__(self, service, seed=None, generate=None, actions=None, hooks=None):
+    def __init__(self, service, seed=None, generate=None, actions=None, hooks=None,
+                 idempotency=True):
         from .contract import ServiceSpec, contract_of
         from .handler import MemoryStore
         from .serving import ContractApp
@@ -449,7 +450,8 @@ class Fake:
                                 generate=generate.get(resource.name))
             self._resources[resource.name] = FakeResource(store)
         self.app = ContractApp(spec, {name: r.store for name, r in self._resources.items()},
-                               anonymous=True, actions=actions, hooks=hooks)
+                               anonymous=True, actions=actions, hooks=hooks,
+                               idempotency=idempotency)
         self._attached = []
 
     def __getattr__(self, name):
@@ -544,7 +546,7 @@ def _models_of(service_name):
             if getattr(model, 'remote_service', None) == service_name]
 
 
-def fake(service, seed=None, generate=None, actions=None, hooks=None):
+def fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True):
     """A fake of ``service``: its contract, served from memory, in process.
 
     Used as a context manager, it attaches to every ``RemoteModel`` declaring
@@ -552,7 +554,9 @@ def fake(service, seed=None, generate=None, actions=None, hooks=None):
     any other model at it. ``seed`` maps a resource name to its records;
     ``generate`` maps a resource name to ``{field: callable}`` for read-only
     fields the server fills in (a creation date). ``actions`` maps a resource
-    name to ``{action: implementation}``, as a server takes them.
+    name to ``{action: implementation}``, as a server takes them. Repeats of
+    an ``Idempotency-Key`` write are answered once, as a server answers them.
     """
-    return Fake(service, seed=seed, generate=generate, actions=actions, hooks=hooks)
+    return Fake(service, seed=seed, generate=generate, actions=actions, hooks=hooks,
+                idempotency=idempotency)
 

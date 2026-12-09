@@ -134,6 +134,7 @@ RESERVED_FIELD_NAMES = {
     'exclude': 'exclude__<lookup> is how a negated filter travels',
     'pk': 'the query layer reads it as an alias for the primary key',
     'objects': 'the client attaches its manager under that name',
+    'idempotency_key': "the generated client takes it as the write's Idempotency-Key",
 }
 
 #: An ASCII identifier. Python accepts ``año`` as a name; protobuf, most code

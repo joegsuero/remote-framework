@@ -52,7 +52,7 @@ from .deadlines import DEADLINE_HEADER
 from .exceptions import SecurityError
 from .handler import HandlerError, InvalidInput, NotFound, deprecation_headers
 from .openapi import filter_parameters
-from .serving import ContractApp, Headers, Request
+from .serving import ContractApp, Headers, Request, _once
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +62,7 @@ ERRORS_METADATA = 'remote-errors'
 #: The handler's HTTP statuses, as gRPC codes; and back, in the backend.
 CODE_FOR_STATUS = {
     400: grpc.StatusCode.INVALID_ARGUMENT,
+    422: grpc.StatusCode.FAILED_PRECONDITION,
     401: grpc.StatusCode.UNAUTHENTICATED,
     403: grpc.StatusCode.PERMISSION_DENIED,
     404: grpc.StatusCode.NOT_FOUND,
@@ -81,10 +82,10 @@ class _Refused(Exception):
 
 
 def grpc_handlers(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None,
-                  lock=None, health=True):
+                  lock=None, health=True, idempotency=True):
     """The ``GenericRpcHandler``s serving ``service``: its methods, and health."""
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions, hooks=hooks)
+                      actions=actions, hooks=hooks, idempotency=idempotency)
     door = _Door(app, binding(service, lock))
     handlers = [door.handler()]
     if health:
@@ -184,7 +185,7 @@ class _Door:
                 initial.append((header.lower(), ambient.correlation_id or uuid.uuid4().hex))
             context.send_initial_metadata(tuple(initial))
             try:
-                return self._run(handler, operation, message)
+                return self._run(handler, operation, message, request)
             except (InvalidInput, QueryRefused) as error:
                 raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, str(error), error.errors)
             except NotFound as error:
@@ -204,7 +205,7 @@ class _Door:
                 logger.exception('Unhandled error serving %s', path)
                 raise _Refused(grpc.StatusCode.INTERNAL, 'Internal server error.')
 
-    def _run(self, handler, operation, message):
+    def _run(self, handler, operation, message, request):
         resource, b = handler.resource, self.binding
         if operation == 'list':
             page = handler.list(parse_list(resource, _query(resource, message, b)))
@@ -219,13 +220,13 @@ class _Door:
         if operation in ('create', 'update'):
             body = b.from_message(message.values, resource.fields, only=set(message.fields))
             if operation == 'create':
-                return b.record(resource, handler.create(body))
+                return b.record(resource, handler.create(body, **_once(request)))
             return b.record(resource, handler.update(str(message.pk), body,
                                                      partial=message.partial))
         _, name = operation
         action = resource.action(name)
         values = b.from_message(message, action.params)
-        result = handler.act(str(message.pk), name, values)
+        result = handler.act(str(message.pk), name, values, **_once(request))
         return b.message('Empty')() if result is None else b.record(resource, result)
 
 

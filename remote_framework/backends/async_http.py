@@ -29,7 +29,6 @@ Needs the ``async`` extra (``httpcore[asyncio]``).
 import asyncio
 import json
 import ssl
-import uuid
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 try:
@@ -50,10 +49,11 @@ from ..pipeline import (  # noqa: F401 -- drive_async re-exported
     TransportError,
     TransportTimeout,
     drive_async,
+    idempotency_headers,
 )
 from ..querystring import MatchesNothing
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
-from .http import HttpBackend, logger
+from .http import HttpBackend, _keyed, logger
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -323,9 +323,9 @@ class AsyncHttpBackend(HttpBackend):
                                 self._build_url(model, remote_id))
         return model(**data)
 
-    async def acreate(self, model, data):
+    async def acreate(self, model, data, idempotency_key=None):
         result = await self._call(f'CREATE {model.__name__}', 'POST', self._build_url(model),
-                                  json=data)
+                                  json=data, **_keyed(idempotency_key))
         return model(**result)
 
     async def aupdate(self, model, remote_id, data):
@@ -342,10 +342,10 @@ class AsyncHttpBackend(HttpBackend):
         return await self._call(f'DELETE {model.__name__} {remote_id}', 'DELETE',
                                 self._build_url(model, remote_id))
 
-    async def aact(self, model, remote_id, action, params):
+    async def aact(self, model, remote_id, action, params, idempotency_key=None):
         """:meth:`HttpBackend.act`, awaited."""
         url = f'{self._build_url(model, remote_id)}{action.name}/'
-        headers = {'Idempotency-Key': uuid.uuid4().hex} if action.idempotent else {}
+        headers = idempotency_headers(idempotency_key, action.idempotent)
         return await self.arequest('POST', url, json=json_serializer(params), headers=headers)
 
     async def ahealth(self):

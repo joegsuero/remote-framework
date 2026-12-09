@@ -126,8 +126,12 @@ def drf(settings):
         target = url.path + (f'?{url.query}' if url.query else '')
         call = getattr(client, request.method.lower())
         body = request.body or b''
-        response = (call(target) if request.method in ('GET', 'DELETE')
-                    else call(target, body, content_type='application/json'))
+        # The client's own headers, as a real server would see them.
+        headers = {name: value for name, value in request.headers.items()
+                   if name.lower() not in ('content-type', 'content-length', 'host')}
+        response = (call(target, headers=headers) if request.method in ('GET', 'DELETE')
+                    else call(target, body, content_type='application/json',
+                              headers=headers))
         return response.status_code, dict(response.headers), response.content
     return reply
 
@@ -366,6 +370,20 @@ def test_every_server_refuses_a_value_outside_its_bounds(server):
     # A filter is a question, not a write: below the bound it matches nothing.
     assert list(Remoto.objects.filter(stock__gt=-5).values_list('sku', flat=True)) == [
         'A-1', 'B-1', 'B-2', 'C-1']
+
+
+def test_every_server_answers_a_repeated_write_once(server):
+    # ADR-028: a retry under the same Idempotency-Key gets the first answer,
+    # whichever door served it, and the record is created once.
+    backend = Remoto.objects.get_backend()
+    body = {'sku': 'G-1', 'nombre': 'Grapa', 'precio': '0.20', 'stock': 1,
+            'alta': '2024-05-02T00:00:00Z'}
+    first, again = (backend.request('POST', 'productos/', json=body,
+                                    headers={'Idempotency-Key': 'alta-g-1'})
+                    for _ in range(2))
+
+    assert first == again
+    assert skus(Remoto.objects.filter(sku__startswith='G')) == ['G-1']
 
 
 def test_every_server_stores_a_list_and_the_defaults(server):

@@ -23,13 +23,15 @@ from .serving import ContractApp, Headers, Request, reason  # noqa: F401
 
 
 def asgi_app(service, stores, authenticate=None, anonymous=False, run_sync=None,
-             actions=None, hooks=None):
+             actions=None, hooks=None, idempotency=True):
     """An ASGI application serving ``service`` over ``stores`` (name -> Store).
 
     ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018).
+    ``idempotency``: where answers to ``Idempotency-Key`` writes are kept
+    (``remote_framework.idempotency``, ADR-028); ``False`` keeps none.
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions, hooks=hooks)
+                      actions=actions, hooks=hooks, idempotency=idempotency)
     run = run_sync or (lambda function, *args: asyncio.to_thread(function, *args))
 
     async def application(scope, receive, send):

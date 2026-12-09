@@ -3,6 +3,7 @@
 Real gRPC servers on loopback, real TLS handshakes with throwaway
 certificates; only the retry tests swap the transport for a scripted one.
 """
+import asyncio
 import datetime
 
 import pytest
@@ -233,6 +234,27 @@ class TestThePolicyIsTheHttpOne:
             remote.create(_model(), {'etiqueta': 'b'})
         assert remote.transport.calls == ['POST']
 
+    def test_a_create_with_the_callers_key_is_retried(self):
+        # ADR-028: the key is the promise that the server answers a repeat.
+        remote = backend('grpc://127.0.0.1:1', max_retries=2)
+        record = remote.protobuf.record(CAJA, {'id': 1, 'etiqueta': 'b'})
+        remote.transport = self.Scripted(GrpcResponse(200, record.SerializeToString()))
+        assert remote.create(_model(), {'etiqueta': 'b'}, idempotency_key='alta-b').id == 1
+        assert remote.transport.calls == ['POST', 'POST']
+
+    def test_and_so_is_an_awaited_one(self):
+        remote = backend('grpc://127.0.0.1:1', max_retries=2)
+        record = remote.protobuf.record(CAJA, {'id': 1, 'etiqueta': 'b'})
+
+        class Awaited(self.Scripted):
+            async def send(self, effect):
+                return super().send(effect)
+
+        remote.async_transport = Awaited(GrpcResponse(200, record.SerializeToString()))
+        created = asyncio.run(remote.acreate(_model(), {'etiqueta': 'b'},
+                                             idempotency_key='alta-b'))
+        assert created.id == 1 and remote.async_transport.calls == ['POST', 'POST']
+
     def test_the_deadline_reaches_the_server(self, served):
         port = served()
         remote = backend(f'grpc://127.0.0.1:{port}')
@@ -252,6 +274,24 @@ class TestThePolicyIsTheHttpOne:
         # gRPC rounds the timeout up when it encodes grpc-timeout, so the
         # server can see a hair more than 1.5 s; without it, None.
         assert SEEN['remaining'] is not None and 0 < SEEN['remaining'] < 1.6
+
+    def test_a_repeated_create_under_one_key_creates_once(self, served):
+        # ADR-028: the key travels as metadata, and the door keeps it as
+        # every HTTP door does.
+        port = served()
+        b = backend('grpc://127.0.0.1:1')
+        values = b.protobuf.to_message('CajaInput', {'etiqueta': 'nueva'})
+        request = b.protobuf.message('CreateCajaRequest')(values=values, fields=['etiqueta'])
+        channel = grpc.insecure_channel(f'127.0.0.1:{port}')
+        create = channel.unary_unary('/almacen.v1.Almacen/CreateCaja')
+        answers = [create(request.SerializeToString(),
+                          metadata=(('idempotency-key', 'alta-1'),)) for _ in range(2)]
+        listed = channel.unary_unary('/almacen.v1.Almacen/ListCaja')(
+            b.protobuf.message('ListCajaRequest')().SerializeToString())
+        channel.close()
+
+        assert answers[0] == answers[1]
+        assert b.protobuf.message('CajaPage').FromString(listed).count == 2
 
     def test_a_signature_is_for_one_method(self, served):
         port = served(authenticate=signed({'tienda': 'k' * 32}))

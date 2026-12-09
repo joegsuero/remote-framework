@@ -19,8 +19,10 @@ import contextlib
 import datetime
 import decimal
 import enum
+import hashlib
 import inspect
 import itertools
+import json
 import logging
 import threading
 import uuid
@@ -66,6 +68,18 @@ class Conflict(HandlerError):
     """
 
     status = 409
+
+
+class KeyInUse(HandlerError):
+    """A 409: a request with this ``Idempotency-Key`` is still running (ADR-028)."""
+
+    status = 409
+
+
+class KeyReused(HandlerError):
+    """A 422: this ``Idempotency-Key`` was sent with another request (ADR-028)."""
+
+    status = 422
 
 
 class ContractViolation(HandlerError):
@@ -362,9 +376,12 @@ class ResourceHandler:
     #: the caller gets the 409. ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES``.
     conflict_retries = None
 
-    def __init__(self, resource, store, actions=None, hooks=None):
+    def __init__(self, resource, store, actions=None, hooks=None, idempotency=None):
         self.resource = resource
         self.store = store
+        #: Where answers to ``Idempotency-Key`` requests are kept, or ``None``
+        #: to keep none (``remote_framework.idempotency``, ADR-028).
+        self.idempotency = idempotency
         self.actions = dict(actions or {})
         self.hooks = dict(hooks or {})
         odd = sorted(set(self.hooks) - set(HOOKS))
@@ -418,7 +435,16 @@ class ResourceHandler:
 
     # --- writing ---
 
-    def create(self, body):
+    def create(self, body, idempotency_key=None, caller=None):
+        """Store a new record from ``body``; the record as it was stored.
+
+        With ``idempotency_key`` the create runs once: a repeat of it gets
+        the first answer (ADR-028).
+        """
+        return self._once(idempotency_key, caller, 'create', body,
+                          lambda: self._create(body))
+
+    def _create(self, body):
         values = self._in(body, creating=True, partial=False, pk=None)
         hook = self.hooks.get('create')
         if hook is None:
@@ -456,8 +482,11 @@ class ResourceHandler:
                 raise NotFound(self._not_found())
         _hooked(hook, (dict(record),), remove)
 
-    def act(self, pk_text, name, body):
+    def act(self, pk_text, name, body, idempotency_key=None, caller=None):
         """Run the action ``name`` on one record; the record after it, or ``None``.
+
+        With ``idempotency_key`` it runs once, whatever the action: a repeat
+        gets the first answer (ADR-028). The rest of this is about one run.
 
         Read, decide, write -- and the write is conditional on the record
         still being what the implementation saw (``Store.update(...,
@@ -473,6 +502,10 @@ class ResourceHandler:
         except KeyError:
             raise NotFound(f'{self.resource.name} has no action {name!r}.')
         pk = self._pk(pk_text)
+        return self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
+                          lambda: self._act(spec, pk, name, body))
+
+    def _act(self, spec, pk, name, body):
         params = {}
 
         def decide(record, write):
@@ -490,6 +523,54 @@ class ResourceHandler:
         if spec.returns == 'nothing':
             return None
         return self._out(record)
+
+    def _once(self, key, caller, what, body, run):
+        """``run()`` once per ``Idempotency-Key``; a repeat gets its answer (ADR-028).
+
+        The key is scoped by resource, operation, record and caller, so one
+        client's key never answers another's request; and it is tied to the
+        body, so a key sent again with a different request is refused rather
+        than answered with something the client did not ask for. Only an
+        answer is kept: a request that fails releases the key, and its
+        repeat runs again, as a request that never arrived would.
+        """
+        if key is None or self.idempotency is None:
+            return run()
+        if not isinstance(key, str) or not 1 <= len(key) <= 255 \
+                or not key.isascii() or not key.isprintable():
+            raise InvalidInput({'Idempotency-Key': [
+                'between 1 and 255 printable ASCII characters, such as a UUID']})
+        # Hashed: a cache key has its own limits on length and characters,
+        # and the key a client chose never appears in the store.
+        scoped = hashlib.sha256('\x1f'.join(
+            (self.resource.name, what, '' if caller is None else str(caller), key)
+        ).encode()).hexdigest()
+        fingerprint = hashlib.sha256(json.dumps(
+            body, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()
+        state, answer = self.idempotency.begin(scoped, fingerprint)
+        if state == 'done':
+            return answer
+        if state == 'running':
+            raise KeyInUse('A request with this Idempotency-Key is still being '
+                           'served. Retry it once that one has answered.')
+        if state == 'reused':
+            raise KeyReused('This Idempotency-Key was sent with a different request. '
+                            'Each request takes a key of its own.')
+        try:
+            result = run()
+        except BaseException:
+            self.idempotency.abandon(scoped)
+            raise
+        try:
+            self.idempotency.finish(scoped, fingerprint, result)
+        except Exception:
+            # The write happened. Failing the request now would make the
+            # client retry it, which is the duplicate this exists to prevent;
+            # the key stays held until its lease ends instead.
+            logger.exception('%s: the answer to an Idempotency-Key request could not '
+                             'be kept; a repeat after its lease runs again',
+                             self.resource.name)
+        return result
 
     def _cycle(self, pk, what, decide):
         """Read, ``decide(record, write)``, and write only if nothing changed in
