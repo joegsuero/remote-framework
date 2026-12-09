@@ -911,7 +911,53 @@ class TestReferences:
 
         assert contract_of(Tienda).resource('Producto').field('categoria').ref == 'Categoria'
 
+    def test_a_resource_of_another_service_is_named_with_its_service(self):
+        # ADR-029: nothing here can check it, so nothing is checked but the
+        # spelling; the schema documents it.
+        @service(name='pedidos', version='v1')
+        class Pedidos:
+            class Pedido(Resource):
+                id: int = Field(pk=True)
+                producto: int = Field(ref='catalogo.Producto', filterable=True)
+                sku: str = Field(ref='inventario.Existencia')
+
+        pedido = contract_of(Pedidos).resource('Pedido')
+        assert pedido.field('producto').ref_service == 'catalogo'
+        assert pedido.field('sku').ref == 'inventario.Existencia'
+        assert FieldSpec(name='x', type=int, ref='Categoria').ref_service is None
+
+    @pytest.mark.parametrize('ref, expected', [
+        ('.Producto', "before the dot goes the other service's name"),
+        ('Catalogo.Producto', "before the dot goes the other service's name"),
+        ('cata-logo.Producto', "before the dot goes the other service's name"),
+        ('catalogo.', 'not an ASCII identifier'),
+    ])
+    def test_a_malformed_name_of_another_service_is_refused(self, ref, expected):
+        with pytest.raises(ContractError, match=expected):
+            class Pedido(Resource):
+                id: int = Field(pk=True)
+                producto: int = Field(ref=ref)
+
+    def test_this_service_named_as_another_is_refused(self):
+        # One resource, two spellings: a diff would see a change that is not.
+        with pytest.raises(ContractError, match="write ref='Categoria'"):
+            @service(name='tienda', version='v1')
+            class Tienda:
+                class Categoria(Resource):
+                    id: int = Field(pk=True)
+
+                class Producto(Resource):
+                    id: int = Field(pk=True)
+                    categoria: int = Field(ref='tienda.Categoria')
+
     def test_a_target_the_service_does_not_declare_is_refused(self):
+        with pytest.raises(ContractError, match="ref='catalogo.Marca'"):
+            @service(name='tienda', version='v1')
+            class Tienda:
+                class Producto(Resource):
+                    id: int = Field(pk=True)
+                    marca: int = Field(ref='Marca')
+
         with pytest.raises(ContractError, match='refers to Marca, which this service'):
             @service(name='tienda', version='v1')
             class Tienda:

@@ -287,6 +287,12 @@ def _relation_problems(where, field, model, column):
     if field.ref is None or not (column.many_to_one or column.one_to_one):
         return [f'{where}: {model.__name__}.{field.name} is a relation, and only a '
                 f'ForeignKey serving a Field(ref=...) can be one in a contract']
+    if field.ref_service is not None:
+        # Another service's records are not rows of this database: a key of
+        # theirs is a plain column, and a ForeignKey here points elsewhere.
+        return [f'{where}: {field.ref} is a resource of another service, and '
+                f'{model.__name__}.{field.name} is a ForeignKey into this database. '
+                f'Store the key in a plain column']
     target = column.target_field
     holds = MODEL_FIELD_TYPES.get(target.get_internal_type())
     if holds is not field.type:

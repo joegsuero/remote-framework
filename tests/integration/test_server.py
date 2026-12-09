@@ -713,6 +713,29 @@ class TestReferences:
             serve(Tienda, Categoria=Categoria.objects.all(), Producto=Producto.objects.all())
 
 
+    def test_a_key_of_another_service_is_a_plain_column(self, mount, rows):
+        # ADR-029: it is served as the value it is, never joined.
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Producto(Resource, operations=['list', 'get']):
+                id: int = Field(pk=True)
+                sku: str = Field(max_length=20, ref='inventario.Existencia',
+                                 filterable=True)
+
+        found = mount(Tienda).get(COLLECTION, {'sku': 'A-1'}).json()
+        assert [row['sku'] for row in found['results']] == ['A-1']
+
+    def test_a_foreign_key_cannot_serve_a_key_of_another_service(self):
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Producto(Resource):
+                id: int = Field(pk=True)
+                categoria: Optional[int] = Field(ref='catalogo.Categoria')
+
+        with pytest.raises(ImproperlyConfigured, match='Store the key in a plain column'):
+            serve(Tienda, Producto=Producto.objects.all())
+
+
 def test_a_deprecated_version_answers_with_its_headers_through_drf(mount, rows):
     @service(name='catalogo', version='v1', deprecated='use v2', sunset='2027-06-30')
     class Viejo:

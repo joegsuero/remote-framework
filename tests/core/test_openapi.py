@@ -349,6 +349,19 @@ class TestEnumerationsAndLists:
         assert loads(dumps(self.pedidos())) == self.pedidos()
 
 
+def test_a_reference_to_another_service_is_written_and_read_back():
+    @service(name='pedidos', version='v1')
+    class Pedidos:
+        class Pedido(Resource, operations=['list', 'get']):
+            id: int = Field(pk=True)
+            producto: int = Field(ref='catalogo.Producto')
+
+    document = to_openapi(contract_of(Pedidos))
+    assert document['components']['schemas']['Pedido']['properties']['producto'][
+        'x-remote-ref'] == 'catalogo.Producto'
+    assert loads(dumps(contract_of(Pedidos))) == contract_of(Pedidos)
+
+
 def test_a_reference_is_written_and_read_back():
     @service(name='tienda', version='v1')
     class Tienda:

@@ -391,6 +391,10 @@ what they are.
 
 ### Added
 
+- **A reference to another service** (ADR-029): `Field(ref='catalogo.Producto')`.
+  Checked for its spelling only (the other contract is not here), exported as
+  `x-remote-ref` and read back. This service's own name with a dot is refused;
+  `serve()` refuses a ForeignKey for one.
 - **Django 6.0 and 6.1** in the CI matrix (Python 3.12 and 3.13) and the
   classifiers. The whole suite passed on 6.0.11 and 6.1.4 before the change.
 - **An `in` member with a comma** (H-17): a server generated from a contract

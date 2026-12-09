@@ -455,8 +455,10 @@ class FieldSpec:
     choices: tuple = ()
     #: A list of values of ``type`` rather than one (``list[int]``).
     many: bool = False
-    #: The resource of the same service whose key this field holds, or
-    #: ``None``. ``type`` is then that key's type, which the service checks.
+    #: The resource whose key this field holds, or ``None``: ``'Categoria'``
+    #: in this service, whose key type the service checks, or
+    #: ``'catalogo.Producto'`` in another one, which nothing here can check
+    #: and the schema documents (ADR-029).
     ref: typing.Optional[str] = None
     #: Why the field is on its way out, and what to use instead; ``None`` when
     #: it is not. Removing a field that was never deprecated fails
@@ -497,6 +499,13 @@ class FieldSpec:
     @property
     def has_default(self):
         return self.default is not NO_DEFAULT
+
+    @property
+    def ref_service(self):
+        """The other service a reference points into, or ``None`` (ADR-029)."""
+        if isinstance(self.ref, str) and '.' in self.ref:
+            return self.ref.split('.', 1)[0]
+        return None
 
     @property
     def has_initial(self):
@@ -693,8 +702,14 @@ class FieldSpec:
         name, ref = self.name, self.ref
         if ref is None:
             return []
-        problems = _resource_name_problems(ref) if isinstance(ref, str) else [
-            f"{name}: ref names a resource, as text: ref='Categoria'"]
+        if not isinstance(ref, str):
+            return [f"{name}: ref names a resource, as text: ref='Categoria', or "
+                    f"ref='catalogo.Producto' for one of another service"]
+        service_name, _, resource_name = ref.rpartition('.')
+        problems = _resource_name_problems(resource_name)
+        if '.' in ref and not _SERVICE_NAME.fullmatch(service_name):
+            problems.append(f"ref {ref!r}: before the dot goes the other service's "
+                            f"name, lowercase as in @service(name=...): 'catalogo.Producto'")
         if problems:
             return [f"{name}: {problem}" for problem in problems]
         if self.pk is True:
@@ -950,7 +965,7 @@ class ServiceSpec:
         resources = (tuple(self.resources) if _is_collection(self.resources)
                      else self.resources)
         problems = (_service_identity_problems(self.name, self.version)
-                    + _service_resource_problems(resources)
+                    + _service_resource_problems(resources, self.name)
                     + _deprecation_problems('the service', self.deprecated)
                     + _sunset_problems(self.deprecated, self.sunset))
         if problems:
@@ -1003,21 +1018,27 @@ def _service_identity_problems(name, version):
     return problems
 
 
-def _reference_problems(resources):
+def _reference_problems(resources, service_name=None):
     """Every ``ref`` names a resource of the service, by a key of its type."""
     by_name = {resource.name: resource for resource in resources}
     problems = []
     for resource in resources:
         for field in resource.fields:
-            if field.ref is None:
+            if field.ref is not None and field.ref_service == service_name:
+                problems.append(
+                    f"{resource.name}.{field.name}: {field.ref} is in this service; "
+                    f"write ref={field.ref.split('.', 1)[1]!r}, so one resource is "
+                    f"never named two ways")
                 continue
+            if field.ref is None or field.ref_service is not None:
+                continue    # another service's: nothing here to check it against
             target = by_name.get(field.ref)
             where = f'{resource.name}.{field.name}'
             if target is None:
                 problems.append(
                     f"{where} refers to {field.ref}, which this service does not "
-                    f"declare. A reference stays inside one service; a key of "
-                    f"another service is a plain field")
+                    f"declare. A resource of another service is named with its "
+                    f"service: ref='catalogo.{field.ref}'")
             elif target.pk.type is not field.type:
                 problems.append(
                     f"{where} holds a {_TYPE_NAMES[field.type]}, and "
@@ -1027,14 +1048,14 @@ def _reference_problems(resources):
     return problems
 
 
-def _service_resource_problems(resources):
+def _service_resource_problems(resources, service_name=None):
     if not (isinstance(resources, tuple)
             and all(isinstance(r, ResourceSpec) for r in resources)):
         return ['resources must be a list of ResourceSpec']
     if not resources:
         return ["it declares no resources, so it has nothing to serve"]
 
-    problems = _reference_problems(resources)
+    problems = _reference_problems(resources, service_name)
     seen = {}
     for resource in resources:
         key = resource.name.lower()
@@ -1578,7 +1599,7 @@ def _declare_service(cls, name, version, deprecated=None, sunset=None):
     # "with no resources": that would send the reader after a second problem
     # that is only the first one again.
     if resources or not refused:
-        problems += _service_resource_problems(tuple(resources))
+        problems += _service_resource_problems(tuple(resources), name)
 
     if problems:
         raise ContractError(f'@service {cls.__qualname__}', problems)
