@@ -1590,7 +1590,7 @@ still the maintainer's to decide. This page is for whoever ships the library.
 | | State |
 |:--|:--|
 | Version | `0.5.0`, beta (`Development Status :: 4 - Beta`). `0.4.0` was never published; its changes ship in `0.5.0` |
-| Test suite | About 2600 tests, green on every supported pair: Python 3.9 to 3.13 by Django 4.2 to 6.1 (21 CI jobs) |
+| Test suite | About 2600 tests, green on every supported pair: Python 3.9 to 3.13 by Django 4.2 to 6.1 (19 CI jobs, plus lint and the clean-wheel job) |
 | Lint | `ruff check .` clean, in CI |
 | Package | The wheel installs into a clean virtualenv and passes the `package` CI job: extras, imports without Django, a contract served and called, a Django model declared from a contract |
 | Real use | A four-service shop (Django, FastAPI, Flask; HTTP and gRPC) built on it: [microservices-demo](https://github.com/joegsuero/microservices-demo). Its findings are fixed |
