@@ -195,6 +195,10 @@ def _render(slug, text):
     body = re.sub(r'<h1 id="[^"]*">', f'<h1 id="{slug}">', body, count=1)
     body = re.sub(r'<(h[2-4]) id="([^"]+)">', rf'<\1 id="{slug}-\2">', body)
 
+    # A link within the page first, then links to other pages, so that
+    # neither is prefixed twice.
+    body = re.sub(r'href="#([a-z0-9-]+)"', rf'href="#{slug}-\1"', body)
+
     def link(match):
         page, anchor = match.group(1), match.group(2)
         return f'href="#{page}-{anchor}"' if anchor else f'href="#{page}"'

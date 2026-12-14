@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>django-remote-framework docs</title>
 <meta name="claude:search" content="Documentation for django-remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="26db24b792e7ea4a29a0b0519cc9602eec6f6bdb53b1fa7f91814d450257c2fb">
+<meta name="docs-source-digest" content="a4a2bb72ee6795d1e43c052a4685b3a73dd0706385d26e1ffef4d31047e1b089">
 <meta name="description" content="Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1839,20 +1839,20 @@ each item links to the section that explains it.</p>
 <ul>
 <li><span class="box"></span> <code>REMOTE_MODEL_SECURITY_PROFILE</code> is set explicitly: <code>internal</code> on a
       private network or mesh, <code>public</code> across the internet. Never <code>dev</code>.
-      (<a href="#choose-a-profile">Profiles</a>)</li>
+      (<a href="#production-choose-a-profile">Profiles</a>)</li>
 <li><span class="box"></span> Every caller has an identity: one signing key <strong>per pair of services</strong>,
-      or mTLS, or a short-lived service token. (<a href="#identity-between-services">Identity</a>)</li>
+      or mTLS, or a short-lived service token. (<a href="#production-identity-between-services">Identity</a>)</li>
 <li><span class="box"></span> No secret is written in settings or code: <code>EnvSecret</code>, <code>FileSecret</code>,
-      <code>VaultSecret</code> or <code>AWSSecret</code>. (<a href="#secrets">Secrets</a>)</li>
+      <code>VaultSecret</code> or <code>AWSSecret</code>. (<a href="#production-secrets">Secrets</a>)</li>
 <li><span class="box"></span> With more than one worker or replica, nonces and idempotency keys live
-      in a <strong>shared store</strong> (Redis, Memcached). (<a href="#shared-stores">Shared stores</a>)</li>
+      in a <strong>shared store</strong> (Redis, Memcached). (<a href="#production-shared-stores">Shared stores</a>)</li>
 <li><span class="box"></span> Timeouts, retries and deadlines fit the latency budget, and <code>remote
       doctor</code> reports no <code>resilience.worst-case</code> warning you have not
-      accepted. (<a href="#resilience">Resilience</a>)</li>
-<li><span class="box"></span> Probes point at <code>/_health</code> (HTTP) or <code>grpc.health.v1</code> (gRPC). (<a href="#health-checks">Health</a>)</li>
-<li><span class="box"></span> Traces and metrics go somewhere: <code>REMOTE_MODEL_INSTRUMENTATION</code>. (<a href="#observability">Observability</a>)</li>
+      accepted. (<a href="#production-resilience">Resilience</a>)</li>
+<li><span class="box"></span> Probes point at <code>/_health</code> (HTTP) or <code>grpc.health.v1</code> (gRPC). (<a href="#production-health-checks">Health</a>)</li>
+<li><span class="box"></span> Traces and metrics go somewhere: <code>REMOTE_MODEL_INSTRUMENTATION</code>. (<a href="#production-observability">Observability</a>)</li>
 <li><span class="box"></span> CI runs the tests, <code>remote contract diff</code>, <code>remote contract lock
-      --check</code> and <code>remote doctor --strict</code>. (<a href="#ci-gates">CI gates</a>)</li>
+      --check</code> and <code>remote doctor --strict</code>. (<a href="#production-ci-gates">CI gates</a>)</li>
 </ul>
 <h2 id="production-choose-a-profile">Choose a profile</h2>
 <div class="scroll"><table>
@@ -2222,7 +2222,7 @@ configuration it builds at startup:</p>
 surprise:</p>
 <ul>
 <li>Nonce and idempotency stores are per process until you configure shared
-  ones (<a href="#shared-stores">above</a>).</li>
+  ones (<a href="#production-shared-stores">above</a>).</li>
 <li>Auth-method credentials are read once per backend: rotate with a restart.
   Signing keys rotate live.</li>
 <li>Traffic through a proxy is not address-pinned: the proxy resolves the

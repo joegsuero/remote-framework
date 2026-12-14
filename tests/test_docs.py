@@ -75,6 +75,17 @@ class TestLinks:
                     broken.append(f'{slug}.md -> {page}.md#{anchor}')
         assert not broken, f'links to nothing: {"; ".join(broken)}'
 
+    def test_every_link_within_a_page_reaches_one_of_its_headings(self):
+        broken = [f'{slug}.md#{anchor}' for slug in PAGES
+                  for anchor in re.findall(r'\]\(#([a-z0-9-]+)\)', text(slug))
+                  if anchor not in {a for _, _, a in build.headings(text(slug))}]
+        assert not broken, f'links to nothing: {"; ".join(broken)}'
+
+    def test_every_link_on_the_built_page_reaches_an_element(self):
+        page = (build.SITE / 'index.html').read_text(encoding='utf-8')
+        ids = set(re.findall(r'id="([^"]+)"', page))
+        assert sorted(set(re.findall(r'href="#([^"]+)"', page)) - ids) == []
+
     def test_no_two_headings_of_a_page_share_an_anchor(self):
         for slug in PAGES:
             anchors = [a for level, _, a in build.headings(text(slug)) if level > 1]
