@@ -192,7 +192,11 @@ class TestTheStateIsNotOlderThanTheCode:
         assert self.declared_date() <= latest_possible
 
     def test_the_library_has_not_changed_since(self):
-        last_touched = git('log', '-1', '--format=%cs', '--', 'remote_framework')
+        # --no-merges: on a pull request CI checks out the merge GitHub made,
+        # dated the day the build runs, which says nothing about when the
+        # library was last changed.
+        last_touched = git('log', '-1', '--no-merges', '--format=%cs', '--',
+                           'remote_framework')
         if last_touched is None:
             pytest.skip('no git history for remote_framework/ here '
                         '(a shallow clone, or not a repository)')

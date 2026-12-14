@@ -120,14 +120,35 @@ class GrpcTransport:
         self.rotation = None
         self._channels = {}
         self._lock = threading.Lock()
+        #: The approved address that last answered, per ``host:port``. Tried
+        #: first, so an address that refuses costs one failed attempt, not one
+        #: per call.
+        self._answered = {}
 
     # --- the channel ---
 
-    def _target(self, effect):
+    def addresses(self, effect):
+        """Every approved address, the one that last answered first.
+
+        Each cleared the same policy, so dialling the next is safe. Dialling
+        only the first would drop the failover a name with several records
+        has over HTTP -- a headless service with one pod gone, or `localhost`
+        resolving to ::1 first for a server listening on 127.0.0.1.
+        """
+        parts = urlsplit(effect.url)
+        addresses = [str(a) for a in effect.approved] or [parts.hostname]
+        answered = self._answered.get(parts.netloc)
+        if answered in addresses:
+            addresses.remove(answered)
+            addresses.insert(0, answered)
+        return addresses
+
+    def _target(self, effect, address=None):
         parts = urlsplit(effect.url)
         secure = parts.scheme == 'https'
         port = parts.port or (443 if secure else 80)
-        address = str(effect.approved[0]) if effect.approved else parts.hostname
+        if address is None:
+            address = self.addresses(effect)[0]
         dialled = f'[{address}]:{port}' if ':' in address else f'{address}:{port}'
         return parts, secure, dialled, f'{parts.hostname}:{port}'
 
@@ -155,8 +176,8 @@ class GrpcTransport:
             private_key=read(tls.client_key or tls.client_cert) if tls.client_cert else None,
             certificate_chain=read(tls.client_cert))
 
-    def channel(self, effect):
-        parts, secure, dialled, authority = self._target(effect)
+    def channel(self, effect, address=None):
+        parts, secure, dialled, authority = self._target(effect, address)
         key = (dialled, authority, secure)
         with self._lock:
             channel = self._channels.get(key)
@@ -183,15 +204,21 @@ class GrpcTransport:
         parts = urlsplit(effect.url)
         path = parts.path
         body = effect.kwargs.get('data') or b''
-        call = self.channel(effect).unary_unary(path, request_serializer=None,
-                                                response_deserializer=None)
-        try:
-            answer, outcome = call.with_call(body, timeout=_seconds(effect.timeout),
-                                             metadata=self.metadata(effect, path, body))
-        except grpc.RpcError as error:
-            return _failed(error, effect.url)
-        return GrpcResponse(200, answer, dict(outcome.initial_metadata() or ()),
-                            effect.url)
+        metadata = self.metadata(effect, path, body)
+        addresses = self.addresses(effect)
+        for address in addresses:
+            call = self.channel(effect, address).unary_unary(
+                path, request_serializer=None, response_deserializer=None)
+            try:
+                answer, outcome = call.with_call(body, timeout=_seconds(effect.timeout),
+                                                 metadata=metadata)
+            except grpc.RpcError as error:
+                if address != addresses[-1] and _never_connected(error):
+                    continue
+                return _failed(error, effect.url)
+            self._answered[parts.netloc] = address
+            return GrpcResponse(200, answer, dict(outcome.initial_metadata() or ()),
+                                effect.url)
 
     def close(self):
         with self._lock:
@@ -203,8 +230,8 @@ class GrpcTransport:
 class AsyncGrpcTransport(GrpcTransport):
     """The same, over ``grpc.aio``: one channel per target and event loop."""
 
-    def channel(self, effect):
-        parts, secure, dialled, authority = self._target(effect)
+    def channel(self, effect, address=None):
+        parts, secure, dialled, authority = self._target(effect, address)
         key = (dialled, authority, secure, id(asyncio.get_running_loop()))
         with self._lock:
             channel = self._channels.get(key)
@@ -220,16 +247,21 @@ class AsyncGrpcTransport(GrpcTransport):
         parts = urlsplit(effect.url)
         path = parts.path
         body = effect.kwargs.get('data') or b''
-        call = self.channel(effect).unary_unary(path, request_serializer=None,
-                                                response_deserializer=None)
-        try:
-            pending = call(body, timeout=_seconds(effect.timeout),
-                           metadata=self.metadata(effect, path, body))
-            answer = await pending
-            initial = await pending.initial_metadata()
-        except grpc.RpcError as error:
-            return _failed(error, effect.url)
-        return GrpcResponse(200, answer, dict(initial or ()), effect.url)
+        metadata = self.metadata(effect, path, body)
+        addresses = self.addresses(effect)
+        for address in addresses:
+            call = self.channel(effect, address).unary_unary(
+                path, request_serializer=None, response_deserializer=None)
+            try:
+                pending = call(body, timeout=_seconds(effect.timeout), metadata=metadata)
+                answer = await pending
+                initial = await pending.initial_metadata()
+            except grpc.RpcError as error:
+                if address != addresses[-1] and _never_connected(error):
+                    continue
+                return _failed(error, effect.url)
+            self._answered[parts.netloc] = address
+            return GrpcResponse(200, answer, dict(initial or ()), effect.url)
 
     async def aclose(self):
         with self._lock:
@@ -242,6 +274,18 @@ def _seconds(timeout):
     if isinstance(timeout, tuple):       # (connect, read): a call has one budget
         timeout = max(t for t in timeout if t is not None) if any(timeout) else None
     return timeout
+
+
+def _never_connected(error):
+    """Whether the call failed before any connection to the address was made.
+
+    Only then was nothing sent, and only then may the next approved address
+    be dialled, for a write as much as a read: like a refused TCP connect on
+    the HTTP side. gRPC says so in the status's details when no subchannel
+    could connect; an UNAVAILABLE after the request left is not this.
+    """
+    return (error.code() == grpc.StatusCode.UNAVAILABLE
+            and 'failed to connect to all addresses' in (error.details() or ''))
 
 
 def _failed(error, url):

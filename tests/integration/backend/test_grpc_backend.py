@@ -155,6 +155,91 @@ class TestTheDestination:
         assert options['grpc.ssl_target_name_override'] == 'almacen.internal'
         assert options['grpc.enable_retries'] == 0
 
+    def effect(self, port, *approved):
+        message = backend(f'grpc://localhost:{port}').protobuf.to_message(
+            'GetCajaRequest', {'pk': 1}).SerializeToString()
+
+        class Effect:
+            url = f'http://localhost:{port}/almacen.v1.Almacen/GetCaja'
+            kwargs = {'headers': {}, 'data': message}
+            timeout = 5
+        Effect.approved = approved
+        return Effect
+
+    def test_an_approved_address_that_refuses_falls_over_to_the_next(self, served):
+        # 127.0.0.2 is loopback with nothing listening on the port: refused
+        # before anything is sent, as ::1 is in CI for a server on 127.0.0.1.
+        port = served()
+        transport = GrpcTransport(backend(f'grpc://localhost:{port}'))
+        answer = transport.send(self.effect(port, '127.0.0.2', '127.0.0.1'))
+
+        assert answer.status_code == 200
+        # And the one that answered is dialled first from then on.
+        assert transport.addresses(self.effect(port, '127.0.0.2', '127.0.0.1')) == [
+            '127.0.0.1', '127.0.0.2']
+
+    def test_with_no_address_answering_the_last_failure_is_the_error(self, served):
+        port = served()
+        transport = GrpcTransport(backend(f'grpc://localhost:{port}'))
+        with pytest.raises(TransportError, match='failed to connect'):
+            transport.send(self.effect(port + 1 if port < 65535 else port - 1,
+                                       '127.0.0.2', '127.0.0.1'))
+
+    def test_the_asynchronous_transport_falls_over_too(self, served):
+        from remote_framework.backends.grpc_backend import AsyncGrpcTransport
+        port = served()
+
+        async def main():
+            transport = AsyncGrpcTransport(backend(f'grpc://localhost:{port}'))
+            try:
+                return await transport.send(self.effect(port, '127.0.0.2', '127.0.0.1'))
+            finally:
+                await transport.aclose()
+        assert asyncio.run(main()).status_code == 200
+
+    def test_a_server_that_answers_unavailable_is_asked_once(self):
+        # It was reached: the request may have done its work there, so it is
+        # not sent to the next address -- the policy's retry decides, by method.
+        from concurrent import futures
+        calls = []
+
+        def busy(request, context):
+            calls.append(request)
+            context.abort(grpc.StatusCode.UNAVAILABLE, 'busy')
+
+        class Busy(grpc.GenericRpcHandler):
+            def service(self, details):
+                return grpc.unary_unary_rpc_method_handler(busy)
+        server = grpc.server(futures.ThreadPoolExecutor(max_workers=2))
+        server.add_generic_rpc_handlers((Busy(),))
+        # On every address, so the next one would answer as well.
+        port = server.add_insecure_port('0.0.0.0:0')
+        server.start()
+        try:
+            transport = GrpcTransport(backend(f'grpc://localhost:{port}'))
+            with pytest.raises(TransportError, match='busy'):
+                transport.send(self.effect(port, '127.0.0.2', '127.0.0.1'))
+        finally:
+            server.stop(0)
+        assert len(calls) == 1
+
+    def test_an_unavailable_after_connecting_is_not_sent_elsewhere(self):
+        # A write that may have reached the server must not be sent again to
+        # another address: only a failure to connect proves nothing left.
+        from remote_framework.backends.grpc_backend import _never_connected
+
+        class Failed:
+            def __init__(self, details):
+                self._details = details
+
+            def code(self):
+                return grpc.StatusCode.UNAVAILABLE
+
+            def details(self):
+                return self._details
+        assert _never_connected(Failed('failed to connect to all addresses; last error: x'))
+        assert not _never_connected(Failed('Socket closed'))
+
     @override_settings(REMOTE_MODEL_SECURITY_PROFILE='internal')
     def test_under_internal_the_environments_proxy_is_not_used(self):
         built = backend('grpc://10.0.0.7:9001', signing_key='k' * 32, signing_key_id='t')

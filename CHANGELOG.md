@@ -15,6 +15,14 @@ what they are.
 
 ### Fixed
 
+- **gRPC fails over between the addresses a name resolves to, as HTTP
+  does.** The channel dialled only the first approved address, so a name with
+  several records -- a headless service with one pod gone, or `localhost`
+  resolving to `::1` for a server on `127.0.0.1` -- failed where the HTTP
+  transport tried the next. The next address is dialled only when no
+  connection was made, which proves nothing was sent; the one that answered is
+  dialled first from then on. Found by the CI matrix, where `localhost` is
+  `::1` first.
 - **A `RemoteModel(contract=...)` over gRPC finds its committed protobuf
   lock.** It handed the backend the contract's spec, which does not know the
   module the lock sits next to, so every such model without `protobuf_lock`
