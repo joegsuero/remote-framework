@@ -16,7 +16,10 @@ env:
 jobs:
   test:
     name: py${{ matrix.python-version }} / Django ${{ matrix.django-version }}
-    runs-on: ubuntu-latest
+    # ubuntu-latest no longer carries Python 3.9 (end of life since October
+    # 2025), and requires-python still promises it: that job runs on the last
+    # image that has it. Dropping 3.9 is a support decision, not a CI fix.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-22.04' || 'ubuntu-latest' }}
     permissions:
       contents: read
       # So a failing job can say what failed in a place that can be read
