@@ -90,6 +90,21 @@ class TestItIsStrict:
         with pytest.raises(ValueError, match='Piezas: no resource'):
             fake(Taller, seed={'Piezas': []})
 
+    def test_a_seed_record_the_store_could_not_hold_is_named_when_the_fake_is_built(self):
+        # Served, it would be a 500 on the first read and a line in a log.
+        moment = datetime.datetime(2024, 6, 1, tzinfo=datetime.timezone.utc)
+        with pytest.raises(ValueError) as caught:
+            fake(Taller, generate={'Pieza': {'alta': lambda values: moment}}, seed={'Pieza': [
+                {'id': 1, 'nombre': 'eje', 'precio': Decimal('1'), 'alta': moment},
+                {'id': 2, 'nombre': 'x' * 60, 'alta': moment},
+                {'id': 3, 'nombre': 'tuerca', 'precio': Decimal('2'), 'alta': None},
+            ]})
+        message = str(caught.value)
+        assert 'Pieza[0]' not in message
+        assert "Pieza[1]: precio missing (a create would store Decimal('0'))" in message
+        assert 'Pieza[1]: nombre: longer than its max_length of 50' in message
+        assert 'Pieza[2]: alta is None, and the contract says it never is' in message
+
     def test_a_read_only_field_nobody_fills_is_refused(self):
         from remote_framework.exceptions import ConfigurationError
         with pytest.raises(ConfigurationError, match="generate={'alta'"):

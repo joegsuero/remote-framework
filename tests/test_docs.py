@@ -1,0 +1,139 @@
+"""The documentation site says what the code does, and was built from its sources.
+
+``docs/guide/*.md`` is the source; ``docs/build.py`` writes ``docs/site/``
+and the settings table from it. None of this needs Markdown installed: the
+page carries a digest of what it was built from, and the other outputs are
+plain text compared byte for byte. Every ``python run`` block runs, in a
+fresh interpreter with no Django settings, as a reader would paste it.
+"""
+import ast
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+_spec = importlib.util.spec_from_file_location('docs_build', ROOT / 'docs' / 'build.py')
+build = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(build)
+
+PAGES = [slug for slug, _ in build.PAGES]
+REBUILD = 'Run `python docs/build.py` (pip install -e ".[docs]") and commit what it writes.'
+
+
+def text(slug):
+    return (build.GUIDE / f'{slug}.md').read_text(encoding='utf-8')
+
+
+class TestTheSiteIsCurrent:
+    def test_every_guide_page_is_on_the_site(self):
+        assert sorted(p.stem for p in build.GUIDE.glob('*.md')) == sorted(PAGES)
+
+    def test_the_page_was_built_from_these_sources(self):
+        page = (build.SITE / 'index.html').read_text(encoding='utf-8')
+        match = re.search(r'<meta name="docs-source-digest" content="([0-9a-f]{64})">', page)
+        assert match, 'docs/site/index.html carries no source digest'
+        assert match.group(1) == build.digest(), (
+            f'docs/site/index.html is older than docs/guide/, docs/build.py, '
+            f'docs/template.html or remote_framework/config.py. {REBUILD}')
+
+    def test_every_other_output_is_what_the_build_writes(self):
+        stale = [str(path.relative_to(ROOT)) for path, expected in
+                 build.outputs(with_html=False).items()
+                 if not path.exists() or path.read_text(encoding='utf-8') != expected]
+        assert not stale, f'Out of date: {", ".join(stale)}. {REBUILD}'
+
+    def test_the_page_names_the_version_being_documented(self):
+        page = (build.SITE / 'index.html').read_text(encoding='utf-8')
+        assert f'<span class="v">{build.version()}</span>' in page
+
+
+class TestTheReference:
+    def test_the_settings_table_names_every_setting_the_library_reads(self):
+        from remote_framework.config import READ_WITH_A_DEFAULT, known_settings
+        table = text('reference')
+        missing = sorted(name for name in known_settings() - READ_WITH_A_DEFAULT
+                         if f'`{name}`' not in table)
+        assert not missing, f'not in the settings table: {", ".join(missing)}'
+
+    def test_every_setting_has_a_meaning(self):
+        assert [name for name, _, meaning in build.settings_rows() if not meaning] == []
+
+
+class TestLinks:
+    def test_every_link_between_pages_reaches_a_heading(self):
+        broken = []
+        for slug in PAGES:
+            for page, anchor in re.findall(r'\]\(([a-z-]+)\.md(?:#([a-z0-9-]+))?\)', text(slug)):
+                if page not in PAGES:
+                    broken.append(f'{slug}.md -> {page}.md')
+                elif anchor and anchor not in {a for _, _, a in build.headings(text(page))}:
+                    broken.append(f'{slug}.md -> {page}.md#{anchor}')
+        assert not broken, f'links to nothing: {"; ".join(broken)}'
+
+    def test_no_two_headings_of_a_page_share_an_anchor(self):
+        for slug in PAGES:
+            anchors = [a for level, _, a in build.headings(text(slug)) if level > 1]
+            assert len(anchors) == len(set(anchors)), slug
+
+
+class TestTheExamples:
+    def test_every_python_block_is_python(self):
+        # The blocks that cannot run here (they need a database, a Redis or a
+        # Django project) are at least parsed: a typo in one is a reader's
+        # SyntaxError. Top-level await is allowed: the async examples use it.
+        bad = []
+        for slug in PAGES:
+            for source in re.findall(r'^```python(?: run)?\n(.*?)^```', text(slug), re.S | re.M):
+                try:
+                    compile(source, slug, 'exec', flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+                except SyntaxError as error:
+                    bad.append(f'{slug}: {error}')
+        assert not bad, '; '.join(bad)
+
+    @pytest.mark.parametrize('slug', [s for s in PAGES if build.run_blocks(text(s))])
+    def test_the_runnable_examples_run_as_written(self, slug, tmp_path):
+        # A fresh interpreter, without the suite's Django settings, from an
+        # empty directory: what a reader who pastes the blocks in order gets.
+        environment = {k: v for k, v in os.environ.items()
+                       if k != 'DJANGO_SETTINGS_MODULE' and not k.startswith('REMOTE_')}
+        script = tmp_path / f'{slug}.py'
+        script.write_text('\n'.join(build.run_blocks(text(slug))), encoding='utf-8')
+        done = subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=environment,
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr[-3000:]
+
+    def test_the_redis_recipe_shares_nonces_and_idempotency_keys(self):
+        fakeredis = pytest.importorskip('fakeredis')
+        from decimal import Decimal
+
+        from remote_framework import Field, Resource, service
+        from remote_framework.idempotency import DjangoCacheIdempotencyStore
+        from remote_framework.signing import DjangoCacheNonceStore
+        from remote_framework.testing import fake
+
+        namespace = {}
+        exec('\n'.join(build.run_blocks(text('production'))), namespace)
+        cache = namespace['RedisCache'](fakeredis.FakeRedis())
+
+        nonces = DjangoCacheNonceStore(cache=cache)
+        assert nonces.add_if_new('n-1', 300) is True
+        assert nonces.add_if_new('n-1', 300) is False
+
+        @service(name='pedidos', version='v1')
+        class Pedidos:
+            class Pedido(Resource, operations=['list', 'get', 'create']):
+                id: int = Field(pk=True)
+                total: Decimal = Field(gt=Decimal('0'))
+
+        idempotency = DjangoCacheIdempotencyStore(cache=cache)
+        with fake(Pedidos, idempotency=idempotency) as served:
+            pedidos = served.client().Pedido
+            first = pedidos.create(total=Decimal('12.50'), idempotency_key='checkout-41')
+            again = pedidos.create(total=Decimal('12.50'), idempotency_key='checkout-41')
+            assert first.id == again.id
+            assert len(list(pedidos.objects.all())) == 1

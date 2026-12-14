@@ -1,10 +1,10 @@
-"""django-remote-framework — consume remote services through the Django ORM.
+"""django-remote-framework — serve and call Python services from one declared contract.
 
 The public surface is deliberately small. Everything else is an implementation
 detail that may move as the contract layer lands.
 """
 
-__version__ = '0.4.0'
+__version__ = '0.5.0'
 
 __all__ = [
     '__version__',

@@ -5,7 +5,10 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] — Unreleased
+## [0.5.0] — Unreleased
+
+**The first release published to PyPI**, as a beta. `0.4.0` was prepared and
+never published: everything below it ships here.
 
 **Version deliberately moved down from `1.0.0`.** The previous number promised a
 stability the library did not have: the main code path did not work, the
@@ -427,6 +430,24 @@ what they are.
 
 ### Added
 
+- **A documentation site**, from `docs/guide/*.md`: a quickstart that runs as
+  written, contracts, serving, calling, testing, evolving contracts, a
+  production checklist, the release plan, a reference with every setting
+  (generated from `config.py`) and a page for AI agents. `python
+  docs/build.py` writes one self-contained `docs/site/index.html`, plus
+  `llms.txt`, `llms-full.txt` and each page as Markdown; `tests/test_docs.py`
+  fails when any of it is out of date, runs every runnable example in a fresh
+  interpreter, and checks every link between pages.
+- **Release automation**: a `v*` tag verifies the version, the suite and the
+  files, publishes to TestPyPI, installs from there, publishes to PyPI after a
+  reviewer approves (trusted publishing, no stored token), and creates the
+  GitHub release. `docs.yml` publishes the site to `gh-pages`.
+- **`fake()` checks its seed when it is built**: a record missing a field the
+  contract says is never null, or holding a value it rules out, is named by
+  resource, position and field. It used to be a 500 on the first read and a
+  line in a log.
+- **`MemoryStore` and `DjangoStore` take the `Resource` class**, as
+  `SQLAlchemyStore` already did, or its spec.
 - **`RemoteModel(contract=...)`: the Django model of another service's
   resource, from its contract** (ADR-031). `class Existencia(RemoteModel,
   contract=Inventario.Existencia)` gets a Django field per field of the

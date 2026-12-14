@@ -1,0 +1,107 @@
+# Releasing 0.5.0
+
+How the first release reaches PyPI, what has been verified, and what is
+still the maintainer's to decide. This page is for whoever ships the library.
+
+## Where it stands
+
+| | State |
+|:--|:--|
+| Version | `0.5.0`, beta (`Development Status :: 4 - Beta`). `0.4.0` was never published; its changes ship in `0.5.0` |
+| Test suite | About 2600 tests, green on every supported pair: Python 3.9 to 3.13 by Django 4.2 to 6.1 (21 CI jobs) |
+| Lint | `ruff check .` clean, in CI |
+| Package | The wheel installs into a clean virtualenv and passes the `package` CI job: extras, imports without Django, a contract served and called, a Django model declared from a contract |
+| Real use | A four-service shop (Django, FastAPI, Flask; HTTP and gRPC) built on it: [microservices-demo](https://github.com/joegsuero/microservices-demo). Its findings are fixed |
+| Docs | This site, built from `docs/guide/`; its runnable examples run in CI |
+| Release automation | `.github/workflows/release.yml`, triggered by a `v*` tag |
+| Docs hosting | `.github/workflows/docs.yml` pushes `docs/site/` to the `gh-pages` branch |
+
+## Decisions before the tag
+
+These are the maintainer's; the release works with either answer.
+
+1. **The distribution name.** It is `django-remote-framework`, while the
+   package serves FastAPI, Flask and gRPC too and Django is an extra. A name
+   is permanent once published. Keeping it is the low-risk choice; renaming
+   (for example to `remote-framework`) is cheapest now.
+2. **Python 3.9.** It reached end of life in October 2025. CI keeps it on an
+   older runner image so the current promise holds. Dropping it would be its
+   own change: `requires-python`, classifiers, the CI matrix.
+3. **A shared store without Django.** Nonce and idempotency stores are per
+   process unless shared; the shared ones go through Django's cache API.
+   [Production](production.md#shared-stores) documents a tested Redis
+   adapter. Shipping it in the package (`redis` extra) would make the
+   multi-replica FastAPI and Flask case work out of the box.
+4. **`mock_remote_model` and the DRF mixin.** Both predate the contract. The
+   docs mark `mock_remote_model` as leaving in the next version; deciding when
+   is a CHANGELOG line.
+
+## One-time setup
+
+The release workflow publishes with PyPI **trusted publishing**: GitHub
+proves the workflow's identity to PyPI, so no API token is stored anywhere.
+
+1. **Merge** the release branch into `master` once CI is green.
+2. **PyPI**: sign in at pypi.org, open *Your account → Publishing*, and add a
+   *pending publisher* (the project does not exist yet):
+   owner `joegsuero`, repository `django-remote-framework`, workflow
+   `release.yml`, environment `pypi`.
+3. **TestPyPI**: the same at test.pypi.org, with environment `testpypi`.
+4. **GitHub**: *Settings → Environments*: create `testpypi` and `pypi`. Give
+   `pypi` a required reviewer, so publishing waits for a person after the
+   TestPyPI install has passed.
+5. **Docs**: *Settings → Pages*: source *Deploy from a branch*, branch
+   `gh-pages`, folder `/`. The site appears at
+   `https://joegsuero.github.io/django-remote-framework/` on the next push
+   to `master` that touches `docs/`.
+
+## Cutting the release
+
+```bash
+git checkout master && git pull
+grep -n '^version' pyproject.toml        # version = "0.5.0"
+grep -n '^## \[0.5.0\]' CHANGELOG.md     # the section exists; date it
+git tag -a v0.5.0 -m "0.5.0"
+git push origin v0.5.0
+```
+
+The tag starts `release.yml`, which:
+
+1. **verifies**: the tag is `v` + the version in `pyproject.toml` and in
+   `remote_framework.__version__`; `CHANGELOG.md` has the section; the whole
+   suite passes; `ruff` is clean; the sdist and wheel build, pass `twine check
+   --strict`, and the wheel installs into a clean virtualenv and imports;
+2. **publishes to TestPyPI**, then installs `django-remote-framework==0.5.0`
+   from there into a clean virtualenv and runs a contract end to end;
+3. **waits for the `pypi` reviewer**, then **publishes to PyPI**;
+4. **creates the GitHub release** with the files and the CHANGELOG section as
+   notes.
+
+The account's artifact storage is full, so jobs do not hand files to each
+other. Each job rebuilds from the tag, and checks the build is the one the
+first job verified: the wheel by its SHA-256 (it is reproducible), the sdist
+by a digest of every member's name, mode and bytes (setuptools stamps build
+times into it).
+
+## After the release
+
+```bash
+python -m venv /tmp/check && /tmp/check/bin/pip install "django-remote-framework[fastapi]==0.5.0"
+/tmp/check/bin/python -c "import remote_framework; print(remote_framework.__version__)"
+```
+
+- Point the demo's `pyproject.toml` at `django-remote-framework==0.5.0`
+  instead of a commit.
+- Open the next section in `CHANGELOG.md` (`## [0.5.1] — Unreleased`).
+- If the release is broken: **yank** it on PyPI (it stays installable by
+  exact pin, and leaves resolution), fix, and release `0.5.1`. A version
+  number is never reused.
+
+## What 0.5.0 promises, and what it does not
+
+- **Promises**: the contract syntax, the doors, the client, `fake()`, the
+  settings and the CLI documented here work as documented, on every
+  supported Python and Django, and every change is in the CHANGELOG.
+- **Does not promise**: API stability until 1.0. A `0.x` minor version may
+  change the API, and says so in its CHANGELOG. The
+  [known limits](production.md#known-limits) are known, not solved.

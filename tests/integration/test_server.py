@@ -773,3 +773,11 @@ def test_a_writes_caller_is_who_signed_it_else_the_user():
     assert _once(signed) == {'idempotency_key': 'k', 'caller': 'pedidos'}
     assert _once(logged)['caller'] == 7
     assert _once(anonymous)['caller'] is None
+
+
+def test_a_django_store_takes_the_resource_class_as_the_sqlalchemy_store_does(db):
+    from remote_framework.server import DjangoStore
+    from tests.conformance.test_servers import PRODUCTO, Catalogo
+    from tests.serverapp.models import Producto as Tabla
+
+    assert DjangoStore(Catalogo.Producto, Tabla.objects.all()).resource == PRODUCTO

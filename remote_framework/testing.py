@@ -413,6 +413,43 @@ class _ApproveEverything:
         return None
 
 
+def _seed_problems(resource, records):
+    """Why each seeded record could not be a stored record of ``resource``.
+
+    A seed is what the store already holds, so nothing fills it in: a field
+    with an ``initial`` or a ``default`` is set on a create, not on a seed.
+    """
+    from .handler import to_wire
+    from .wire import value_problem
+    problems = []
+    for index, record in enumerate(records):
+        where = f'{resource.name}[{index}]'
+        if not isinstance(record, dict):
+            problems.append(f'{where}: not a dict of field -> value')
+            continue
+        for field in resource.fields:
+            if field.name not in record:
+                if not field.nullable:
+                    start = (field.initial if field.has_initial else
+                             field.default if field.has_default else None)
+                    hint = f' (a create would store {start!r})' if start is not None else ''
+                    problems.append(f'{where}: {field.name} missing{hint}')
+                continue
+            value = record[field.name]
+            if value is None:
+                if not field.nullable:
+                    problems.append(f'{where}: {field.name} is None, and the contract '
+                                    f'says it never is')
+                continue
+            try:
+                problem = value_problem(field, to_wire(field, value))
+            except (TypeError, ValueError, AttributeError) as error:
+                problem = str(error) or type(error).__name__
+            if problem:
+                problems.append(f'{where}: {field.name}: {problem}')
+    return problems
+
+
 class FakeResource:
     """One resource of a fake: its store, to seed and to inspect."""
 
@@ -446,6 +483,13 @@ class Fake:
         if unknown:
             raise ValueError(f"{', '.join(unknown)}: no resource of {spec.name} "
                              f"{spec.version} has that name")
+        problems = [problem for resource in spec.resources
+                    for problem in _seed_problems(resource, seed.get(resource.name, ()))]
+        if problems:
+            # Here, where the seed is written: served, a bad record is a 500
+            # on the first read and a line in a log nobody reads in a test.
+            raise ValueError('The seed is not what the service would store:\n'
+                             + '\n'.join(f'  - {problem}' for problem in problems))
         self._resources = {}
         for resource in spec.resources:
             store = MemoryStore(resource, seed.get(resource.name, ()),

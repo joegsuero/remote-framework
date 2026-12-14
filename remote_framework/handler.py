@@ -29,7 +29,7 @@ import threading
 import uuid
 
 from .binding.rest import Query, parse_value
-from .contract import FieldSpec, constraint_problem
+from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of
 from .exceptions import ConfigurationError
 from .wire import record_problems, value_problem
 
@@ -264,6 +264,13 @@ def deprecation_headers(service):
 
 
 # --- THE STORE PROTOCOL -------------------------------------------------------
+
+def _resource_spec(resource):
+    """A ``ResourceSpec`` from itself or from the ``Resource`` class declaring it."""
+    if isinstance(resource, ResourceSpec):
+        return resource
+    return contract_of(resource)
+
 
 class Store:
     """Where a handler keeps records. Records are dicts of contract field -> value.
@@ -905,6 +912,10 @@ class MemoryStore(Store):
     """
 
     def __init__(self, resource, records=(), generate=None):
+        # The Resource class or its spec, as SQLAlchemyStore takes either:
+        # one store refusing what the next accepts is a trap for whoever
+        # swaps one for the other.
+        resource = _resource_spec(resource)
         pk = resource.pk
         problems = []
         if pk.read_only and pk.type is str:

@@ -51,9 +51,11 @@ class RemoteSettings:
     REMOTE_MODEL_TLS_CLIENT_CERT: str = None
     #: Path to the private key, when it lives in its own file.
     REMOTE_MODEL_TLS_CLIENT_KEY: str = None
+    #: Verify the peer's certificate. False is refused outside the 'dev'
+    #: profile: unverified TLS accepts any host that can answer.
+    REMOTE_MODEL_TLS_VERIFY: bool = True
     #: CA bundle (file or directory) used to verify the peer. None uses the
     #: system trust store, via certifi.
-    REMOTE_MODEL_TLS_VERIFY: bool = True
     REMOTE_MODEL_TLS_CA_BUNDLE: str = None
     #: Require the peer's certificate to carry a SPIFFE ID from this trust
     #: domain. Replaces the hostname check with an identity check.

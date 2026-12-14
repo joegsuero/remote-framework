@@ -1,13 +1,19 @@
 # django-remote-framework
 
-**Consume another service's REST API through the Django ORM you already know.**
+**Serve and call Python microservices from one declared contract.** Django, FastAPI, Flask,
+ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf, all
+from one `@service` class.
 
 [![CI](https://github.com/joegsuero/django-remote-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/joegsuero/django-remote-framework/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://pypi.org/project/django-remote-framework/)
 [![Django](https://img.shields.io/badge/django-4.2%20%E2%80%93%206.1-092E20)](https://pypi.org/project/django-remote-framework/)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/joegsuero/django-remote-framework/blob/master/LICENSE)
 
-> **Status: 0.4.0, alpha.** The API will change before 1.0. See [CHANGELOG.md](CHANGELOG.md).
+> **Status: 0.5.0, beta.** The API may change before 1.0; every change is in
+> [CHANGELOG.md](https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md).
+>
+> **Documentation: <https://joegsuero.github.io/django-remote-framework/>**
+> (source in [`docs/guide/`](https://github.com/joegsuero/django-remote-framework/blob/master/docs/guide/); for agents, [`llms.txt`](https://github.com/joegsuero/django-remote-framework/blob/master/docs/site/llms.txt)).
 
 ---
 
@@ -1146,7 +1152,7 @@ actually does:
 
 ```console
 $ remote doctor --settings myproject.settings
-remote doctor  |  django-remote-framework 0.4.0
+remote doctor  |  django-remote-framework 0.5.0
 
   profile   internal
   base url  http://catalog.internal/api/v1
@@ -1185,8 +1191,10 @@ Being clear about the edges saves you from finding them in production.
   foreign keys between services. `.update()` and `.delete()` on a queryset issue
   **one request per object**, sequentially. The ORM metaphor makes these look
   cheap; they are not.
-- **Not async.** Everything runs on `requests`. Resolving five services is the
-  sum of five latencies, not the longest of them.
+- **Async where you ask for it.** The generated client has an async mode
+  (`client(Service, asynchronous=True)`) and `fan_out()` runs synchronous
+  calls in parallel threads; `RemoteModel` and the default backend are
+  synchronous, on `requests`.
 - **Not a generic REST client.** The filter syntax the client emits
   (`price__lt=100`) is what the DRF mixin on the other end understands. This
   integrates *your* Python services with each other, not arbitrary third-party
@@ -1210,26 +1218,13 @@ socket changes that. Under `internal` that only happens if you turn it on.
 
 ## Status and roadmap
 
-`0.x` means the API is still moving. The current focus, in order:
-
-1. **Reliability** — exponential backoff with jitter, retries on idempotent
-   methods only, `Idempotency-Key` for writes, circuit breaker, propagated
-   deadlines, per-request context with user and tenant identity, typed errors
-   (`RemoteValidationError` with per-field detail, `RemoteNotFound`,
-   `RemoteTimeout`), and distributed tracing with an OpenTelemetry adapter.
-2. **Security** — complete in 0.4.0: profiles, SSRF validation, address
-   pinning, mTLS, SPIFFE workload identity, short-lived service tokens, signed
-   requests, secret providers and `remote doctor`.
-3. **Contract** — a declared contract as the source of truth, generating the
-   server, the client, the test fakes and the schema from one definition.
-   Started: a contract can be declared with `@service`, validated, exported
-   with `remote export --openapi`, read back from that document, checked in
-   CI with `remote contract diff`, which fails on a breaking change within a
-   version, and served with `serve()`. The client and the test fakes are not
-   generated from it yet.
-
-See [docs/ANALISIS_PRODUCTO.md](docs/ANALISIS_PRODUCTO.md) for the full
-analysis this roadmap comes from.
+`0.5.0` is the first release published to PyPI, as a beta. What it holds,
+what was verified and what is still open is in
+[Releasing 0.5.0](https://github.com/joegsuero/django-remote-framework/blob/master/docs/guide/releasing.md); what each version changed is in
+[CHANGELOG.md](https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md). The plan from here is
+[docs/PLAN_FRAMEWORK_MICROSERVICIOS.md](https://github.com/joegsuero/django-remote-framework/blob/master/docs/PLAN_FRAMEWORK_MICROSERVICIOS.md)
+(in Spanish), and the analysis it comes from is
+[docs/ANALISIS_PRODUCTO.md](https://github.com/joegsuero/django-remote-framework/blob/master/docs/ANALISIS_PRODUCTO.md).
 
 ---
 
@@ -1242,10 +1237,10 @@ pytest
 ruff check .
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](https://github.com/joegsuero/django-remote-framework/blob/master/CONTRIBUTING.md).
 
 ---
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/joegsuero/django-remote-framework/blob/master/LICENSE).

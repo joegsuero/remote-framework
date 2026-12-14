@@ -4,17 +4,17 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "django-remote-framework"
-version = "0.4.0"
-description = "Consume other services' REST APIs through the Django ORM you already know."
+version = "0.5.0"
+description = "Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, test fakes, OpenAPI."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 authors = [
     { name = "José Daniel García Suero" },
 ]
-keywords = ["django", "rest", "api", "orm", "microservices", "client"]
+keywords = ["microservices", "contract", "django", "fastapi", "flask", "grpc", "rest", "client", "openapi"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
@@ -31,6 +31,10 @@ classifiers = [
     "Framework :: Django :: 5.2",
     "Framework :: Django :: 6.0",
     "Framework :: Django :: 6.1",
+    "Framework :: FastAPI",
+    "Framework :: Flask",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: System :: Distributed Computing",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
 # Django is an extra since task 1.4 of the plan: the contract, the HTTP
@@ -48,6 +52,7 @@ remote = "remote_framework.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/joegsuero/django-remote-framework"
+Documentation = "https://joegsuero.github.io/django-remote-framework/"
 Source = "https://github.com/joegsuero/django-remote-framework"
 Changelog = "https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md"
 Issues = "https://github.com/joegsuero/django-remote-framework/issues"
@@ -113,9 +118,17 @@ test = [
     "grpcio>=1.60",
     "protobuf>=5.26",
     "grpcio-tools>=1.60",
+    # The Redis recipe in docs/guide/production.md, tested without a server.
+    "fakeredis>=2.20",
 ]
 lint = [
     "ruff>=0.6",
+]
+# Builds the documentation site (python docs/build.py). Not needed to check it:
+# tests/test_docs.py compares a digest of the sources, not rendered HTML.
+docs = [
+    "markdown>=3.5",
+    "pygments>=2.17",
 ]
 dev = [
     "django-remote-framework[django,server,jwt,test,lint]",

@@ -1,0 +1,1937 @@
+# django-remote-framework: the whole documentation
+
+<!-- introduction.md -->
+
+# Introduction
+
+**django-remote-framework** lets Python services talk to each other through
+one declared contract. You describe a service once -- its resources, fields,
+rules and actions -- and the library gives you, from that one declaration:
+
+- a **server** for Django, FastAPI, Flask (WSGI), any ASGI app, or gRPC;
+- a **typed client** that refuses an invalid query before it reaches the
+  network, with no Django needed;
+- a **Django model** (`RemoteModel(contract=...)`) for forms and the ORM;
+- an **in-memory fake** of the service for tests, running the real server
+  code;
+- an **OpenAPI 3.1** document, a **`.proto`** file, and a **compatibility
+  check** that fails CI on a breaking change.
+
+Every call goes through one policy: retries only where they are safe,
+deadlines shared across hops, a circuit breaker per service, request signing,
+mTLS, SSRF protection and traces. The import name is `remote_framework`.
+
+```python
+from decimal import Decimal
+from remote_framework import Field, Resource, service
+
+@service(name="catalog", version="v1")
+class Catalog:
+    class Product(Resource, operations=["list", "get", "create"]):
+        id: int = Field(pk=True)
+        name: str = Field(max_length=100, filterable=["exact", "icontains"])
+        price: Decimal = Field(gt=Decimal("0"), filterable=["lt"], orderable=True)
+```
+
+```python
+from remote_framework.client import client
+
+catalog = client(Catalog)                      # URL and keys from settings
+cheap = catalog.Product.objects.filter(price__lt=Decimal("10")).order_by("price")
+catalog.Product.objects.filter(stock__lt=5)    # InvalidFilter, before any request
+```
+
+## When to use it
+
+- You run **several Python services that call each other** and want one
+  source of truth for what each one accepts and returns.
+- You want **tests without HTTP mocks**: a fake that runs the real server
+  code from memory, so a query production would refuse is refused in tests.
+- You need the **security and resilience** a service-to-service call needs
+  (signing, mTLS, deadlines, idempotency, a breaker) without writing it per
+  call site.
+- You mix frameworks -- a Django catalog, a FastAPI inventory, a Flask
+  orders service -- or transports (HTTP and gRPC) and want the same client
+  for all of them.
+
+## What it is not
+
+- **Not a generic REST client.** It speaks the REST binding its own servers
+  serve. For a third-party API, use that API's SDK.
+- **Not a full ORM over the network.** No joins or aggregates across
+  services. `.update()` and `.delete()` on a queryset send one request per
+  record, in sequence.
+- **Not event-driven.** No queues, outbox or sagas. Write hooks with
+  compensation cover the common two-service case; beyond that, use a broker.
+- **Not a service mesh.** It does mTLS because a client must hold its own
+  key, not to replace your mesh's traffic policy.
+
+## Status
+
+Version **0.5.0**, **beta**: the first release meant for PyPI. Until it is
+published there, install it from GitHub ([Installation](installation.md)).
+It supports Python 3.9 to 3.13 and Django 4.2 to 6.1, all tested in CI. The API may still change
+before 1.0; every change is listed in
+[CHANGELOG.md](https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md).
+[Releasing 0.5.0](releasing.md) says what was verified and what is still
+open.
+
+## How these docs are organised
+
+| Page | Read it when |
+|:--|:--|
+| [Installation](installation.md) | You are adding the package |
+| [Quickstart](quickstart.md) | You want a contract served and called in ten minutes |
+| [Contracts](contracts.md) | You are declaring a service |
+| [Serving](serving.md) | You are exposing a contract from Django, FastAPI, Flask, ASGI or gRPC |
+| [Calling](calling.md) | You are calling a service: client, Django model, async, errors |
+| [Testing](testing.md) | You are writing tests against a service you call |
+| [Evolving contracts](evolving-contracts.md) | You are changing a contract that has clients |
+| [Production](production.md) | You are deploying |
+| [Releasing 0.5.0](releasing.md) | You maintain the library and want to ship it |
+| [Reference](reference.md) | You need a setting, a CLI flag or an exception |
+| [For AI agents](for-agents.md) | You are an agent writing code with this library |
+
+Everything here is also available as plain Markdown for tools and agents:
+[`llms.txt`](llms.txt) indexes the pages and
+[`llms-full.txt`](llms-full.txt) holds all of them in one file.
+
+
+<!-- installation.md -->
+
+# Installation
+
+```bash
+pip install django-remote-framework              # the core: contract, client, CLI
+```
+
+The core depends only on `requests`. Everything else is an extra, so a
+FastAPI or Flask service does not install Django to call a Django one.
+
+| Extra | Install it on | What it adds |
+|:--|:--|:--|
+| `django` | Django projects | `RemoteModel`, its manager, the Django middlewares |
+| `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
+| `fastapi` | a FastAPI service | `contract_router`, `remote_client`, `signed()` for `Depends` |
+| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |
+| `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
+| `async` | an async caller outside FastAPI | `AsyncHttpBackend` |
+| `jwt` | callers authenticating with JWT | the `jwt` auth method |
+| `otel` | services sending telemetry | the OpenTelemetry sink |
+| `aws` | services reading AWS Secrets Manager | `AWSSecret` |
+
+Combine them as usual:
+
+```bash
+pip install "django-remote-framework[fastapi,sqlalchemy,grpc]"
+```
+
+## Before 0.5.0 is on PyPI
+
+Install a commit from GitHub, pinned so that a deploy never picks up a newer
+one by surprise:
+
+```bash
+pip install "django-remote-framework[django] @ git+https://github.com/joegsuero/django-remote-framework@<commit>"
+```
+
+## Requirements
+
+- Python 3.9 to 3.13.
+- Django 4.2 to 6.1, when you use the `django` or `server` extras.
+- The `grpc` extra needs `grpcio>=1.60` and `protobuf>=5.26`.
+
+## Check the install
+
+```bash
+remote --help                       # the CLI: doctor, export, contract
+python -c "import remote_framework; print(remote_framework.__version__)"
+```
+
+
+<!-- quickstart.md -->
+
+# Quickstart
+
+Ten minutes, one file, no Django: declare a contract, serve it over real HTTP
+with signed requests, call it with the generated client, and test against a
+fake. Every block on this page runs as written, in order (CI runs them).
+
+```bash
+pip install django-remote-framework
+```
+
+## 1. Declare the contract
+
+The contract is the only thing the two services share. Put it in a module
+both can import (a small package, or a file copied by your build).
+
+```python run
+from decimal import Decimal
+from typing import Literal, Optional
+
+from remote_framework import Field, Resource, action, service
+
+
+@service(name="catalog", version="v1")
+class Catalog:
+    class Product(Resource, operations=["list", "get", "create", "update"]):
+        id: int = Field(pk=True)
+        name: str = Field(max_length=100, filterable=["exact", "icontains"],
+                          searchable=True)
+        price: Decimal = Field(gt=Decimal("0"), filterable=["lt", "gte"],
+                               orderable=True)
+        stock: int = Field(ge=0, default=0, filterable=["gt"])
+        status: Literal["active", "retired"] = Field(read_only=True,
+                                                     initial="active",
+                                                     filterable=True)
+        notes: Optional[str] = Field(default=None)
+
+        @action()
+        def retire(self, reason: str) -> "Product": ...
+```
+
+What this says, and every side enforces:
+
+- `id` is the key, assigned by the server.
+- `name`, `price` and `stock` can be filtered only with the lookups listed;
+  only `price` can order a list; `name` is searched by `.search()`.
+- `price` must be greater than zero and `stock` at least zero, on every
+  write, every answer, and in the client before it sends.
+- `status` is the server's to set, and starts at `"active"`.
+- `retire` is a business action, served at
+  `POST /v1/products/{id}/retire/`.
+
+## 2. Serve it
+
+The producing service gives each resource a store and each action an
+implementation. Here the store is in memory and the server is the standard
+library's WSGI server; in production it would be gunicorn and a database
+([Serving](serving.md)).
+
+```python run
+import threading
+from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+from remote_framework.handler import MemoryStore
+from remote_framework.serving import signed
+from remote_framework.wsgi import wsgi_app
+
+SECRET = "a-long-random-secret-for-shop-to-catalog"   # from a secret store in production
+
+
+def retire(record, reason):
+    """An action gets the record and its parameters, and returns the changes."""
+    return {"status": "retired", "notes": reason}
+
+
+app = wsgi_app(
+    Catalog,
+    {"Product": MemoryStore(Catalog.Product)},
+    authenticate=signed({"shop": SECRET}),     # only signed requests get in
+    actions={"Product": {"retire": retire}},
+)
+
+
+class Quiet(WSGIRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+server = make_server("127.0.0.1", 0, app, handler_class=Quiet)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+port = server.server_port
+```
+
+A door refuses to start without being told how to authenticate callers:
+`authenticate=signed(...)`, or `anonymous=True` in so many words.
+
+## 3. Call it
+
+The calling service configures where the service is and the key it signs
+with, then gets a client generated from the same contract.
+
+```python run
+from remote_framework import configure
+from remote_framework.client import client
+
+configure(
+    REMOTE_MODEL_SECURITY_PROFILE="dev",   # allows loopback; never in production
+    REMOTE_SERVICES={"catalog": {
+        "url": f"http://127.0.0.1:{port}",
+        "signing_key": SECRET,
+        "signing_key_id": "shop",
+    }},
+)
+
+catalog = client(Catalog)
+
+widget = catalog.Product.create(name="Widget", price=Decimal("9.99"), stock=3)
+catalog.Product.create(name="Gadget", price=Decimal("24.50"))
+
+assert widget.status == "active" and isinstance(widget.price, Decimal)
+cheap = catalog.Product.objects.filter(price__lt=Decimal("10")).order_by("price")
+assert [p.name for p in cheap] == ["Widget"]
+assert [p.name for p in catalog.Product.objects.search("gad")] == ["Gadget"]
+
+retired = catalog.Product.retire(widget.id, reason="replaced")
+assert (retired.status, retired.notes) == ("retired", "replaced")
+```
+
+Records come back with their contract types: `price` is a `Decimal`, not a
+string. A Django project uses `settings.py` instead of `configure()`.
+
+## 4. See what the contract refuses
+
+```python run
+from remote_framework.exceptions import InvalidFilter, RemoteValidationError
+
+try:
+    catalog.Product.objects.filter(stock__lt=5).count()
+except InvalidFilter as error:
+    print(error)            # stock__lt: not a filter of Product, which allows ...
+
+try:
+    catalog.Product.create(name="Free", price=Decimal("0"))
+except RemoteValidationError as error:
+    assert error.error_dict == {"price": ["not greater than 0 (gt)"]}
+    assert error.status_code is None      # judged by the client: nothing was sent
+```
+
+The server would have answered the same 400; the client spared the round
+trip. A filter the contract does not declare is never silently ignored.
+
+## 5. Test without HTTP mocks
+
+`fake()` serves the contract from memory with the real server code, and hands
+out a client wired to it. Nothing to record, nothing to re-record when the
+contract changes.
+
+```python run
+from remote_framework.testing import fake
+
+
+def cheapest_in_stock(catalog):
+    return next(iter(catalog.Product.objects.filter(stock__gt=0).order_by("price")), None)
+
+
+# A seed is what the store already holds: every field the contract says is
+# never null, read-only ones included. A missing one is named when the fake
+# is built.
+seed = {"Product": [
+    {"id": 1, "name": "Widget", "price": Decimal("9.99"), "stock": 0, "status": "active"},
+    {"id": 2, "name": "Gadget", "price": Decimal("24.50"), "stock": 4, "status": "active"},
+]}
+with fake(Catalog, seed=seed, actions={"Product": {"retire": retire}}) as served:
+    assert cheapest_in_stock(served.client()).name == "Gadget"
+    assert served.calls[-1].path == "/v1/products/"
+
+server.shutdown()
+```
+
+## Where next
+
+- [Contracts](contracts.md): every field option, messages, actions.
+- [Serving](serving.md): Django, FastAPI, Flask, gRPC, real stores, hooks.
+- [Production](production.md): what changes before this runs for real.
+
+
+<!-- contracts.md -->
+
+# Contracts
+
+A contract is a class decorated with `@service`, holding one `Resource`
+subclass per resource. It is validated when the module is imported: a
+contract that contradicts itself raises `ContractError` naming every problem,
+so a mistake never reaches a request.
+
+```python run
+import datetime
+import enum
+from decimal import Decimal
+from typing import Annotated, Literal, Optional
+
+from remote_framework import Field, Message, Resource, action, contract_of, service
+
+
+class Address(Message):
+    street: str = Field(min_length=1)
+    postcode: Optional[str] = Field(default=None, pattern=r"^[0-9]{5}$")
+
+
+class Line(Message):
+    product: int = Field(ref="catalog.Product")      # a key of another service
+    quantity: int = Field(ge=1)
+
+
+class Quote(Message):
+    total: Decimal
+    lines: list[Line]
+
+
+class Channel(enum.Enum):
+    WEB = "web"
+    STORE = "store"
+
+
+@service(name="orders", version="v1")
+class Orders:
+    class Customer(Resource, operations=["list", "get", "create"]):
+        id: int = Field(pk=True)
+        email: str = Field(max_length=200, filterable=True)
+
+    class Order(Resource, operations=["list", "get", "create"],
+                page_size=50, max_page_size=200):
+        id: int = Field(pk=True)
+        customer: int = Field(ref="Customer", filterable=True)    # same service
+        channel: Channel = Field(filterable=True)
+        lines: list[Line]
+        shipping: Optional[Address] = Field(default=None)
+        tags: list[str] = Field(default=[])
+        total: Decimal = Field(read_only=True, orderable=True)
+        status: Literal["confirmed", "cancelled"] = Field(read_only=True,
+                                                          initial="confirmed",
+                                                          filterable=True)
+        placed: datetime.datetime = Field(read_only=True, orderable=True,
+                                          filterable=["gte", "lt"])
+
+        @action(idempotent=True)
+        def cancel(self, reason: Annotated[str, Field(max_length=200)] = "") -> "Order": ...
+
+        @action()
+        def quote(self) -> Quote: ...
+
+
+spec = contract_of(Orders)             # the frozen description every tool reads
+assert spec.resource("Order").field("total").read_only
+assert [m.name for m in spec.messages] == ["Line", "Address", "Quote"]
+```
+
+## Services and resources
+
+`@service(name=..., version=...)` names the service and its major version.
+The name picks the caller's `REMOTE_SERVICES` section; the version is part of
+every URL and of the protobuf package. Add `deprecated="use v2"` and
+`sunset="2027-06-30"` to announce a version's retirement: every answer then
+carries `Deprecation` and `Sunset` headers, and clients log a warning once
+per host.
+
+A `Resource` declares:
+
+| Option | Default | Meaning |
+|:--|:--|:--|
+| `operations=[...]` | `["list", "get"]` | Any of `list`, `get`, `create`, `update`, `delete`. Everything else is a 405 |
+| `page_size=` | `100` | Records per `list` page |
+| `max_page_size=` | `1000` | The most a client may ask for in one page |
+
+A resource is served at `/<version>/<name lower-cased>s/`, so `Order` is at
+`/v1/orders/` and one record at `/v1/orders/{id}/`. The path is derived,
+not English: `Category` is at `/v1/categorys/`.
+
+## Fields
+
+A field is an annotation, with a `Field(...)` for anything beyond its type.
+
+| Type | Lookups it can allow | In Django |
+|:--|:--|:--|
+| `bool` | `exact`, `in` | `BooleanField` |
+| `int`, `float`, `Decimal` | `exact`, `in`, `gt`, `gte`, `lt`, `lte` | `BigIntegerField`, `FloatField`, `DecimalField` |
+| `str` | `exact`, `in`, `contains`, `icontains`, `startswith`, `endswith` | `CharField` / `TextField` |
+| `datetime.date`, `datetime.datetime` | `exact`, `in`, `gt`, `gte`, `lt`, `lte` | `DateField`, `DateTimeField` |
+| `uuid.UUID` | `exact`, `in` | `UUIDField` |
+| `Literal[...]`, an `Enum` | `exact`, `in` | a field with `choices` |
+| `list[T]` | none | `JSONField` |
+| a `Message` | none | `JSONField` |
+
+`Optional[T]` makes a field nullable and adds `isnull` to what it may allow.
+
+| `Field(...)` option | Meaning |
+|:--|:--|
+| `pk=True` | The key. Read-only (the server assigns it) unless `read_only=False` |
+| `filterable=True` | Equality only: `exact` and `in` |
+| `filterable=["lt", "gte"]` | Exactly these lookups. Ranges and text lookups are never implied: `startswith` on a secret is an oracle for it |
+| `searchable=True` | Included in `.search("...")`. Text only |
+| `orderable=True` | May order a `list` |
+| `max_length=` | For text; the server refuses a longer value |
+| `ge=`, `gt=`, `le=`, `lt=` | Bounds, checked on every write, every answer, and by the client |
+| `min_length=`, `pattern=` | For text, the same way |
+| `default=` | Used when a create leaves the field out. Makes it optional on create |
+| `read_only=True` | The server's to set; ignored in a write |
+| `initial=` | Where a read-only field starts on create |
+| `ref="Customer"` / `ref="catalog.Product"` | Holds the key of another resource, of this service or another. It travels as the key, never as a nested record |
+| `deprecated="use price_net"` | The client warns once when it is used; `contract diff` refuses removing a field never deprecated |
+
+A field is **required on create** unless it is `Optional`, has a `default`,
+or is `read_only`. A plain class attribute is refused -- write
+`notes: Optional[str] = Field(default=None)`, not `= None` -- so a stray
+attribute is never taken for a default.
+
+## Messages
+
+A `Message` is a structure without identity: fields and their rules, no key,
+no URL. It can be a field (`lines: list[Line]`, `shipping:
+Optional[Address]`), an action parameter, or what an action answers. A
+message is written whole: it has no read-only sub-fields, and a resource
+field holding one is writable or read-only as a whole. To return values the
+server computes, use a separate read-only field (`total` above, or a
+read-only `list[ChargedLine]`).
+
+It is stored as JSON in its wire form, so it cannot be filtered by what is
+inside. Every server judges it field by field and names the element that
+fails:
+
+```text
+lines: element 1: quantity: less than its minimum of 1 (ge)
+```
+
+The generated client returns instances of the declared class
+(`Line(product=7, quantity=2)`) and accepts instances or plain dicts. In a
+Django `RemoteModel`, a message is a `dict` in a `JSONField`.
+
+## Actions
+
+Business verbs that are not CRUD are methods of the resource, with an
+ellipsis body: the contract declares, the server implements.
+
+- Parameters are annotated like fields. Constraints go in
+  `Annotated[int, Field(ge=1)]`; a default makes a parameter optional.
+- The return annotation says what the action answers: the resource
+  (`-> "Order"`), a `Message` (`-> Quote`), or nothing (`-> None`).
+- `@action(idempotent=True)` makes the client send an `Idempotency-Key`, so
+  a retry after a timeout runs the action once.
+
+An action is served at `POST /<version>/<resource>s/{pk}/<action>/`, and the
+client calls it as `orders.Order.cancel(7, reason="...")`
+([Calling](calling.md#actions)). How the server implements it is in
+[Serving](serving.md#actions).
+
+## What the contract refuses
+
+```python run
+from remote_framework.exceptions import ContractError
+
+try:
+    @service(name="broken", version="v1")
+    class Broken:
+        class Item(Resource):
+            id: int = Field(pk=True)
+            price: Decimal = Field(filterable=["startswith"])
+            secret: str = Field(searchable=True, filterable=["gt"])
+except ContractError as error:
+    print(error)
+```
+
+```text
+Broken.Item is not a valid contract:
+  - price: 'startswith' does not apply to Decimal, which admits exact, in, gt, gte, lt, lte
+  - secret: 'gt' does not apply to str, which admits exact, in, contains, icontains, startswith, endswith
+```
+
+Each line names the field, what is wrong and what it can be instead.
+
+
+<!-- serving.md -->
+
+# Serving
+
+A **door** serves a contract: it reads requests, checks them against the
+contract, calls the store, and checks every answer before it leaves. Every
+door runs the same framework-free handler, so Django, FastAPI, Flask and gRPC
+answer the same request the same way (`tests/conformance/` holds them to it).
+
+| Door | Framework | Import |
+|:--|:--|:--|
+| `serve(service, **querysets)` | Django + DRF | `remote_framework.server` (`server` extra) |
+| `contract_router(service, stores, ...)` | FastAPI | `remote_framework.fastapi` (`fastapi` extra) |
+| `wsgi_app(service, stores, ...)` | Flask, any WSGI server | `remote_framework.wsgi` |
+| `asgi_app(service, stores, ...)` | Starlette, any ASGI server | `remote_framework.asgi` |
+| `grpc_server(service, stores, address, ...)` | gRPC | `remote_framework.grpc_server` (`grpc` extra) |
+
+Every door takes the same keyword arguments:
+
+| Argument | Meaning |
+|:--|:--|
+| `stores` | `{"ResourceName": store}`, one per resource (Django: querysets as keywords) |
+| `authenticate=` | How callers prove who they are, e.g. `signed()`. Required, unless `anonymous=True` |
+| `actions=` | `{"ResourceName": {"action_name": implementation}}`. Every declared action needs one, or the door refuses to start |
+| `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
+| `idempotency=` | `True` (per-process store), `False`, or a shared store |
+
+A door checks what it can **when it is built**: a missing store, a missing
+action, a column that cannot hold what the contract says. Every problem is
+reported at once, before the first request.
+
+## FastAPI
+
+```python
+from fastapi import Depends, FastAPI
+from remote_framework import configure
+from remote_framework.fastapi import contract_router, signed
+from remote_framework.sqlalchemy_store import SQLAlchemyStore
+
+configure(from_env=True)            # REMOTE_MODEL_SIGNING_KEYS etc. from the environment
+
+app = FastAPI()
+app.include_router(
+    contract_router(Inventory, {"Stock": SQLAlchemyStore(Inventory.Stock, stock_table, engine)},
+                    dependencies=[Depends(signed())],
+                    actions={"Stock": {"reserve": reserve}}),
+    prefix="/api",
+)
+```
+
+The routes are FastAPI's own: `Depends` authenticates them and `/docs`
+describes them. A route of yours calls another service through
+`Depends(remote_client(Catalog))`, and `install_error_handlers(app)` turns
+another service's errors into the right status in your own routes
+([Calling](calling.md#errors)).
+
+## Flask, or any WSGI server
+
+```python
+from flask import Flask
+from remote_framework.serving import signed
+from remote_framework.wsgi import wsgi_app
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
+
+flask_app = Flask(__name__)
+flask_app.wsgi_app = DispatcherMiddleware(flask_app.wsgi_app, {
+    "/api": wsgi_app(Orders, {"Order": orders_store}, authenticate=signed(),
+                     hooks={"Order": {"create": place_order}},
+                     actions={"Order": {"cancel": cancel}}),
+})
+```
+
+`asgi_app` is the same for an ASGI application:
+`app.mount("/api", asgi_app(Catalog, {"Product": store}, authenticate=signed()))`.
+
+## Django
+
+```python
+# urls.py
+from django.urls import include, path
+from remote_framework.server import serve
+
+urlpatterns = [
+    path("api/", include(serve(Catalog, Product=Product.objects.all(),
+                               actions={"Product": {"retire": retire}}))),
+]
+```
+
+`serve()` builds a DRF `ViewSet` per resource over a `DjangoStore`, so your
+project's DRF authentication, permissions and throttling apply. Requests are
+authenticated by `RemoteSignatureMiddleware`:
+
+```python
+# settings.py
+MIDDLEWARE = ["remote_framework.middleware.RemoteSignatureMiddleware", ...]
+REMOTE_MODEL_SIGNING_KEYS = {"shop": EnvSecret("SHOP_TO_CATALOG_KEY")}
+REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/"]   # default: every path
+```
+
+`serve()` refuses to start on a model it could not honour: a nullable column
+for a field the contract says is never null, a column shorter than the
+contract's `max_length`, a field with no column. Every problem is one line of
+one `ImproperlyConfigured`.
+
+## gRPC
+
+The same contract over gRPC, with no `protoc` and no generated code: the
+messages are built from the contract in memory. Field numbers come from a
+committed lock file.
+
+```bash
+remote contract lock contracts.inventory:Inventory   # writes inventory.v1.lock.json; commit it
+```
+
+```python
+import grpc
+from remote_framework.grpc_server import grpc_server
+
+server = grpc_server(
+    Inventory, {"Stock": store}, "0.0.0.0:9002",
+    credentials=grpc.ssl_server_credentials([(key_pem, cert_pem)]),
+    authenticate=signed(), actions={"Stock": {"reserve": reserve}},
+)
+server.wait_for_termination()
+```
+
+Under the `public` profile a plaintext port is refused. Every gRPC door
+answers the standard `grpc.health.v1.Health/Check`, unauthenticated, for
+Kubernetes gRPC probes. Without a lock, or with one behind the contract,
+neither side starts; `remote contract lock --check` is the CI step.
+
+## Stores
+
+A store is where a door keeps records: five methods over dicts of contract
+field to Python value.
+
+| Store | For |
+|:--|:--|
+| `MemoryStore(Catalog.Product)` | Tests, prototypes |
+| `SQLAlchemyStore(Catalog.Product, table, engine)` | A SQLAlchemy Core table (`sqlalchemy` extra). Checked against the contract when built |
+| `DjangoStore(Catalog.Product, queryset)` | A Django model; `serve()` builds it for you |
+
+Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
+| your own `Store` subclass | Anything else |
+
+A store of your own implements `list(query, limit, offset)` returning
+`(records, count)`, `get(pk)`, `create(values)`, `update(pk, values,
+expected=None)` and `delete(pk)`, and optionally `check(values, pk=None)` to
+report uniqueness problems before a write. `update` with `expected` must write
+**only if the record still holds those values**, in one step, and raise
+`Conflict` otherwise: that is what keeps two concurrent actions from losing a
+write. Read `MemoryStore` and `SQLAlchemyStore` in `remote_framework/` before
+writing one, and run `tests/conformance/` against it.
+
+Lists and messages live in a JSON column (`sa.JSON`, `models.JSONField`).
+
+## Actions
+
+An implementation receives the record (a deep copy) and the action's
+parameters, already validated, and returns what to change:
+
+```python
+from remote_framework.handler import InvalidInput
+
+def reserve(record, quantity):
+    available = record["quantity"] - record["reserved"]
+    if available < quantity:
+        raise InvalidInput({"quantity": [f"only {available} left"]})   # a 400, by field
+    return {"reserved": record["reserved"] + quantity}                # None: no change
+```
+
+An action that answers a `Message` returns the message, or `(changes,
+message)` when it also changes the record.
+
+**An action never loses a concurrent write.** The changes are written only if
+the record is still what the implementation saw; otherwise the read, decide,
+write cycle runs again, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3)
+times, before a 409. Two reservations of the last unit cannot both succeed.
+Like a database transaction's body, an implementation may therefore run
+more than once: anything it does besides returning the changes must be safe
+to repeat.
+
+## Hooks
+
+A hook runs after the contract has checked a write and before the store:
+`create(values)`, `update(record, changes)`, `delete(record)`. It returns the
+values to write. A generator hook **compensates**: what follows its `yield`
+runs after the write, and receives the exception if the write failed.
+
+```python
+def place_order(values):
+    product = catalog.Product.get(values["product"])
+    inventory.Stock.reserve(product.sku, quantity=values["quantity"],
+                            idempotency_key=f"order-{values['request_id']}")
+    try:
+        yield dict(values, total=product.price * values["quantity"])
+    except Exception:
+        inventory.Stock.release(product.sku, quantity=values["quantity"])
+        raise
+```
+
+Another service's error escaping a hook or an action is answered for you:
+its 400 becomes this request's 400 with its errors by field, its 409 a 409; a
+service that is down or cut by the breaker gives a 503; out of time, a 504;
+anything else, a 502.
+
+## Authentication
+
+A door does not start until it knows how to authenticate:
+
+- `authenticate=signed()` verifies request signatures against
+  `REMOTE_MODEL_SIGNING_KEYS` (`{key_id: secret}`), or
+  `signed({"shop": secret})` explicitly. The key id that signed becomes the
+  caller's identity, and scopes idempotency keys.
+- In FastAPI, `Depends(remote_framework.fastapi.signed())` does the same.
+- `anonymous=True` serves without authentication. Only behind something that
+  authenticates for you.
+
+Signatures carry a timestamp and a nonce. Behind several workers or replicas,
+give `signed(nonce_store=...)` a shared store ([Production](production.md#shared-stores)).
+
+## Idempotency
+
+Every door keeps the answer to a `create` or an action sent with an
+`Idempotency-Key`, and answers a repeat with it instead of running it again.
+The key is scoped by resource, operation, record and caller, and tied to the
+request body: the same key with a different body is refused. The default store
+is per process; behind several workers pass a shared one
+(`idempotency=DjangoCacheIdempotencyStore(...)`).
+
+## Health
+
+Every HTTP door answers `GET <mount>/_health` without authentication (`200`
+and `{"status": "ok"}`), for liveness and readiness probes. gRPC doors answer
+`grpc.health.v1.Health/Check`.
+
+
+<!-- calling.md -->
+
+# Calling a service
+
+Three ways to call a service, all from the same contract:
+
+| | Use it when | Needs Django |
+|:--|:--|:--|
+| `client(Catalog)` | Any Python process: FastAPI, Flask, workers, scripts, Django too | no |
+| `client(Catalog, asynchronous=True)` | Async code | no |
+| `class Product(RemoteModel, contract=Catalog.Product)` | You want a Django model: forms, the admin, ORM-style code | yes |
+
+All three check a query, a write and an action's parameters against the
+contract **before** sending, and go through the same policy: retries,
+deadline, breaker, signing, TLS.
+
+## Configure where the service is
+
+Each service you call gets a section in `REMOTE_SERVICES`, keyed by the
+contract's `name`. In Django it goes in `settings.py`; elsewhere, call
+`configure()` once at startup.
+
+```python
+from remote_framework import configure
+from remote_framework.secret import EnvSecret
+
+configure(
+    REMOTE_MODEL_SECURITY_PROFILE="internal",
+    REMOTE_SERVICES={
+        "catalog": {"url": "http://catalog.internal/api",
+                    "signing_key": EnvSecret("SHOP_TO_CATALOG_KEY"),
+                    "signing_key_id": "shop"},
+        "inventory": {"url": "grpcs://inventory.internal:9002",
+                      "signing_key": EnvSecret("SHOP_TO_INVENTORY_KEY"),
+                      "signing_key_id": "shop"},
+    },
+)
+```
+
+A section's keys are the [settings](reference.md#settings) in lower case
+without the `REMOTE_MODEL_` prefix, plus `url` and `profile`; what a section
+leaves out comes from the global settings. A misspelt key is an error, not a
+silent fallback. `configure(from_env=True)` reads every setting from an
+environment variable of the same name.
+
+**The URL picks the transport**: `http://` or `https://` is HTTP, `grpc://`
+or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
+`grpc` extra and the contract's committed lock file.
+
+## The generated client
+
+```python
+from decimal import Decimal
+from remote_framework.client import client
+
+catalog = client(Catalog)
+
+product = catalog.Product.get(7)
+product.price                                    # Decimal('9.99'): the contract's type
+product.as_dict()                                # {'id': 7, 'name': ..., 'price': ...}
+
+catalog.Product.objects.filter(price__lt=Decimal("10"), stock__gt=0).order_by("price")[:20]
+catalog.Product.objects.exclude(status="retired").count()
+catalog.Product.objects.search("steel hammer")   # over the searchable fields
+catalog.Product.objects.filter(name__icontains="drill").first()
+
+created = catalog.Product.create(name="Drill", price=Decimal("49.00"))
+catalog.Product.update(created.id, price=Decimal("45.00"))
+catalog.Product.delete(created.id)
+
+catalog.ping()                                   # the service's health route, through the policy
+```
+
+Iterating a query follows the server's pages until the answer is whole,
+asking for each page with its own parameters. A filter, an ordering or an
+operation the contract does not declare raises `InvalidFilter` before any
+request; a value it rules out raises `RemoteValidationError` with
+`status_code=None`.
+
+### Actions
+
+```python
+order = orders.Order.cancel(41, reason="customer asked")      # the record after it
+quote = orders.Order.quote(41)                                # a Quote message
+orders.Order.act("cancel", 41, reason="customer asked")      # the same, by name
+```
+
+### Idempotency keys
+
+`POST` and `PATCH` are not retried after a network error: the server may
+have done the work. Make a write safe to retry with a key derived from what
+makes it one write:
+
+```python
+inventory.Stock.reserve("TRN-1", quantity=2, idempotency_key=f"order-{order.id}")
+orders.Order.create(customer=7, lines=lines, idempotency_key=f"checkout-{cart.id}")
+```
+
+Every server this library generates answers a repeated key with the first
+answer instead of running the write again. Actions declared
+`@action(idempotent=True)` get a key automatically.
+
+### Async
+
+```python
+catalog = client(Catalog, asynchronous=True)
+
+product = await catalog.Product.aget(7)
+created = await catalog.Product.acreate(name="Drill", price=Decimal("49.00"))
+async for p in catalog.Product.objects.filter(price__lt=Decimal("10")):
+    ...
+total = await catalog.Product.objects.acount()
+await orders.Order.acancel(41, reason="customer asked")
+```
+
+`aupdate`, `adelete` and `aact` complete the set. An async client refuses a
+synchronous call (`AsyncOnly`) instead of blocking the event loop. In
+FastAPI, take one per request with `Depends(remote_client(Catalog))`.
+
+## A Django model from the contract
+
+```python
+from remote_framework.models import RemoteModel
+
+class Stock(RemoteModel, contract=Inventory.Stock):
+    class Meta:
+        verbose_name_plural = "stock"
+
+Stock.objects.filter(sku__in=["TRN-1", "TRN-2"])    # checked against the contract first
+stock = Stock.objects.get(pk="TRN-1")               # fetched by key; a 404 is Stock.DoesNotExist
+stock.reserve(quantity=2, idempotency_key="order-41")   # an action is a method
+stock.quantity = 10
+stock.save()                                        # sends only the writable fields
+```
+
+The Django fields, the key (`pk_field`), the endpoint (with the version) and
+the service come from the contract. A `ModelForm` shows the writable fields
+with their choices and defaults, and `full_clean()` names what the contract
+rules out next to each field. The model uses its service's transport, gRPC
+included.
+
+The class body holds `Meta`, methods and configuration attributes
+(`remote_timeout`...). A Django field, `pk_field`, `remote_endpoint`,
+`remote_service` or `Meta.managed = True` in the body is refused when the
+module is imported: it could only contradict the contract.
+
+Know these before relying on it:
+
+- A list or a message is a `JSONField` holding its wire form (a `dict`),
+  not the `Message` instance the generated client returns.
+- With a writable key, `save()` on a new instance that already carries the
+  key is an update. Create with `Stock.objects.create(...)` or
+  `save(force_insert=True)`.
+- Action methods are synchronous; the model has no `asave()`.
+- `.update()` and `.delete()` on a queryset send one request per record.
+
+A **hand-written** `RemoteModel` (fields declared by hand, plus
+`remote_endpoint` and `pk_field`) still works over HTTP, for services that
+do not publish a contract. Prefer `contract=` whenever there is one.
+
+## Errors
+
+Failures are typed by what you can conclude from them:
+
+| The service answered | The service may never have answered |
+|:--|:--|
+| `RemoteAPIError` (base) | `RemoteConnectionError` (base) |
+| `RemoteValidationError` (400/422): `.error_dict` by field | `RemoteTimeout` |
+| `RemoteAuthenticationError` (401) | `CircuitOpen`: nothing was sent |
+| `RemotePermissionDenied` (403) | `DeadlineExceeded`: nothing was sent |
+| `RemoteNotFound` (404) | |
+| `RemoteConflict` (409) | |
+| `RemoteRateLimited` (429): `.retry_after` | |
+| `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
+
+A `RemoteAPIError` proves the request arrived; a `RemoteConnectionError`
+proves nothing, which is why writes are not retried after one. Error bodies
+kept on an exception are redacted by key: a value under `token` or
+`password` is masked.
+
+```python
+from remote_framework.exceptions import RemoteValidationError
+from remote_framework.resilience import CircuitOpen
+
+try:
+    orders.Order.create(customer=7, lines=lines)
+except RemoteValidationError as error:
+    show_form_errors(error.error_dict)     # {'lines': ['element 0: quantity: ...']}
+except CircuitOpen as error:
+    retry_later(error.retry_after)         # the service is failing; nothing was sent
+```
+
+Inside a door's hook or action you do not need to catch these: another
+service's error escaping it becomes the right status for your caller. In
+your own FastAPI routes, `install_error_handlers(app)` does the same.
+
+## Deadlines
+
+A timeout is per hop; a deadline is one budget for the whole operation.
+
+```python
+from remote_framework import deadline
+
+with deadline(2.0):
+    order = orders.Order.get(41)
+    stock = inventory.Stock.get(order.sku)      # gets whatever is left of the 2 seconds
+```
+
+The budget clamps every socket timeout, stops retries that no longer fit,
+refuses to send once spent (`DeadlineExceeded`), and travels to the callee as
+`X-Request-Deadline-Ms`. Nesting only ever shrinks it; `deadline(None)` opts
+out for work that outlives the request. A door adopts the caller's deadline;
+in Django add `RemoteDeadlineMiddleware` and set `REMOTE_MODEL_DEADLINE` as
+the local ceiling.
+
+## Several calls at once, and task queues
+
+```python
+from remote_framework.concurrency import capture, fan_out, restore
+
+products, orders_today = fan_out(
+    lambda: list(catalog.Product.objects.filter(status="active")),
+    lambda: orders.Order.objects.filter(placed__gte=today).count(),
+)
+
+captured = capture()                 # where the task is enqueued
+# ... in the worker:
+with restore(captured):
+    inventory.Stock.reserve("TRN-1", quantity=1)
+```
+
+The deadline, request context and trace live in context variables, which a
+`ThreadPoolExecutor`, Celery or RQ do not inherit. `fan_out` copies them into
+each thread; `capture()` and `restore()` carry them across a queue.
+Credentials never travel this way.
+
+## Request context
+
+```python
+from remote_framework import request_context
+
+with request_context(tenant="acme", user_id=str(user.pk)):
+    orders.Order.objects.filter(customer=7)     # sends X-Tenant-Id, X-User-Id, X-Correlation-Id
+```
+
+In Django, `RemoteContextMiddleware` fills it from the request. An inbound
+identity header is never believed unless `REMOTE_MODEL_TRUST_IDENTITY_HEADERS
+= True`, which is right only behind a gateway that strips and re-sets those
+headers.
+
+
+<!-- testing.md -->
+
+# Testing
+
+`fake(Service)` serves a contract from memory with the **real server code**:
+the same handler, the same validation, the same errors. Your code reaches it
+through its real HTTP backend with only the socket replaced. A query
+production would refuse is refused in your test too, and there is nothing to
+record or re-record when the contract changes.
+
+```python run
+from decimal import Decimal
+
+from remote_framework import Field, Resource, action, service
+from remote_framework.exceptions import InvalidFilter, RemoteValidationError
+from remote_framework.handler import InvalidInput
+from remote_framework.testing import fake
+
+
+@service(name="inventory", version="v1")
+class Inventory:
+    class Stock(Resource, operations=["list", "get", "create"]):
+        sku: str = Field(pk=True, read_only=False, filterable=["exact", "in"])
+        quantity: int = Field(ge=0, filterable=["gt"])
+        reserved: int = Field(read_only=True, initial=0)
+
+        @action(idempotent=True)
+        def reserve(self, quantity: int) -> "Stock": ...
+
+
+def reserve(record, quantity):
+    if record["quantity"] - record["reserved"] < quantity:
+        raise InvalidInput({"quantity": ["not enough stock"]})
+    return {"reserved": record["reserved"] + quantity}
+
+
+SEED = {"Stock": [{"sku": "TRN-1", "quantity": 3, "reserved": 0}]}
+```
+
+## A test
+
+```python run
+def available(inventory, sku):
+    stock = inventory.Stock.get(sku)
+    return stock.quantity - stock.reserved
+
+
+def test_a_reservation_takes_units_until_none_are_left():
+    with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as served:
+        inventory = served.client()
+        inventory.Stock.reserve("TRN-1", quantity=2)
+        assert available(inventory, "TRN-1") == 1
+
+        try:
+            inventory.Stock.reserve("TRN-1", quantity=2)
+        except RemoteValidationError as error:
+            assert error.error_dict == {"quantity": ["not enough stock"]}
+            assert error.status_code == 400          # the server answered, as in production
+
+
+test_a_reservation_takes_units_until_none_are_left()
+```
+
+## What a fake gives you
+
+| | |
+|:--|:--|
+| `fake(Service, seed=..., actions=..., hooks=..., generate=...)` | Build it. `seed` maps resource names to lists of records |
+| `with fake(...) as served:` | Serve it for the block, and point every `RemoteModel` whose service is this one at it |
+| `served.client()`, `served.async_client()` | A generated client wired to it |
+| `served.attach(Model)` / `served.detach()` | Point any other `RemoteModel` at it |
+| `served.calls` | Every request: `method`, `path`, `query`, `body`, `headers` |
+
+```python run
+with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as served:
+    inventory = served.client()
+    list(inventory.Stock.objects.filter(quantity__gt=0))
+
+    call = served.calls[-1]
+    assert (call.method, call.path, call.query) == ("GET", "/v1/stocks/", "quantity__gt=0")
+
+    try:
+        inventory.Stock.objects.filter(reserved__gt=0).count()
+    except InvalidFilter:
+        pass                       # refused in the client: served.calls did not grow
+    assert len(served.calls) == 1
+```
+
+## Read-only fields need a source
+
+A read-only field that is never null and has no `initial` -- a creation
+date, a computed total -- comes from the server in production: a database
+default or a hook. A fake has neither, so it refuses to start until you say
+where the value comes from:
+
+```python
+fake(Orders, generate={"Order": {"placed": lambda values: datetime.now(timezone.utc),
+                                 "total": lambda values: Decimal("0")}})
+```
+
+or pass the service's real hooks (`hooks=HOOKS`), which is better: the test
+then runs your business logic too.
+
+## Testing your own service
+
+Test the service you write through its door, with your framework's own
+test client (FastAPI's `TestClient`, Django's test client), and its calls to
+other services through their fakes:
+
+```python
+def test_placing_an_order_reserves_the_stock(client):            # FastAPI TestClient
+    with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as inventory, \
+         fake(Catalog, seed=CATALOG_SEED):
+        response = client.post("/checkout", json={"sku": "TRN-1", "quantity": 1})
+        assert response.status_code == 201
+        assert inventory.client().Stock.get("TRN-1").reserved == 1
+```
+
+A store you write yourself should pass `tests/conformance/` from the
+library's repository, which every built-in server, store and fake passes.
+
+## `mock_remote_model` is on its way out
+
+The older `mock_remote_model(Model, seed_data=[...])` interprets filters on
+its own instead of running the server's code, so a test can pass against
+behaviour production does not have. It is kept for one more version; use
+`fake()`.
+
+
+<!-- evolving-contracts.md -->
+
+# Evolving contracts
+
+A contract with clients is a promise. The library makes a broken promise a
+CI failure instead of an incident.
+
+## The rule
+
+Within one version (`v1`), only **compatible** changes. A breaking change
+means a new version (`v2`), served alongside `v1` until its clients move.
+
+| Compatible | Breaking |
+|:--|:--|
+| Adding a resource, an operation, an action, a field a write does not require | Removing any of them |
+| Adding a lookup, an ordering, a search | Removing one |
+| Loosening a bound, a longer `max_length` | Tightening what a written field accepts |
+| Making a read-only field writable | Making a writable field read-only, or newly required |
+| Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
+
+Removing a field that was never deprecated fails **even across a major
+version**: deprecate first (`Field(deprecated="use price_net")`), so clients
+of the old version are warned before it goes.
+
+## In CI
+
+Commit what the contract exported last time, and compare against it on every
+change:
+
+```bash
+remote export --openapi contracts.catalog:Catalog -o contracts/catalog.v1.json   # commit this
+remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog          # exits 1 on breaking
+remote contract lock --check contracts.catalog:Catalog                             # gRPC field numbers
+```
+
+A breaking change within `v1` prints what breaks and why:
+
+```text
+catalog v1 -> v1: 1 breaking change, 1 compatible
+
+  BREAKING    Product.name
+              accepts at most 60 characters instead of at most 100 characters:
+              a longer value that was valid is refused
+  compatible  Product.brand
+              was added
+
+Breaking changes within v1: every client built against v1 breaks when this is
+deployed. Undo them, or publish the contract as v2 and keep serving v1 until
+its clients have moved.
+```
+
+`--json` gives the same for a machine. The comparison also works between two
+declarations (`module:OldClass module:NewClass`) or two exported files.
+
+## A new major version
+
+Declare `v2` as a new `@service` class (it may reuse `Message` classes), and
+serve both: two routers, two WSGI mounts, two `serve()` includes. Announce the
+end of the old one:
+
+```python
+@service(name="catalog", version="v1", deprecated="use v2", sunset="2027-06-30")
+class CatalogV1:
+    ...
+```
+
+Every answer from `v1` then carries `Deprecation` and `Sunset` headers, and
+every client logs a warning once per host, so you can see who still calls it.
+
+## gRPC field numbers
+
+A protobuf field is identified on the wire by its number, not its name. The
+lock file (`<name>.<version>.lock.json`, next to the contract's module) fixes
+every number: a number never changes, a new field gets the next free one, and
+a removed field's number is reserved for good, so an old client can never read
+a new field's data as an old one's. Run `remote contract lock` after changing
+the contract and commit the result; `--check` in CI fails when someone forgot.
+
+## Other languages, and contracts you receive
+
+```bash
+remote export --openapi contracts.catalog:Catalog   # OpenAPI 3.1, byte-stable, for any HTTP client
+remote export --proto contracts.catalog:Catalog     # a .proto, for gRPC clients in other languages
+```
+
+`remote_framework.openapi.from_openapi(document)` reads an exported document
+back into the same contract, so a service can depend on another's published
+`openapi.json` instead of its Python package. It reads documents this library
+exported (they carry `x-remote-*` extensions), not arbitrary OpenAPI.
+
+
+<!-- production.md -->
+
+# Production
+
+What changes between the quickstart and a deploy. Start with the checklist;
+each item links to the section that explains it.
+
+## Checklist
+
+For **every service** that calls or serves a contract:
+
+- [ ] `REMOTE_MODEL_SECURITY_PROFILE` is set explicitly: `internal` on a
+      private network or mesh, `public` across the internet. Never `dev`.
+      ([Profiles](#choose-a-profile))
+- [ ] Every caller has an identity: one signing key **per pair of services**,
+      or mTLS, or a short-lived service token. ([Identity](#identity-between-services))
+- [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
+      `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
+- [ ] With more than one worker or replica, nonces and idempotency keys live
+      in a **shared store** (Redis, Memcached). ([Shared stores](#shared-stores))
+- [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
+      doctor` reports no `resilience.worst-case` warning you have not
+      accepted. ([Resilience](#resilience))
+- [ ] Probes point at `/_health` (HTTP) or `grpc.health.v1` (gRPC). ([Health](#health-checks))
+- [ ] Traces and metrics go somewhere: `REMOTE_MODEL_INSTRUMENTATION`. ([Observability](#observability))
+- [ ] CI runs the tests, `remote contract diff`, `remote contract lock
+      --check` and `remote doctor --strict`. ([CI gates](#ci-gates))
+
+## Choose a profile
+
+| | `public` | `internal` | `dev` |
+|:--|:--|:--|:--|
+| HTTPS required | yes | no: the mesh encrypts | no |
+| Private ranges (`10.x`, `192.168.x`) | blocked | allowed | allowed |
+| Loopback | blocked | blocked | allowed |
+| Link-local and cloud metadata (`169.254.169.254`) | always blocked | always blocked | always blocked |
+| Caller identity required | no | **yes** | no |
+| Proxy from the environment | used | ignored | used |
+
+`internal` is the profile for service-to-service traffic on a pod network or
+a VPC. It allows plain HTTP because the mesh already encrypts, and for exactly
+that reason refuses a call with no identity. Destinations are checked after
+DNS resolution and the connection is made to the address that was approved,
+so DNS rebinding cannot redirect a call to a metadata endpoint.
+
+A service section can override the global profile:
+`REMOTE_SERVICES = {"payments": {"url": "https://...", "profile": "public"}}`.
+
+## Identity between services
+
+Pick one per pair of services; they combine.
+
+**Signed requests** prove the request is the one the caller made: method,
+path, body, a timestamp and a nonce, under HMAC. It is the simplest identity
+that survives TLS terminating at an ingress.
+
+```python
+# the caller (orders), calling inventory
+REMOTE_SERVICES = {"inventory": {
+    "url": "http://inventory.internal/api",
+    "signing_key": EnvSecret("ORDERS_TO_INVENTORY_KEY"),
+    "signing_key_id": "orders",
+}}
+
+# inventory, the answering side
+REMOTE_MODEL_SIGNING_KEYS = {"orders": EnvSecret("ORDERS_TO_INVENTORY_KEY"),
+                             "shop": EnvSecret("SHOP_TO_INVENTORY_KEY")}
+```
+
+One key per pair: a key authorises whoever holds it, so a shared key lets
+whoever compromises one service sign requests to every other. `remote doctor`
+warns when one credential is inherited by several destinations. A rotated key
+takes effect within one secret re-read, without a restart.
+
+**mTLS and SPIFFE** prove the process holds a private key it never sent:
+
+```python
+REMOTE_MODEL_TLS_CLIENT_CERT = "/run/spiffe/svid.pem"
+REMOTE_MODEL_TLS_CLIENT_KEY = "/run/spiffe/svid.key"
+REMOTE_MODEL_TLS_CA_BUNDLE = "/run/spiffe/bundle.pem"
+REMOTE_MODEL_SPIFFE_TRUST_DOMAIN = "prod.example"     # check who answered, by SPIFFE ID
+```
+
+Paths are checked when the backend is built, and a rotated certificate is
+picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
+refused rather than half-checked, and certificate rotation needs a restart.
+
+**Service tokens** are short-lived, audience-bound bearer tokens, for example
+a Kubernetes projected token:
+
+```python
+REMOTE_MODEL_AUTH_METHOD = "service_token"
+REMOTE_MODEL_TOKEN_FILE = "/var/run/secrets/tokens/inventory"
+REMOTE_MODEL_TOKEN_AUDIENCE = "inventory"     # a token for another audience is never sent
+```
+
+## Secrets
+
+A setting that holds a secret can hold a reference instead, so key material
+stays out of the repository and every image built from it:
+
+| Reference | Reads from | Re-read after |
+|:--|:--|:--|
+| `EnvSecret("NAME")` | an environment variable | every read |
+| `FileSecret("/path")` | a file, such as a mounted Kubernetes secret | 5 s |
+| `VaultSecret("path", key="current")` | HashiCorp Vault KV (`VAULT_ADDR`, `VAULT_TOKEN`) | 5 min |
+| `AWSSecret("secret-id", key=None)` | AWS Secrets Manager (`aws` extra) | 5 min |
+
+A reference that cannot be read stops the service at startup with a
+`ConfigurationError` naming it. Later, a failed re-read keeps the last good
+value and logs a warning: an outage of the secret store does not become an
+outage of every service. Auth-method credentials (`token`, `basic`, `jwt`,
+`oauth2`) are read once, when the backend is built: rotating them needs a
+restart. Signing keys rotate live.
+
+## Shared stores
+
+Two things are remembered per process by default:
+
+- **Nonces**, so a replayed signed request is refused. Behind several
+  workers, a replay landing on another worker is not seen as one.
+- **Idempotency keys**, so a retried write runs once. Behind several workers,
+  a retry landing on another worker runs again.
+
+With one process this is fine. With gunicorn workers or replicas, share them.
+
+**In Django**, point both at Django's cache (Redis or Memcached, never
+`LocMemCache`):
+
+```python
+REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.signing.DjangoCacheNonceStore"
+# and give each door: idempotency=DjangoCacheIdempotencyStore()
+```
+
+**Without Django** (FastAPI, Flask), both stores accept any object with the
+four calls of Django's cache API. Over Redis:
+
+```python run
+import json
+
+
+class RedisCache:
+    """The four calls the shared stores make, over Redis, without Django.
+
+    JSON, not pickle: whoever can write to the cache must not be able to make
+    this process run code.
+    """
+
+    def __init__(self, client):
+        self.redis = client
+
+    def add(self, key, value, timeout):
+        # SET NX EX: claims the key in one atomic step, or fails if it exists.
+        return bool(self.redis.set(key, json.dumps(value), nx=True, ex=max(1, int(timeout))))
+
+    def get(self, key):
+        raw = self.redis.get(key)
+        return None if raw is None else json.loads(raw)
+
+    def set(self, key, value, timeout):
+        self.redis.set(key, json.dumps(value), ex=max(1, int(timeout)))
+
+    def delete(self, key):
+        self.redis.delete(key)
+```
+
+```python
+import redis
+from remote_framework.idempotency import DjangoCacheIdempotencyStore
+from remote_framework.signing import DjangoCacheNonceStore
+
+cache = RedisCache(redis.Redis.from_url(os.environ["REDIS_URL"]))
+nonces = DjangoCacheNonceStore(cache=cache)
+idempotency = DjangoCacheIdempotencyStore(cache=cache)
+
+app.include_router(contract_router(
+    Inventory, stores,
+    dependencies=[Depends(signed(nonce_store=nonces))],
+    idempotency=idempotency, actions=ACTIONS))
+```
+
+The recipe is tested against `fakeredis` in this repository's docs suite;
+test it against your own Redis before relying on it.
+
+## Resilience
+
+| Setting | Default | Production advice |
+|:--|:--|:--|
+| `REMOTE_MODEL_TIMEOUT` | `30` | Seconds per attempt. Lower it to what the callee's p99 justifies, often 2-5 |
+| `REMOTE_MODEL_MAX_RETRIES` | `3` | Retries on network failure, idempotent methods only. 1-2 inside a request |
+| `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of full-jitter exponential backoff |
+| `REMOTE_MODEL_DEADLINE` | `None` | The budget an inbound request may use here. Set it at the edge |
+| `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before calls fail fast with `CircuitOpen` |
+| `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | Re-runs of an action that lost a race before a 409 |
+
+With the defaults, one call can take two minutes (4 attempts of 30 s, plus
+backoff). `remote doctor` prints that worst case; wrap request handling in a
+`deadline(...)` so the whole chain shares one budget instead. Only transport
+failures and 5xx open the breaker: a 400 is the service working.
+
+## Running the processes
+
+The library has no server of its own; use your framework's:
+
+```bash
+gunicorn catalog.wsgi -w 4 -b 0.0.0.0:8000                              # Django
+uvicorn inventory.app:app --host 0.0.0.0 --port 8000 --workers 4         # FastAPI
+gunicorn "orders.app:app" -w 4 -b 0.0.0.0:8000                           # Flask
+```
+
+Configure once, at import time, before the first request. Plain settings
+can come from the environment; build the service sections in code, so that
+secrets stay references rather than literal values in a JSON variable:
+
+```python
+import os
+from remote_framework import configure
+from remote_framework.secret import EnvSecret
+
+configure(
+    from_env=True,           # REMOTE_MODEL_SECURITY_PROFILE, REMOTE_MODEL_TIMEOUT, ...
+    REMOTE_SERVICES={
+        "inventory": {"url": os.environ["INVENTORY_URL"],
+                      "signing_key": EnvSecret("ORDERS_TO_INVENTORY_KEY"),
+                      "signing_key_id": "orders"},
+    },
+)
+```
+
+`from_env=True` reads every setting present in the environment under its own
+name, parsing booleans, numbers and JSON (`REMOTE_SERVICES` too); keyword
+arguments win over it.
+
+A gRPC door is a separate port: start `grpc_server(...)` in its own process,
+or in the same process next to the HTTP server, and stop it on shutdown
+(`server.stop(grace)`). Each process gets its own connection pools and
+circuit breakers; that is intended.
+
+## Health checks
+
+```yaml
+# Kubernetes, HTTP door mounted at /api
+livenessProbe:
+  httpGet: {path: /api/_health, port: 8000}
+readinessProbe:
+  httpGet: {path: /api/_health, port: 8000}
+---
+# gRPC door
+livenessProbe:
+  grpc: {port: 9002}
+```
+
+Both answer without authentication and say which service and version
+answered. Kubernetes' built-in gRPC probe does not speak TLS: on a TLS gRPC
+port, probe the HTTP door, or use an `exec` probe with `grpc_health_probe
+-tls`. Readiness that should depend on a database belongs in a route of
+your own.
+
+## Observability
+
+Every outbound call carries a W3C `traceparent`, so one user action is one
+trace across services, even with no collector. To export spans and metrics:
+
+```python
+# pip install "django-remote-framework[otel]"
+REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentation"
+```
+
+| Metric | Answers |
+|:--|:--|
+| `http.client.request.duration` | Latency per service, method and status |
+| `remote_framework.client.retries` | Which service is flaky rather than down |
+| `remote_framework.circuit.state_changes` | When a breaker opened or closed |
+| `remote_framework.circuit.state` | Whether it is open right now |
+
+Metric labels are low-cardinality (the path goes on the span, never on a
+metric), and query strings are recorded nowhere. A correlation id
+(`X-Correlation-Id`) is generated when the caller sent none and echoed back,
+so a user can quote it in a bug report.
+
+## CI gates
+
+```bash
+pytest                                                       # your tests, with fake() for every service you call
+remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog
+remote contract lock --check contracts.catalog:Catalog       # if you serve gRPC
+remote doctor --settings myproject.settings --strict --no-read-secrets   # Django
+```
+
+`remote doctor` audits the configuration and exits 1 on a critical finding
+(`--strict`: on warnings too). It never prints key material, and makes no
+network call unless you pass `--online`. A service without Django audits the
+configuration it builds at startup:
+
+```python
+# check_config.py
+import sys
+from remote_framework import configure, doctor
+
+configure(from_env=True)                   # the same call the service makes
+report = doctor.run(read_secrets=False)
+for finding in report.findings:
+    print(f"{finding.level:9} {finding.code}: {finding.summary}")
+sys.exit(1 if report.failed(strict=True) else 0)
+```
+
+## Deploying a contract change
+
+- **Additive change** (a new field, action or lookup): deploy the server
+  first, then the clients that use it. Old clients ignore what they do not
+  know.
+- **Breaking change**: a new version. Serve `v1` and `v2` side by side,
+  move the clients, watch the `Deprecation` warnings stop, then remove `v1`.
+- **gRPC**: commit the lock in the same change as the contract; a server and
+  a client with different locks refuse to start rather than misread data.
+
+## Known limits
+
+Read these before going live; each is a choice or an open item, not a
+surprise:
+
+- Nonce and idempotency stores are per process until you configure shared
+  ones ([above](#shared-stores)).
+- Auth-method credentials are read once per backend: rotate with a restart.
+  Signing keys rotate live.
+- Traffic through a proxy is not address-pinned: the proxy resolves the
+  name. Under `internal` the environment's proxy is ignored unless
+  `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.
+- Over gRPC, a SPIFFE requirement on the peer is refused and certificate
+  rotation needs a restart.
+- `.update()` and `.delete()` on a queryset send one request per record.
+- The deadline, request context and trace do not cross a hand-made
+  `ThreadPoolExecutor`, Celery or RQ: use `fan_out()` or
+  `capture()`/`restore()`.
+- `remote_framework.logging` redacts nothing itself: credentials travel in
+  headers, which are not logged, but a URL with a token in its query string
+  would be logged as is.
+
+
+<!-- releasing.md -->
+
+# Releasing 0.5.0
+
+How the first release reaches PyPI, what has been verified, and what is
+still the maintainer's to decide. This page is for whoever ships the library.
+
+## Where it stands
+
+| | State |
+|:--|:--|
+| Version | `0.5.0`, beta (`Development Status :: 4 - Beta`). `0.4.0` was never published; its changes ship in `0.5.0` |
+| Test suite | About 2600 tests, green on every supported pair: Python 3.9 to 3.13 by Django 4.2 to 6.1 (21 CI jobs) |
+| Lint | `ruff check .` clean, in CI |
+| Package | The wheel installs into a clean virtualenv and passes the `package` CI job: extras, imports without Django, a contract served and called, a Django model declared from a contract |
+| Real use | A four-service shop (Django, FastAPI, Flask; HTTP and gRPC) built on it: [microservices-demo](https://github.com/joegsuero/microservices-demo). Its findings are fixed |
+| Docs | This site, built from `docs/guide/`; its runnable examples run in CI |
+| Release automation | `.github/workflows/release.yml`, triggered by a `v*` tag |
+| Docs hosting | `.github/workflows/docs.yml` pushes `docs/site/` to the `gh-pages` branch |
+
+## Decisions before the tag
+
+These are the maintainer's; the release works with either answer.
+
+1. **The distribution name.** It is `django-remote-framework`, while the
+   package serves FastAPI, Flask and gRPC too and Django is an extra. A name
+   is permanent once published. Keeping it is the low-risk choice; renaming
+   (for example to `remote-framework`) is cheapest now.
+2. **Python 3.9.** It reached end of life in October 2025. CI keeps it on an
+   older runner image so the current promise holds. Dropping it would be its
+   own change: `requires-python`, classifiers, the CI matrix.
+3. **A shared store without Django.** Nonce and idempotency stores are per
+   process unless shared; the shared ones go through Django's cache API.
+   [Production](production.md#shared-stores) documents a tested Redis
+   adapter. Shipping it in the package (`redis` extra) would make the
+   multi-replica FastAPI and Flask case work out of the box.
+4. **`mock_remote_model` and the DRF mixin.** Both predate the contract. The
+   docs mark `mock_remote_model` as leaving in the next version; deciding when
+   is a CHANGELOG line.
+
+## One-time setup
+
+The release workflow publishes with PyPI **trusted publishing**: GitHub
+proves the workflow's identity to PyPI, so no API token is stored anywhere.
+
+1. **Merge** the release branch into `master` once CI is green.
+2. **PyPI**: sign in at pypi.org, open *Your account → Publishing*, and add a
+   *pending publisher* (the project does not exist yet):
+   owner `joegsuero`, repository `django-remote-framework`, workflow
+   `release.yml`, environment `pypi`.
+3. **TestPyPI**: the same at test.pypi.org, with environment `testpypi`.
+4. **GitHub**: *Settings → Environments*: create `testpypi` and `pypi`. Give
+   `pypi` a required reviewer, so publishing waits for a person after the
+   TestPyPI install has passed.
+5. **Docs**: *Settings → Pages*: source *Deploy from a branch*, branch
+   `gh-pages`, folder `/`. The site appears at
+   `https://joegsuero.github.io/django-remote-framework/` on the next push
+   to `master` that touches `docs/`.
+
+## Cutting the release
+
+```bash
+git checkout master && git pull
+grep -n '^version' pyproject.toml        # version = "0.5.0"
+grep -n '^## \[0.5.0\]' CHANGELOG.md     # the section exists; date it
+git tag -a v0.5.0 -m "0.5.0"
+git push origin v0.5.0
+```
+
+The tag starts `release.yml`, which:
+
+1. **verifies**: the tag is `v` + the version in `pyproject.toml` and in
+   `remote_framework.__version__`; `CHANGELOG.md` has the section; the whole
+   suite passes; `ruff` is clean; the sdist and wheel build, pass `twine check
+   --strict`, and the wheel installs into a clean virtualenv and imports;
+2. **publishes to TestPyPI**, then installs `django-remote-framework==0.5.0`
+   from there into a clean virtualenv and runs a contract end to end;
+3. **waits for the `pypi` reviewer**, then **publishes to PyPI**;
+4. **creates the GitHub release** with the files and the CHANGELOG section as
+   notes.
+
+The account's artifact storage is full, so jobs do not hand files to each
+other. Each job rebuilds from the tag, and checks the build is the one the
+first job verified: the wheel by its SHA-256 (it is reproducible), the sdist
+by a digest of every member's name, mode and bytes (setuptools stamps build
+times into it).
+
+## After the release
+
+```bash
+python -m venv /tmp/check && /tmp/check/bin/pip install "django-remote-framework[fastapi]==0.5.0"
+/tmp/check/bin/python -c "import remote_framework; print(remote_framework.__version__)"
+```
+
+- Point the demo's `pyproject.toml` at `django-remote-framework==0.5.0`
+  instead of a commit.
+- Open the next section in `CHANGELOG.md` (`## [0.5.1] — Unreleased`).
+- If the release is broken: **yank** it on PyPI (it stays installable by
+  exact pin, and leaves resolution), fix, and release `0.5.1`. A version
+  number is never reused.
+
+## What 0.5.0 promises, and what it does not
+
+- **Promises**: the contract syntax, the doors, the client, `fake()`, the
+  settings and the CLI documented here work as documented, on every
+  supported Python and Django, and every change is in the CHANGELOG.
+- **Does not promise**: API stability until 1.0. A `0.x` minor version may
+  change the API, and says so in its CHANGELOG. The
+  [known limits](production.md#known-limits) are known, not solved.
+
+
+<!-- reference.md -->
+
+# Reference
+
+## Settings
+
+Read from Django's `settings.py` when Django is configured, otherwise from
+`remote_framework.configure(...)`. A misspelt name is an error naming the
+closest real one; it is never ignored. Each can also be set per service in
+`REMOTE_SERVICES`, in lower case without the `REMOTE_MODEL_` prefix.
+
+<!-- BEGIN settings: generated by docs/build.py from remote_framework/config.py; do not edit -->
+
+| Setting | Default | Meaning |
+|:--|:--|:--|
+| `REMOTE_MODEL_TIMEOUT` | `30` | Seconds per attempt of one request. |
+| `REMOTE_MODEL_MAX_RETRIES` | `3` | Retries after a network failure, for idempotent methods and keyed writes only. |
+| `REMOTE_MODEL_BASE_URL` | `''` | Base URL of a hand-written RemoteModel's service, when no REMOTE_SERVICES section names it. |
+| `REMOTE_MODEL_BACKEND` | `'http'` | Transport backend for HTTP: `http`, or a dotted path. |
+| `REMOTE_MODEL_AUTH_METHOD` | `'none'` | `none`, `token`, `basic`, `jwt`, `oauth2` or `service_token`; credentials in REMOTE_MODEL_AUTH_CONFIG. |
+| `REMOTE_MODEL_SECURITY_PROFILE` | `'public'` | Named security posture: 'public', 'internal' or 'dev'. See remote_framework.security.PROFILES. |
+| `REMOTE_MODEL_REQUIRE_HTTPS` | `profile` | None means "whatever the security profile says". Setting it explicitly overrides the profile. |
+| `REMOTE_MODEL_ALLOWED_HOSTS` | `None` | Host allowlist. None allows every host the profile allows. |
+| `REMOTE_MODEL_TRUST_ENV_PROXIES` | `None` | Send traffic through a proxy named in the environment. None means "whatever the security profile says": no under 'internal', where a proxied connection would bypass the address pin, yes elsewhere. Setting it explicitly overrides the profile. |
+| `REMOTE_MODEL_MAX_REDIRECTS` | `5` | Maximum redirects to follow. Each hop is revalidated. |
+| `REMOTE_MODEL_PIN_ADDRESS` | `True` | Connect to the address the validator approved instead of resolving the hostname a second time. Closes the DNS rebinding window. Turn it off only if a custom transport adapter needs to own the connection. |
+| `REMOTE_MODEL_TLS_CLIENT_CERT` | `None` | Path to the client certificate presented for mTLS. May hold the private key too, which is how a SPIFFE helper usually writes it. |
+| `REMOTE_MODEL_TLS_CLIENT_KEY` | `None` | Path to the private key, when it lives in its own file. |
+| `REMOTE_MODEL_TLS_VERIFY` | `True` | Verify the peer's certificate. False is refused outside the 'dev' profile: unverified TLS accepts any host that can answer. |
+| `REMOTE_MODEL_TLS_CA_BUNDLE` | `None` | CA bundle (file or directory) used to verify the peer. None uses the system trust store, via certifi. |
+| `REMOTE_MODEL_SPIFFE_TRUST_DOMAIN` | `None` | Require the peer's certificate to carry a SPIFFE ID from this trust domain. Replaces the hostname check with an identity check. |
+| `REMOTE_MODEL_SPIFFE_ALLOWED_IDS` | `None` | Exact SPIFFE IDs the peer may present. Combines with the trust domain. |
+| `REMOTE_MODEL_TOKEN_FILE` | `None` | File the platform rewrites with a short-lived service token. This is the shape of a projected Kubernetes service account token. |
+| `REMOTE_MODEL_TOKEN_SOURCE` | `None` | Dotted path to a callable returning a token, for any flow this library does not implement itself. |
+| `REMOTE_MODEL_TOKEN_AUDIENCE` | `None` | Audience the token must carry. A token minted for another service is not sent: the callee could replay it against the one it was meant for. |
+| `REMOTE_MODEL_TOKEN_LEEWAY` | `30.0` | Seconds before expiry at which a token is replaced. |
+| `REMOTE_MODEL_SIGNING_KEY` | `None` | Shared secret used to sign outbound requests. A signing key authorises whoever holds it, so one key belongs to exactly one pair of services. |
+| `REMOTE_MODEL_SIGNING_KEY_ID` | `None` | Key id sent alongside the signature, so the callee can rotate keys and tell its callers apart. |
+| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret}. Required by RemoteSignatureMiddleware. |
+| `REMOTE_MODEL_SIGNATURE_MAX_AGE` | `300.0` | How old an inbound signature may be, in seconds. |
+| `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Path prefixes that require a signature. Default: every path. |
+| `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one. |
+| `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of the exponential backoff between retries, in seconds. The actual delay is drawn uniformly from [0, base * 2**attempt] -- full jitter. |
+| `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30.0` | Ceiling for that base, in seconds. |
+| `REMOTE_MODEL_INSTRUMENTATION` | `None` | Dotted path to an Instrumentation subclass or factory. None keeps the default: trace context is propagated, spans and metrics are dropped. |
+| `REMOTE_MODEL_PROPAGATE_TRACE` | `True` | Send `traceparent` so the callee joins the same trace. |
+| `REMOTE_MODEL_PROPAGATE_CONTEXT` | `True` | Send the request context (tenant, user, correlation id) to the callee. |
+| `REMOTE_MODEL_TENANT_HEADER` | `'X-Tenant-Id'` | Header carrying the tenant to the callee. |
+| `REMOTE_MODEL_USER_HEADER` | `'X-User-Id'` | Header carrying the user id to the callee. |
+| `REMOTE_MODEL_CORRELATION_HEADER` | `'X-Correlation-Id'` | Header carrying the correlation id; also echoed on the response. |
+| `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Off by default: `X-User-Id: 1` is an impersonation primitive for any service that trusts it unverified. Only turn this on behind a gateway or mesh that strips and re-sets it. |
+| `REMOTE_MODEL_BACKEND_CACHE_SIZE` | `32` | Differently-configured backends one model keeps alive at once. Each owns a connection pool, so this bounds a real resource. |
+| `REMOTE_MODEL_DEADLINE` | `None` | Budget in seconds for a whole inbound request, installed by ``RemoteDeadlineMiddleware``. None = no deadline unless the caller sets one. Doubles as the ceiling for an inbound deadline header: an upstream service can shrink this service's budget, never inflate it. |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). |
+| `REMOTE_MODEL_DEADLINE_HEADER` | `'X-Request-Deadline-Ms'` | Header carrying the remaining budget, in integer milliseconds. |
+| `REMOTE_MODEL_PROPAGATE_DEADLINE` | `True` | Send the remaining budget to the callee. Turn it off for services that reject unknown headers. |
+| `REMOTE_MODEL_CIRCUIT_BREAKER` | `True` | Stop calling a service that keeps failing, instead of paying the full timeout on every request while it is down. |
+| `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failed requests to one service before the circuit opens. |
+| `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30.0` | Seconds an open circuit waits before allowing one trial request. |
+| `REMOTE_SERVICES` | `None` | One section per service this process calls, keyed by the service's name -- the ``name`` of its contract. Each key is one of the settings above, lower-case and without the prefix (``signing_key``), plus ``url`` and ``profile``. See :func:`service_settings`. |
+| `REMOTE_MODEL_TRANSPORT` | `None` | How the generated client reaches a service: 'http' or 'grpc'. None means "what the URL says": grpc:// and grpcs:// are gRPC (ADR-025). |
+| `REMOTE_MODEL_PROTOBUF_LOCK` | `None` | The protobuf lock of the contract, a path, when it is not the file committed next to the contract's module. |
+| `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the auth method, such as {"token": EnvSecret("API_TOKEN")}. |
+
+<!-- END settings -->
+
+Auth-method credentials go in `REMOTE_MODEL_AUTH_CONFIG`, keyed by the
+method: `{"token": ...}` for `token`; `{"username": ..., "password": ...}`
+for `basic`; `{"token": ...}`, or `{"username": ..., "password": ..., "login_url": ...}`,
+optionally with `refresh_url`, for `jwt`; `{"client_id": ..., "client_secret": ...,
+"token_url": ...}` for `oauth2`.
+
+### `REMOTE_SERVICES` sections
+
+```python
+REMOTE_SERVICES = {
+    "catalog": {                          # the contract's @service(name=...)
+        "url": "https://catalog.internal/api",   # http(s):// or grpc(s)://
+        "profile": "internal",            # overrides REMOTE_MODEL_SECURITY_PROFILE
+        "signing_key": EnvSecret("SHOP_TO_CATALOG_KEY"),
+        "signing_key_id": "shop",
+        "timeout": 5,
+        "max_retries": 1,
+    },
+}
+```
+
+Any setting above can appear, lower-cased without the prefix. A key that is
+not a setting is refused when the section is read, and a model naming a
+service with no section refuses to build instead of falling back to
+`REMOTE_MODEL_BASE_URL`.
+
+## Command line
+
+The `remote` command is installed with the package (also
+`python -m remote_framework`).
+
+| Command | What it does | Exit codes |
+|:--|:--|:--|
+| `remote doctor [--settings MODULE] [--strict] [--json] [--online] [--no-read-secrets]` | Audits the configuration and reports what is unsafe, missing, or quietly doing nothing | `1` on a critical finding (with `--strict`, on a warning too) |
+| `remote export --openapi TARGET [-o FILE]` | Writes the contract as OpenAPI 3.1 JSON, byte-stable | |
+| `remote export --proto TARGET [-o FILE]` | Writes a `.proto` for gRPC clients in other languages; needs the lock | |
+| `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
+| `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers | `1` with `--check` when missing or behind |
+
+`TARGET` is the `@service` class as `module:Class`, imported from the working
+directory. `OLD` and `NEW` are each an exported `.json` or a `module:Class`.
+
+## Exceptions
+
+In `remote_framework.exceptions`, re-exported from `remote_framework`, except where a module is named.
+
+| Exception | Raised when |
+|:--|:--|
+| `ContractError` | A contract contradicts itself, at import |
+| `ConfigurationError` | A setting, section, path or secret reference cannot work, at startup |
+| `SecurityError` | A destination or configuration the profile forbids |
+| `InvalidFilter` | A filter, ordering, operation or action the contract does not declare; before any request |
+| `RemoteValidationError` | 400/422, or a value the client refused before sending (`status_code` is `None` then). `.error_dict` by field |
+| `RemoteAuthenticationError` | 401 |
+| `RemotePermissionDenied` | 403 |
+| `RemoteNotFound` | 404 |
+| `RemoteConflict` | 409 |
+| `RemoteRateLimited` | 429, with `.retry_after` |
+| `RemoteServerError` | 5xx |
+| `RemoteUnavailable` | 502, 503, 504 |
+| `RemoteConnectionError` | The network failed: the service may never have seen the request |
+| `RemoteTimeout` | A timeout after sending: the service may have done the work |
+| `CircuitOpen` (`remote_framework.resilience`) | The service's breaker is open: nothing was sent |
+| `DeadlineExceeded` (`remote_framework.deadlines`, re-exported) | The deadline was spent: nothing was sent |
+| `ObjectDoesNotExist`, `MultipleObjectsReturned` | `.get()` found none or several |
+
+`RemoteAPIError` is the base of every "the service answered" error, and
+`RemoteConnectionError` of every "it may not have". In a door,
+`remote_framework.handler.InvalidInput({"field": ["message"]})` raised from
+an action or hook is a 400 by field.
+
+## Public API
+
+| Import | What |
+|:--|:--|
+| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
+| `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
+| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True)` |
+| `remote_framework.models` | `RemoteModel` (`django` extra) |
+| `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
+| `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
+| `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)` |
+| `remote_framework.asgi` | `asgi_app(...)`, the same arguments |
+| `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
+| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler` |
+| `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
+| `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
+| `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
+| `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
+| `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
+| `remote_framework.concurrency` | `fan_out`, `capture`, `restore` |
+| `remote_framework.openapi` | `to_openapi`, `from_openapi` |
+| `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
+| `remote_framework.middleware` | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (Django) |
+
+
+<!-- for-agents.md -->
+
+# For AI agents
+
+This page is for an agent writing or changing code that uses
+`remote_framework`. It is also plain Markdown: fetch `llms.txt` for the
+index of every page, or `llms-full.txt` for all of them in one file.
+
+## Ground rules
+
+1. **The contract is the source of truth.** Declare or change the
+   `@service` class first; the server, client, fake, Django model, OpenAPI
+   and protobuf all follow from it. Never hand-write a client, a DRF
+   serializer or a `RemoteModel` field list for a service that has a contract.
+2. **Do not invent API.** Every name used on these pages exists and is
+   tested. If you need something not listed in the [Reference](reference.md),
+   read the module's source before using it.
+3. **Let it refuse.** `ContractError`, `ConfigurationError`, `InvalidFilter`
+   and `RemoteValidationError` name the problem and the fix. Read the
+   message and change the code or the contract; do not catch these to make a
+   test pass.
+4. **Test with `fake()`, never with HTTP mocks** (`responses`, `httpretty`,
+   `unittest.mock` on the backend). A fake runs the real server code.
+5. **Never weaken security to make something work.** Do not set
+   `REMOTE_MODEL_SECURITY_PROFILE = "dev"`, `REMOTE_MODEL_TLS_VERIFY =
+   False`, `anonymous=True` or `REMOTE_MODEL_TRUST_IDENTITY_HEADERS = True`
+   outside a local example, and say so when you use them there.
+6. **Secrets are references.** `EnvSecret("NAME")`, never a literal key in
+   code or settings. One signing key per pair of services.
+7. **Writes need idempotency keys** when they may be retried:
+   `idempotency_key=f"<what makes it one write>-{id}"`, derived, not random
+   per attempt.
+
+## Which pattern for which task
+
+| Task | Do this | Page |
+|:--|:--|:--|
+| Describe a service | `@service(name=, version=)` class with `Resource` subclasses | [Contracts](contracts.md) |
+| A field with rules | `Field(ge=, le=, max_length=, pattern=, filterable=[...])` | [Contracts](contracts.md#fields) |
+| A nested structure | `class Line(Message)`, used as `list[Line]` or `Optional[Line]` | [Contracts](contracts.md#messages) |
+| A business verb | `@action()` method with `...` body; implementation in the door | [Contracts](contracts.md#actions), [Serving](serving.md#actions) |
+| Serve from FastAPI | `contract_router(Service, stores, dependencies=[Depends(signed())], actions=...)` | [Serving](serving.md#fastapi) |
+| Serve from Flask | `wsgi_app(Service, stores, authenticate=signed(), ...)` under `DispatcherMiddleware` | [Serving](serving.md#flask-or-any-wsgi-server) |
+| Serve from Django | `include(serve(Service, Resource=queryset))` + `RemoteSignatureMiddleware` | [Serving](serving.md#django) |
+| Serve over gRPC | `remote contract lock`, commit, then `grpc_server(...)` | [Serving](serving.md#grpc) |
+| Store in SQL | `SQLAlchemyStore(Service.Resource, table, engine)` | [Serving](serving.md#stores) |
+| Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
+| Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
+| Call from async code | `client(Service, asynchronous=True)`, `await ...aget()`, `async for` | [Calling](calling.md#async) |
+| A Django model of a remote resource | `class X(RemoteModel, contract=Service.Resource)` | [Calling](calling.md#a-django-model-from-the-contract) |
+| Bound the time of a request | `with deadline(seconds):` | [Calling](calling.md#deadlines) |
+| Calls in threads or Celery | `fan_out(...)`, `capture()` / `restore()` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
+| Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
+| Change a contract safely | `remote contract diff old.json module:Class` in CI | [Evolving contracts](evolving-contracts.md) |
+| Prepare a deploy | the checklist, then `remote doctor --strict` | [Production](production.md) |
+
+## When you see this error, do this
+
+| Message (start) | Cause | Fix |
+|:--|:--|:--|
+| `... is not a valid contract:` | The contract contradicts itself | Fix each listed field as the line says |
+| `<field> has a plain value (...)` | `name: T = value` in a `Resource` | `name: T = Field(default=value)` |
+| `'<lookup>' does not apply to <type>` | A lookup the type cannot honour | Use one of the lookups the message lists |
+| `<param>: not a filter of <Resource>, which allows ...` | `InvalidFilter`: the query uses an undeclared filter | Use a listed filter, or add the lookup to the field's `filterable=[...]` in the contract |
+| `<Resource> does not allow '<operation>'` | The operation is not in `operations=[...]` | Add it to the contract, or do not call it |
+| `<Resource>.<action>() takes ...; missing: ...` | Wrong action parameters | Pass exactly the declared parameters |
+| `RemoteValidationError` with `status_code=None` | The client refused a value before sending | Fix the value; `error.error_dict` says which field and why |
+| `<service> cannot be served: no authenticate= and no anonymous=True` | A door built without `authenticate=` | `authenticate=signed()`; `anonymous=True` only behind something that authenticates |
+| `<Resource>: no implementation for the action '<name>'` | An action declared and not implemented | `actions={"Resource": {"name": fn}}` on the door and the fake |
+| `generate={'<field>' ...` | A read-only, never-null field nobody fills | `generate={"Resource": {"field": fn}}`, or a create hook |
+| `The seed is not what the service would store:` | A seed record misses or breaks a field | Add the field; a seed is a stored record, nothing fills it in |
+| `The 'internal' profile requires an identity ...` | No signing key, token or client certificate | Give the section a `signing_key` and `signing_key_id` |
+| `<service> <version> has no protobuf lock` | gRPC without the committed lock | `remote contract lock module:Class` and commit the file |
+| `... cannot be the remote model of ...` | A `RemoteModel(contract=...)` body contradicts the contract | Remove the field or attribute named; keep `Meta` and methods |
+
+## Checking your work
+
+- Run the tests that use `fake()` for every service the code calls.
+- If you changed a contract: `remote contract diff <committed json>
+  <module:Class>` must not report a breaking change within the version,
+  and `remote contract lock --check` must pass when gRPC is served.
+- If you changed configuration: `remote doctor --strict` (Django), or the
+  `doctor.run()` script in [Production](production.md#ci-gates).
+- Report what you ran and what it said, including what you could not run.

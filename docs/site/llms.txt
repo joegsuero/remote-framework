@@ -1,0 +1,25 @@
+# django-remote-framework
+
+> One declared contract for Python services: the server (Django, FastAPI, Flask, ASGI, gRPC), a typed client, a Django model, an in-memory fake, OpenAPI and protobuf, from one @service class. Import name: remote_framework.
+
+Read for-agents.md first when writing code with the library. Every page is plain Markdown; llms-full.txt holds all of them.
+
+## Docs
+
+- [Introduction](md/introduction.md): What the library is, when to use it, and what it is not
+- [Installation](md/installation.md): Installing the package and its extras
+- [Quickstart](md/quickstart.md): A contract served over HTTP, called and tested, in one file that runs
+- [Contracts](md/contracts.md): Declaring a service: resources, fields, constraints, messages, actions
+- [Serving](md/serving.md): Serving a contract from Django, FastAPI, Flask, ASGI or gRPC; stores, actions, hooks
+- [Calling a service](md/calling.md): The generated client, async, the Django model from a contract, errors, deadlines
+- [Testing](md/testing.md): fake(): the real server code, in memory, for tests
+- [Evolving contracts](md/evolving-contracts.md): Compatible and breaking changes, contract diff in CI, versions, the protobuf lock
+- [Production](md/production.md): The production checklist: profiles, identity, secrets, shared stores, probes, CI gates
+- [Releasing 0.5.0](md/releasing.md): How 0.5.0 reaches PyPI, what is verified and what is still to decide
+- [Reference](md/reference.md): Every setting, the CLI, the exceptions and the public API
+- [For AI agents](md/for-agents.md): Rules, task-to-pattern and error-to-fix tables for AI agents
+
+## Optional
+
+- [Source](https://github.com/joegsuero/django-remote-framework): the repository
+- [Changelog](https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md): every change

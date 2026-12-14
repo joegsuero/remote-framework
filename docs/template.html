@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>django-remote-framework docs</title>
+<meta name="claude:search" content="Documentation for django-remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
+<meta name="docs-source-digest" content="@@DIGEST@@">
+<meta name="description" content="Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf.">
+<link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#141517);--al:light-dark(#e9eaec,#1d1f22);--ink:light-dark(#0b0c0d,#e9eaec);--soft:light-dark(#4a4e55,#a9adb4);--line:light-dark(#d4d6da,#2d3035);--code:light-dark(#f4f5f6,#1b1d20);--or:#ff4f00;--orink:light-dark(#c23c00,#ff7a3d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Geist,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:clip}
+a{color:var(--ink);text-decoration-color:var(--or);text-underline-offset:3px;text-decoration-thickness:2px}
+a:hover{color:var(--orink)}
+code,pre,kbd{font-family:"Geist Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.88em}
+code{overflow-wrap:anywhere}
+pre,.scroll{overflow-x:auto}
+:focus-visible{outline:3px solid var(--or);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+@@PYGMENTS@@
+</style>
+</head>
+<body>
+
+<style>
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:16px;padding:10px max(4vw,16px);background:var(--ink);color:var(--bg)}
+.top b{font-weight:500;letter-spacing:-.01em}
+.top .v{color:var(--or);font:500 13px "Geist Mono",monospace}
+.top nav{margin-left:auto;display:flex;gap:18px;flex-wrap:wrap}
+.top nav a{color:var(--bg);text-decoration:none;font-size:15px}
+.top nav a:hover{color:var(--or)}
+@media (max-width:600px){.top nav a:not(.gh){display:none}.top{gap:10px}}
+</style>
+<header class="top">
+  <b>django-remote-framework</b><span class="v">@@VERSION@@</span>
+  <nav aria-label="Project">
+    <a href="#quickstart">Quickstart</a>
+    <a href="#production">Production</a>
+    <a href="llms.txt">llms.txt</a>
+    <a class="gh" href="@@REPO@@">GitHub</a>
+  </nav>
+</header>
+
+<style>
+.hero{background:var(--al);padding:clamp(32px,5vw,72px) max(4vw,16px);display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.35fr);gap:clamp(24px,4vw,64px);align-items:center}
+.hero h1{font-size:clamp(34px,4.6vw,52px);line-height:1.05;letter-spacing:-.03em;margin:0 0 18px;font-weight:700}
+.hero p{font-size:18px;color:var(--soft);max-width:34em;margin:0 0 24px}
+.install{display:flex;align-items:center;gap:10px;background:var(--ink);color:var(--bg);border-radius:10px;padding:6px 6px 6px 16px;max-width:30em}
+.install code{flex:1;font-size:15px;white-space:nowrap;overflow-x:auto}
+.install button,.copy{font:500 14px Geist,sans-serif;border:0;border-radius:7px;cursor:pointer;min-height:36px;padding:0 14px}
+.install button{background:var(--or);color:#000}
+.cta{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:22px;font-weight:500}
+.mech{display:grid;grid-template-columns:minmax(0,1.3fr) 28px minmax(0,1fr);align-items:center}
+.card{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:18px 18px 20px;box-shadow:0 18px 40px -24px rgba(0,0,0,.35)}
+.card pre{margin:0;font-size:12.5px;line-height:1.55;overflow-x:auto}
+.card .k{color:var(--orink)}.card .c{color:var(--soft)}
+.rail{height:100%;position:relative}
+.rail::before{content:"";position:absolute;inset:12% auto 12% 50%;border-left:2px solid var(--or)}
+.outs{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.outs li{position:relative;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:14px;line-height:1.35}
+.outs li::before{content:"";position:absolute;left:-15px;top:50%;width:14px;border-top:2px solid var(--or)}
+.outs b{display:block;font-weight:500;font-size:15px}
+.outs span{color:var(--soft)}
+@media (max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:560px){.mech{grid-template-columns:minmax(0,1fr)}.rail{display:none}.outs{margin-top:14px;padding-left:16px;border-left:2px solid var(--or)}.outs li::before{left:-17px}}
+</style>
+<section class="hero">
+  <div>
+    <h1>django-remote-framework</h1>
+    <p>Declare a Python service once. Serve it from Django, FastAPI, Flask or gRPC, call it with a typed client, test it with a fake, and let CI catch every breaking change.</p>
+    <div class="install"><code id="pip">pip install django-remote-framework</code><button type="button" data-copy="pip">Copy</button></div>
+    <div class="cta"><a href="#quickstart">Quickstart in ten minutes</a><a href="#production">Production checklist</a><a href="#releasing">Releasing 0.5.0</a><a href="#for-agents">For AI agents</a></div>
+  </div>
+  <div class="mech" role="img" aria-label="One contract class produces servers, a client, a Django model, a test fake, OpenAPI and protobuf, and a compatibility check">
+    <div class="card"><pre><span class="k">@service</span>(name=<span class="k">"catalog"</span>, version=<span class="k">"v1"</span>)
+<span class="k">class</span> Catalog:
+  <span class="k">class</span> Product(Resource,
+      operations=[<span class="k">"list"</span>, <span class="k">"get"</span>]):
+    id: int = Field(pk=True)
+    name: str = Field(max_length=100)
+    price: Decimal = Field(gt=0,
+        filterable=[<span class="k">"lt"</span>])
+
+    <span class="k">@action</span>()
+    <span class="k">def</span> retire(self, reason: str)
+        -&gt; <span class="k">"Product"</span>: ...
+<span class="c"># the only thing services share</span></pre></div>
+    <div class="rail"></div>
+    <ul class="outs">
+      <li><b>Servers</b><span>Django, FastAPI, Flask, ASGI, gRPC</span></li>
+      <li><b>Typed client</b><span>sync and async, checks before sending</span></li>
+      <li><b>Django model</b><span>forms, ORM, the same transport</span></li>
+      <li><b>fake()</b><span>the real server code, in memory</span></li>
+      <li><b>OpenAPI 3.1 and .proto</b><span>for every other language</span></li>
+      <li><b>contract diff</b><span>a breaking change fails CI</span></li>
+    </ul>
+  </div>
+</section>
+
+<style>
+.wrap{display:grid;grid-template-columns:260px minmax(0,1fr);gap:clamp(24px,4vw,56px);max-width:1240px;margin:0 auto;padding:0 max(4vw,16px)}
+.side{position:sticky;top:56px;align-self:start;max-height:calc(100vh - 56px);overflow-y:auto;padding:28px 0 40px;font-size:15px}
+.side input{width:100%;font:16px Geist,sans-serif;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);margin-bottom:16px}
+.side ul{list-style:none;margin:0;padding:0}
+.side .page>a{display:block;font-weight:500;padding:6px 0 2px;text-decoration:none}
+.side .page ul{padding:0 0 8px 12px;border-left:1px solid var(--line)}
+.side .page ul a{display:block;padding:3px 0;color:var(--soft);text-decoration:none;font-size:14px}
+.side a.on{color:var(--orink);font-weight:500}
+.side li[hidden]{display:none}
+.pages{display:none;gap:8px;padding:12px 0;position:sticky;top:52px;background:var(--bg);z-index:3;border-bottom:1px solid var(--line)}
+.pages a{flex:none;font-size:14px;text-decoration:none;border:1px solid var(--line);border-radius:999px;padding:6px 12px}
+@media (max-width:900px){.wrap{grid-template-columns:minmax(0,1fr)}.side{display:none}.pages{display:flex}}
+</style>
+<div class="wrap">
+  <aside class="side" aria-label="Contents">
+    <label for="find" class="sr">Filter the contents</label>
+    <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
+    <ul id="toc">@@NAV@@</ul>
+  </aside>
+  <main>
+    <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
+
+<style>
+.doc{padding:28px 0 36px;border-bottom:1px solid var(--line);position:relative}
+.doc h1{font-size:clamp(30px,3.4vw,40px);line-height:1.1;letter-spacing:-.025em;margin:16px 0 18px}
+.doc h2{font-size:24px;line-height:1.2;letter-spacing:-.015em;margin:40px 0 12px}
+.doc h3{font-size:19px;margin:28px 0 8px}
+.doc h4{font-size:16px;margin:22px 0 6px}
+.doc p,.doc li{max-width:72ch}
+.doc .raw{position:absolute;right:0;top:36px;font-size:13px;color:var(--soft)}
+.doc code{background:var(--code);border-radius:5px;padding:.1em .35em}
+.doc pre code{background:none;padding:0;font-size:14px}
+.hl{position:relative;background:var(--code);border:1px solid var(--line);border-radius:10px;margin:14px 0 18px}
+.hl pre{margin:0;padding:16px 18px;line-height:1.55}
+.copy{position:absolute;top:8px;right:8px;background:var(--bg);color:var(--ink);border:1px solid var(--line);opacity:.85}
+.copy:hover{border-color:var(--or)}
+.doc table{border-collapse:collapse;width:100%;font-size:15px;margin:14px 0 18px}
+.doc th,.doc td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--line)}
+.doc th{font-weight:500;border-bottom:2px solid var(--ink)}
+.doc blockquote{margin:16px 0;padding:4px 16px;border-left:3px solid var(--or);color:var(--soft)}
+.box{display:inline-block;width:14px;height:14px;border:2px solid var(--or);border-radius:3px;vertical-align:-2px;margin-right:4px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media (max-width:600px){.doc table{font-size:13px}.doc .raw{position:static;display:inline-block;margin-top:8px}}
+</style>
+@@SECTIONS@@
+  </main>
+</div>
+
+<style>
+.foot{background:var(--ink);color:var(--bg);padding:32px max(4vw,16px);margin-top:48px;display:flex;flex-wrap:wrap;gap:12px 28px;font-size:15px}
+.foot a{color:var(--bg)}
+</style>
+<footer class="foot">
+  <span>django-remote-framework @@VERSION@@ · MIT licence</span>
+  <a href="@@REPO@@">Source</a>
+  <a href="@@REPO@@/blob/master/CHANGELOG.md">Changelog</a>
+  <a href="llms.txt">llms.txt</a>
+  <a href="llms-full.txt">llms-full.txt</a>
+</footer>
+
+<script>
+{
+  const say = (button, text) => { const was = button.textContent; button.textContent = text; setTimeout(() => button.textContent = was, 1400); };
+  const copy = (button, text) => navigator.clipboard.writeText(text).then(() => say(button, 'Copied'), () => say(button, 'Select and copy'));
+
+  for (const block of document.querySelectorAll('.doc .hl')) {
+    const button = document.createElement('button');
+    button.type = 'button'; button.className = 'copy'; button.textContent = 'Copy';
+    button.addEventListener('click', () => copy(button, block.querySelector('pre').innerText));
+    block.append(button);
+  }
+  for (const button of document.querySelectorAll('[data-copy]')) {
+    button.addEventListener('click', () => copy(button, document.getElementById(button.dataset.copy).textContent));
+  }
+
+  const pages = document.getElementById('pages');
+  pages.innerHTML = [...document.querySelectorAll('#toc .page > a')]
+    .map(a => `<a href="${a.getAttribute('href')}">${a.textContent}</a>`).join('');
+
+  const find = document.getElementById('find');
+  find.addEventListener('input', () => {
+    const q = find.value.trim().toLowerCase();
+    for (const page of document.querySelectorAll('#toc .page')) {
+      let any = page.firstElementChild.textContent.toLowerCase().includes(q);
+      for (const li of page.querySelectorAll('li')) {
+        const hit = !q || li.textContent.toLowerCase().includes(q);
+        li.hidden = !hit; any = any || hit;
+      }
+      page.hidden = !any;
+    }
+  });
+
+  const links = new Map([...document.querySelectorAll('#toc a')].map(a => [a.getAttribute('href').slice(1), a]));
+  const spy = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const link = links.get(entry.target.id);
+      if (!link) continue;
+      for (const a of links.values()) a.classList.remove('on');
+      link.classList.add('on');
+    }
+  }, {rootMargin: '-60px 0px -75% 0px'});
+  for (const id of links.keys()) { const el = document.getElementById(id); if (el) spy.observe(el); }
+}
+</script>
+</body>
+</html>

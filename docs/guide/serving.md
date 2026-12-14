@@ -1,0 +1,233 @@
+# Serving
+
+A **door** serves a contract: it reads requests, checks them against the
+contract, calls the store, and checks every answer before it leaves. Every
+door runs the same framework-free handler, so Django, FastAPI, Flask and gRPC
+answer the same request the same way (`tests/conformance/` holds them to it).
+
+| Door | Framework | Import |
+|:--|:--|:--|
+| `serve(service, **querysets)` | Django + DRF | `remote_framework.server` (`server` extra) |
+| `contract_router(service, stores, ...)` | FastAPI | `remote_framework.fastapi` (`fastapi` extra) |
+| `wsgi_app(service, stores, ...)` | Flask, any WSGI server | `remote_framework.wsgi` |
+| `asgi_app(service, stores, ...)` | Starlette, any ASGI server | `remote_framework.asgi` |
+| `grpc_server(service, stores, address, ...)` | gRPC | `remote_framework.grpc_server` (`grpc` extra) |
+
+Every door takes the same keyword arguments:
+
+| Argument | Meaning |
+|:--|:--|
+| `stores` | `{"ResourceName": store}`, one per resource (Django: querysets as keywords) |
+| `authenticate=` | How callers prove who they are, e.g. `signed()`. Required, unless `anonymous=True` |
+| `actions=` | `{"ResourceName": {"action_name": implementation}}`. Every declared action needs one, or the door refuses to start |
+| `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
+| `idempotency=` | `True` (per-process store), `False`, or a shared store |
+
+A door checks what it can **when it is built**: a missing store, a missing
+action, a column that cannot hold what the contract says. Every problem is
+reported at once, before the first request.
+
+## FastAPI
+
+```python
+from fastapi import Depends, FastAPI
+from remote_framework import configure
+from remote_framework.fastapi import contract_router, signed
+from remote_framework.sqlalchemy_store import SQLAlchemyStore
+
+configure(from_env=True)            # REMOTE_MODEL_SIGNING_KEYS etc. from the environment
+
+app = FastAPI()
+app.include_router(
+    contract_router(Inventory, {"Stock": SQLAlchemyStore(Inventory.Stock, stock_table, engine)},
+                    dependencies=[Depends(signed())],
+                    actions={"Stock": {"reserve": reserve}}),
+    prefix="/api",
+)
+```
+
+The routes are FastAPI's own: `Depends` authenticates them and `/docs`
+describes them. A route of yours calls another service through
+`Depends(remote_client(Catalog))`, and `install_error_handlers(app)` turns
+another service's errors into the right status in your own routes
+([Calling](calling.md#errors)).
+
+## Flask, or any WSGI server
+
+```python
+from flask import Flask
+from remote_framework.serving import signed
+from remote_framework.wsgi import wsgi_app
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
+
+flask_app = Flask(__name__)
+flask_app.wsgi_app = DispatcherMiddleware(flask_app.wsgi_app, {
+    "/api": wsgi_app(Orders, {"Order": orders_store}, authenticate=signed(),
+                     hooks={"Order": {"create": place_order}},
+                     actions={"Order": {"cancel": cancel}}),
+})
+```
+
+`asgi_app` is the same for an ASGI application:
+`app.mount("/api", asgi_app(Catalog, {"Product": store}, authenticate=signed()))`.
+
+## Django
+
+```python
+# urls.py
+from django.urls import include, path
+from remote_framework.server import serve
+
+urlpatterns = [
+    path("api/", include(serve(Catalog, Product=Product.objects.all(),
+                               actions={"Product": {"retire": retire}}))),
+]
+```
+
+`serve()` builds a DRF `ViewSet` per resource over a `DjangoStore`, so your
+project's DRF authentication, permissions and throttling apply. Requests are
+authenticated by `RemoteSignatureMiddleware`:
+
+```python
+# settings.py
+MIDDLEWARE = ["remote_framework.middleware.RemoteSignatureMiddleware", ...]
+REMOTE_MODEL_SIGNING_KEYS = {"shop": EnvSecret("SHOP_TO_CATALOG_KEY")}
+REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/"]   # default: every path
+```
+
+`serve()` refuses to start on a model it could not honour: a nullable column
+for a field the contract says is never null, a column shorter than the
+contract's `max_length`, a field with no column. Every problem is one line of
+one `ImproperlyConfigured`.
+
+## gRPC
+
+The same contract over gRPC, with no `protoc` and no generated code: the
+messages are built from the contract in memory. Field numbers come from a
+committed lock file.
+
+```bash
+remote contract lock contracts.inventory:Inventory   # writes inventory.v1.lock.json; commit it
+```
+
+```python
+import grpc
+from remote_framework.grpc_server import grpc_server
+
+server = grpc_server(
+    Inventory, {"Stock": store}, "0.0.0.0:9002",
+    credentials=grpc.ssl_server_credentials([(key_pem, cert_pem)]),
+    authenticate=signed(), actions={"Stock": {"reserve": reserve}},
+)
+server.wait_for_termination()
+```
+
+Under the `public` profile a plaintext port is refused. Every gRPC door
+answers the standard `grpc.health.v1.Health/Check`, unauthenticated, for
+Kubernetes gRPC probes. Without a lock, or with one behind the contract,
+neither side starts; `remote contract lock --check` is the CI step.
+
+## Stores
+
+A store is where a door keeps records: five methods over dicts of contract
+field to Python value.
+
+| Store | For |
+|:--|:--|
+| `MemoryStore(Catalog.Product)` | Tests, prototypes |
+| `SQLAlchemyStore(Catalog.Product, table, engine)` | A SQLAlchemy Core table (`sqlalchemy` extra). Checked against the contract when built |
+| `DjangoStore(Catalog.Product, queryset)` | A Django model; `serve()` builds it for you |
+
+Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
+| your own `Store` subclass | Anything else |
+
+A store of your own implements `list(query, limit, offset)` returning
+`(records, count)`, `get(pk)`, `create(values)`, `update(pk, values,
+expected=None)` and `delete(pk)`, and optionally `check(values, pk=None)` to
+report uniqueness problems before a write. `update` with `expected` must write
+**only if the record still holds those values**, in one step, and raise
+`Conflict` otherwise: that is what keeps two concurrent actions from losing a
+write. Read `MemoryStore` and `SQLAlchemyStore` in `remote_framework/` before
+writing one, and run `tests/conformance/` against it.
+
+Lists and messages live in a JSON column (`sa.JSON`, `models.JSONField`).
+
+## Actions
+
+An implementation receives the record (a deep copy) and the action's
+parameters, already validated, and returns what to change:
+
+```python
+from remote_framework.handler import InvalidInput
+
+def reserve(record, quantity):
+    available = record["quantity"] - record["reserved"]
+    if available < quantity:
+        raise InvalidInput({"quantity": [f"only {available} left"]})   # a 400, by field
+    return {"reserved": record["reserved"] + quantity}                # None: no change
+```
+
+An action that answers a `Message` returns the message, or `(changes,
+message)` when it also changes the record.
+
+**An action never loses a concurrent write.** The changes are written only if
+the record is still what the implementation saw; otherwise the read, decide,
+write cycle runs again, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3)
+times, before a 409. Two reservations of the last unit cannot both succeed.
+Like a database transaction's body, an implementation may therefore run
+more than once: anything it does besides returning the changes must be safe
+to repeat.
+
+## Hooks
+
+A hook runs after the contract has checked a write and before the store:
+`create(values)`, `update(record, changes)`, `delete(record)`. It returns the
+values to write. A generator hook **compensates**: what follows its `yield`
+runs after the write, and receives the exception if the write failed.
+
+```python
+def place_order(values):
+    product = catalog.Product.get(values["product"])
+    inventory.Stock.reserve(product.sku, quantity=values["quantity"],
+                            idempotency_key=f"order-{values['request_id']}")
+    try:
+        yield dict(values, total=product.price * values["quantity"])
+    except Exception:
+        inventory.Stock.release(product.sku, quantity=values["quantity"])
+        raise
+```
+
+Another service's error escaping a hook or an action is answered for you:
+its 400 becomes this request's 400 with its errors by field, its 409 a 409; a
+service that is down or cut by the breaker gives a 503; out of time, a 504;
+anything else, a 502.
+
+## Authentication
+
+A door does not start until it knows how to authenticate:
+
+- `authenticate=signed()` verifies request signatures against
+  `REMOTE_MODEL_SIGNING_KEYS` (`{key_id: secret}`), or
+  `signed({"shop": secret})` explicitly. The key id that signed becomes the
+  caller's identity, and scopes idempotency keys.
+- In FastAPI, `Depends(remote_framework.fastapi.signed())` does the same.
+- `anonymous=True` serves without authentication. Only behind something that
+  authenticates for you.
+
+Signatures carry a timestamp and a nonce. Behind several workers or replicas,
+give `signed(nonce_store=...)` a shared store ([Production](production.md#shared-stores)).
+
+## Idempotency
+
+Every door keeps the answer to a `create` or an action sent with an
+`Idempotency-Key`, and answers a repeat with it instead of running it again.
+The key is scoped by resource, operation, record and caller, and tied to the
+request body: the same key with a different body is refused. The default store
+is per process; behind several workers pass a shared one
+(`idempotency=DjangoCacheIdempotencyStore(...)`).
+
+## Health
+
+Every HTTP door answers `GET <mount>/_health` without authentication (`200`
+and `{"status": "ok"}`), for liveness and readiness probes. gRPC doors answer
+`grpc.health.v1.Health/Check`.

@@ -363,6 +363,8 @@ class DjangoStore(Store):
     """
 
     def __init__(self, resource, queryset):
+        from .handler import _resource_spec
+        resource = _resource_spec(resource)
         self.resource = resource
         self.queryset = queryset
         self.model = queryset.model

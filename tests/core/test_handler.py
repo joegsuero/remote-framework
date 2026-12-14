@@ -714,3 +714,15 @@ class TestAnotherServicesFailure:
         with pytest.raises(HandlerError) as caught:
             built.act('1', 'tocar', None)
         assert caught.value.status == 409 and calls == [1]
+
+
+def test_a_memory_store_takes_the_resource_class_as_the_sqlalchemy_store_does():
+    from remote_framework import service
+
+    @service(name='tienda', version='v1')
+    class Tienda:
+        class Caja(Resource):
+            id: int = Field(pk=True)
+
+    assert MemoryStore(Tienda.Caja).resource == MemoryStore(
+        contract_of(Tienda).resource('Caja')).resource
