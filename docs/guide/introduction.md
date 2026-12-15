@@ -1,6 +1,6 @@
 # Introduction
 
-**django-remote-framework** lets Python services talk to each other through
+**remote-framework** lets Python services talk to each other through
 one declared contract. You describe a service once -- its resources, fields,
 rules and actions -- and the library gives you, from that one declaration:
 
@@ -68,7 +68,7 @@ Version **0.5.0**, **beta**: the first release meant for PyPI. Until it is
 published there, install it from GitHub ([Installation](installation.md)).
 It supports Python 3.9 to 3.13 and Django 4.2 to 6.1, all tested in CI. The API may still change
 before 1.0; every change is listed in
-[CHANGELOG.md](https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md).
+[CHANGELOG.md](https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md).
 [Releasing 0.5.0](releasing.md) says what was verified and what is still
 open.
 

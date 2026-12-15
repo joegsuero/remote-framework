@@ -37,7 +37,7 @@ try:
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.fastapi needs FastAPI, which is not installed. Install the "
-        "fastapi extra: pip install 'django-remote-framework[fastapi]'") from error
+        "fastapi extra: pip install 'remote-framework[fastapi]'") from error
 
 from .binding.rest import HEALTH_PATH
 from .contract import ServiceSpec, contract_of

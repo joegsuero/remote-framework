@@ -9,7 +9,7 @@ that have one::
 
 Install with the extra::
 
-    pip install django-remote-framework[otel]
+    pip install remote-framework[otel]
 
 Nothing here is imported unless that setting points at it, so a project without
 OpenTelemetry never pays for its presence -- the same arrangement PyJWT and DRF
@@ -41,7 +41,7 @@ def _require_opentelemetry():
     except ImportError as exc:  # pragma: no cover - depends on the environment
         raise ImportError(
             'OpenTelemetryInstrumentation needs the OpenTelemetry API. '
-            "Install it with: pip install 'django-remote-framework[otel]'"
+            "Install it with: pip install 'remote-framework[otel]'"
         ) from exc
     return trace, metrics, propagate, context
 

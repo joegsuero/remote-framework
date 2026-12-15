@@ -5,7 +5,7 @@ with signed requests, call it with the generated client, and test against a
 fake. Every block on this page runs as written, in order (CI runs them).
 
 ```bash
-pip install django-remote-framework
+pip install remote-framework
 ```
 
 ## 1. Declare the contract

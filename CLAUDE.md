@@ -1,22 +1,30 @@
-# Working on django-remote-framework
+# Working on remote-framework
 
-Consume other services' REST APIs through the Django ORM you already know.
-Python 3.9–3.13, Django 4.2–6.1. Version `0.4.0`, alpha — the number was
-deliberately moved *down* from `1.0.0`, and `CHANGELOG.md` says why.
+Serve and call Python microservices from one declared contract. Distributed
+as `remote-framework` (renamed from `django-remote-framework` on 2026-12-15),
+imported as `remote_framework`; the repository is `joegsuero/remote-framework`.
+Python 3.9–3.13, Django 4.2–6.1. Version `0.5.0`, beta, the first release meant
+for PyPI — the number was deliberately moved *down* from `1.0.0`, and
+`CHANGELOG.md` says why. How it gets published: `docs/guide/releasing.md`.
 
 ## Read these first
 
 | File | What it is |
 |:--|:--|
 | `.context/state/STATE.md` | Where the project stands: last task, next steps, open defects, technical debt |
-| `TODO.md` | The roadmap, in order. Phases 0, 1 and 2 are done |
+| `TODO.md` | The roadmap, in order. Phases 0 to 3 are done, and gRPC from phase 4 |
 | `docs/PLAN_FRAMEWORK_MICROSERVICIOS.md` | **The plan being executed.** Ordered, commit-sized tasks from here to a framework-free core serving Django, FastAPI and Flask over HTTP and gRPC. Every decision in its §6 is approved; each ADR a task announces, and any decision the plan did not foresee, still needs the maintainer's approval before code is written |
 | `docs/ANALISIS_PRODUCTO.md` | The product analysis this work follows. §7 specifies Phase 3, §8 is the roadmap, §11 is what the project deliberately declines |
 | `.context/INDEX.md` | Map of the wiki: one `logic/*.md` per flow, explaining **why** each decision is what it is |
 | `docs/GLOSARIO.md` | Every term in the code explained (HMAC, SPIFFE, nonce, deadline, cardinality…) |
 | `docs/CAMBIOS.md` | What changed commit by commit, and what it means |
 
-**Phase 3, the contract, is under way**: a `@service` decorator with
+**The user documentation** is `docs/guide/*.md`, in English (it is the
+published package's); `python docs/build.py` writes `docs/site/` from it, and
+`tests/test_docs.py` fails when the site is stale, an example stops running or
+a link leads nowhere. Change behaviour, change the guide in the same commit.
+
+**Phase 3, the contract, is done**: a `@service` decorator with
 `Resource`/`Field` as the single source from which the server, the client,
 test fakes and the schema are generated. It is the piece that unblocks gRPC
 and protobuf, both of which are blocked by design rather than by effort. The
@@ -45,7 +53,7 @@ messages are in English.
 python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
 pip install -e ".[dev]"
 
-pytest -q                  # about 1860 tests, about 40 seconds
+pytest -q                  # about 2600 tests, about 70 seconds
 ruff check .               # must be clean
 remote doctor --settings myproject.settings   # audits a configuration
 python -m build --wheel
@@ -126,8 +134,9 @@ instead, and restore from the copy.
   `contextvar`s, which a `ThreadPoolExecutor`, Celery or RQ do not inherit.
   `concurrency.fan_out()` copies them into threads; `capture()`/`restore()`
   carry them across a task queue (ADR-021).
-- gRPC is the generated client's (`GrpcBackend`, `grpc_server`, ADR-025):
-  a hand-written `RemoteModel` is HTTP only. Over gRPC, a SPIFFE requirement on
+- gRPC is the generated client's and `RemoteModel(contract=...)`'s
+  (`GrpcBackend`, `grpc_server`, ADR-025, ADR-031): a hand-written
+  `RemoteModel` is HTTP only, and refuses a gRPC section with the reason. Over gRPC, a SPIFFE requirement on
   the peer and `TLS_VERIFY=False` are refused, and certificate rotation is
   not watched. The protobuf lock is committed next to each contract.
 

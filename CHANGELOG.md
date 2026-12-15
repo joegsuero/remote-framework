@@ -286,6 +286,12 @@ what they are.
 
 ### Changed
 
+- **The distribution is `remote-framework`**, and the repository
+  `joegsuero/remote-framework`. `django-remote-framework` no longer described
+  a library that serves FastAPI, Flask and gRPC as much as Django; it was
+  never published under either name, so nothing installed breaks. The import
+  name is `remote_framework`, as before, and every `pip install` hint in an
+  error message names the new distribution.
 - **A hand-written `RemoteModel` whose `REMOTE_SERVICES` section is gRPC**
   is refused with the reason (it speaks HTTP; declare it with `contract=`),
   instead of failing on the first request.
@@ -346,7 +352,7 @@ what they are.
   routes, statuses and errors; its existing tests pass unchanged. Dates in
   filters are parsed with the standard library instead of `django.utils`.
 
-- **Django is now an extra: `pip install "django-remote-framework[django]"`.**
+- **Django is now an extra: `pip install "remote-framework[django]"`.**
   The contract, the HTTP client, the security and resilience layers and the
   CLI work without it, and a service in another framework should not have to
   install Django to call a Django one. **If you installed the package with no

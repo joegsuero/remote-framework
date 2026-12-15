@@ -1,7 +1,7 @@
 """Guards against shipping a package that cannot import itself.
 
 The published wheel once contained only the root package: every subpackage was
-missing, so ``pip install django-remote-framework`` produced something that
+missing, so ``pip install django-remote-framework`` (its name then) produced something that
 failed on first import. These tests keep the package list and the declared
 version honest without needing a full build.
 """

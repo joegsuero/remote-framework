@@ -41,7 +41,7 @@ try:
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.grpc_server serves contracts with grpcio, which is not "
-        "installed. Install the grpc extra: pip install 'django-remote-framework[grpc]'"
+        "installed. Install the grpc extra: pip install 'remote-framework[grpc]'"
     ) from error
 
 from .binding.protobuf import binding

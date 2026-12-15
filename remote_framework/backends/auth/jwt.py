@@ -9,14 +9,14 @@ def _require_jwt():
 
     PyJWT is an optional dependency: importing it at module level would make
     every install of the library carry it, even the ones that never touch JWT
-    auth. Install it with ``pip install django-remote-framework[jwt]``.
+    auth. Install it with ``pip install remote-framework[jwt]``.
     """
     try:
         import jwt
     except ImportError as e:  # pragma: no cover - depends on the environment
         raise AuthError(
             "JWT authentication requires PyJWT. "
-            "Install it with: pip install django-remote-framework[jwt]"
+            "Install it with: pip install remote-framework[jwt]"
         ) from e
     return jwt
 

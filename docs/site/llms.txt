@@ -1,4 +1,4 @@
-# django-remote-framework
+# remote-framework
 
 > One declared contract for Python services: the server (Django, FastAPI, Flask, ASGI, gRPC), a typed client, a Django model, an in-memory fake, OpenAPI and protobuf, from one @service class. Import name: remote_framework.
 
@@ -21,5 +21,5 @@ Read for-agents.md first when writing code with the library. Every page is plain
 
 ## Optional
 
-- [Source](https://github.com/joegsuero/django-remote-framework): the repository
-- [Changelog](https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md): every change
+- [Source](https://github.com/joegsuero/remote-framework): the repository
+- [Changelog](https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md): every change

@@ -23,7 +23,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.model_fields is part of the Django adapter, and Django "
         "is not installed. Install the django extra: "
-        "pip install 'django-remote-framework[django]'.") from error
+        "pip install 'remote-framework[django]'.") from error
 
 from .handler import to_wire
 

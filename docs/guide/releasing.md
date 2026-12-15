@@ -7,6 +7,7 @@ still the maintainer's to decide. This page is for whoever ships the library.
 
 | | State |
 |:--|:--|
+| Name | `remote-framework` on PyPI; `import remote_framework` |
 | Version | `0.5.0`, beta (`Development Status :: 4 - Beta`). `0.4.0` was never published; its changes ship in `0.5.0` |
 | Test suite | About 2600 tests, green on every supported pair: Python 3.9 to 3.13 by Django 4.2 to 6.1 (19 CI jobs, plus lint and the clean-wheel job) |
 | Lint | `ruff check .` clean, in CI |
@@ -20,19 +21,20 @@ still the maintainer's to decide. This page is for whoever ships the library.
 
 These are the maintainer's; the release works with either answer.
 
-1. **The distribution name.** It is `django-remote-framework`, while the
-   package serves FastAPI, Flask and gRPC too and Django is an extra. A name
-   is permanent once published. Keeping it is the low-risk choice; renaming
-   (for example to `remote-framework`) is cheapest now.
-2. **Python 3.9.** It reached end of life in October 2025. CI keeps it on an
+The distribution name is settled: `remote-framework` (decided on
+2026-12-15; the repository was renamed from `django-remote-framework`, which
+no longer described a library that serves FastAPI, Flask and gRPC too). The
+import name is `remote_framework`, as it was.
+
+1. **Python 3.9.** It reached end of life in October 2025. CI keeps it on an
    older runner image so the current promise holds. Dropping it would be its
    own change: `requires-python`, classifiers, the CI matrix.
-3. **A shared store without Django.** Nonce and idempotency stores are per
+2. **A shared store without Django.** Nonce and idempotency stores are per
    process unless shared; the shared ones go through Django's cache API.
    [Production](production.md#shared-stores) documents a tested Redis
    adapter. Shipping it in the package (`redis` extra) would make the
    multi-replica FastAPI and Flask case work out of the box.
-4. **`mock_remote_model` and the DRF mixin.** Both predate the contract. The
+3. **`mock_remote_model` and the DRF mixin.** Both predate the contract. The
    docs mark `mock_remote_model` as leaving in the next version; deciding when
    is a CHANGELOG line.
 
@@ -44,7 +46,7 @@ proves the workflow's identity to PyPI, so no API token is stored anywhere.
 1. **Merge** the release branch into `master` once CI is green.
 2. **PyPI**: sign in at pypi.org, open *Your account → Publishing*, and add a
    *pending publisher* (the project does not exist yet):
-   owner `joegsuero`, repository `django-remote-framework`, workflow
+   owner `joegsuero`, repository `remote-framework`, workflow
    `release.yml`, environment `pypi`.
 3. **TestPyPI**: the same at test.pypi.org, with environment `testpypi`.
 4. **GitHub**: *Settings → Environments*: create `testpypi` and `pypi`. Give
@@ -52,7 +54,7 @@ proves the workflow's identity to PyPI, so no API token is stored anywhere.
    TestPyPI install has passed.
 5. **Docs**: *Settings → Pages*: source *Deploy from a branch*, branch
    `gh-pages`, folder `/`. The site appears at
-   `https://joegsuero.github.io/django-remote-framework/` on the next push
+   `https://joegsuero.github.io/remote-framework/` on the next push
    to `master` that touches `docs/`.
 
 ## Cutting the release
@@ -71,7 +73,7 @@ The tag starts `release.yml`, which:
    `remote_framework.__version__`; `CHANGELOG.md` has the section; the whole
    suite passes; `ruff` is clean; the sdist and wheel build, pass `twine check
    --strict`, and the wheel installs into a clean virtualenv and imports;
-2. **publishes to TestPyPI**, then installs `django-remote-framework==0.5.0`
+2. **publishes to TestPyPI**, then installs `remote-framework==0.5.0`
    from there into a clean virtualenv and runs a contract end to end;
 3. **waits for the `pypi` reviewer**, then **publishes to PyPI**;
 4. **creates the GitHub release** with the files and the CHANGELOG section as
@@ -86,11 +88,11 @@ times into it).
 ## After the release
 
 ```bash
-python -m venv /tmp/check && /tmp/check/bin/pip install "django-remote-framework[fastapi]==0.5.0"
+python -m venv /tmp/check && /tmp/check/bin/pip install "remote-framework[fastapi]==0.5.0"
 /tmp/check/bin/python -c "import remote_framework; print(remote_framework.__version__)"
 ```
 
-- Point the demo's `pyproject.toml` at `django-remote-framework==0.5.0`
+- Point the demo's `pyproject.toml` at `remote-framework==0.5.0`
   instead of a commit.
 - Open the next section in `CHANGELOG.md` (`## [0.5.1] — Unreleased`).
 - If the release is broken: **yank** it on PyPI (it stays installable by

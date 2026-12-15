@@ -384,7 +384,7 @@ jobs:
               try:
                   importlib.import_module(name)
               except ImportError as exc:
-                  assert "django-remote-framework" + extra in str(exc), (name, exc)
+                  assert "remote-framework" + extra in str(exc), (name, exc)
               else:
                   raise SystemExit(name + " imported without Django")
           print("the core works without Django, and the adapter names its extra")
@@ -614,7 +614,7 @@ jobs:
           try:
               AWSSecret("prod/orders").resolve()
           except ConfigurationError as exc:
-              assert "django-remote-framework[aws]" in str(exc), exc
+              assert "remote-framework[aws]" in str(exc), exc
           else:
               raise SystemExit("an AWS secret resolved without boto3")
 
@@ -645,7 +645,7 @@ jobs:
           try:
               import remote_framework.server  # noqa: F401
           except ImportError as exc:
-              assert "django-remote-framework[server]" in str(exc), exc
+              assert "remote-framework[server]" in str(exc), exc
               print("the server is absent, and it says how to install it")
           else:
               raise SystemExit("remote_framework.server imported without DRF")
@@ -658,7 +658,7 @@ jobs:
           try:
               import remote_framework.backends.async_http  # noqa: F401
           except ImportError as exc:
-              assert "django-remote-framework[async]" in str(exc), exc
+              assert "remote-framework[async]" in str(exc), exc
               print("the async backend is absent, and it says how to install it")
           else:
               raise SystemExit("async_http imported without httpcore")
@@ -670,7 +670,7 @@ jobs:
           try:
               import remote_framework.fastapi  # noqa: F401
           except ImportError as exc:
-              assert "django-remote-framework[fastapi]" in str(exc), exc
+              assert "remote-framework[fastapi]" in str(exc), exc
               print("the FastAPI adapter is absent, and it says how to install it")
           else:
               raise SystemExit("remote_framework.fastapi imported without FastAPI")
@@ -685,7 +685,7 @@ jobs:
               try:
                   __import__(name)
               except ImportError as exc:
-                  assert "django-remote-framework[grpc]" in str(exc), exc
+                  assert "remote-framework[grpc]" in str(exc), exc
               else:
                   raise SystemExit(f"{name} imported without grpcio/protobuf")
           # Choosing HTTP for an https:// service must not need the extra.
@@ -732,7 +732,7 @@ jobs:
           try:
               OpenTelemetryInstrumentation()
           except ImportError as exc:
-              assert "django-remote-framework[otel]" in str(exc), exc
+              assert "remote-framework[otel]" in str(exc), exc
               print("the adapter is absent, and it says how to install it")
           else:
               raise SystemExit("OpenTelemetryInstrumentation built without OTel")

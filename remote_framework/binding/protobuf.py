@@ -58,7 +58,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.binding.protobuf builds gRPC messages with protobuf, which is "
         "not installed. Install the grpc extra: "
-        "pip install 'django-remote-framework[grpc]'") from error
+        "pip install 'remote-framework[grpc]'") from error
 
 F = descriptor_pb2.FieldDescriptorProto
 TIMESTAMP = '.google.protobuf.Timestamp'

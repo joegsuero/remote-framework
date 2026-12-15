@@ -7,7 +7,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.models is the Django adapter, and Django is not "
         "installed. Install the django extra: "
-        "pip install 'django-remote-framework[django]'. The HTTP client, the "
+        "pip install 'remote-framework[django]'. The HTTP client, the "
         "contract and the CLI work without it.") from error
 
 from .deadlines import DeadlineExceeded

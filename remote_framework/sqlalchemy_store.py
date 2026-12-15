@@ -38,7 +38,7 @@ try:
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.sqlalchemy_store needs SQLAlchemy, which is not installed. "
-        "Install the sqlalchemy extra: pip install 'django-remote-framework[sqlalchemy]'"
+        "Install the sqlalchemy extra: pip install 'remote-framework[sqlalchemy]'"
     ) from error
 
 from .contract import _TYPE_NAMES, ResourceSpec, contract_of

@@ -1152,7 +1152,7 @@ def aws_references_have_boto3(audit):
             f'Secrets Manager, and boto3 is not installed.',
             'The first read raises, so nothing that needs these secrets '
             'builds.',
-            'pip install django-remote-framework[aws]')
+            'pip install remote-framework[aws]')
 
 
 # --- DEADLINES, RETRIES, BREAKER --------------------------------------------
@@ -1350,7 +1350,7 @@ def instrumentation_imports(audit):
             CRITICAL, 'observability.otel-missing',
             'The OpenTelemetry adapter is configured but the package is not '
             'installed.',
-            'Install the extra: pip install django-remote-framework[otel]')
+            'Install the extra: pip install remote-framework[otel]')
 
 
 @check

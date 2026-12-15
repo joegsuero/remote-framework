@@ -1,19 +1,19 @@
-# django-remote-framework
+# remote-framework
 
 **Serve and call Python microservices from one declared contract.** Django, FastAPI, Flask,
 ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf, all
 from one `@service` class.
 
-[![CI](https://github.com/joegsuero/django-remote-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/joegsuero/django-remote-framework/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://pypi.org/project/django-remote-framework/)
-[![Django](https://img.shields.io/badge/django-4.2%20%E2%80%93%206.1-092E20)](https://pypi.org/project/django-remote-framework/)
-[![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/joegsuero/django-remote-framework/blob/master/LICENSE)
+[![CI](https://github.com/joegsuero/remote-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/joegsuero/remote-framework/actions/workflows/ci.yml)
+[![Python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://pypi.org/project/remote-framework/)
+[![Django](https://img.shields.io/badge/django-4.2%20%E2%80%93%206.1-092E20)](https://pypi.org/project/remote-framework/)
+[![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/joegsuero/remote-framework/blob/master/LICENSE)
 
 > **Status: 0.5.0, beta.** The API may change before 1.0; every change is in
-> [CHANGELOG.md](https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md).
+> [CHANGELOG.md](https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md).
 >
-> **Documentation: <https://joegsuero.github.io/django-remote-framework/>**
-> (source in [`docs/guide/`](https://github.com/joegsuero/django-remote-framework/blob/master/docs/guide/); for agents, [`llms.txt`](https://github.com/joegsuero/django-remote-framework/blob/master/docs/site/llms.txt)).
+> **Documentation: <https://joegsuero.github.io/remote-framework/>**
+> (source in [`docs/guide/`](https://github.com/joegsuero/remote-framework/blob/master/docs/guide/); for agents, [`llms.txt`](https://github.com/joegsuero/remote-framework/blob/master/docs/site/llms.txt)).
 
 ---
 
@@ -94,7 +94,7 @@ with mock_remote_model(Product, seed_data=[
 ## Install
 
 ```bash
-pip install "django-remote-framework[django]"   # RemoteModel and the Django middlewares
+pip install "remote-framework[django]"   # RemoteModel and the Django middlewares
 ```
 
 Django is an extra: the contract, the HTTP client, the security and resilience
@@ -102,10 +102,10 @@ layers and `remote doctor` work without it, so a service written in another
 framework can install the bare package. Optional extras:
 
 ```bash
-pip install "django-remote-framework[server]"   # DRF server and mixin for the producing side
-pip install "django-remote-framework[fastapi]"  # serve and call contracts from FastAPI
-pip install "django-remote-framework[jwt]"      # JWT authentication
-pip install "django-remote-framework[otel]"     # OpenTelemetry traces and metrics
+pip install "remote-framework[server]"   # DRF server and mixin for the producing side
+pip install "remote-framework[fastapi]"  # serve and call contracts from FastAPI
+pip install "remote-framework[jwt]"      # JWT authentication
+pip install "remote-framework[otel]"     # OpenTelemetry traces and metrics
 ```
 
 ---
@@ -616,7 +616,7 @@ await catalogo.Producto.objects.acount()
 
 The same policy as the synchronous backend -- retries, circuit breaker,
 deadline, signing -- driven over `httpcore` (`pip install
-"django-remote-framework[async]"`). The connection is pinned to the address the
+"remote-framework[async]"`). The connection is pinned to the address the
 validator approved and the peer's SPIFFE identity is checked after the
 handshake, exactly as in the synchronous transport; no proxy is ever used.
 
@@ -856,7 +856,7 @@ REMOTE_MODEL_AUTH_CONFIG = {'token': EnvSecret('CATALOG_API_TOKEN')}
 | `EnvSecret(name)` | an environment variable | every read |
 | `FileSecret(path)` | a file, e.g. a mounted Kubernetes secret | 5 s |
 | `VaultSecret(path, key=...)` | HashiCorp Vault KV v1/v2, via `VAULT_ADDR` / `VAULT_TOKEN` | 5 min |
-| `AWSSecret(secret_id, key=None)` | AWS Secrets Manager (`pip install "django-remote-framework[aws]"`) | 5 min |
+| `AWSSecret(secret_id, key=None)` | AWS Secrets Manager (`pip install "remote-framework[aws]"`) | 5 min |
 
 References are objects, not `'env:NAME'` strings, so a password that happens
 to start with `env:` can never be looked up by mistake. Their `repr` names
@@ -1031,7 +1031,7 @@ arrives already in a trace continues it instead of starting a second one.
 at a sink:
 
 ```python
-# pip install "django-remote-framework[otel]"
+# pip install "remote-framework[otel]"
 REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentation"
 ```
 
@@ -1152,7 +1152,7 @@ actually does:
 
 ```console
 $ remote doctor --settings myproject.settings
-remote doctor  |  django-remote-framework 0.5.0
+remote doctor  |  remote-framework 0.5.0
 
   profile   internal
   base url  http://catalog.internal/api/v1
@@ -1220,11 +1220,11 @@ socket changes that. Under `internal` that only happens if you turn it on.
 
 `0.5.0` is the first release published to PyPI, as a beta. What it holds,
 what was verified and what is still open is in
-[Releasing 0.5.0](https://github.com/joegsuero/django-remote-framework/blob/master/docs/guide/releasing.md); what each version changed is in
-[CHANGELOG.md](https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md). The plan from here is
-[docs/PLAN_FRAMEWORK_MICROSERVICIOS.md](https://github.com/joegsuero/django-remote-framework/blob/master/docs/PLAN_FRAMEWORK_MICROSERVICIOS.md)
+[Releasing 0.5.0](https://github.com/joegsuero/remote-framework/blob/master/docs/guide/releasing.md); what each version changed is in
+[CHANGELOG.md](https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md). The plan from here is
+[docs/PLAN_FRAMEWORK_MICROSERVICIOS.md](https://github.com/joegsuero/remote-framework/blob/master/docs/PLAN_FRAMEWORK_MICROSERVICIOS.md)
 (in Spanish), and the analysis it comes from is
-[docs/ANALISIS_PRODUCTO.md](https://github.com/joegsuero/django-remote-framework/blob/master/docs/ANALISIS_PRODUCTO.md).
+[docs/ANALISIS_PRODUCTO.md](https://github.com/joegsuero/remote-framework/blob/master/docs/ANALISIS_PRODUCTO.md).
 
 ---
 
@@ -1237,10 +1237,10 @@ pytest
 ruff check .
 ```
 
-See [CONTRIBUTING.md](https://github.com/joegsuero/django-remote-framework/blob/master/CONTRIBUTING.md).
+See [CONTRIBUTING.md](https://github.com/joegsuero/remote-framework/blob/master/CONTRIBUTING.md).
 
 ---
 
 ## License
 
-MIT. See [LICENSE](https://github.com/joegsuero/django-remote-framework/blob/master/LICENSE).
+MIT. See [LICENSE](https://github.com/joegsuero/remote-framework/blob/master/LICENSE).

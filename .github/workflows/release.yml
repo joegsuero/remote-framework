@@ -81,7 +81,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: testpypi
-      url: https://test.pypi.org/p/django-remote-framework
+      url: https://test.pypi.org/p/remote-framework
     permissions:
       id-token: write
     steps:
@@ -118,7 +118,7 @@ jobs:
           for attempt in 1 2 3 4 5 6; do
             /tmp/user/bin/pip install --index-url https://test.pypi.org/simple/ \
               --extra-index-url https://pypi.org/simple/ \
-              "django-remote-framework==${{ needs.verify.outputs.version }}" && break
+              "remote-framework==${{ needs.verify.outputs.version }}" && break
             sleep 20
           done
           cd /tmp && /tmp/user/bin/python - <<'PY'
@@ -149,7 +149,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/django-remote-framework
+      url: https://pypi.org/p/remote-framework
     permissions:
       id-token: write
     steps:

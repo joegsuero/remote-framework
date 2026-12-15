@@ -64,7 +64,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.server serves contracts with Django and Django REST "
         "framework, and one of them is not installed. Install the server extra: "
-        "pip install 'django-remote-framework[server]'") from error
+        "pip install 'remote-framework[server]'") from error
 
 from .binding.rest import HEALTH_PATH, QueryRefused, parse_list
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of

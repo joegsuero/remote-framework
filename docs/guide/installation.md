@@ -1,7 +1,7 @@
 # Installation
 
 ```bash
-pip install django-remote-framework              # the core: contract, client, CLI
+pip install remote-framework              # the core: contract, client, CLI
 ```
 
 The core depends only on `requests`. Everything else is an extra, so a
@@ -22,7 +22,7 @@ FastAPI or Flask service does not install Django to call a Django one.
 Combine them as usual:
 
 ```bash
-pip install "django-remote-framework[fastapi,sqlalchemy,grpc]"
+pip install "remote-framework[fastapi,sqlalchemy,grpc]"
 ```
 
 ## Before 0.5.0 is on PyPI
@@ -31,7 +31,7 @@ Install a commit from GitHub, pinned so that a deploy never picks up a newer
 one by surprise:
 
 ```bash
-pip install "django-remote-framework[django] @ git+https://github.com/joegsuero/django-remote-framework@<commit>"
+pip install "remote-framework[django] @ git+https://github.com/joegsuero/remote-framework@<commit>"
 ```
 
 ## Requirements

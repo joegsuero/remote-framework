@@ -3,7 +3,7 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "django-remote-framework"
+name = "remote-framework"
 version = "0.5.0"
 description = "Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, test fakes, OpenAPI."
 readme = "README.md"
@@ -51,11 +51,11 @@ dependencies = [
 remote = "remote_framework.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/joegsuero/django-remote-framework"
-Documentation = "https://joegsuero.github.io/django-remote-framework/"
-Source = "https://github.com/joegsuero/django-remote-framework"
-Changelog = "https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md"
-Issues = "https://github.com/joegsuero/django-remote-framework/issues"
+Homepage = "https://github.com/joegsuero/remote-framework"
+Documentation = "https://joegsuero.github.io/remote-framework/"
+Source = "https://github.com/joegsuero/remote-framework"
+Changelog = "https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md"
+Issues = "https://github.com/joegsuero/remote-framework/issues"
 
 [project.optional-dependencies]
 # The Django adapter: RemoteModel, its manager and the Django middlewares.
@@ -131,7 +131,7 @@ docs = [
     "pygments>=2.17",
 ]
 dev = [
-    "django-remote-framework[django,server,jwt,test,lint]",
+    "remote-framework[django,server,jwt,test,lint]",
     "build",
     "twine",
 ]

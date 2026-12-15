@@ -261,7 +261,7 @@ Every outbound call carries a W3C `traceparent`, so one user action is one
 trace across services, even with no collector. To export spans and metrics:
 
 ```python
-# pip install "django-remote-framework[otel]"
+# pip install "remote-framework[otel]"
 REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentation"
 ```
 

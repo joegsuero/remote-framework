@@ -1,4 +1,4 @@
-"""django-remote-framework — serve and call Python services from one declared contract.
+"""remote-framework — serve and call Python services from one declared contract.
 
 The public surface is deliberately small. Everything else is an implementation
 detail that may move as the contract layer lands.

@@ -7,8 +7,8 @@ the library easier to trust.
 ## Setup
 
 ```bash
-git clone https://github.com/joegsuero/django-remote-framework
-cd django-remote-framework
+git clone https://github.com/joegsuero/remote-framework
+cd remote-framework
 
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate

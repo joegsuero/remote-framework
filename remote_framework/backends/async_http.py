@@ -37,7 +37,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.backends.async_http sends requests with httpcore, which "
         "is not installed. Install the async extra: "
-        "pip install 'django-remote-framework[async]'") from error
+        "pip install 'remote-framework[async]'") from error
 
 from ..binding.rest import HEALTH_PATH
 from ..codec import dumps

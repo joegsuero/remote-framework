@@ -48,7 +48,7 @@ def main(argv=None):
 def _build_parser():
     parser = argparse.ArgumentParser(
         prog='remote',
-        description='Tools for django-remote-framework.')
+        description='Tools for remote-framework.')
     subcommands = parser.add_subparsers(dest='command')
 
     audit = subcommands.add_parser(
@@ -478,7 +478,7 @@ def render(report, color=False):
     """The whole report as text."""
     paint = _painter(color)
     lines = [
-        paint(f"remote doctor  |  django-remote-framework "
+        paint(f"remote doctor  |  remote-framework "
               f"{report.summary['version']}", _BOLD),
         '',
     ]

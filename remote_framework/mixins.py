@@ -16,7 +16,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.mixins exposes a model with Django REST framework, "
         "which needs Django and DRF. Install the server extra: "
-        "pip install 'django-remote-framework[server]'") from error
+        "pip install 'remote-framework[server]'") from error
 
 from .querystring import SEQUENCE_LOOKUPS, SEQUENCE_SEPARATOR
 

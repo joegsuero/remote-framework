@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GUIDE = ROOT / 'docs' / 'guide'
 SITE = ROOT / 'docs' / 'site'
 CONFIG = ROOT / 'remote_framework' / 'config.py'
-REPOSITORY = 'https://github.com/joegsuero/django-remote-framework'
+REPOSITORY = 'https://github.com/joegsuero/remote-framework'
 
 #: The pages, in reading order, with the line llms.txt gives each.
 PAGES = (
@@ -160,7 +160,7 @@ def digest():
 # --- llms.txt -------------------------------------------------------------------
 
 def llms_txt(texts):
-    lines = ['# django-remote-framework', '',
+    lines = ['# remote-framework', '',
              '> One declared contract for Python services: the server (Django, FastAPI, '
              'Flask, ASGI, gRPC), a typed client, a Django model, an in-memory fake, '
              'OpenAPI and protobuf, from one @service class. Import name: remote_framework.',
@@ -177,7 +177,7 @@ def llms_txt(texts):
 
 def llms_full(texts):
     parts = [f'<!-- {slug}.md -->\n\n{texts[slug].rstrip()}\n' for slug, _ in PAGES]
-    return '# django-remote-framework: the whole documentation\n\n' + '\n\n'.join(parts)
+    return '# remote-framework: the whole documentation\n\n' + '\n\n'.join(parts)
 
 
 # --- HTML -----------------------------------------------------------------------

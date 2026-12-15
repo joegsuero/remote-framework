@@ -309,7 +309,7 @@ class VaultSecret(SecretRef):
 class AWSSecret(SecretRef):
     """A secret in AWS Secrets Manager.
 
-    Needs ``boto3`` -- ``pip install django-remote-framework[aws]`` -- which is
+    Needs ``boto3`` -- ``pip install remote-framework[aws]`` -- which is
     imported only when the secret is first read, so a settings module that
     mentions AWS still imports on a machine without it and ``remote doctor``
     can say what is missing. Credentials and region come from boto3's usual
@@ -338,7 +338,7 @@ class AWSSecret(SecretRef):
             except ImportError:
                 raise LookupError(
                     'boto3 is not installed. Install it with: '
-                    'pip install django-remote-framework[aws]') from None
+                    'pip install remote-framework[aws]') from None
             self._client = boto3.client('secretsmanager',
                                         region_name=self.region)
         return self._client
