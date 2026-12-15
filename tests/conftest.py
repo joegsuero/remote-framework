@@ -45,6 +45,43 @@ def hermetic_network_environment(monkeypatch):
         monkeypatch.delenv(name, raising=False)
 
 
+def _invented(host):
+    """A name no test means to resolve: one label (``testserver``, ``catalogo``)
+    other than localhost, or under a domain reserved for tests and examples."""
+    name = host.decode() if isinstance(host, bytes) else str(host)
+    name = name.lower().rstrip('.')
+    if not name or name == 'localhost' or name.replace('.', '').isdigit() or ':' in name:
+        return False
+    return '.' not in name or name.rsplit('.', 1)[-1] in _RESERVED_DOMAINS
+
+
+#: RFC 2606 and RFC 6761 names, and the ones these tests invent.
+_RESERVED_DOMAINS = frozenset({'test', 'example', 'invalid', 'fake', 'internal', 'local',
+                               'testserver'})
+
+
+@pytest.fixture(autouse=True)
+def invented_names_do_not_reach_dns(monkeypatch):
+    """An invented name fails to resolve at once, as it would, without asking DNS.
+
+    The URL validator resolves every destination, and the DNS cache is
+    cleared around each test, so the suite asked the machine's resolver about
+    `testserver` hundreds of times. On a CI runner whose resolver stalled,
+    one of those lookups hung for the whole test timeout (py3.9 job on
+    7ce6d02). Real names -- localhost, the addresses of the servers the
+    integration tests start -- still resolve as they always did, and a test
+    about resolution patches getaddrinfo itself, over this.
+    """
+    import socket
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host is not None and _invented(host):
+            raise socket.gaierror(socket.EAI_NONAME, 'Name or service not known')
+        return real(host, *args, **kwargs)
+    monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
+
+
 @pytest.fixture(autouse=True)
 def isolated_process_state():
     """Reset the process-wide caches around every test.
