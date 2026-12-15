@@ -8,10 +8,12 @@
 one declared contract. You describe a service once -- its resources, fields,
 rules and actions -- and the library gives you, from that one declaration:
 
-- a **server** for Django, FastAPI, Flask (WSGI), any ASGI app, or gRPC;
+- a **server** in whichever framework the service uses: FastAPI, Flask or
+  any WSGI server, any ASGI app, Django, or gRPC;
 - a **typed client** that refuses an invalid query before it reaches the
-  network, with no Django needed;
-- a **Django model** (`RemoteModel(contract=...)`) for forms and the ORM;
+  network, from any Python process;
+- **adapters** for each framework's own idioms: FastAPI dependencies, a
+  Django model for forms and the admin, plain WSGI and ASGI apps;
 - an **in-memory fake** of the service for tests, running the real server
   code;
 - an **OpenAPI 3.1** document, a **`.proto`** file, and a **compatibility
@@ -41,6 +43,22 @@ cheap = catalog.Product.objects.filter(price__lt=Decimal("10")).order_by("price"
 catalog.Product.objects.filter(stock__lt=5)    # InvalidFilter, before any request
 ```
 
+## Framework-agnostic
+
+The core -- the contract, the handler every server runs, the client, the
+fakes, the security and resilience layers, `remote doctor` -- depends on no
+web framework: `pip install remote-framework` installs `requests` and
+nothing else. Each framework gets a thin adapter over that core, in an
+extra of its own, and the adapters are held to each other: `tests/conformance/`
+sends the same requests to every server and requires the same answers.
+
+So a service picks its framework for its own reasons, and the services it
+talks to never know which one it chose. A FastAPI service calls a Django one,
+a Flask service calls a gRPC one, with the same client and the same
+contract. Where a framework has an idiom worth using -- `Depends` in FastAPI,
+models and forms in Django -- there is an adapter for it; nothing else
+depends on it.
+
 ## When to use it
 
 - You run **several Python services that call each other** and want one
@@ -50,9 +68,9 @@ catalog.Product.objects.filter(stock__lt=5)    # InvalidFilter, before any reque
 - You need the **security and resilience** a service-to-service call needs
   (signing, mTLS, deadlines, idempotency, a breaker) without writing it per
   call site.
-- You mix frameworks -- a Django catalog, a FastAPI inventory, a Flask
-  orders service -- or transports (HTTP and gRPC) and want the same client
-  for all of them.
+- You mix frameworks -- a FastAPI inventory, a Flask orders service, a
+  Django catalog -- or transports (HTTP and gRPC) and want the same client
+  and the same rules for all of them.
 
 ## What it is not
 
@@ -70,7 +88,8 @@ catalog.Product.objects.filter(stock__lt=5)    # InvalidFilter, before any reque
 
 Version **0.5.0**, **beta**: the first release meant for PyPI. Until it is
 published there, install it from GitHub ([Installation](installation.md)).
-It supports Python 3.9 to 3.13 and Django 4.2 to 6.1, all tested in CI. The API may still change
+It supports Python 3.9 to 3.13, tested in CI with FastAPI, Flask, any ASGI or
+WSGI server, gRPC, and Django 4.2 to 6.1 for the Django adapter. The API may still change
 before 1.0; every change is listed in
 [CHANGELOG.md](https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md).
 [Releasing 0.5.0](releasing.md) says what was verified and what is still
@@ -83,8 +102,8 @@ open.
 | [Installation](installation.md) | You are adding the package |
 | [Quickstart](quickstart.md) | You want a contract served and called in ten minutes |
 | [Contracts](contracts.md) | You are declaring a service |
-| [Serving](serving.md) | You are exposing a contract from Django, FastAPI, Flask, ASGI or gRPC |
-| [Calling](calling.md) | You are calling a service: client, Django model, async, errors |
+| [Serving](serving.md) | You are exposing a contract from FastAPI, Flask, Django, ASGI, WSGI or gRPC |
+| [Calling](calling.md) | You are calling a service: the client, async, framework adapters, errors |
 | [Testing](testing.md) | You are writing tests against a service you call |
 | [Evolving contracts](evolving-contracts.md) | You are changing a contract that has clients |
 | [Production](production.md) | You are deploying |
@@ -102,24 +121,28 @@ Everything here is also available as plain Markdown for tools and agents:
 # Installation
 
 ```bash
-pip install remote-framework              # the core: contract, client, CLI
+pip install remote-framework              # the core: contract, client, WSGI and ASGI doors, CLI
 ```
 
-The core depends only on `requests`. Everything else is an extra, so a
-FastAPI or Flask service does not install Django to call a Django one.
+The core depends only on `requests`, and on no web framework: a Flask app or
+any WSGI server, Starlette or any ASGI server, a worker or a script serves and
+calls contracts with it alone. A framework with idioms worth an adapter has an
+extra of its own, so no service installs another framework to call one built
+with it.
 
 | Extra | Install it on | What it adds |
 |:--|:--|:--|
-| `django` | Django projects | `RemoteModel`, its manager, the Django middlewares |
-| `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
+| *(none)* | any Python service | the contract, the client, `wsgi_app`, `asgi_app`, `fake()`, `remote doctor` |
 | `fastapi` | a FastAPI service | `contract_router`, `remote_client`, `signed()` for `Depends` |
-| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |
+| `django` | a Django project | `RemoteModel`, its manager, the Django middlewares |
+| `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
 | `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
+| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |
+| `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
 | `async` | an async caller outside FastAPI | `AsyncHttpBackend` |
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |
 | `otel` | services sending telemetry | the OpenTelemetry sink |
 | `aws` | services reading AWS Secrets Manager | `AWSSecret` |
-| `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
 
 Combine them as usual:
 
@@ -333,7 +356,7 @@ server.shutdown()
 ## Where next
 
 - [Contracts](contracts.md): every field option, messages, actions.
-- [Serving](serving.md): Django, FastAPI, Flask, gRPC, real stores, hooks.
+- [Serving](serving.md): FastAPI, Flask, Django, any ASGI or WSGI app, gRPC; real stores, hooks.
 - [Production](production.md): what changes before this runs for real.
 
 
@@ -581,16 +604,18 @@ Each line names the field, what is wrong and what it can be instead.
 
 A **door** serves a contract: it reads requests, checks them against the
 contract, calls the store, and checks every answer before it leaves. Every
-door runs the same framework-free handler, so Django, FastAPI, Flask and gRPC
-answer the same request the same way (`tests/conformance/` holds them to it).
+door runs the same framework-free handler, so FastAPI, Flask, Django, any ASGI
+or WSGI app and gRPC answer the same request the same way (`tests/conformance/`
+holds them to it). Choose the door for the framework the service already
+uses; nothing about the contract or its callers changes with it.
 
 | Door | Framework | Import |
 |:--|:--|:--|
-| `serve(service, **querysets)` | Django + DRF | `remote_framework.server` (`server` extra) |
 | `contract_router(service, stores, ...)` | FastAPI | `remote_framework.fastapi` (`fastapi` extra) |
-| `wsgi_app(service, stores, ...)` | Flask, any WSGI server | `remote_framework.wsgi` |
-| `asgi_app(service, stores, ...)` | Starlette, any ASGI server | `remote_framework.asgi` |
-| `grpc_server(service, stores, address, ...)` | gRPC | `remote_framework.grpc_server` (`grpc` extra) |
+| `wsgi_app(service, stores, ...)` | Flask, or any WSGI app or server | `remote_framework.wsgi` (core) |
+| `asgi_app(service, stores, ...)` | Starlette, or any ASGI app or server | `remote_framework.asgi` (core) |
+| `serve(service, **querysets)` | Django (with DRF) | `remote_framework.server` (`server` extra) |
+| `grpc_server(service, stores, address, ...)` | gRPC, beside any of them | `remote_framework.grpc_server` (`grpc` extra) |
 
 Every door takes the same keyword arguments:
 
@@ -600,7 +625,7 @@ Every door takes the same keyword arguments:
 | `authenticate=` | How callers prove who they are, e.g. `signed()`. Required, unless `anonymous=True` |
 | `actions=` | `{"ResourceName": {"action_name": implementation}}`. Every declared action needs one, or the door refuses to start |
 | `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
-| `idempotency=` | `True` (per-process store), `False`, or a shared store |
+| `idempotency=` | `True` (the store `REMOTE_MODEL_IDEMPOTENCY_STORE` names, else one per process), `False`, or a store |
 
 A door checks what it can **when it is built**: a missing store, a missing
 action, a column that cannot hold what the contract says. Every problem is
@@ -834,11 +859,15 @@ and `{"status": "ok"}`), for liveness and readiness probes. gRPC doors answer
 
 Three ways to call a service, all from the same contract:
 
-| | Use it when | Needs Django |
+| | Use it when | Framework |
 |:--|:--|:--|
-| `client(Catalog)` | Any Python process: FastAPI, Flask, workers, scripts, Django too | no |
-| `client(Catalog, asynchronous=True)` | Async code | no |
-| `class Product(RemoteModel, contract=Catalog.Product)` | You want a Django model: forms, the admin, ORM-style code | yes |
+| `client(Catalog)` | Any Python process: a FastAPI, Flask or Django service, a worker, a script | none |
+| `client(Catalog, asynchronous=True)` | Async code: FastAPI, Starlette, any asyncio program | none |
+| `class Product(RemoteModel, contract=Catalog.Product)` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
+
+The client is the way to call a service; the Django model is an adapter on
+top of it for Django's own idioms. In FastAPI, `Depends(remote_client(Catalog))`
+hands a route its client.
 
 All three check a query, a write and an action's parameters against the
 contract **before** sending, and go through the same policy: retries,
@@ -1497,9 +1526,9 @@ failures and 5xx open the breaker: a 400 is the service working.
 The library has no server of its own; use your framework's:
 
 ```bash
+uvicorn inventory.app:app --host 0.0.0.0 --port 8000 --workers 4         # FastAPI, any ASGI app
+gunicorn "orders.app:app" -w 4 -b 0.0.0.0:8000                           # Flask, any WSGI app
 gunicorn catalog.wsgi -w 4 -b 0.0.0.0:8000                              # Django
-uvicorn inventory.app:app --host 0.0.0.0 --port 8000 --workers 4         # FastAPI
-gunicorn "orders.app:app" -w 4 -b 0.0.0.0:8000                           # Flask
 ```
 
 Configure once, at import time, before the first request. Plain settings
@@ -1595,12 +1624,12 @@ LOGGING = {
 pytest                                                       # your tests, with fake() for every service you call
 remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog
 remote contract lock --check contracts.catalog:Catalog       # if you serve gRPC
-remote doctor --settings myproject.settings --strict --no-read-secrets   # Django
+remote doctor --settings myproject.settings --strict --no-read-secrets   # a Django project
 ```
 
 `remote doctor` audits the configuration and exits 1 on a critical finding
 (`--strict`: on warnings too). It never prints key material, and makes no
-network call unless you pass `--online`. A service without Django audits the
+network call unless you pass `--online`. Any other service audits the
 configuration it builds at startup:
 
 ```python
@@ -1825,8 +1854,9 @@ A contract has its own rules for change, independent of the library's version:
 
 ## Settings
 
-Read from Django's `settings.py` when Django is configured, otherwise from
-`remote_framework.configure(...)`. A misspelt name is an error naming the
+Set with `remote_framework.configure(...)`, or read from the environment by
+their names (`configure(from_env=True)`); in a Django project, read from its
+`settings.py` instead. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 `REMOTE_SERVICES`, in lower case without the `REMOTE_MODEL_` prefix.
 

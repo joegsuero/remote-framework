@@ -323,6 +323,13 @@ what they are.
 
 ### Changed
 
+- **The documentation, README and package description say what the library
+  is: framework-agnostic.** They led with Django (first in every list, a
+  "Django model" beside the servers in the hero) as if it were the framework
+  the library was for. The core depends on no web framework; FastAPI, Flask,
+  Django, any ASGI or WSGI app and gRPC are served by one handler, and the
+  Django model and FastAPI dependencies are adapters for those frameworks'
+  idioms. The introduction now says so in a section of its own.
 - **The README is the package's page, and short.** It opened with a
   hand-written `RemoteModel` and `mock_remote_model`, repeated a settings
   table that had fallen behind `config.py`, and ran to 1,246 lines. It now

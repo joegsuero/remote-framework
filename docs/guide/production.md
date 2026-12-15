@@ -192,9 +192,9 @@ failures and 5xx open the breaker: a 400 is the service working.
 The library has no server of its own; use your framework's:
 
 ```bash
+uvicorn inventory.app:app --host 0.0.0.0 --port 8000 --workers 4         # FastAPI, any ASGI app
+gunicorn "orders.app:app" -w 4 -b 0.0.0.0:8000                           # Flask, any WSGI app
 gunicorn catalog.wsgi -w 4 -b 0.0.0.0:8000                              # Django
-uvicorn inventory.app:app --host 0.0.0.0 --port 8000 --workers 4         # FastAPI
-gunicorn "orders.app:app" -w 4 -b 0.0.0.0:8000                           # Flask
 ```
 
 Configure once, at import time, before the first request. Plain settings
@@ -290,12 +290,12 @@ LOGGING = {
 pytest                                                       # your tests, with fake() for every service you call
 remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog
 remote contract lock --check contracts.catalog:Catalog       # if you serve gRPC
-remote doctor --settings myproject.settings --strict --no-read-secrets   # Django
+remote doctor --settings myproject.settings --strict --no-read-secrets   # a Django project
 ```
 
 `remote doctor` audits the configuration and exits 1 on a critical finding
 (`--strict`: on warnings too). It never prints key material, and makes no
-network call unless you pass `--online`. A service without Django audits the
+network call unless you pass `--online`. Any other service audits the
 configuration it builds at startup:
 
 ```python

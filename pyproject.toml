@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "remote-framework"
 version = "0.5.0"
-description = "Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, test fakes, OpenAPI."
+description = "Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, ASGI, WSGI or gRPC. A typed client, test fakes, OpenAPI."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 authors = [
     { name = "José Daniel García Suero" },
 ]
-keywords = ["microservices", "contract", "django", "fastapi", "flask", "grpc", "rest", "client", "openapi"]
+keywords = ["microservices", "contract", "framework-agnostic", "fastapi", "flask", "django", "asgi", "wsgi", "grpc", "openapi"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",

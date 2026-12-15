@@ -6,7 +6,7 @@
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
 <meta name="docs-source-digest" content="@@DIGEST@@">
-<meta name="description" content="Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf.">
+<meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -74,11 +74,11 @@ pre,.scroll{overflow-x:auto}
 <section class="hero">
   <div>
     <h1>remote-framework</h1>
-    <p>Declare a Python service once. Serve it from Django, FastAPI, Flask or gRPC, call it with a typed client, test it with a fake, and let CI catch every breaking change.</p>
+    <p>Declare a Python service once and serve it from whichever framework each team already uses: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. Call it with a typed client, test it with a fake, and let CI catch every breaking change. The core depends on no web framework.</p>
     <div class="install"><code id="pip">pip install remote-framework</code><button type="button" data-copy="pip">Copy</button></div>
     <div class="cta"><a href="#quickstart">Quickstart in ten minutes</a><a href="#production">Production checklist</a><a href="#releasing">Releasing 0.5.0</a><a href="#for-agents">For AI agents</a></div>
   </div>
-  <div class="mech" role="img" aria-label="One contract class produces servers, a client, a Django model, a test fake, OpenAPI and protobuf, and a compatibility check">
+  <div class="mech" role="img" aria-label="One contract class produces servers for any Python framework, a typed client, framework adapters, a test fake, OpenAPI and protobuf, and a compatibility check">
     <div class="card"><pre><span class="k">@service</span>(name=<span class="k">"catalog"</span>, version=<span class="k">"v1"</span>)
 <span class="k">class</span> Catalog:
   <span class="k">class</span> Product(Resource,
@@ -94,9 +94,9 @@ pre,.scroll{overflow-x:auto}
 <span class="c"># the only thing services share</span></pre></div>
     <div class="rail"></div>
     <ul class="outs">
-      <li><b>Servers</b><span>Django, FastAPI, Flask, ASGI, gRPC</span></li>
+      <li><b>Servers</b><span>any framework: FastAPI, Flask, Django, ASGI, WSGI, gRPC</span></li>
       <li><b>Typed client</b><span>sync and async, checks before sending</span></li>
-      <li><b>Django model</b><span>forms, ORM, the same transport</span></li>
+      <li><b>Framework adapters</b><span>FastAPI <code>Depends</code>, Django models and forms</span></li>
       <li><b>fake()</b><span>the real server code, in memory</span></li>
       <li><b>OpenAPI 3.1 and .proto</b><span>for every other language</span></li>
       <li><b>contract diff</b><span>a breaking change fails CI</span></li>

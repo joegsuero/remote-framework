@@ -179,5 +179,5 @@ server.shutdown()
 ## Where next
 
 - [Contracts](contracts.md): every field option, messages, actions.
-- [Serving](serving.md): Django, FastAPI, Flask, gRPC, real stores, hooks.
+- [Serving](serving.md): FastAPI, Flask, Django, any ASGI or WSGI app, gRPC; real stores, hooks.
 - [Production](production.md): what changes before this runs for real.

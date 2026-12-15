@@ -2,11 +2,15 @@
 
 Three ways to call a service, all from the same contract:
 
-| | Use it when | Needs Django |
+| | Use it when | Framework |
 |:--|:--|:--|
-| `client(Catalog)` | Any Python process: FastAPI, Flask, workers, scripts, Django too | no |
-| `client(Catalog, asynchronous=True)` | Async code | no |
-| `class Product(RemoteModel, contract=Catalog.Product)` | You want a Django model: forms, the admin, ORM-style code | yes |
+| `client(Catalog)` | Any Python process: a FastAPI, Flask or Django service, a worker, a script | none |
+| `client(Catalog, asynchronous=True)` | Async code: FastAPI, Starlette, any asyncio program | none |
+| `class Product(RemoteModel, contract=Catalog.Product)` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
+
+The client is the way to call a service; the Django model is an adapter on
+top of it for Django's own idioms. In FastAPI, `Depends(remote_client(Catalog))`
+hands a route its client.
 
 All three check a query, a write and an action's parameters against the
 contract **before** sending, and go through the same policy: retries,

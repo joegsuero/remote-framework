@@ -4,10 +4,12 @@
 one declared contract. You describe a service once -- its resources, fields,
 rules and actions -- and the library gives you, from that one declaration:
 
-- a **server** for Django, FastAPI, Flask (WSGI), any ASGI app, or gRPC;
+- a **server** in whichever framework the service uses: FastAPI, Flask or
+  any WSGI server, any ASGI app, Django, or gRPC;
 - a **typed client** that refuses an invalid query before it reaches the
-  network, with no Django needed;
-- a **Django model** (`RemoteModel(contract=...)`) for forms and the ORM;
+  network, from any Python process;
+- **adapters** for each framework's own idioms: FastAPI dependencies, a
+  Django model for forms and the admin, plain WSGI and ASGI apps;
 - an **in-memory fake** of the service for tests, running the real server
   code;
 - an **OpenAPI 3.1** document, a **`.proto`** file, and a **compatibility
@@ -37,6 +39,22 @@ cheap = catalog.Product.objects.filter(price__lt=Decimal("10")).order_by("price"
 catalog.Product.objects.filter(stock__lt=5)    # InvalidFilter, before any request
 ```
 
+## Framework-agnostic
+
+The core -- the contract, the handler every server runs, the client, the
+fakes, the security and resilience layers, `remote doctor` -- depends on no
+web framework: `pip install remote-framework` installs `requests` and
+nothing else. Each framework gets a thin adapter over that core, in an
+extra of its own, and the adapters are held to each other: `tests/conformance/`
+sends the same requests to every server and requires the same answers.
+
+So a service picks its framework for its own reasons, and the services it
+talks to never know which one it chose. A FastAPI service calls a Django one,
+a Flask service calls a gRPC one, with the same client and the same
+contract. Where a framework has an idiom worth using -- `Depends` in FastAPI,
+models and forms in Django -- there is an adapter for it; nothing else
+depends on it.
+
 ## When to use it
 
 - You run **several Python services that call each other** and want one
@@ -46,9 +64,9 @@ catalog.Product.objects.filter(stock__lt=5)    # InvalidFilter, before any reque
 - You need the **security and resilience** a service-to-service call needs
   (signing, mTLS, deadlines, idempotency, a breaker) without writing it per
   call site.
-- You mix frameworks -- a Django catalog, a FastAPI inventory, a Flask
-  orders service -- or transports (HTTP and gRPC) and want the same client
-  for all of them.
+- You mix frameworks -- a FastAPI inventory, a Flask orders service, a
+  Django catalog -- or transports (HTTP and gRPC) and want the same client
+  and the same rules for all of them.
 
 ## What it is not
 
@@ -66,7 +84,8 @@ catalog.Product.objects.filter(stock__lt=5)    # InvalidFilter, before any reque
 
 Version **0.5.0**, **beta**: the first release meant for PyPI. Until it is
 published there, install it from GitHub ([Installation](installation.md)).
-It supports Python 3.9 to 3.13 and Django 4.2 to 6.1, all tested in CI. The API may still change
+It supports Python 3.9 to 3.13, tested in CI with FastAPI, Flask, any ASGI or
+WSGI server, gRPC, and Django 4.2 to 6.1 for the Django adapter. The API may still change
 before 1.0; every change is listed in
 [CHANGELOG.md](https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md).
 [Releasing 0.5.0](releasing.md) says what was verified and what is still
@@ -79,8 +98,8 @@ open.
 | [Installation](installation.md) | You are adding the package |
 | [Quickstart](quickstart.md) | You want a contract served and called in ten minutes |
 | [Contracts](contracts.md) | You are declaring a service |
-| [Serving](serving.md) | You are exposing a contract from Django, FastAPI, Flask, ASGI or gRPC |
-| [Calling](calling.md) | You are calling a service: client, Django model, async, errors |
+| [Serving](serving.md) | You are exposing a contract from FastAPI, Flask, Django, ASGI, WSGI or gRPC |
+| [Calling](calling.md) | You are calling a service: the client, async, framework adapters, errors |
 | [Testing](testing.md) | You are writing tests against a service you call |
 | [Evolving contracts](evolving-contracts.md) | You are changing a contract that has clients |
 | [Production](production.md) | You are deploying |

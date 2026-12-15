@@ -2,8 +2,9 @@
 
 ## Settings
 
-Read from Django's `settings.py` when Django is configured, otherwise from
-`remote_framework.configure(...)`. A misspelt name is an error naming the
+Set with `remote_framework.configure(...)`, or read from the environment by
+their names (`configure(from_env=True)`); in a Django project, read from its
+`settings.py` instead. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 `REMOTE_SERVICES`, in lower case without the `REMOTE_MODEL_` prefix.
 

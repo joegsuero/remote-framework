@@ -1,12 +1,13 @@
 # remote-framework
 
-**Serve and call Python microservices from one declared contract.** Django, FastAPI, Flask,
-ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf, all
-from one `@service` class.
+**Serve and call Python microservices from one declared contract, in any Python framework.**
+Each service keeps the framework its team already uses -- FastAPI, Flask, Django, any ASGI or
+WSGI app, or gRPC -- and all of them get the same servers, typed client, test fakes, OpenAPI
+and protobuf from one `@service` class. The core depends on no web framework.
 
 [![CI](https://github.com/joegsuero/remote-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/joegsuero/remote-framework/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://pypi.org/project/remote-framework/)
-[![Django](https://img.shields.io/badge/django-4.2%20%E2%80%93%206.1-092E20)](https://pypi.org/project/remote-framework/)
+[![Frameworks](https://img.shields.io/badge/serves-FastAPI%20%C2%B7%20Flask%20%C2%B7%20Django%20%C2%B7%20ASGI%20%C2%B7%20WSGI%20%C2%B7%20gRPC-orange)](https://joegsuero.github.io/remote-framework/#serving)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/joegsuero/remote-framework/blob/master/LICENSE)
 
 > **Status: 0.5.0, beta.** The API may change before 1.0, and every change is in the
@@ -46,9 +47,9 @@ class Inventory:
 
 | From the contract | |
 |:--|:--|
-| **Servers** | `serve()` (Django REST framework), `contract_router` (FastAPI), `wsgi_app` (Flask), `asgi_app`, `grpc_server`. Each checks every request and every answer against the contract |
+| **Servers, in any framework** | `contract_router` (FastAPI), `wsgi_app` (Flask or any WSGI server), `asgi_app` (any ASGI app), `serve()` (Django), `grpc_server`. One framework-free handler behind all of them, so each answers every request the same way |
 | **A typed client** | `client(Inventory).Stock.objects.filter(quantity__gt=0)`. An undeclared filter is refused before any request is sent |
-| **A Django model** | `class Stock(RemoteModel, contract=Inventory.Stock)`: querysets, `ModelForm`s and the admin over the network |
+| **Adapters for each framework's idioms** | FastAPI `Depends(remote_client(Inventory))` and `Depends(signed())`; a Django model, `class Stock(RemoteModel, contract=Inventory.Stock)`, for forms and the admin; plain WSGI and ASGI apps for the rest |
 | **Test fakes** | `fake(Inventory)` runs the real server code in memory. No HTTP mocks |
 | **Schemas** | OpenAPI 3.1, read back too, and a `.proto` with field numbers locked in a committed file |
 | **CI gates** | `remote contract diff` fails a breaking change within a version; `remote doctor` audits a configuration |
@@ -57,7 +58,7 @@ class Inventory:
 
 ```bash
 pip install remote-framework                 # the core: contract, client, WSGI/ASGI doors
-pip install "remote-framework[fastapi]"      # or [django], [server], [grpc], [sqlalchemy], [redis] ...
+pip install "remote-framework[fastapi]"      # or [grpc], [sqlalchemy], [redis], [django], [server] ...
 ```
 
 Extras are listed in [Installation](https://joegsuero.github.io/remote-framework/#installation).
@@ -138,8 +139,8 @@ where the edges are.
 | | |
 |:--|:--|
 | [Contracts](https://joegsuero.github.io/remote-framework/#contracts) | Resources, fields, constraints, messages, actions, who may call |
-| [Serving](https://joegsuero.github.io/remote-framework/#serving) | Django, FastAPI, Flask, ASGI and gRPC; stores, hooks, authentication |
-| [Calling](https://joegsuero.github.io/remote-framework/#calling) | The generated client, async, the Django model, errors, deadlines |
+| [Serving](https://joegsuero.github.io/remote-framework/#serving) | FastAPI, Flask, Django, ASGI, WSGI and gRPC; stores, hooks, authentication |
+| [Calling](https://joegsuero.github.io/remote-framework/#calling) | The generated client, async, framework adapters, errors, deadlines |
 | [Testing](https://joegsuero.github.io/remote-framework/#testing) | `fake()` |
 | [Evolving contracts](https://joegsuero.github.io/remote-framework/#evolving-contracts) | Compatible and breaking changes, versions, the protobuf lock |
 | [Production](https://joegsuero.github.io/remote-framework/#production) | The checklist |

@@ -1,24 +1,28 @@
 # Installation
 
 ```bash
-pip install remote-framework              # the core: contract, client, CLI
+pip install remote-framework              # the core: contract, client, WSGI and ASGI doors, CLI
 ```
 
-The core depends only on `requests`. Everything else is an extra, so a
-FastAPI or Flask service does not install Django to call a Django one.
+The core depends only on `requests`, and on no web framework: a Flask app or
+any WSGI server, Starlette or any ASGI server, a worker or a script serves and
+calls contracts with it alone. A framework with idioms worth an adapter has an
+extra of its own, so no service installs another framework to call one built
+with it.
 
 | Extra | Install it on | What it adds |
 |:--|:--|:--|
-| `django` | Django projects | `RemoteModel`, its manager, the Django middlewares |
-| `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
+| *(none)* | any Python service | the contract, the client, `wsgi_app`, `asgi_app`, `fake()`, `remote doctor` |
 | `fastapi` | a FastAPI service | `contract_router`, `remote_client`, `signed()` for `Depends` |
-| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |
+| `django` | a Django project | `RemoteModel`, its manager, the Django middlewares |
+| `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
 | `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
+| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |
+| `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
 | `async` | an async caller outside FastAPI | `AsyncHttpBackend` |
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |
 | `otel` | services sending telemetry | the OpenTelemetry sink |
 | `aws` | services reading AWS Secrets Manager | `AWSSecret` |
-| `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
 
 Combine them as usual:
 

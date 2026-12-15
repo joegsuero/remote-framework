@@ -2,16 +2,18 @@
 
 A **door** serves a contract: it reads requests, checks them against the
 contract, calls the store, and checks every answer before it leaves. Every
-door runs the same framework-free handler, so Django, FastAPI, Flask and gRPC
-answer the same request the same way (`tests/conformance/` holds them to it).
+door runs the same framework-free handler, so FastAPI, Flask, Django, any ASGI
+or WSGI app and gRPC answer the same request the same way (`tests/conformance/`
+holds them to it). Choose the door for the framework the service already
+uses; nothing about the contract or its callers changes with it.
 
 | Door | Framework | Import |
 |:--|:--|:--|
-| `serve(service, **querysets)` | Django + DRF | `remote_framework.server` (`server` extra) |
 | `contract_router(service, stores, ...)` | FastAPI | `remote_framework.fastapi` (`fastapi` extra) |
-| `wsgi_app(service, stores, ...)` | Flask, any WSGI server | `remote_framework.wsgi` |
-| `asgi_app(service, stores, ...)` | Starlette, any ASGI server | `remote_framework.asgi` |
-| `grpc_server(service, stores, address, ...)` | gRPC | `remote_framework.grpc_server` (`grpc` extra) |
+| `wsgi_app(service, stores, ...)` | Flask, or any WSGI app or server | `remote_framework.wsgi` (core) |
+| `asgi_app(service, stores, ...)` | Starlette, or any ASGI app or server | `remote_framework.asgi` (core) |
+| `serve(service, **querysets)` | Django (with DRF) | `remote_framework.server` (`server` extra) |
+| `grpc_server(service, stores, address, ...)` | gRPC, beside any of them | `remote_framework.grpc_server` (`grpc` extra) |
 
 Every door takes the same keyword arguments:
 
@@ -21,7 +23,7 @@ Every door takes the same keyword arguments:
 | `authenticate=` | How callers prove who they are, e.g. `signed()`. Required, unless `anonymous=True` |
 | `actions=` | `{"ResourceName": {"action_name": implementation}}`. Every declared action needs one, or the door refuses to start |
 | `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
-| `idempotency=` | `True` (per-process store), `False`, or a shared store |
+| `idempotency=` | `True` (the store `REMOTE_MODEL_IDEMPOTENCY_STORE` names, else one per process), `False`, or a store |
 
 A door checks what it can **when it is built**: a missing store, a missing
 action, a column that cannot hold what the contract says. Every problem is
