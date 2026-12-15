@@ -88,6 +88,8 @@ otel = ["opentelemetry-api>=1.20"]
 # Read secrets from AWS Secrets Manager (remote_framework.secret.AWSSecret).
 # Imported only when such a secret is first read.
 aws = ["boto3>=1.26"]
+# Nonces and idempotency keys shared by every worker (remote_framework.redis).
+redis = ["redis>=5.0"]
 test = [
     "pytest>=7.0",
     "pytest-django>=4.5.2",
@@ -118,7 +120,9 @@ test = [
     "grpcio>=1.60",
     "protobuf>=5.26",
     "grpcio-tools>=1.60",
-    # The Redis recipe in docs/guide/production.md, tested without a server.
+    # The Redis stores: fakeredis in tests/core, a real server in
+    # tests/integration when REMOTE_TEST_REDIS_URL names one.
+    "redis>=5.0",
     "fakeredis>=2.20",
 ]
 lint = [

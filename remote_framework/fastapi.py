@@ -155,6 +155,7 @@ def signed(keys=None, max_age=None, nonce_store=None):
     from fastapi import HTTPException, Request
 
     from .exceptions import SecurityError
+    from .handler import HandlerError
     from .serving import signed as door_signed
     authenticate = door_signed(keys=keys, max_age=max_age, nonce_store=nonce_store)
 
@@ -167,6 +168,8 @@ def signed(keys=None, max_age=None, nonce_store=None):
                 headers=Headers(request.headers.items()), body=body))
         except SecurityError as error:
             raise HTTPException(status_code=401, detail=str(error))
+        except HandlerError as error:       # the shared nonce store did not answer
+            raise HTTPException(status_code=error.status, detail=str(error))
         return request.state.remote_caller
     return dependency
 

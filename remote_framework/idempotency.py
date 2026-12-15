@@ -47,10 +47,13 @@ class IdempotencyStoreFull(HandlerError):
 
 
 def store_for(option):
-    """A door's ``idempotency=``: ``True`` for this process's own store,
-    ``False`` for none, or a store."""
+    """A door's ``idempotency=``: ``True`` for the store
+    ``REMOTE_MODEL_IDEMPOTENCY_STORE`` names, else this process's own; ``False``
+    for none; or a store."""
     if option is True:
-        return MemoryIdempotencyStore()
+        from .config import instance_from_setting
+        return (instance_from_setting('REMOTE_MODEL_IDEMPOTENCY_STORE')
+                or MemoryIdempotencyStore())
     if option is False or option is None:
         return None
     if not all(callable(getattr(option, name, None)) for name in ('begin', 'finish', 'abandon')):

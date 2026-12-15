@@ -148,12 +148,20 @@ def run_blocks(text):
     return re.findall(r'^```python run\n(.*?)^```', text, re.S | re.M)
 
 
-def digest():
-    """What the page was built from: the guide, this script, its template, config.py."""
+def digest(reference=None):
+    """What the page was built from: the guide, this script, its template, config.py.
+
+    ``reference`` is the reference page as this build writes it: read from
+    disk, a settings table regenerated in the same run would be counted as
+    it was before, and the page would need a second build to be current.
+    """
     sha = hashlib.sha256()
     here = Path(__file__).resolve()
     for path in sorted(GUIDE.glob('*.md')) + [here, here.parent / 'template.html', CONFIG]:
-        sha.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
+        data = path.read_bytes()
+        if reference is not None and path == GUIDE / 'reference.md':
+            data = reference.encode('utf-8')
+        sha.update(path.name.encode() + b'\0' + data + b'\0')
     return sha.hexdigest()
 
 
@@ -242,7 +250,7 @@ def site_html(texts, version):
         f'<a class="raw" href="md/{slug}.md">Markdown</a>{_render(slug, texts[slug])}</section>'
         for slug, _ in PAGES)
     return (TEMPLATE
-            .replace('@@DIGEST@@', digest())
+            .replace('@@DIGEST@@', digest(texts['reference']))
             .replace('@@VERSION@@', version)
             .replace('@@PYGMENTS@@', _pygments_css())
             .replace('@@NAV@@', _nav(texts))

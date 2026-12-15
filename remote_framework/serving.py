@@ -146,10 +146,14 @@ def signed(keys=None, max_age=None, nonce_store=None):
     """An ``authenticate`` that requires a valid HMAC signature on every request.
 
     ``keys`` defaults to ``REMOTE_MODEL_SIGNING_KEYS``. The caller's identity is
-    the key id it signed with. The default nonce store is per process; behind
-    several workers, pass one they share.
+    the key id it signed with. ``nonce_store`` defaults to the one
+    ``REMOTE_MODEL_SIGNATURE_NONCE_STORE`` names, else one per process; behind
+    several workers, name one they share (``remote_framework.redis``).
     """
+    from .config import instance_from_setting
     from .signing import DEFAULT_MAX_AGE, SignatureVerifier
+    if nonce_store is None:
+        nonce_store = instance_from_setting('REMOTE_MODEL_SIGNATURE_NONCE_STORE')
     verifier = SignatureVerifier(
         keys if keys is not None else SETTINGS.get_raw('REMOTE_MODEL_SIGNING_KEYS'),
         max_age=max_age or SETTINGS.get_value('REMOTE_MODEL_SIGNATURE_MAX_AGE',
@@ -258,6 +262,11 @@ class ContractApp:
                 logger.warning('Refused %s %s: %s', request.method, request.path,
                                error)
                 return Response(401, {'detail': str(error)})
+            except HandlerError as error:
+                # A shared nonce store that cannot answer: refused, and said
+                # so, rather than a 500 or a request served without the check.
+                logger.error('Refused %s %s: %s', request.method, request.path, error)
+                return Response(error.status, {'detail': str(error)})
 
         with self.ambient(request) as context:
             response = self._route(request)

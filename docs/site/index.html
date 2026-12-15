@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="752e26f8a7f96bcc3c92a1b110d3d59b0f4a831e15210639ae66fd4dbdbb4001">
+<meta name="docs-source-digest" content="ffdec2406e03898a6e7d3ad4c7b46c654ee4bacb3c89d07df13424121dab8c29">
 <meta name="description" content="Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -636,6 +636,11 @@ FastAPI or Flask service does not install Django to call a Django one.</p>
 <td style="text-align: left;"><code>aws</code></td>
 <td style="text-align: left;">services reading AWS Secrets Manager</td>
 <td style="text-align: left;"><code>AWSSecret</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>redis</code></td>
+<td style="text-align: left;">services with more than one worker or replica</td>
+<td style="text-align: left;"><code>RedisNonceStore</code>, <code>RedisIdempotencyStore</code></td>
 </tr>
 </tbody>
 </table></div>
@@ -1845,7 +1850,7 @@ each item links to the section that explains it.</p>
 <li><span class="box"></span> No secret is written in settings or code: <code>EnvSecret</code>, <code>FileSecret</code>,
       <code>VaultSecret</code> or <code>AWSSecret</code>. (<a href="#production-secrets">Secrets</a>)</li>
 <li><span class="box"></span> With more than one worker or replica, nonces and idempotency keys live
-      in a <strong>shared store</strong> (Redis, Memcached). (<a href="#production-shared-stores">Shared stores</a>)</li>
+      in <strong>Redis</strong>: three settings. (<a href="#production-shared-stores">Shared stores</a>)</li>
 <li><span class="box"></span> Timeouts, retries and deadlines fit the latency budget, and <code>remote
       doctor</code> reports no <code>resilience.worst-case</code> warning you have not
       accepted. (<a href="#production-resilience">Resilience</a>)</li>
@@ -1996,59 +2001,46 @@ restart. Signing keys rotate live.</p>
 <li><strong>Idempotency keys</strong>, so a retried write runs once. Behind several workers,
   a retry landing on another worker runs again.</li>
 </ul>
-<p>With one process this is fine. With gunicorn workers or replicas, share them.</p>
-<p><strong>In Django</strong>, point both at Django&rsquo;s cache (Redis or Memcached, never
-<code>LocMemCache</code>):</p>
-<div class="hl"><pre><span></span><code><span class="n">REMOTE_MODEL_SIGNATURE_NONCE_STORE</span> <span class="o">=</span> <span class="s2">"remote_framework.signing.DjangoCacheNonceStore"</span>
-<span class="c1"># and give each door: idempotency=DjangoCacheIdempotencyStore()</span>
+<p>With one process this is fine. With gunicorn workers or replicas, share them
+in Redis: <code>pip install "remote-framework[redis]"</code>, then three settings.</p>
+<div class="hl"><pre><span></span><code><span class="c1"># settings.py, or settings_from_env() and the same names in the environment</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.secret</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnvSecret</span>
+
+<span class="n">REMOTE_MODEL_REDIS_URL</span> <span class="o">=</span> <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"REDIS_URL"</span><span class="p">)</span>     <span class="c1"># rediss://:password@cache:6380/0</span>
+<span class="n">REMOTE_MODEL_SIGNATURE_NONCE_STORE</span> <span class="o">=</span> <span class="s2">"remote_framework.redis.RedisNonceStore"</span>
+<span class="n">REMOTE_MODEL_IDEMPOTENCY_STORE</span> <span class="o">=</span> <span class="s2">"remote_framework.redis.RedisIdempotencyStore"</span>
 </code></pre></div>
 
-<p><strong>Without Django</strong> (FastAPI, Flask), both stores accept any object with the
-four calls of Django&rsquo;s cache API. Over Redis:</p>
-<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
-
-
-<span class="k">class</span><span class="w"> </span><span class="nc">RedisCache</span><span class="p">:</span>
-<span class="w">    </span><span class="sd">"""The four calls the shared stores make, over Redis, without Django.</span>
-
-<span class="sd">    JSON, not pickle: whoever can write to the cache must not be able to make</span>
-<span class="sd">    this process run code.</span>
-<span class="sd">    """</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">client</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">redis</span> <span class="o">=</span> <span class="n">client</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">add</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">timeout</span><span class="p">):</span>
-        <span class="c1"># SET NX EX: claims the key in one atomic step, or fails if it exists.</span>
-        <span class="k">return</span> <span class="nb">bool</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">redis</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">value</span><span class="p">),</span> <span class="n">nx</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">ex</span><span class="o">=</span><span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">timeout</span><span class="p">))))</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">get</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">):</span>
-        <span class="n">raw</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">redis</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
-        <span class="k">return</span> <span class="kc">None</span> <span class="k">if</span> <span class="n">raw</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">set</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">timeout</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">redis</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">key</span><span class="p">,</span> <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">value</span><span class="p">),</span> <span class="n">ex</span><span class="o">=</span><span class="nb">max</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="n">timeout</span><span class="p">)))</span>
-
-    <span class="k">def</span><span class="w"> </span><span class="nf">delete</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">key</span><span class="p">):</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">redis</span><span class="o">.</span><span class="n">delete</span><span class="p">(</span><span class="n">key</span><span class="p">)</span>
-</code></pre></div>
-
-<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">redis</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.idempotency</span><span class="w"> </span><span class="kn">import</span> <span class="n">DjangoCacheIdempotencyStore</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.signing</span><span class="w"> </span><span class="kn">import</span> <span class="n">DjangoCacheNonceStore</span>
-
-<span class="n">cache</span> <span class="o">=</span> <span class="n">RedisCache</span><span class="p">(</span><span class="n">redis</span><span class="o">.</span><span class="n">Redis</span><span class="o">.</span><span class="n">from_url</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"REDIS_URL"</span><span class="p">]))</span>
-<span class="n">nonces</span> <span class="o">=</span> <span class="n">DjangoCacheNonceStore</span><span class="p">(</span><span class="n">cache</span><span class="o">=</span><span class="n">cache</span><span class="p">)</span>
-<span class="n">idempotency</span> <span class="o">=</span> <span class="n">DjangoCacheIdempotencyStore</span><span class="p">(</span><span class="n">cache</span><span class="o">=</span><span class="n">cache</span><span class="p">)</span>
-
-<span class="n">app</span><span class="o">.</span><span class="n">include_router</span><span class="p">(</span><span class="n">contract_router</span><span class="p">(</span>
-    <span class="n">Inventory</span><span class="p">,</span> <span class="n">stores</span><span class="p">,</span>
-    <span class="n">dependencies</span><span class="o">=</span><span class="p">[</span><span class="n">Depends</span><span class="p">(</span><span class="n">signed</span><span class="p">(</span><span class="n">nonce_store</span><span class="o">=</span><span class="n">nonces</span><span class="p">))],</span>
-    <span class="n">idempotency</span><span class="o">=</span><span class="n">idempotency</span><span class="p">,</span> <span class="n">actions</span><span class="o">=</span><span class="n">ACTIONS</span><span class="p">))</span>
-</code></pre></div>
-
-<p>The recipe is tested against <code>fakeredis</code> in this repository&rsquo;s docs suite;
-test it against your own Redis before relying on it.</p>
+<p>Every door reads them: <code>serve()</code>, <code>contract_router</code> and <code>signed()</code> in
+FastAPI, <code>wsgi_app</code>, <code>asgi_app</code>, <code>grpc_server</code> and <code>RemoteSignatureMiddleware</code>.
+A door built with <code>idempotency=True</code> (the default) keeps its answers in the
+store <code>REMOTE_MODEL_IDEMPOTENCY_STORE</code> names; <code>signed()</code> without a
+<code>nonce_store=</code> checks nonces in the one <code>REMOTE_MODEL_SIGNATURE_NONCE_STORE</code>
+names. Without Django settings, <code>settings_from_env()</code> reads the same names
+from the environment.</p>
+<p>What they guarantee:</p>
+<ul>
+<li>A nonce or a key is claimed with <code>SET NX EX</code>, one atomic step: of two
+  workers racing for it, exactly one wins.</li>
+<li>Values are JSON, never pickle: whoever can write to Redis cannot make a
+  worker run code.</li>
+<li><strong>Redis down means refused, not unprotected.</strong> A signed request is answered
+  <code>503</code> (gRPC <code>UNAVAILABLE</code>) and a keyed write does not run. The answer says
+  Redis did not answer; the URL, and its password, appear nowhere.</li>
+<li>A connection or a read that takes more than 2 seconds counts as down, so a
+  hung Redis cannot hang every request.</li>
+</ul>
+<p>To share a Redis between services, give each its own prefix:
+<code>RedisNonceStore(prefix="orders:nonce:")</code>, passed to <code>signed(nonce_store=...)</code>
+and to a door&rsquo;s <code>idempotency=</code>. Both stores also take <code>url=</code> or an existing
+<code>client=</code>.</p>
+<p><code>remote doctor</code> reports a Redis store with no URL or without the package as
+critical, a password written into the URL as a literal secret, and a
+<code>redis://</code> URL to another host as traffic in clear (use <code>rediss://</code>).</p>
+<p><strong>Over Django&rsquo;s cache instead</strong>, if a Redis or Memcached cache is already
+configured: <code>remote_framework.signing.DjangoCacheNonceStore</code> and
+<code>remote_framework.idempotency.DjangoCacheIdempotencyStore</code>, named in the same
+two settings. Never over <code>LocMemCache</code>, which is per process too.</p>
 <h2 id="production-resilience">Resilience</h2>
 <div class="scroll"><table>
 <thead>
@@ -2221,8 +2213,8 @@ configuration it builds at startup:</p>
 <p>Read these before going live; each is a choice or an open item, not a
 surprise:</p>
 <ul>
-<li>Nonce and idempotency stores are per process until you configure shared
-  ones (<a href="#production-shared-stores">above</a>).</li>
+<li>Nonce and idempotency stores are per process until you name shared ones
+  (<a href="#production-shared-stores">above</a>).</li>
 <li>Auth-method credentials are read once per backend: rotate with a restart.
   Signing keys rotate live.</li>
 <li>Traffic through a proxy is not address-pinned: the proxy resolves the
@@ -2297,11 +2289,6 @@ import name is <code>remote_framework</code>, as it was.</p>
 <li><strong>Python 3.9.</strong> It reached end of life in October 2025. CI keeps it on an
    older runner image so the current promise holds. Dropping it would be its
    own change: <code>requires-python</code>, classifiers, the CI matrix.</li>
-<li><strong>A shared store without Django.</strong> Nonce and idempotency stores are per
-   process unless shared; the shared ones go through Django&rsquo;s cache API.
-   <a href="#production-shared-stores">Production</a> documents a tested Redis
-   adapter. Shipping it in the package (<code>redis</code> extra) would make the
-   multi-replica FastAPI and Flask case work out of the box.</li>
 <li><strong><code>mock_remote_model</code> and the DRF mixin.</strong> Both predate the contract. The
    docs mark <code>mock_remote_model</code> as leaving in the next version; deciding when
    is a CHANGELOG line.</li>
@@ -2520,7 +2507,17 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_SIGNATURE_NONCE_STORE</code></td>
 <td style="text-align: left;"><code>None</code></td>
-<td style="text-align: left;">Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one.</td>
+<td style="text-align: left;">Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use <code>remote_framework.redis.RedisNonceStore</code> there. Every door reads it.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_STORE</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">Dotted path to the store a door&rsquo;s <code>idempotency=True</code> keeps answers in. The default is per-process, which behind several workers runs a retried write again; use <code>remote_framework.redis.RedisIdempotencyStore</code> there.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_REDIS_URL</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">The Redis the shared stores use: <code>redis://</code>, <code>rediss://</code> (TLS) or <code>unix://</code>. It usually carries a password, so prefer a secret reference.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_RETRY_BACKOFF</code></td>
@@ -2777,7 +2774,8 @@ directory. <code>OLD</code> and <code>NEW</code> are each an exported <code>.jso
 <p><code>RemoteAPIError</code> is the base of every &ldquo;the service answered&rdquo; error, and
 <code>RemoteConnectionError</code> of every &ldquo;it may not have&rdquo;. In a door,
 <code>remote_framework.handler.InvalidInput({"field": ["message"]})</code> raised from
-an action or hook is a 400 by field.</p>
+an action or hook is a 400 by field. <code>remote_framework.redis.SharedStoreUnavailable</code>
+is a 503: a shared store that did not answer, so the request was refused.</p>
 <h2 id="reference-public-api">Public API</h2>
 <div class="scroll"><table>
 <thead>
@@ -2846,6 +2844,10 @@ an action or hook is a 400 by field.</p>
 <tr>
 <td style="text-align: left;"><code>remote_framework.idempotency</code></td>
 <td style="text-align: left;"><code>MemoryIdempotencyStore</code>, <code>DjangoCacheIdempotencyStore</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.redis</code></td>
+<td style="text-align: left;"><code>RedisNonceStore(url=None, client=None, prefix=...)</code>, <code>RedisIdempotencyStore(...)</code>, <code>SharedStoreUnavailable</code> (<code>redis</code> extra)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.concurrency</code></td>

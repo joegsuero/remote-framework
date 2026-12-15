@@ -86,8 +86,16 @@ class RemoteSettings:
     #: Path prefixes that require a signature. Default: every path.
     REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES: list = None
     #: Dotted path to a nonce store class. The default is per-process, which
-    #: behind several workers means a replay can land on a different one.
+    #: behind several workers means a replay can land on a different one; use
+    #: ``remote_framework.redis.RedisNonceStore`` there. Every door reads it.
     REMOTE_MODEL_SIGNATURE_NONCE_STORE: str = None
+    #: Dotted path to the store a door's ``idempotency=True`` keeps answers in.
+    #: The default is per-process, which behind several workers runs a retried
+    #: write again; use ``remote_framework.redis.RedisIdempotencyStore`` there.
+    REMOTE_MODEL_IDEMPOTENCY_STORE: str = None
+    #: The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or
+    #: ``unix://``. It usually carries a password, so prefer a secret reference.
+    REMOTE_MODEL_REDIS_URL: str = None
     #: Base of the exponential backoff between retries, in seconds. The actual
     #: delay is drawn uniformly from [0, base * 2**attempt] -- full jitter.
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5
@@ -395,6 +403,29 @@ _ALIASES = {'url': 'REMOTE_MODEL_BASE_URL',
 CREDENTIAL_KEYS = ('signing_key', 'api_token', 'auth_config', 'basic_password',
                    'jwt_secret_key', 'oauth_client_secret', 'token_file',
                    'token_source', 'tls_client_cert')
+
+
+def instance_from_setting(setting_name):
+    """An instance of the class a setting names by dotted path, or ``None``.
+
+    A path that does not import refuses to start: falling back to the
+    per-process default would leave the protection weaker than configured,
+    and nobody would see it until a replay or a double write.
+    """
+    path = SETTINGS.get_value(setting_name)
+    if not path:
+        return None
+    import importlib
+
+    module_path, _, name = str(path).rpartition('.')
+    try:
+        cls = getattr(importlib.import_module(module_path), name)
+    except (ImportError, AttributeError, ValueError) as error:
+        raise ConfigurationError(
+            f"{setting_name} names '{path}', which could not be imported ({error}). "
+            f"Falling back silently would leave the service weaker than configured."
+        ) from error
+    return cls()
 
 
 def setting_name(key):

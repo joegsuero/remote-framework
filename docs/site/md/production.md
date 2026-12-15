@@ -15,7 +15,7 @@ For **every service** that calls or serves a contract:
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live
-      in a **shared store** (Redis, Memcached). ([Shared stores](#shared-stores))
+      in **Redis**: three settings. ([Shared stores](#shared-stores))
 - [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
       doctor` reports no `resilience.worst-case` warning you have not
       accepted. ([Resilience](#resilience))
@@ -120,65 +120,51 @@ Two things are remembered per process by default:
 - **Idempotency keys**, so a retried write runs once. Behind several workers,
   a retry landing on another worker runs again.
 
-With one process this is fine. With gunicorn workers or replicas, share them.
-
-**In Django**, point both at Django's cache (Redis or Memcached, never
-`LocMemCache`):
+With one process this is fine. With gunicorn workers or replicas, share them
+in Redis: `pip install "remote-framework[redis]"`, then three settings.
 
 ```python
-REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.signing.DjangoCacheNonceStore"
-# and give each door: idempotency=DjangoCacheIdempotencyStore()
+# settings.py, or settings_from_env() and the same names in the environment
+from remote_framework.secret import EnvSecret
+
+REMOTE_MODEL_REDIS_URL = EnvSecret("REDIS_URL")     # rediss://:password@cache:6380/0
+REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.redis.RedisNonceStore"
+REMOTE_MODEL_IDEMPOTENCY_STORE = "remote_framework.redis.RedisIdempotencyStore"
 ```
 
-**Without Django** (FastAPI, Flask), both stores accept any object with the
-four calls of Django's cache API. Over Redis:
+Every door reads them: `serve()`, `contract_router` and `signed()` in
+FastAPI, `wsgi_app`, `asgi_app`, `grpc_server` and `RemoteSignatureMiddleware`.
+A door built with `idempotency=True` (the default) keeps its answers in the
+store `REMOTE_MODEL_IDEMPOTENCY_STORE` names; `signed()` without a
+`nonce_store=` checks nonces in the one `REMOTE_MODEL_SIGNATURE_NONCE_STORE`
+names. Without Django settings, `settings_from_env()` reads the same names
+from the environment.
 
-```python run
-import json
+What they guarantee:
 
+- A nonce or a key is claimed with `SET NX EX`, one atomic step: of two
+  workers racing for it, exactly one wins.
+- Values are JSON, never pickle: whoever can write to Redis cannot make a
+  worker run code.
+- **Redis down means refused, not unprotected.** A signed request is answered
+  `503` (gRPC `UNAVAILABLE`) and a keyed write does not run. The answer says
+  Redis did not answer; the URL, and its password, appear nowhere.
+- A connection or a read that takes more than 2 seconds counts as down, so a
+  hung Redis cannot hang every request.
 
-class RedisCache:
-    """The four calls the shared stores make, over Redis, without Django.
+To share a Redis between services, give each its own prefix:
+`RedisNonceStore(prefix="orders:nonce:")`, passed to `signed(nonce_store=...)`
+and to a door's `idempotency=`. Both stores also take `url=` or an existing
+`client=`.
 
-    JSON, not pickle: whoever can write to the cache must not be able to make
-    this process run code.
-    """
+`remote doctor` reports a Redis store with no URL or without the package as
+critical, a password written into the URL as a literal secret, and a
+`redis://` URL to another host as traffic in clear (use `rediss://`).
 
-    def __init__(self, client):
-        self.redis = client
-
-    def add(self, key, value, timeout):
-        # SET NX EX: claims the key in one atomic step, or fails if it exists.
-        return bool(self.redis.set(key, json.dumps(value), nx=True, ex=max(1, int(timeout))))
-
-    def get(self, key):
-        raw = self.redis.get(key)
-        return None if raw is None else json.loads(raw)
-
-    def set(self, key, value, timeout):
-        self.redis.set(key, json.dumps(value), ex=max(1, int(timeout)))
-
-    def delete(self, key):
-        self.redis.delete(key)
-```
-
-```python
-import redis
-from remote_framework.idempotency import DjangoCacheIdempotencyStore
-from remote_framework.signing import DjangoCacheNonceStore
-
-cache = RedisCache(redis.Redis.from_url(os.environ["REDIS_URL"]))
-nonces = DjangoCacheNonceStore(cache=cache)
-idempotency = DjangoCacheIdempotencyStore(cache=cache)
-
-app.include_router(contract_router(
-    Inventory, stores,
-    dependencies=[Depends(signed(nonce_store=nonces))],
-    idempotency=idempotency, actions=ACTIONS))
-```
-
-The recipe is tested against `fakeredis` in this repository's docs suite;
-test it against your own Redis before relying on it.
+**Over Django's cache instead**, if a Redis or Memcached cache is already
+configured: `remote_framework.signing.DjangoCacheNonceStore` and
+`remote_framework.idempotency.DjangoCacheIdempotencyStore`, named in the same
+two settings. Never over `LocMemCache`, which is per process too.
 
 ## Resilience
 
@@ -318,8 +304,8 @@ sys.exit(1 if report.failed(strict=True) else 0)
 Read these before going live; each is a choice or an open item, not a
 surprise:
 
-- Nonce and idempotency stores are per process until you configure shared
-  ones ([above](#shared-stores)).
+- Nonce and idempotency stores are per process until you name shared ones
+  ([above](#shared-stores)).
 - Auth-method credentials are read once per backend: rotate with a restart.
   Signing keys rotate live.
 - Traffic through a proxy is not address-pinned: the proxy resolves the

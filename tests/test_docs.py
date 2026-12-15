@@ -33,6 +33,29 @@ class TestTheSiteIsCurrent:
     def test_every_guide_page_is_on_the_site(self):
         assert sorted(p.stem for p in build.GUIDE.glob('*.md')) == sorted(PAGES)
 
+    def test_one_build_is_enough_when_the_settings_table_changes(self, tmp_path, monkeypatch):
+        # A new setting rewrites reference.md in the same run that builds the
+        # page; the page has to count the reference it wrote, not the one it
+        # found, or every settings change needs two builds to pass CI.
+        pytest.importorskip('markdown')
+        import shutil
+        guide, site = tmp_path / 'guide', tmp_path / 'site'
+        shutil.copytree(build.GUIDE, guide)
+        shutil.copytree(build.SITE, site)
+        reference = guide / 'reference.md'
+        stale = re.sub(r'^\| `REMOTE_MODEL_REDIS_URL` .*\n', '', reference.read_text(), flags=re.M)
+        assert stale != reference.read_text()
+        reference.write_text(stale, encoding='utf-8')
+        monkeypatch.setattr(build, 'GUIDE', guide)
+        monkeypatch.setattr(build, 'SITE', site)
+        real_version = build.version()
+        monkeypatch.setattr(build, 'version', lambda: real_version)
+        monkeypatch.setattr(build, 'ROOT', tmp_path)
+
+        build.main([])
+
+        assert build.main(['--check']) == 0
+
     def test_the_page_was_built_from_these_sources(self):
         page = (build.SITE / 'index.html').read_text(encoding='utf-8')
         match = re.search(r'<meta name="docs-source-digest" content="([0-9a-f]{64})">', page)
@@ -118,20 +141,36 @@ class TestTheExamples:
                               capture_output=True, text=True, timeout=120)
         assert done.returncode == 0, done.stderr[-3000:]
 
-    def test_the_redis_recipe_shares_nonces_and_idempotency_keys(self):
+    def test_the_shared_store_settings_build_working_stores(self, monkeypatch):
+        # The three settings the production page gives, exactly as written,
+        # against a Redis the test can see: every name in them has to exist.
         fakeredis = pytest.importorskip('fakeredis')
         from decimal import Decimal
 
+        import redis
+        from django.test import override_settings
+
         from remote_framework import Field, Resource, service
-        from remote_framework.idempotency import DjangoCacheIdempotencyStore
-        from remote_framework.signing import DjangoCacheNonceStore
+        from remote_framework.config import instance_from_setting
+        from remote_framework.idempotency import store_for
         from remote_framework.testing import fake
 
-        namespace = {}
-        exec('\n'.join(build.run_blocks(text('production'))), namespace)
-        cache = namespace['RedisCache'](fakeredis.FakeRedis())
+        block = next(source for source in re.findall(r'^```python\n(.*?)^```',
+                                                     text('production'), re.S | re.M)
+                     if 'REMOTE_MODEL_REDIS_URL' in source)
+        settings = {}
+        exec(block, settings)
+        settings = {k: v for k, v in settings.items() if k.startswith('REMOTE_MODEL_')}
+        assert set(settings) == {'REMOTE_MODEL_REDIS_URL', 'REMOTE_MODEL_SIGNATURE_NONCE_STORE',
+                                 'REMOTE_MODEL_IDEMPOTENCY_STORE'}
+        monkeypatch.setenv('REDIS_URL', 'redis://cache:6379/0')
+        server = fakeredis.FakeServer()
+        monkeypatch.setattr(redis.Redis, 'from_url', classmethod(
+            lambda cls, url, **options: fakeredis.FakeRedis(server=server)))
 
-        nonces = DjangoCacheNonceStore(cache=cache)
+        with override_settings(**settings):
+            nonces = instance_from_setting('REMOTE_MODEL_SIGNATURE_NONCE_STORE')
+            idempotency = store_for(True)
         assert nonces.add_if_new('n-1', 300) is True
         assert nonces.add_if_new('n-1', 300) is False
 
@@ -141,7 +180,6 @@ class TestTheExamples:
                 id: int = Field(pk=True)
                 total: Decimal = Field(gt=Decimal('0'))
 
-        idempotency = DjangoCacheIdempotencyStore(cache=cache)
         with fake(Pedidos, idempotency=idempotency) as served:
             pedidos = served.client().Pedido
             first = pedidos.create(total=Decimal('12.50'), idempotency_key='checkout-41')

@@ -137,13 +137,27 @@ class TestTheClientDependency:
 class TestSigned:
     """The framework's own signature as a FastAPI dependency (H-07)."""
 
-    def signed_app(self):
+    def signed_app(self, nonce_store=None):
         from remote_framework.fastapi import signed
         application = FastAPI()
         application.include_router(contract_router(
             Taller, {'Pieza': store()},
-            dependencies=[Depends(signed({'pedidos': 's3cret'}))]), prefix='/api')
+            dependencies=[Depends(signed({'pedidos': 's3cret'}, nonce_store=nonce_store))]),
+            prefix='/api')
         return application
+
+    def test_a_nonce_store_that_cannot_answer_is_a_503_not_a_pass(self):
+        from remote_framework.redis import SharedStoreUnavailable
+        from remote_framework.signing import RequestSigner
+
+        class Down:
+            def add_if_new(self, nonce, ttl):
+                raise SharedStoreUnavailable('Redis did not answer (ConnectionError)')
+        client = TestClient(self.signed_app(nonce_store=Down()))
+        headers = RequestSigner('s3cret', key_id='pedidos').headers_for(
+            'GET', '/api/v1/piezas/', b'')
+        answer = client.get('/api/v1/piezas/', headers=headers)
+        assert answer.status_code == 503 and 'Redis' in answer.json()['detail']
 
     def test_a_signed_request_passes_and_an_unsigned_one_is_a_401(self):
         from remote_framework.signing import RequestSigner

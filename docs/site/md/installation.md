@@ -18,6 +18,7 @@ FastAPI or Flask service does not install Django to call a Django one.
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |
 | `otel` | services sending telemetry | the OpenTelemetry sink |
 | `aws` | services reading AWS Secrets Manager | `AWSSecret` |
+| `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
 
 Combine them as usual:
 

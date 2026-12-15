@@ -29,12 +29,7 @@ import name is `remote_framework`, as it was.
 1. **Python 3.9.** It reached end of life in October 2025. CI keeps it on an
    older runner image so the current promise holds. Dropping it would be its
    own change: `requires-python`, classifiers, the CI matrix.
-2. **A shared store without Django.** Nonce and idempotency stores are per
-   process unless shared; the shared ones go through Django's cache API.
-   [Production](production.md#shared-stores) documents a tested Redis
-   adapter. Shipping it in the package (`redis` extra) would make the
-   multi-replica FastAPI and Flask case work out of the box.
-3. **`mock_remote_model` and the DRF mixin.** Both predate the contract. The
+2. **`mock_remote_model` and the DRF mixin.** Both predate the contract. The
    docs mark `mock_remote_model` as leaving in the next version; deciding when
    is a CHANGELOG line.
 

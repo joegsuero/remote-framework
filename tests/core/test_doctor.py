@@ -612,6 +612,79 @@ class TestSigning:
             REMOTE_MODEL_SIGNING_KEYS={'orders': STRONG_KEY})
 
 
+# --- SHARED STORES ----------------------------------------------------------
+
+REDIS_NONCES = 'remote_framework.redis.RedisNonceStore'
+REDIS_ANSWERS = 'remote_framework.redis.RedisIdempotencyStore'
+
+
+class TestSharedStores:
+    def test_the_warning_points_at_the_redis_store(self):
+        finding = find('signing.nonce-store-local',
+                       django(MIDDLEWARE=[SIGNATURE_MIDDLEWARE]),
+                       REMOTE_MODEL_SIGNING_KEYS={'orders': STRONG_KEY})
+
+        assert REDIS_NONCES in finding.fix
+
+    def test_a_redis_store_clears_the_per_process_warning(self):
+        assert 'signing.nonce-store-local' not in codes(
+            django(MIDDLEWARE=[SIGNATURE_MIDDLEWARE]),
+            REMOTE_MODEL_SIGNING_KEYS={'orders': STRONG_KEY},
+            REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES,
+            REMOTE_MODEL_REDIS_URL='rediss://cache:6380/0')
+
+    @pytest.mark.parametrize('setting', ['REMOTE_MODEL_SIGNATURE_NONCE_STORE',
+                                         'REMOTE_MODEL_IDEMPOTENCY_STORE'])
+    def test_a_redis_store_without_a_url_is_critical(self, setting):
+        store = REDIS_NONCES if 'NONCE' in setting else REDIS_ANSWERS
+        finding = find('redis.no-url', **{setting: store})
+
+        assert finding.level == doctor.CRITICAL and setting in finding.summary
+
+    def test_a_redis_store_without_the_package_is_critical(self, monkeypatch):
+        import sys
+        monkeypatch.setitem(sys.modules, 'redis', None)
+        finding = find('redis.not-installed', REMOTE_MODEL_IDEMPOTENCY_STORE=REDIS_ANSWERS,
+                       REMOTE_MODEL_REDIS_URL='rediss://cache:6380/0')
+
+        assert finding.level == doctor.CRITICAL and 'remote-framework[redis]' in finding.fix
+
+    def test_an_idempotency_store_that_does_not_import_is_critical(self):
+        finding = find('idempotency.store-unimportable',
+                       REMOTE_MODEL_IDEMPOTENCY_STORE='nowhere.Store')
+
+        assert finding.level == doctor.CRITICAL
+
+    def test_a_remote_redis_in_clear_is_a_warning(self):
+        finding = find('redis.plaintext', REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES,
+                       REMOTE_MODEL_REDIS_URL='redis://cache.internal:6379/0')
+
+        assert finding.level == doctor.WARNING
+
+    @pytest.mark.parametrize('url', ['rediss://cache.internal:6380/0',
+                                     'redis://localhost:6379/0'])
+    def test_tls_or_a_local_redis_says_nothing(self, url):
+        assert 'redis.plaintext' not in codes(
+            REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES, REMOTE_MODEL_REDIS_URL=url)
+
+    def test_a_password_written_into_the_url_is_a_literal_secret(self):
+        finding = find('secret.literal',
+                       REMOTE_MODEL_REDIS_URL='rediss://:pw-in-settings@cache:6380/0')
+
+        assert 'REMOTE_MODEL_REDIS_URL' in finding.summary
+
+    def test_a_url_without_a_password_is_not_a_secret(self):
+        finding = find('secret.literal', REMOTE_MODEL_REDIS_URL='rediss://cache:6380/0')
+
+        assert finding is None or 'REMOTE_MODEL_REDIS_URL' not in finding.summary
+
+    def test_the_password_in_the_url_never_reaches_the_report(self):
+        text = render(report(REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES,
+                             REMOTE_MODEL_REDIS_URL='redis://:pw-never-shown@cache:6379/0'))
+
+        assert 'pw-never-shown' not in text
+
+
 # --- SECRETS ----------------------------------------------------------------
 
 class TestSecrets:

@@ -18,6 +18,17 @@ what they are.
 
 ### Fixed
 
+- **A configured nonce store protects every door, not only Django's
+  middleware.** `REMOTE_MODEL_SIGNATURE_NONCE_STORE` was read by
+  `RemoteSignatureMiddleware` alone: `signed()` for the WSGI, ASGI, FastAPI and
+  gRPC doors kept a per-process store whatever the setting said, so behind
+  several workers a replay to any of them was accepted. Likewise a door's
+  `idempotency=True` was always per process; it now uses
+  `REMOTE_MODEL_IDEMPOTENCY_STORE` when set. A path in either setting that
+  does not import refuses to start.
+- **`python docs/build.py` is current after one run.** A settings change
+  rewrote the reference page after the page's digest had been taken from the
+  old one, so the site needed a second build to pass `tests/test_docs.py`.
 - **gRPC fails over between the addresses a name resolves to, as HTTP
   does.** The channel dialled only the first approved address, so a name with
   several records -- a headless service with one pod gone, or `localhost`
@@ -436,6 +447,20 @@ what they are.
 
 ### Added
 
+- **Nonces and idempotency keys shared in Redis** (`redis` extra,
+  `remote_framework.redis`). `RedisNonceStore` and `RedisIdempotencyStore`
+  are the Django-cache stores over a four-call adapter: `SET NX EX` for an
+  atomic claim, JSON rather than pickle, two-second socket timeouts. Three
+  settings turn them on for every door: `REMOTE_MODEL_REDIS_URL` (a secret
+  reference is accepted), `REMOTE_MODEL_SIGNATURE_NONCE_STORE` and the new
+  `REMOTE_MODEL_IDEMPOTENCY_STORE`. A Redis that does not answer refuses the
+  request with `503` (`UNAVAILABLE` over gRPC) through
+  `SharedStoreUnavailable`: a signed request is never served without its
+  replay check, a keyed write never runs unprotected, and the URL never
+  appears in the error. `remote doctor` reports a Redis store without a URL or
+  without the package (critical), a password written into the URL (literal
+  secret) and a `redis://` URL to another host (traffic in clear). Tested
+  against fakeredis and, in CI, against a real Redis 7.
 - **A documentation site**, from `docs/guide/*.md`: a quickstart that runs as
   written, contracts, serving, calling, testing, evolving contracts, a
   production checklist, the release plan, a reference with every setting

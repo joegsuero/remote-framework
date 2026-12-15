@@ -71,6 +71,7 @@ CORE = {
     'remote_framework.pipeline',
     'remote_framework.query',
     'remote_framework.querystring',
+    'remote_framework.redis',
     'remote_framework.resilience',
     'remote_framework.secret',
     'remote_framework.security',

@@ -399,6 +399,27 @@ class TestThePolicyIsTheHttpOne:
             call(message, metadata=metadata, timeout=5)
         assert caught.value.code() == grpc.StatusCode.UNAUTHENTICATED
 
+    def test_a_nonce_store_that_cannot_answer_is_unavailable_not_a_pass(self, served):
+        from remote_framework.redis import SharedStoreUnavailable
+
+        class Down:
+            def add_if_new(self, nonce, ttl):
+                raise SharedStoreUnavailable('Redis did not answer (ConnectionError)')
+        port = served(authenticate=signed({'tienda': 'k' * 32}, nonce_store=Down()))
+        b = backend(f'grpc://127.0.0.1:{port}', signing_key='k' * 32, signing_key_id='tienda')
+        message = b.protobuf.to_message('GetCajaRequest', {'pk': 1}).SerializeToString()
+
+        class Effect:
+            url = f'http://127.0.0.1:{port}/almacen.v1.Almacen/GetCaja'
+            approved = ('127.0.0.1',)
+            kwargs = {'headers': {}}
+        metadata = b.transport.metadata(Effect, '/almacen.v1.Almacen/GetCaja', message)
+        call = b.transport.channel(Effect).unary_unary('/almacen.v1.Almacen/GetCaja')
+        with pytest.raises(grpc.RpcError) as caught:
+            call(message, metadata=metadata, timeout=5)
+        assert caught.value.code() == grpc.StatusCode.UNAVAILABLE
+        assert 'Redis' in caught.value.details()
+
     def test_a_bad_key_is_an_authentication_error(self, served):
         port = served(authenticate=signed({'tienda': 'k' * 32}))
         with pytest.raises(RemoteAuthenticationError):

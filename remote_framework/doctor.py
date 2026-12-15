@@ -261,6 +261,11 @@ class Audit:
         if isinstance(config, dict):
             found.extend((f"REMOTE_MODEL_AUTH_CONFIG['{key}']", config[key])
                          for key in SECRET_AUTH_KEYS if config.get(key))
+        # A Redis URL is a secret when it carries a password, and only then:
+        # redis://cache:6379/0 written into settings is no leak.
+        url = self.value('REMOTE_MODEL_REDIS_URL')
+        if is_ref(url) or (isinstance(url, str) and _password_in(url)):
+            found.append(('REMOTE_MODEL_REDIS_URL', url))
         return found
 
     def local_secret(self, value):
@@ -1017,8 +1022,10 @@ def nonce_store_is_per_process(audit):
         'different process has never been seen there, and is accepted. The '
         'protection only holds for a single-process deployment.',
         "Set REMOTE_MODEL_SIGNATURE_NONCE_STORE to "
-        "'remote_framework.signing.DjangoCacheNonceStore' with a shared cache. "
-        'Redis or memcached -- LocMemCache is per-process too.')
+        "'remote_framework.redis.RedisNonceStore' with REMOTE_MODEL_REDIS_URL "
+        "(pip install 'remote-framework[redis]'), or to "
+        "'remote_framework.signing.DjangoCacheNonceStore' over a shared cache "
+        '-- LocMemCache is per-process too.')
 
 
 @check
@@ -1033,6 +1040,75 @@ def nonce_store_imports(audit):
             f"REMOTE_MODEL_SIGNATURE_NONCE_STORE '{path}' cannot be imported.",
             error + ' The middleware refuses to start rather than fall back '
             'to weaker protection than was configured.')
+
+
+@check
+def idempotency_store_imports(audit):
+    path = audit.value('REMOTE_MODEL_IDEMPOTENCY_STORE')
+    if not path or not isinstance(path, str):
+        return
+    error = _import_error(path)
+    if error:
+        yield Finding(
+            CRITICAL, 'idempotency.store-unimportable',
+            f"REMOTE_MODEL_IDEMPOTENCY_STORE '{path}' cannot be imported.",
+            error + ' Every door built with idempotency=True refuses to start '
+            'rather than keep answers per process, which would run a retried '
+            'write twice behind several workers.')
+
+
+#: The stores that need REMOTE_MODEL_REDIS_URL and the redis package.
+REDIS_STORES = ('remote_framework.redis.RedisNonceStore',
+                'remote_framework.redis.RedisIdempotencyStore')
+
+
+def _redis_stores(audit):
+    return [name for name in ('REMOTE_MODEL_SIGNATURE_NONCE_STORE',
+                              'REMOTE_MODEL_IDEMPOTENCY_STORE')
+            if audit.value(name) in REDIS_STORES]
+
+
+@check
+def redis_stores_are_usable(audit):
+    using = _redis_stores(audit)
+    if not using:
+        return
+    named = ' and '.join(using)
+    if not audit.value('REMOTE_MODEL_REDIS_URL'):
+        yield Finding(
+            CRITICAL, 'redis.no-url',
+            f'{named} {_plural(len(using), "names a Redis store", "name Redis stores")}, '
+            f'but REMOTE_MODEL_REDIS_URL is not set.',
+            'The store cannot be built, so what uses it refuses to start.',
+            'Set REMOTE_MODEL_REDIS_URL, e.g. EnvSecret("REDIS_URL"), to a '
+            'redis:// or rediss:// URL.')
+    try:
+        importlib.import_module('redis')
+    except ImportError:
+        yield Finding(
+            CRITICAL, 'redis.not-installed',
+            f'{named} {_plural(len(using), "names a Redis store", "name Redis stores")}, '
+            f'but the redis package is not installed.',
+            'The store cannot be built, so what uses it refuses to start.',
+            "pip install 'remote-framework[redis]'")
+
+
+@check
+def redis_traffic_is_encrypted(audit):
+    if not _redis_stores(audit) or audit.profile_name == 'dev':
+        return
+    url = audit.value('REMOTE_MODEL_REDIS_URL')
+    if not isinstance(url, str) or is_ref(url):
+        return          # behind a reference: not read just to look at the scheme
+    host = urlparse(url).hostname or ''
+    if url.startswith('redis://') and host not in ('localhost', '127.0.0.1', '::1'):
+        yield Finding(
+            WARNING, 'redis.plaintext',
+            f'REMOTE_MODEL_REDIS_URL reaches {host} without TLS.',
+            'Its password and every nonce and kept answer cross the network in '
+            'clear. Whoever can rewrite that traffic can mark a fresh nonce as '
+            'seen, or answer a write with something it never returned.',
+            'Use rediss:// if the Redis offers TLS.')
 
 
 @check
@@ -1365,6 +1441,13 @@ def trace_propagation_is_off(audit):
 
 
 # --- HELPERS ----------------------------------------------------------------
+
+def _password_in(url):
+    try:
+        return bool(urlparse(url).password)
+    except ValueError:
+        return False
+
 
 def _import_error(dotted_path):
     """Return why ``dotted_path`` cannot be imported, or ``''``."""

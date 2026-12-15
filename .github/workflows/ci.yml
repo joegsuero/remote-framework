@@ -56,6 +56,18 @@ jobs:
           - python-version: "3.11"
             django-version: "6.1"
 
+    # A real Redis, so tests/core/test_redis.py checks against the server the
+    # stores will meet in production, not only against fakeredis.
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 2s --health-retries 15
+    env:
+      REMOTE_TEST_REDIS_URL: redis://localhost:6379/0
+
     steps:
       - uses: actions/checkout@v4
 
@@ -692,6 +704,37 @@ jobs:
           from remote_framework.backends.grpc_url import is_grpc_url
           assert not is_grpc_url("https://catalogo/api") and is_grpc_url("grpcs://c:1")
           print("gRPC is absent, says how to install it, and HTTP does not need it")
+          PY
+
+      - name: The Redis stores say which extra they need, and work with it
+        # remote_framework.redis imports without redis, so a settings module
+        # naming it loads; building a store is what needs the extra. Then the
+        # extra itself, in its own environment: the store is built and checked
+        # against a fake server, so no Redis is needed here.
+        run: |
+          /tmp/core/bin/python - <<'PY'
+          from remote_framework.exceptions import ConfigurationError
+          from remote_framework.redis import RedisNonceStore
+          try:
+              RedisNonceStore(url="redis://cache:6379/0")
+          except ConfigurationError as exc:
+              assert "remote-framework[redis]" in str(exc), exc
+              print("the Redis stores are absent, and say how to install them")
+          else:
+              raise SystemExit("a Redis store was built without redis")
+          PY
+          python -m venv /tmp/withredis
+          /tmp/withredis/bin/python -m pip install --quiet --upgrade pip
+          /tmp/withredis/bin/python -m pip install --quiet "$(ls dist/*.whl)[redis]" fakeredis
+          /tmp/withredis/bin/python - <<'PY'
+          import fakeredis
+          from remote_framework.redis import RedisIdempotencyStore, RedisNonceStore
+          server = fakeredis.FakeServer()
+          nonces = RedisNonceStore(client=fakeredis.FakeRedis(server=server))
+          assert nonces.add_if_new("n", 60) and not nonces.add_if_new("n", 60)
+          kept = RedisIdempotencyStore(client=fakeredis.FakeRedis(server=server))
+          assert kept.begin("k", "f") == ("new", None)
+          print("the redis extra installs, and its stores share what they keep")
           PY
 
       - name: PyJWT must stay optional

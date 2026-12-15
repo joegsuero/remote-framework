@@ -21,7 +21,7 @@ import json
 import logging
 import uuid
 
-from .config import SETTINGS
+from .config import SETTINGS, instance_from_setting
 from .context import (
     CORRELATION_HEADER,
     TENANT_HEADER,
@@ -257,10 +257,18 @@ class RemoteSignatureMiddleware:
         if not request.path.startswith(self.prefixes):
             return self.get_response(request)
 
+        from .handler import HandlerError
         try:
             request.signed_by = self.verifier.verify(
                 request.method, request.get_full_path(), request.headers,
                 request.body)
+        except HandlerError as e:
+            # The shared nonce store did not answer: refuse, and say why,
+            # rather than a 500 or a request served without the replay check.
+            signature_logger.error('Refused a request to %s: %s', request.path, e)
+            from django.http import HttpResponse
+            return HttpResponse(json.dumps({'detail': str(e)}), status=e.status,
+                                content_type='application/json')
         except SecurityError as e:
             signature_logger.warning(
                 'Refused an unsigned or invalid request to %s: %s',
@@ -274,17 +282,5 @@ class RemoteSignatureMiddleware:
 
 
 def _build_nonce_store():
-    """The replay store named by settings, or the in-process default."""
-    path = SETTINGS.get_value('REMOTE_MODEL_SIGNATURE_NONCE_STORE')
-    if not path:
-        return None
-    import importlib
-
-    module_path, _, name = path.rpartition('.')
-    try:
-        return getattr(importlib.import_module(module_path), name)()
-    except (ImportError, AttributeError, ValueError) as e:
-        raise ConfigurationError(
-            f"Could not build the nonce store '{path}': {e}. Falling back "
-            f"silently would leave replay protection weaker than configured."
-        ) from e
+    """The replay store named by settings, or ``None`` for the in-process default."""
+    return instance_from_setting('REMOTE_MODEL_SIGNATURE_NONCE_STORE')

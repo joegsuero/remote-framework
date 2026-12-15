@@ -172,6 +172,10 @@ class _Door:
             except SecurityError as error:
                 logger.warning('Refused %s: %s', path, error)
                 raise _Refused(grpc.StatusCode.UNAUTHENTICATED, str(error))
+            except HandlerError as error:
+                logger.error('Refused %s: %s', path, error)
+                raise _Refused(CODE_FOR_STATUS.get(error.status, grpc.StatusCode.INTERNAL),
+                               str(error))
         try:
             message = message_class.FromString(raw)
         except Exception as error:      # DecodeError, whatever the runtime calls it
