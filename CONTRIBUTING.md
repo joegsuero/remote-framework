@@ -91,8 +91,8 @@ If you are unsure whether something fits, open an issue before writing it.
 
 ## Reporting a security issue
 
-Please do not open a public issue. Email the maintainer instead, and give a
-description of the class of problem plus enough detail to reproduce it.
+Please do not open a public issue: report it privately, as
+[SECURITY.md](SECURITY.md) says.
 
 The known gaps are listed under "Known limitations" in
 [CHANGELOG.md](CHANGELOG.md); those are tracked, not news.

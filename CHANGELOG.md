@@ -323,6 +323,17 @@ what they are.
 
 ### Changed
 
+- **The README is the package's page, and short.** It opened with a
+  hand-written `RemoteModel` and `mock_remote_model`, repeated a settings
+  table that had fallen behind `config.py`, and ran to 1,246 lines. It now
+  opens with a contract, serves, calls and tests it in a minute, lists what
+  production needs, and links the documentation for the rest. Its examples
+  run in `tests/test_docs.py`, and its links are absolute, since PyPI shows
+  it away from the repository.
+- **`mock_remote_model()` warns that it is leaving** (`DeprecationWarning`,
+  pointing at the test that called it), as the testing guide already said:
+  it interprets filters itself, so a test can pass against behaviour the
+  service does not have. `fake()` replaces it; it is removed in 0.6.0.
 - **The distribution is `remote-framework`**, and the repository
   `joegsuero/remote-framework`. `django-remote-framework` no longer described
   a library that serves FastAPI, Flask and gRPC as much as Django; it was
@@ -473,6 +484,10 @@ what they are.
 
 ### Added
 
+- **Project policy for a published package**: `SECURITY.md` (private
+  reporting through GitHub, supported versions, response time), Dependabot
+  for the dependencies and the actions, issue and pull-request templates,
+  and a versions-and-deprecations policy in the release guide.
 - **Authorization by caller, in the contract.** `class X(Resource,
   callers=[...])` names the identities that may call every operation and
   action of a resource; a mapping names them per operation (and must name

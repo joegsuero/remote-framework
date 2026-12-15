@@ -1,0 +1,19 @@
+name: Proposal
+description: Something the library should do
+labels: [proposal]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are building, and where the library gets in the way. Not the solution yet.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: |
+        Some things are declined on purpose (a GraphQL backend, service discovery,
+        a gateway, joins across services): see "What it is not" in
+        https://joegsuero.github.io/remote-framework/#introduction

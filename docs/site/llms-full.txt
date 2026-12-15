@@ -1700,6 +1700,8 @@ proves the workflow's identity to PyPI, so no API token is stored anywhere.
    `gh-pages`, folder `/`. The site appears at
    `https://joegsuero.github.io/remote-framework/` on the next push
    to `master` that touches `docs/`.
+6. **Security reports**: *Settings → Code security → Private vulnerability
+   reporting*: enable. `SECURITY.md` sends reporters there.
 
 ## Cutting the release
 
@@ -1751,6 +1753,29 @@ python -m venv /tmp/check && /tmp/check/bin/pip install "remote-framework[fastap
 - **Does not promise**: API stability until 1.0. A `0.x` minor version may
   change the API, and says so in its CHANGELOG. The
   [known limits](production.md#known-limits) are known, not solved.
+
+## Versions and deprecations
+
+How this library changes once it is published, so that a service can pin it
+with confidence:
+
+- **Before 1.0** (now), a minor version (`0.6.0`) may change the API; a patch
+  version (`0.5.1`) only fixes. Pin `remote-framework~=0.5.0` for fixes alone.
+- **From 1.0**, [semantic versioning](https://semver.org): a breaking change
+  waits for the next major version.
+- **Nothing is removed without a warning first.** What is leaving raises a
+  `DeprecationWarning` for at least one minor version, naming what replaces
+  it, and the changelog lists it under **Deprecated** before it appears under
+  **Removed**. `mock_remote_model()` is the one leaving now: it warns in
+  0.5.0 and goes in 0.6.0.
+- **Security fixes** go to the latest minor version (and, from 1.0, the one
+  before it). See [SECURITY.md](https://github.com/joegsuero/remote-framework/blob/master/SECURITY.md).
+- **Python and Django versions** follow their own support windows: one that
+  reaches its end of life may be dropped in the next minor version, and the
+  changelog says so.
+
+A contract has its own rules for change, independent of the library's version:
+[Evolving contracts](evolving-contracts.md).
 
 
 <!-- reference.md -->

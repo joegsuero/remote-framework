@@ -20,6 +20,7 @@ are kept for one version for the tests that use them.
 
 import contextlib
 import json as _json
+import warnings
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -323,7 +324,16 @@ def mock_remote_model(model_class, seed_data=None):
         with mock_remote_model(ProductoRemoto, seed_data=[...]) as backend:
             products = ProductoRemoto.objects.all()
             assert len(products) == len(seed_data)
+
+    Deprecated: it interprets filters itself rather than running the
+    server's code, so a test can pass against behaviour production does not
+    have. ``fake()`` does not; this goes in the next minor version.
     """
+    warnings.warn(
+        'mock_remote_model() interprets filters itself, so a test can pass against '
+        'behaviour the real service does not have, and it is removed in the next minor '
+        'version. Use remote_framework.testing.fake(Service), which runs the server\'s own '
+        'code.', DeprecationWarning, stacklevel=3)
     backend = MockBackend()
     if seed_data:
         backend.seed(model_class.__name__, seed_data)

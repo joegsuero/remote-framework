@@ -186,3 +186,32 @@ class TestTheExamples:
             again = pedidos.create(total=Decimal('12.50'), idempotency_key='checkout-41')
             assert first.id == again.id
             assert len(list(pedidos.objects.all())) == 1
+
+
+class TestTheReadme:
+    """The README is the package's page on PyPI: its examples run too."""
+
+    def test_its_examples_run(self, tmp_path):
+        source = (ROOT / 'README.md').read_text(encoding='utf-8')
+        contract, serve, call, test = re.findall(r'^```python\n(.*?)^```', source, re.S | re.M)
+        # The client needs a running service; it is compiled, and the fake
+        # that follows runs the same calls against the server's code.
+        compile(call, 'README.md', 'exec')
+        script = tmp_path / 'readme.py'
+        script.write_text('\n'.join([
+            'from remote_framework import configure',
+            "configure(REMOTE_MODEL_SIGNING_KEYS={'orders': 'k' * 32})",
+            contract, serve, test]), encoding='utf-8')
+        environment = {k: v for k, v in os.environ.items()
+                       if k != 'DJANGO_SETTINGS_MODULE' and not k.startswith('REMOTE_')}
+        done = subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=environment,
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr[-3000:]
+
+    def test_every_link_is_absolute(self):
+        # PyPI renders the README away from the repository: a relative link
+        # there leads nowhere.
+        source = (ROOT / 'README.md').read_text(encoding='utf-8')
+        relative = [target for target in re.findall(r'\]\(([^)]+)\)', source)
+                    if not target.startswith(('https://', 'http://', '#'))]
+        assert relative == []

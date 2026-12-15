@@ -1,0 +1,39 @@
+name: Bug
+description: Something the library does that the documentation says it should not
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security problem goes to a private report instead:
+        https://github.com/joegsuero/remote-framework/security/advisories/new
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: The documentation page that says what should happen helps.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: The smallest code that shows it
+      description: |
+        A contract and a `fake()` usually reproduce it without a network:
+        https://joegsuero.github.io/remote-framework/#testing
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: remote doctor
+      description: The output of `remote doctor --settings <your settings>`. It never prints secrets.
+      render: text
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      placeholder: remote-framework 0.5.0, Python 3.12, Django 5.2 / FastAPI 0.115
+    validations:
+      required: true
