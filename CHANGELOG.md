@@ -168,6 +168,14 @@ what they are.
 
 ### Security
 
+- **Auth-method credentials rotate without a restart.** `token`, `basic`,
+  `jwt` and `oauth2` read their secrets once, when the backend was built, so
+  a rotated token or password reached a running service only with a
+  restart -- and a team that has to restart to rotate rotates less. They now
+  keep the reference and resolve it on each request, through its cache, as
+  request signing always did; they are still read once at build time, so a
+  missing secret fails at startup naming it. A reference in a model's
+  `remote_auth_config` no longer reaches the header as its `repr`.
 - **Credentials in URLs are redacted from every log record and exception
   the library writes.** A token in a query string, or the signature of a
   presigned URL followed through a redirect, was logged at debug on every

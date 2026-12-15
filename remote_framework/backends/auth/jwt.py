@@ -1,6 +1,6 @@
 import time
 
-from .base import BaseAuth
+from .base import BaseAuth, Credential, raw_setting
 from .exceptions import AuthError
 
 
@@ -26,6 +26,12 @@ class JWTAuth(BaseAuth):
     Autenticación JWT (JSON Web Token)
     """
 
+    #: Resolved on each use, so a rotated secret needs no restart. ``token``
+    #: is replaced by a refresh, and holds the configured one until then.
+    token = Credential()
+    secret_key = Credential()
+    password = Credential()
+
     def __init__(self, token=None, secret_key=None, algorithm='HS256',
                  refresh_url=None, login_url=None, username=None,
                  password=None, **kwargs):
@@ -41,7 +47,7 @@ class JWTAuth(BaseAuth):
 
         # Configuración por defecto desde settings
         if not self.secret_key:
-            self.secret_key = self.settings.get_value('REMOTE_MODEL_JWT_SECRET_KEY', None)
+            self.secret_key = raw_setting(self.settings, 'REMOTE_MODEL_JWT_SECRET_KEY')
         if not self.refresh_url:
             self.refresh_url = self.settings.get_value('REMOTE_MODEL_JWT_REFRESH_URL', None)
 

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="0aba95515766a7e68a261747af00b1d6da316c6314ef3eb59f3354f927aec4c5">
+<meta name="docs-source-digest" content="ea74f2bf29b4918660f5ec4dbe7e6fbdda82d0345e15278b66d2c5537860987e">
 <meta name="description" content="Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2073,9 +2073,11 @@ stays out of the repository and every image built from it:</p>
 <p>A reference that cannot be read stops the service at startup with a
 <code>ConfigurationError</code> naming it. Later, a failed re-read keeps the last good
 value and logs a warning: an outage of the secret store does not become an
-outage of every service. Auth-method credentials (<code>token</code>, <code>basic</code>, <code>jwt</code>,
-<code>oauth2</code>) are read once, when the backend is built: rotating them needs a
-restart. Signing keys rotate live.</p>
+outage of every service. Every credential rotates live: signing keys, and
+the auth methods&rsquo; (<code>token</code>, <code>basic</code>, <code>jwt</code>, <code>oauth2</code>) too, which resolve
+their references on each request through the reference&rsquo;s cache &ndash; a
+rotation lands within one <code>ttl</code> (5 minutes for Vault and AWS, 1 for a file,
+at once for an environment variable).</p>
 <h2 id="production-shared-stores">Shared stores</h2>
 <p>Two things are remembered per process by default:</p>
 <ul>
@@ -2313,8 +2315,6 @@ surprise:</p>
 <ul>
 <li>Nonce and idempotency stores are per process until you name shared ones
   (<a href="#production-shared-stores">above</a>).</li>
-<li>Auth-method credentials are read once per backend: rotate with a restart.
-  Signing keys rotate live.</li>
 <li>Traffic through a proxy is not address-pinned: the proxy resolves the
   name. Under <code>internal</code> the environment&rsquo;s proxy is ignored unless
   <code>REMOTE_MODEL_TRUST_ENV_PROXIES = True</code>.</li>

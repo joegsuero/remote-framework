@@ -48,6 +48,7 @@ from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_struct
 from ..signing import RequestSigner
 from ..tls import RotationWatcher, TLSConfig
 from ..transport import install as install_pinning
+from .auth.base import raw_setting
 from .base import BaseBackend
 from .http_transport import REQUESTS_CONNECTION_EXCEPTIONS, RequestsTransport  # noqa: F401
 
@@ -110,8 +111,10 @@ class HttpBackend(RequestPolicy, BaseBackend):
             'REMOTE_MODEL_BASE_URL', base_url, default='')
         self.auth_method = self._get_config_value(
             'REMOTE_MODEL_AUTH_METHOD', auth_method, default='none')
-        self.auth_config = self._get_config_value(
-            'REMOTE_MODEL_AUTH_CONFIG', auth_config, default={})
+        # As written: a secret reference in it stays one, so the auth method
+        # resolves it per request and a rotated credential needs no restart.
+        self.auth_config = (auth_config if auth_config is not None
+                            else raw_setting(self.config, 'REMOTE_MODEL_AUTH_CONFIG', {}))
 
         # Security posture. `require_https` stays honoured when set explicitly;
         # left unset, the profile decides.

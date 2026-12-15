@@ -123,9 +123,11 @@ instead, and restore from the copy.
 - The default nonce store is per-process, so behind several workers a replay
   landing on another worker is not seen as one. `DjangoCacheNonceStore` with a
   shared cache fixes it, but has to be configured.
-- Auth-method credentials (`token`, `basic`, `jwt`, `oauth2`) are resolved
-  once, when the backend is built. Only request signing picks up a rotated
-  secret without a restart.
+- Auth-method credentials (`token`, `basic`, `jwt`, `oauth2`) are
+  `Credential` attributes: they keep the secret reference and resolve it on
+  each read, as signing does, so a rotation needs no restart. They are still
+  read once while the backend is built (`check_credentials`), so a missing
+  secret fails at startup.
 - Traffic that leaves through a proxy is not address-pinned: the proxy
   resolves the name itself. Under `internal` the environment's proxy is
   ignored and an explicit one refused, unless

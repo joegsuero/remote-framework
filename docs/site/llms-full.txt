@@ -1414,9 +1414,11 @@ stays out of the repository and every image built from it:
 A reference that cannot be read stops the service at startup with a
 `ConfigurationError` naming it. Later, a failed re-read keeps the last good
 value and logs a warning: an outage of the secret store does not become an
-outage of every service. Auth-method credentials (`token`, `basic`, `jwt`,
-`oauth2`) are read once, when the backend is built: rotating them needs a
-restart. Signing keys rotate live.
+outage of every service. Every credential rotates live: signing keys, and
+the auth methods' (`token`, `basic`, `jwt`, `oauth2`) too, which resolve
+their references on each request through the reference's cache -- a
+rotation lands within one `ttl` (5 minutes for Vault and AWS, 1 for a file,
+at once for an environment variable).
 
 ## Shared stores
 
@@ -1630,8 +1632,6 @@ surprise:
 
 - Nonce and idempotency stores are per process until you name shared ones
   ([above](#shared-stores)).
-- Auth-method credentials are read once per backend: rotate with a restart.
-  Signing keys rotate live.
 - Traffic through a proxy is not address-pinned: the proxy resolves the
   name. Under `internal` the environment's proxy is ignored unless
   `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.

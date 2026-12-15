@@ -81,7 +81,11 @@ def get_auth_method(method_name=None, **kwargs):
     """Return a configured auth *instance* for ``method_name``."""
     auth_class = get_auth_class(method_name)
     try:
-        return auth_class(**kwargs)
+        auth = auth_class(**kwargs)
+        checking = getattr(auth, 'check_credentials', None)
+        if checking is not None:
+            checking()
+        return auth
     except AuthError:
         raise
     except Exception as e:

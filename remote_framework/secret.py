@@ -34,12 +34,11 @@ value is reused for ``ttl`` seconds and then re-read. If the re-read fails, the
 last good value keeps being served and the failure is logged: a secret store
 outage must not become an outage of every service that reads from it.
 
-**Rotation reaches the signing path without a rebuild.** The signer and the
-verifier hold the reference and resolve it per request -- through the cache,
-so it costs a dictionary lookup -- which is what lets a rotated signing key
-take effect within one ``ttl``. Auth-method credentials are read once, when the
-backend is built; a bearer credential that rotates belongs in
-``REMOTE_MODEL_TOKEN_FILE``, which is re-read on every fetch.
+**Rotation reaches every credential without a rebuild.** The signer, the
+verifier and the auth methods (``token``, ``basic``, ``jwt``, ``oauth2``, see
+``backends.auth.base.Credential``) hold the reference and resolve it per
+request -- through the cache, so it costs a dictionary lookup -- which is
+what lets a rotated key, token or password take effect within one ``ttl``.
 """
 
 import json

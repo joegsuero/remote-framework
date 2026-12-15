@@ -1,6 +1,6 @@
 import base64
 
-from .base import BaseAuth
+from .base import BaseAuth, Credential, raw_setting
 
 
 class BasicAuth(BaseAuth):
@@ -8,15 +8,16 @@ class BasicAuth(BaseAuth):
     Autenticación HTTP Basic Auth
     """
 
+    #: Resolved on each request, so a rotated password needs no restart.
+    username = Credential()
+    password = Credential()
+
     def __init__(self, username=None, password=None, **kwargs):
         super().__init__(**kwargs)
-        self.username = username or self.config.get('username')
-        self.password = password or self.config.get('password')
-
-        if not self.username:
-            self.username = self.settings.get_value('REMOTE_MODEL_BASIC_USERNAME', '')
-        if not self.password:
-            self.password = self.settings.get_value('REMOTE_MODEL_BASIC_PASSWORD', '')
+        self.username = (username or self.config.get('username')
+                         or raw_setting(self.settings, 'REMOTE_MODEL_BASIC_USERNAME', ''))
+        self.password = (password or self.config.get('password')
+                         or raw_setting(self.settings, 'REMOTE_MODEL_BASIC_PASSWORD', ''))
 
     def get_headers(self):
         if self.username and self.password:
