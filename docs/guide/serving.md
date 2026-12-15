@@ -10,7 +10,8 @@ uses; nothing about the contract or its callers changes with it.
 | Door | Framework | Import |
 |:--|:--|:--|
 | `contract_router(service, stores, ...)` | FastAPI | `remote_framework.fastapi` (`fastapi` extra) |
-| `wsgi_app(service, stores, ...)` | Flask, or any WSGI app or server | `remote_framework.wsgi` (core) |
+| `contract_blueprint(service, stores, ...)` | Flask | `remote_framework.flask` (`flask` extra) |
+| `wsgi_app(service, stores, ...)` | Any WSGI app or server | `remote_framework.wsgi` (core) |
 | `asgi_app(service, stores, ...)` | Starlette, or any ASGI app or server | `remote_framework.asgi` (core) |
 | `serve(service, **querysets)` | Django (with DRF) | `remote_framework.server` (`server` extra) |
 | `grpc_server(service, stores, address, ...)` | gRPC, beside any of them | `remote_framework.grpc_server` (`grpc` extra) |
@@ -28,6 +29,21 @@ Every door takes the same keyword arguments:
 A door checks what it can **when it is built**: a missing store, a missing
 action, a column that cannot hold what the contract says. Every problem is
 reported at once, before the first request.
+
+### The same pieces in every framework
+
+Whichever framework a service uses, it gets the same five pieces, built on
+the same rules:
+
+| | FastAPI | Flask | Django | Any ASGI or WSGI app |
+|:--|:--|:--|:--|:--|
+| Serve a contract | `contract_router` | `contract_blueprint` | `serve` | `asgi_app`, `wsgi_app` |
+| Call a service | `Depends(remote_client(Catalog))` | `remote_client(Catalog)` | `RemoteModel(contract=...)`, `client(Catalog)` | `client(Catalog)` |
+| Deadline, context and signature on your own routes | the `remote_framework.asgi` middlewares | `RemoteFramework(app)` | the `remote_framework.middleware` middlewares | the `asgi` or `wsgi` middlewares |
+| Another service's errors answered with the right status | `install_error_handlers(app)` | `RemoteFramework(app)` | not yet | not yet |
+| A fake in place of a service, in tests | `remote_client(..., backend=...)` | `remote.override(...)` | `with fake(Catalog):` | `fake(Catalog).backend()` |
+
+[Testing](testing.md#testing-your-own-service) shows the last row.
 
 ## FastAPI
 
@@ -54,23 +70,57 @@ describes them. A route of yours calls another service through
 another service's errors into the right status in your own routes
 ([Calling](calling.md#errors)).
 
-## Flask, or any WSGI server
+## Flask
 
 ```python
 from flask import Flask
+from remote_framework.flask import RemoteFramework, contract_blueprint
+from remote_framework.secret import EnvSecret
 from remote_framework.serving import signed
-from remote_framework.wsgi import wsgi_app
-from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
-flask_app = Flask(__name__)
-flask_app.wsgi_app = DispatcherMiddleware(flask_app.wsgi_app, {
-    "/api": wsgi_app(Orders, {"Order": orders_store}, authenticate=signed(),
-                     hooks={"Order": {"create": place_order}},
-                     actions={"Order": {"cancel": cancel}}),
-})
+app = Flask(__name__)
+app.config["REMOTE_MODEL_SIGNING_KEYS"] = {"shop": EnvSecret("SHOP_TO_ORDERS_KEY")}
+RemoteFramework(app)
+
+app.register_blueprint(
+    contract_blueprint(Orders, {"Order": orders_store}, authenticate=signed(),
+                       hooks={"Order": {"create": place_order}},
+                       actions={"Order": {"cancel": cancel}}),
+    url_prefix="/api",
+)
 ```
 
-`asgi_app` is the same for an ASGI application:
+`RemoteFramework(app)` is the extension, once per app (or
+`remote.init_app(app)` in an application factory). It configures the library
+from every `REMOTE_MODEL_*` key and `REMOTE_SERVICES` in `app.config`,
+refusing a misspelt one; wraps `app.wsgi_app` in the deadline and context
+middlewares, and the signature one with `signatures=True`
+([below](#your-own-routes-the-middlewares)); and answers another service's
+errors in your own views ([Calling](calling.md#errors)). Each part can be
+turned off: `context=False`, `deadline=False`, `error_handlers=False`. The
+settings are process-wide, as Django's are, so two apps in one process that
+give the same setting different values are refused.
+
+The blueprint authenticates in one of three ways, and one has to be chosen:
+`authenticate=` as for any door, `before_request=[...]` with Flask functions
+that return a response to refuse a caller (`remote_framework.flask.signed()`
+is one; whoever a function leaves in `g.remote_caller` is the caller), or
+`anonymous=True`. `<prefix>/_health` answers without authentication, for a
+probe.
+
+## Any WSGI server
+
+```python
+from remote_framework.serving import signed
+from remote_framework.wsgi import wsgi_app
+
+application = wsgi_app(Orders, {"Order": orders_store}, authenticate=signed(),
+                       actions={"Order": {"cancel": cancel}})
+```
+
+Serve `application` with gunicorn or any WSGI server, or mount it beside an
+app with werkzeug's `DispatcherMiddleware`. `asgi_app` is the same for an
+ASGI application:
 `app.mount("/api", asgi_app(Catalog, {"Product": store}, authenticate=signed()))`.
 
 ## Django
@@ -118,7 +168,8 @@ framework:
 | Framework | Import | Install |
 |:--|:--|:--|
 | Any ASGI app: FastAPI, Starlette, Litestar, Quart | `remote_framework.asgi` | `app.add_middleware(RemoteContextMiddleware)`, or `app = RemoteContextMiddleware(app)` |
-| Any WSGI app: Flask, Bottle, Pyramid | `remote_framework.wsgi` | `app.wsgi_app = RemoteContextMiddleware(app.wsgi_app)` |
+| Flask | `remote_framework.flask` | `RemoteFramework(app)` installs the deadline and context middlewares, and the signature one with `signatures=True` |
+| Any WSGI app: Bottle, Pyramid, Flask by hand | `remote_framework.wsgi` | `app.wsgi_app = RemoteContextMiddleware(app.wsgi_app)` |
 | Django | `remote_framework.middleware` | `MIDDLEWARE = ["remote_framework.middleware.RemoteContextMiddleware", ...]` |
 
 Put the signature middleware outermost, because it reads the body to check

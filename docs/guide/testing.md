@@ -115,6 +115,15 @@ def test_placing_an_order_reserves_the_stock(client):            # FastAPI TestC
         assert inventory.client().Stock.get("TRN-1").reserved == 1
 ```
 
+The clients a framework hands your code take a fake's backend in place of
+the real one, without touching the code under test:
+
+| Framework | Put the fake in place |
+|:--|:--|
+| FastAPI | `remote_client(Catalog, backend=catalog.async_backend(versioned=False))`, or FastAPI's `app.dependency_overrides` |
+| Flask | `with remote.override(Catalog, catalog.backend(versioned=False)):`, where `remote` is the app's `RemoteFramework` |
+| Django | `with fake(Catalog):` attaches to every `RemoteModel` of the service |
+
 A store you write yourself should pass `tests/conformance/` from the
 library's repository, which every built-in server, store and fake passes.
 

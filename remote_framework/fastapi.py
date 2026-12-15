@@ -192,39 +192,14 @@ def install_error_handlers(app):
     """
     from fastapi.responses import JSONResponse
 
-    from .deadlines import DeadlineExceeded
-    from .exceptions import (
-        RemoteAPIError,
-        RemoteConflict,
-        RemoteConnectionError,
-        RemoteNotFound,
-        RemoteServerError,
-        RemoteTimeout,
-        RemoteValidationError,
-    )
-    from .resilience import CircuitOpen
+    from .inbound import remote_error_answer, remote_error_kinds
 
-    def answer(status, detail):
-        async def handler(request, error):
-            body = detail(error) if callable(detail) else {'detail': detail}
-            return JSONResponse(status_code=status, content=body)
-        return handler
+    async def handler(request, error):
+        status, body = remote_error_answer(error)
+        return JSONResponse(status_code=status, content=body)
 
-    def by_field(error):
-        errors = error.error_dict
-        return {'detail': errors if isinstance(errors, dict) and errors else str(error)}
-
-    for kind, status, detail in (
-            (RemoteValidationError, 400, by_field),
-            (RemoteNotFound, 404, 'Not found.'),
-            (RemoteConflict, 409, lambda e: {'detail': str(e)}),
-            (RemoteTimeout, 504, 'A service this one depends on did not answer in time.'),
-            (DeadlineExceeded, 504, 'The request ran out of time.'),
-            (RemoteConnectionError, 503, 'A service this one depends on is unavailable.'),
-            (RemoteServerError, 503, 'A service this one depends on is unavailable.'),
-            (CircuitOpen, 503, 'A service this one depends on is unavailable.'),
-            (RemoteAPIError, 502, 'A service this one depends on refused the request.')):
-        app.add_exception_handler(kind, answer(status, detail))
+    for kind in remote_error_kinds():
+        app.add_exception_handler(kind, handler)
     return app
 
 

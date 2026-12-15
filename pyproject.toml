@@ -79,6 +79,8 @@ async = ["httpcore[asyncio]>=1.0"]
 sqlalchemy = ["SQLAlchemy>=2.0"]
 # Serve and call contracts from a FastAPI app (remote_framework.fastapi).
 fastapi = ["fastapi>=0.100", "httpcore[asyncio]>=1.0"]
+# Serve and call contracts from a Flask app (remote_framework.flask).
+flask = ["flask>=2.2"]
 # Serve and call contracts over gRPC (remote_framework.grpc_server and the gRPC
 # backend), with messages built from the contract in memory: no protoc.
 grpc = ["grpcio>=1.60", "protobuf>=5.26"]

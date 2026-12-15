@@ -59,6 +59,14 @@ class TestTheRequestContext:
     def test_a_missing_correlation_id_is_generated(self):
         assert len(inbound.context_for(headers()).correlation_id) == 32
 
+    def test_a_missing_correlation_id_keeps_the_one_already_in_force(self):
+        # A context middleware in front of a door generated it for this very
+        # request and echoes it: a second one would tag the handler's logs
+        # with an id the caller is never told.
+        with request_context(correlation_id='from-the-middleware'):
+            assert inbound.context_for(headers()).correlation_id == 'from-the-middleware'
+            assert inbound.context_for(headers(X_Correlation_Id='abc')).correlation_id == 'abc'
+
     def test_identity_headers_are_not_believed_by_default(self):
         # X-User-Id: 1 is an impersonation primitive for any service that
         # takes it at face value.
@@ -152,3 +160,14 @@ class TestTheSignatureGate:
 
         _, (status, body) = gate.check('POST', '/api/x/', '/api/x/', self.signed(), b'{}')
         assert status == 503 and 'did not answer' in body['detail']
+
+
+class TestAnsweringForAnotherService:
+    def test_an_error_that_is_not_another_services_has_no_answer(self):
+        assert inbound.remote_error_answer(ValueError('ours')) is None
+
+    def test_the_most_specific_kind_answers(self):
+        # RemoteUnavailable is a RemoteAPIError too: first match would make
+        # an outage a 502, the caller of this service's fault.
+        from remote_framework.exceptions import RemoteUnavailable
+        assert inbound.remote_error_answer(RemoteUnavailable('down', 503))[0] == 503
