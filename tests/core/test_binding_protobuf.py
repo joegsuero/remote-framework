@@ -1,8 +1,6 @@
 """The protobuf binding: messages from the contract, numbers from the lock (ADR-025)."""
 import datetime
 import json
-import subprocess
-import sys
 import uuid
 from decimal import Decimal
 from typing import Optional
@@ -23,6 +21,24 @@ from remote_framework.binding.protobuf import (  # noqa: E402
 from remote_framework.exceptions import ConfigurationError, ContractError  # noqa: E402
 
 UTC = datetime.timezone.utc
+
+
+def compile_proto(root, name, capfd):
+    """Compile ``root/name`` with protoc, as a user's build would, or fail with its words.
+
+    In this process: ``python -m grpc_tools.protoc`` in a subprocess compiled
+    the file and then, now and again, aborted on its way out in gRPC's event
+    engine (``epoll_wait error: Bad file descriptor``, exit -6) -- a failure
+    of the interpreter's shutdown, not of the file, that turned CI red.
+    """
+    from pathlib import Path
+
+    import grpc_tools
+    from grpc_tools import protoc
+    include = str(Path(grpc_tools.__file__).parent / '_proto')
+    code = protoc.main(['protoc', f'-I{root}', f'-I{include}', f'--python_out={root}', name])
+    assert code == 0, capfd.readouterr().err
+    assert (root / name.replace('.proto', '_pb2.py')).exists()
 
 
 def catalogo(*extra, drop=()):
@@ -195,16 +211,11 @@ class TestMessagesOfTheContract:
         assert '  Envio envio = 2;\n  repeated Paso pasos = 3;' in text
         assert 'rpc RastrearPedido(RastrearPedidoRequest) returns (Envio);' in text
 
-    def test_protoc_compiles_it(self, tmp_path):
+    def test_protoc_compiles_it(self, tmp_path, capfd):
         pytest.importorskip('grpc_tools')
-        import grpc_tools
         (tmp_path / 'pedidos').mkdir()
         (tmp_path / 'pedidos' / 'v1.proto').write_text(to_proto(pedidos(), make_lock(pedidos())))
-        include = str(__import__('pathlib').Path(grpc_tools.__file__).parent / '_proto')
-        result = subprocess.run(
-            [sys.executable, '-m', 'grpc_tools.protoc', f'-I{tmp_path}', f'-I{include}',
-             f'--python_out={tmp_path}', 'pedidos/v1.proto'], capture_output=True, text=True)
-        assert result.returncode == 0, result.stderr
+        compile_proto(tmp_path, 'pedidos/v1.proto', capfd)
 
     def test_a_record_holding_them_round_trips_at_any_depth(self, b):
         pedido = contract_of(pedidos()).resource('Pedido')
@@ -258,7 +269,7 @@ class TestMessagesOfTheContract:
 
 
 class TestTheProtoFile:
-    def test_it_is_stable_and_protoc_compiles_it(self, tmp_path):
+    def test_it_is_stable_and_protoc_compiles_it(self, tmp_path, capfd):
         tools = pytest.importorskip('grpc_tools')
         assert tools
         lock = make_lock(catalogo(drop=['lote']), make_lock(catalogo()))
@@ -267,10 +278,4 @@ class TestTheProtoFile:
         assert 'reserved 5;' in text and 'google.protobuf.Timestamp alta = 4;' in text
         (tmp_path / 'catalogo').mkdir()
         (tmp_path / 'catalogo' / 'v1.proto').write_text(text)
-        import grpc_tools
-        include = str(__import__('pathlib').Path(grpc_tools.__file__).parent / '_proto')
-        result = subprocess.run(
-            [sys.executable, '-m', 'grpc_tools.protoc', f'-I{tmp_path}', f'-I{include}',
-             f'--python_out={tmp_path}', 'catalogo/v1.proto'],
-            capture_output=True, text=True)
-        assert result.returncode == 0, result.stderr
+        compile_proto(tmp_path, 'catalogo/v1.proto', capfd)
