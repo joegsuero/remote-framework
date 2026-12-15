@@ -18,6 +18,12 @@ what they are.
 
 ### Fixed
 
+- **Calling an action on a record of the generated client no longer loses
+  the write in silence.** A record is an instance of the declared resource,
+  so `record.cancel()` ran the declaration's `...` body: it returned `None`
+  and sent nothing. It now raises a `TypeError` that says to call
+  `client.Order.cancel(<pk>, ...)`, or the action of a
+  `RemoteModel(contract=...)` instance, which does send it.
 - **A configured nonce store protects every door, not only Django's
   middleware.** `REMOTE_MODEL_SIGNATURE_NONCE_STORE` was read by
   `RemoteSignatureMiddleware` alone: `signed()` for the WSGI, ASGI, FastAPI and

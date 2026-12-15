@@ -132,6 +132,19 @@ class TestActions:
         assert keyed.path == '/v1/productos/1/rebajar/' and 'Idempotency-Key' in keyed.headers
         assert 'Idempotency-Key' not in plain.headers
 
+    def test_an_action_called_on_a_record_says_how_instead_of_doing_nothing(
+            self, catalogo, remote):
+        # A record is an instance of the declaration, so it has the method.
+        # Its body is `...`: run, it returned None and sent nothing, and the
+        # write the caller thought it made was lost without a word.
+        record = remote.Producto.get(1)
+        before = len(catalogo.calls)
+
+        with pytest.raises(TypeError, match=r'client\.Producto\.rebajar\(<pk>, \.\.\.\)'):
+            record.rebajar(porcentaje=10)
+        assert len(catalogo.calls) == before
+        assert remote.Producto.get(1).precio == Decimal('9.99')
+
     def test_wrong_parameters_never_leave(self, catalogo, remote):
         with pytest.raises(InvalidFilter, match='missing: porcentaje'):
             remote.Producto.rebajar(1)

@@ -42,6 +42,7 @@ section 9.
 import datetime
 import decimal
 import enum
+import functools
 import inspect
 import math
 import re
@@ -1052,8 +1053,22 @@ def action(_function=None, *, idempotent=False, callers=None):
                         '@action(idempotent=True)')
 
     def mark(function):
-        function.__remote_action__ = {'idempotent': idempotent, 'callers': callers}
-        return function
+        # A record the generated client answers is an instance of the
+        # resource, so it has this method. Kept as written, calling it on a
+        # record ran the `...` body: it returned None and sent nothing, and a
+        # write was lost without a word. Its signature stays the declared
+        # one (functools.wraps), which is all the contract reads.
+        @functools.wraps(function)
+        def declared_only(self, *args, **kwargs):
+            owner = type(self).__name__
+            raise TypeError(
+                f'{owner}.{function.__name__}() is an action of the contract: it is '
+                f'declared here and run by the server, and calling it on a record sends '
+                f'nothing. Call it through the client, '
+                f'client.{owner}.{function.__name__}(<pk>, ...), or on an instance of a '
+                f'RemoteModel(contract=...).')
+        declared_only.__remote_action__ = {'idempotent': idempotent, 'callers': callers}
+        return declared_only
     return mark
 
 
