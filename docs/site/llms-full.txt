@@ -1625,6 +1625,47 @@ sys.exit(1 if report.failed(strict=True) else 0)
 - **gRPC**: commit the lock in the same change as the contract; a server and
   a client with different locks refuse to start rather than misread data.
 
+## Performance
+
+`python benchmarks/load.py` measures the same record reached several ways:
+the handler alone (what the library costs, with no network), then HTTP and
+gRPC over loopback, from one thread and from eight, with and without request
+signing. On a 2-CPU Linux VM, Python 3.13, client and servers in one process
+(December 2026):
+
+| Path | Threads | Requests/s | p50 ms | p95 ms | p99 ms |
+|:--|--:|--:|--:|--:|--:|
+| handler.get (no network) | 1 | 49,273 | 0.01 | 0.02 | 0.04 |
+| HTTP get | 1 | 554 | 1.71 | 2.34 | 3.79 |
+| HTTP get | 8 | 525 | 11.82 | 17.86 | 21.76 |
+| HTTP list, 50 records | 1 | 343 | 2.80 | 3.82 | 5.58 |
+| HTTP get, signed | 1 | 535 | 1.75 | 2.54 | 3.58 |
+| HTTP get, signed | 8 | 413 | 13.66 | 19.57 | 24.06 |
+| gRPC get | 1 | 922 | 1.00 | 1.53 | 2.78 |
+| gRPC get | 8 | 1,050 | 7.21 | 11.65 | 15.18 |
+| gRPC get, signed | 1 | 795 | 1.19 | 1.67 | 2.65 |
+| gRPC get, signed | 8 | 910 | 8.58 | 12.85 | 16.63 |
+
+How to read it:
+
+- **The library's own work is about 0.02 ms a request**: parsing the key,
+  reading the store, checking the record against the contract and building
+  its wire form. What a request costs is the network stack around it.
+- **The HTTP rows are the standard library's WSGI server**, which opens a
+  connection per request and serves it in a thread. A production server with
+  keep-alive (gunicorn, uvicorn) does not pay for a new connection each time;
+  it was not measured here, so measure yours.
+- **gRPC is about twice as fast** for one record: one long-lived HTTP/2
+  connection and a binary message.
+- **Signing costs 0.05 to 0.2 ms** per request at the median, for an HMAC
+  on each side and a nonce check, and more with eight threads; a Redis nonce
+  store adds one round trip to Redis.
+- With eight threads on two cores, throughput stays flat and latency grows:
+  the machine is saturated, client and servers together.
+
+Run it where you deploy, against your own stores; the script prints the
+machine it ran on.
+
 ## Known limits
 
 Read these before going live; each is a choice or an open item, not a

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="c2badbb35d498f577d6b57b522a61d20798487c82ac5af4aa5bdd0a65b3837f9">
+<meta name="docs-source-digest" content="ae133a2acd530676c9c5e2ae0f2ab5e94073cc209b45a30d1a5f36b59bd08729">
 <meta name="description" content="Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -425,7 +425,7 @@ pre,.scroll{overflow-x:auto}
   <aside class="side" aria-label="Contents">
     <label for="find" class="sr">Filter the contents</label>
     <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
-    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask-or-any-wsgi-server">Flask, or any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-mock_remote_model-is-on-its-way-out">mock_remote_model is on its way out</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
+    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask-or-any-wsgi-server">Flask, or any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-mock_remote_model-is-on-its-way-out">mock_remote_model is on its way out</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
   </aside>
   <main>
     <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
@@ -2309,6 +2309,125 @@ configuration it builds at startup:</p>
 <li><strong>gRPC</strong>: commit the lock in the same change as the contract; a server and
   a client with different locks refuse to start rather than misread data.</li>
 </ul>
+<h2 id="production-performance">Performance</h2>
+<p><code>python benchmarks/load.py</code> measures the same record reached several ways:
+the handler alone (what the library costs, with no network), then HTTP and
+gRPC over loopback, from one thread and from eight, with and without request
+signing. On a 2-CPU Linux VM, Python 3.13, client and servers in one process
+(December 2026):</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Path</th>
+<th style="text-align: right;">Threads</th>
+<th style="text-align: right;">Requests/s</th>
+<th style="text-align: right;">p50 ms</th>
+<th style="text-align: right;">p95 ms</th>
+<th style="text-align: right;">p99 ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">handler.get (no network)</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">49,273</td>
+<td style="text-align: right;">0.01</td>
+<td style="text-align: right;">0.02</td>
+<td style="text-align: right;">0.04</td>
+</tr>
+<tr>
+<td style="text-align: left;">HTTP get</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">554</td>
+<td style="text-align: right;">1.71</td>
+<td style="text-align: right;">2.34</td>
+<td style="text-align: right;">3.79</td>
+</tr>
+<tr>
+<td style="text-align: left;">HTTP get</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">525</td>
+<td style="text-align: right;">11.82</td>
+<td style="text-align: right;">17.86</td>
+<td style="text-align: right;">21.76</td>
+</tr>
+<tr>
+<td style="text-align: left;">HTTP list, 50 records</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">343</td>
+<td style="text-align: right;">2.80</td>
+<td style="text-align: right;">3.82</td>
+<td style="text-align: right;">5.58</td>
+</tr>
+<tr>
+<td style="text-align: left;">HTTP get, signed</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">535</td>
+<td style="text-align: right;">1.75</td>
+<td style="text-align: right;">2.54</td>
+<td style="text-align: right;">3.58</td>
+</tr>
+<tr>
+<td style="text-align: left;">HTTP get, signed</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">413</td>
+<td style="text-align: right;">13.66</td>
+<td style="text-align: right;">19.57</td>
+<td style="text-align: right;">24.06</td>
+</tr>
+<tr>
+<td style="text-align: left;">gRPC get</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">922</td>
+<td style="text-align: right;">1.00</td>
+<td style="text-align: right;">1.53</td>
+<td style="text-align: right;">2.78</td>
+</tr>
+<tr>
+<td style="text-align: left;">gRPC get</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,050</td>
+<td style="text-align: right;">7.21</td>
+<td style="text-align: right;">11.65</td>
+<td style="text-align: right;">15.18</td>
+</tr>
+<tr>
+<td style="text-align: left;">gRPC get, signed</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">795</td>
+<td style="text-align: right;">1.19</td>
+<td style="text-align: right;">1.67</td>
+<td style="text-align: right;">2.65</td>
+</tr>
+<tr>
+<td style="text-align: left;">gRPC get, signed</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">910</td>
+<td style="text-align: right;">8.58</td>
+<td style="text-align: right;">12.85</td>
+<td style="text-align: right;">16.63</td>
+</tr>
+</tbody>
+</table></div>
+<p>How to read it:</p>
+<ul>
+<li><strong>The library&rsquo;s own work is about 0.02 ms a request</strong>: parsing the key,
+  reading the store, checking the record against the contract and building
+  its wire form. What a request costs is the network stack around it.</li>
+<li><strong>The HTTP rows are the standard library&rsquo;s WSGI server</strong>, which opens a
+  connection per request and serves it in a thread. A production server with
+  keep-alive (gunicorn, uvicorn) does not pay for a new connection each time;
+  it was not measured here, so measure yours.</li>
+<li><strong>gRPC is about twice as fast</strong> for one record: one long-lived HTTP/2
+  connection and a binary message.</li>
+<li><strong>Signing costs 0.05 to 0.2 ms</strong> per request at the median, for an HMAC
+  on each side and a nonce check, and more with eight threads; a Redis nonce
+  store adds one round trip to Redis.</li>
+<li>With eight threads on two cores, throughput stays flat and latency grows:
+  the machine is saturated, client and servers together.</li>
+</ul>
+<p>Run it where you deploy, against your own stores; the script prints the
+machine it ran on.</p>
 <h2 id="production-known-limits">Known limits</h2>
 <p>Read these before going live; each is a choice or an open item, not a
 surprise:</p>

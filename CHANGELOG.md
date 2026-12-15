@@ -484,6 +484,10 @@ what they are.
 
 ### Added
 
+- **A load benchmark**, `benchmarks/load.py`: the handler alone, then HTTP
+  and gRPC over loopback, from one and eight threads, signed and not, with
+  p50/p95/p99. Its numbers and how to read them are in the production guide;
+  `tests/test_benchmarks.py` keeps the script running.
 - **Project policy for a published package**: `SECURITY.md` (private
   reporting through GitHub, supported versions, response time), Dependabot
   for the dependencies and the actions, issue and pull-request templates,
