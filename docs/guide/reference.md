@@ -150,8 +150,8 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.models` | `RemoteModel` (`django` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
-| `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)` |
-| `remote_framework.asgi` | `asgi_app(...)`, the same arguments |
+| `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (WSGI) |
+| `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler` |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |

@@ -15,11 +15,15 @@ is here, once:
   decided should be unauthenticated is the failure this library exists to
   prevent. :func:`signed` builds an ``authenticate`` that checks the HMAC
   signature of :mod:`remote_framework.signing`, with the body in hand.
-- **The ambient context** the Django middlewares install: the deadline (the
-  tighter of the caller's and ``REMOTE_MODEL_DEADLINE``), the correlation id
-  (echoed back), the caller's trace, and tenant and user from headers only
-  when ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` says a gateway vouches for
-  them.
+- **The ambient context** every framework's middlewares install, by the
+  same rules (:mod:`remote_framework.inbound`): the deadline (the tighter of
+  the caller's and ``REMOTE_MODEL_DEADLINE``), the correlation id (echoed
+  back), the caller's trace, and tenant and user from headers only when
+  ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` says a gateway vouches for them.
+- **Behind a signature middleware** (:class:`remote_framework.asgi.RemoteSignatureMiddleware`
+  or its WSGI twin), the door takes the key id the middleware verified
+  (:attr:`Request.signed_by`) instead of verifying the same request again: a
+  second check would find the nonce already spent and refuse it as a replay.
 
 The rules of the resource itself are the
 :class:`~remote_framework.handler.ResourceHandler`'s (ADR-013). ADR-014 has the
@@ -30,23 +34,15 @@ import contextlib
 import json
 import logging
 import re
-import uuid
 from dataclasses import dataclass, field
 from urllib.parse import parse_qsl, urlencode
 
+from . import inbound
 from .binding.rest import HEALTH_PATH, QueryRefused, parse_list
 from .config import SETTINGS
-from .context import (
-    CORRELATION_HEADER,
-    TENANT_HEADER,
-    USER_HEADER,
-    calling_as,
-    current_context,
-    reset_context,
-    set_context,
-)
+from .context import calling_as
 from .contract import ServiceSpec, contract_of
-from .deadlines import DEADLINE_HEADER, Deadline, deadline, parse_deadline_header
+from .deadlines import deadline
 from .exceptions import ConfigurationError, SecurityError
 from .handler import (
     ContractViolation,
@@ -57,7 +53,6 @@ from .handler import (
     deprecation_headers,
 )
 from .idempotency import store_for
-from .observability import get_instrumentation
 from .openapi import collection_path
 
 logger = logging.getLogger('remote_framework.server')
@@ -95,6 +90,10 @@ class Request:
     root: str = ''
     #: Who :func:`authenticate` said the caller is, once it has.
     identity: object = None
+    #: The key id a signature middleware in front of the door already verified,
+    #: or ``None``. Set by the door from what the middleware left in the ASGI
+    #: scope or the WSGI environ -- never from a header the caller wrote.
+    signed_by: object = None
 
     @property
     def full_path(self):
@@ -162,6 +161,11 @@ def signed(keys=None, max_age=None, nonce_store=None):
         nonce_store=nonce_store)
 
     def authenticate(request):
+        if request.signed_by:
+            # Verified already, by the signature middleware in front of this
+            # door. Verifying again would find the nonce spent and refuse a
+            # good request as a replay.
+            return request.signed_by
         return verifier.verify(request.method, request.full_path,
                                request.headers, request.body)
     return authenticate
@@ -256,6 +260,10 @@ class ContractApp:
         # and the answer says nothing the OpenAPI document does not.
         if request.path == HEALTH_PATH and request.method in ('GET', 'HEAD'):
             return Response(200, self.health())
+        if self.authenticate is None and request.identity is None:
+            # Anonymous, as far as this door is concerned, but a signature
+            # middleware in front may have said who it is.
+            request.identity = request.signed_by
         if self.authenticate is not None:
             try:
                 request.identity = self.authenticate(request)
@@ -274,7 +282,7 @@ class ContractApp:
         # FastAPI dependency) -- never a header.
         with self.ambient(request) as context, calling_as(request.identity):
             response = self._route(request)
-        header = _setting('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
+        header = inbound.correlation_header()
         if header:
             response.headers.append((header, context.correlation_id))
         response.headers.extend(deprecation_headers(self.spec))
@@ -286,22 +294,17 @@ class ContractApp:
         id, the authenticated caller, a trusted tenant), the caller's trace, and
         the tighter of its deadline and this service's own. Yields the context.
         """
-        context = current_context().merge(
-            correlation_id=(request.headers.get(_setting(
-                'REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER))
-                or uuid.uuid4().hex),
-            user_id=_user(request), tenant=_tenant(request))
-        token = set_context(context)
-        try:
-            with get_instrumentation().extract(request.headers):
-                budget = _deadline(request)
-                if budget is None:
+        # What this process authenticated wins over any header.
+        user = request.identity if isinstance(request.identity, str) and request.identity \
+            else None
+        context = inbound.context_for(request.headers, user_id=user)
+        with inbound.serving(context, request.headers):
+            budget = inbound.deadline_for(request.headers)
+            if budget is None:
+                yield context
+            else:
+                with deadline(budget):
                     yield context
-                else:
-                    with deadline(budget):
-                        yield context
-        finally:
-            reset_context(token)
 
     def _route(self, request):
         handler = self._collections.get(request.path)
@@ -387,39 +390,6 @@ class ContractApp:
 
 
 # --- helpers -----------------------------------------------------------------
-
-def _setting(name, default):
-    return SETTINGS.get_value(name, default=default)
-
-
-def _trusted(request, setting, default):
-    if not _setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False):
-        return None
-    return request.headers.get(_setting(setting, default)) or None
-
-
-def _user(request):
-    # What this process authenticated wins over any header.
-    if isinstance(request.identity, str) and request.identity:
-        return request.identity
-    return _trusted(request, 'REMOTE_MODEL_USER_HEADER', USER_HEADER)
-
-
-def _tenant(request):
-    return _trusted(request, 'REMOTE_MODEL_TENANT_HEADER', TENANT_HEADER)
-
-
-def _deadline(request):
-    """The tighter of the caller's budget and this service's own, or ``None``."""
-    inbound = parse_deadline_header(request.headers.get(
-        _setting('REMOTE_MODEL_DEADLINE_HEADER', DEADLINE_HEADER)))
-    local = _setting('REMOTE_MODEL_DEADLINE', None)
-    if inbound is None:
-        return None if local is None else Deadline.after(float(local))
-    if local is None:
-        return inbound
-    return min((inbound, Deadline.after(float(local))), key=lambda d: d.remaining())
-
 
 def _json_body(request):
     content_type = request.headers.get('content-type', '').split(';')[0].strip().lower()

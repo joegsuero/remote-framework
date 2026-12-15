@@ -1,5 +1,9 @@
 """Django middleware: what crosses the process boundary, and what must not.
 
+The rules are :mod:`remote_framework.inbound`'s, shared with the ASGI and WSGI
+middlewares (:mod:`remote_framework.asgi`, :mod:`remote_framework.wsgi`) and
+the contract doors; these classes only read a Django request into them.
+
 This is the half that turns a local budget into a *propagated* one. The client
 side sends what is left of its budget on every request; this reads it back on
 the receiving service and installs it, so any call that service makes in turn
@@ -19,31 +23,35 @@ the behaviour you had before deadlines existed.
 
 import json
 import logging
-import uuid
 
-from .config import SETTINGS, instance_from_setting
-from .context import (
-    CORRELATION_HEADER,
-    TENANT_HEADER,
-    USER_HEADER,
-    current_context,
-    reset_context,
-    set_context,
-)
-from .deadlines import DEADLINE_HEADER, Deadline, deadline, parse_deadline_header
-from .exceptions import ConfigurationError, SecurityError
-from .observability import get_instrumentation
-from .signing import DEFAULT_MAX_AGE, SignatureVerifier
+from . import inbound
+from .config import SETTINGS
+from .context import current_context
+from .deadlines import deadline
 
 logger = logging.getLogger('remote_framework.deadlines')
 #: Signature refusals are a different thing to look for than a deadline being
 #: installed, and somebody filtering for one should not get the other.
-signature_logger = logging.getLogger('remote_framework.signing')
+signature_logger = inbound.signature_logger
 
 
 def _header_key(header_name):
     """Django's WSGI spelling of a header name."""
     return 'HTTP_' + header_name.upper().replace('-', '_')
+
+
+class _MetaHeaders:
+    """``request.META`` read by header name, as :mod:`remote_framework.inbound` asks.
+
+    Not ``request.headers``: these middlewares have always read ``META``, and a
+    test or a WSGI layer that sets ``HTTP_*`` keys directly must keep working.
+    """
+
+    def __init__(self, meta):
+        self.meta = meta
+
+    def get(self, name, default=None):
+        return self.meta.get(_header_key(name), default) if name else default
 
 
 class RemoteDeadlineMiddleware:
@@ -65,27 +73,15 @@ class RemoteDeadlineMiddleware:
 
     @property
     def header_name(self):
-        return SETTINGS.get_value('REMOTE_MODEL_DEADLINE_HEADER',
-                                  default=DEADLINE_HEADER)
+        return inbound.deadline_header()
 
     @property
     def local_budget(self):
-        return SETTINGS.get_value('REMOTE_MODEL_DEADLINE', default=None)
+        return inbound.local_budget()
 
     def deadline_for(self, request):
         """The budget this request runs under, or ``None``."""
-        inbound = parse_deadline_header(
-            request.META.get(_header_key(self.header_name)))
-        local = self.local_budget
-
-        if inbound is None:
-            return None if local is None else Deadline.after(float(local))
-        if local is None:
-            return inbound
-        # `set_deadline` keeps the tighter of the two; handing it both is
-        # enough, and keeps the rule in one place.
-        return min((inbound, Deadline.after(float(local))),
-                   key=lambda d: d.remaining())
+        return inbound.deadline_for(_MetaHeaders(request.META))
 
     def __call__(self, request):
         budget = self.deadline_for(request)
@@ -143,19 +139,14 @@ class RemoteContextMiddleware:
 
     def get_correlation_id(self, request):
         """Tie this request's logs to the caller's. Generated when absent."""
-        inbound = self._header(request, 'REMOTE_MODEL_CORRELATION_HEADER',
-                               CORRELATION_HEADER)
-        return inbound or uuid.uuid4().hex
+        return inbound.correlation_id_for(_MetaHeaders(request.META))
 
     def get_user_id(self, request):
         """The authenticated user, as a string, or ``None``."""
         user = getattr(request, 'user', None)
         if user is not None and getattr(user, 'is_authenticated', False):
             return str(user.pk)
-        if self._setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False):
-            return self._header(request, 'REMOTE_MODEL_USER_HEADER',
-                                USER_HEADER)
-        return None
+        return inbound.trusted_user(_MetaHeaders(request.META))
 
     def get_tenant(self, request):
         """The tenant being served, or ``None``.
@@ -167,10 +158,7 @@ class RemoteContextMiddleware:
         tenant = getattr(request, 'tenant', None)
         if tenant is not None:
             return str(getattr(tenant, 'pk', tenant))
-        if self._setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False):
-            return self._header(request, 'REMOTE_MODEL_TENANT_HEADER',
-                                TENANT_HEADER)
-        return None
+        return inbound.trusted_tenant(_MetaHeaders(request.META))
 
     def get_backend_overrides(self, request):
         """Backend arguments this request needs, e.g. a per-tenant base URL.
@@ -188,15 +176,10 @@ class RemoteContextMiddleware:
             correlation_id=self.get_correlation_id(request),
             backend=self.get_backend_overrides(request) or None,
         )
-        token = set_context(context)
-        try:
-            with get_instrumentation().extract(request.headers):
-                response = self.get_response(request)
-        finally:
-            reset_context(token)
+        with inbound.serving(context, request.headers):
+            response = self.get_response(request)
 
-        header = self._setting('REMOTE_MODEL_CORRELATION_HEADER',
-                               CORRELATION_HEADER)
+        header = inbound.correlation_header()
         if header and context.correlation_id:
             # Echoed back so the caller can quote it in a bug report.
             response[header] = context.correlation_id
@@ -233,54 +216,29 @@ class RemoteSignatureMiddleware:
 
     def __init__(self, get_response):
         self.get_response = get_response
-        # Raw, so secret references reach the verifier unresolved and a
-        # rotated key is picked up without restarting the process.
-        keys = SETTINGS.get_raw('REMOTE_MODEL_SIGNING_KEYS')
-        if not keys:
-            raise ConfigurationError(
-                'RemoteSignatureMiddleware is installed but '
-                'REMOTE_MODEL_SIGNING_KEYS is empty, so nothing could be '
-                'verified. Configure the keys, or remove the middleware.'
-            )
-        self.prefixes = tuple(
-            SETTINGS.get_value('REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES')
-            or ('/',))
-        self.verifier = SignatureVerifier(
-            keys,
-            max_age=SETTINGS.get_value('REMOTE_MODEL_SIGNATURE_MAX_AGE',
-                                       DEFAULT_MAX_AGE),
-            nonce_store=_build_nonce_store(),
-        )
+        self.gate = inbound.SignatureGate('RemoteSignatureMiddleware')
+        # Kept as attributes, as before the gate held them.
+        self.prefixes = self.gate.prefixes
+        self.verifier = self.gate.verifier
 
     def __call__(self, request):
         request.signed_by = None
-        if not request.path.startswith(self.prefixes):
+        if not self.gate.applies_to(request.path):
             return self.get_response(request)
 
-        from .handler import HandlerError
-        try:
-            request.signed_by = self.verifier.verify(
-                request.method, request.get_full_path(), request.headers,
-                request.body)
-        except HandlerError as e:
-            # The shared nonce store did not answer: refuse, and say why,
-            # rather than a 500 or a request served without the replay check.
-            signature_logger.error('Refused a request to %s: %s', request.path, e)
+        signed_by, refusal = self.gate.check(
+            request.method, request.path, request.get_full_path(), request.headers,
+            request.body)
+        if refusal is not None:
             from django.http import HttpResponse
-            return HttpResponse(json.dumps({'detail': str(e)}), status=e.status,
+            status, detail = refusal
+            return HttpResponse(json.dumps(detail), status=status,
                                 content_type='application/json')
-        except SecurityError as e:
-            signature_logger.warning(
-                'Refused an unsigned or invalid request to %s: %s',
-                request.path, e)
-            from django.http import HttpResponse
-            return HttpResponse(
-                json.dumps({'detail': str(e)}),
-                status=401, content_type='application/json')
-
+        request.signed_by = signed_by
         return self.get_response(request)
 
 
 def _build_nonce_store():
     """The replay store named by settings, or ``None`` for the in-process default."""
+    from .config import instance_from_setting
     return instance_from_setting('REMOTE_MODEL_SIGNATURE_NONCE_STORE')

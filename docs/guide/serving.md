@@ -102,6 +102,56 @@ for a field the contract says is never null, a column shorter than the
 contract's `max_length`, a field with no column. Every problem is one line of
 one `ImproperlyConfigured`.
 
+## Your own routes: the middlewares
+
+A door applies the deadline, the request context and the signature check to
+the contract's routes. The routes your app writes itself get the same three
+from a middleware, with the same rules and the same settings in every
+framework:
+
+| Middleware | What it does |
+|:--|:--|
+| `RemoteSignatureMiddleware` | Refuses a request that is not signed, is stale or was seen before (`401`), for the paths `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` names (default: every path). The key id that signed is the request's `current_caller()`. Refuses to start without `REMOTE_MODEL_SIGNING_KEYS` |
+| `RemoteContextMiddleware` | Adopts the correlation id (or makes one) and echoes it back, continues the caller's trace, and fills the [request context](calling.md#request-context) that the calls your route makes carry on |
+| `RemoteDeadlineMiddleware` | Runs the request under the tighter of the caller's `X-Request-Deadline-Ms` and `REMOTE_MODEL_DEADLINE`, so the calls your route makes get what is left |
+
+| Framework | Import | Install |
+|:--|:--|:--|
+| Any ASGI app: FastAPI, Starlette, Litestar, Quart | `remote_framework.asgi` | `app.add_middleware(RemoteContextMiddleware)`, or `app = RemoteContextMiddleware(app)` |
+| Any WSGI app: Flask, Bottle, Pyramid | `remote_framework.wsgi` | `app.wsgi_app = RemoteContextMiddleware(app.wsgi_app)` |
+| Django | `remote_framework.middleware` | `MIDDLEWARE = ["remote_framework.middleware.RemoteContextMiddleware", ...]` |
+
+Put the signature middleware outermost, because it reads the body to check
+it (and hands the same bytes on), then the context, then the deadline. With
+Starlette's and FastAPI's `add_middleware`, the last one added is the
+outermost:
+
+```python
+from remote_framework.asgi import (
+    RemoteContextMiddleware,
+    RemoteDeadlineMiddleware,
+    RemoteSignatureMiddleware,
+)
+
+app.add_middleware(RemoteDeadlineMiddleware)
+app.add_middleware(RemoteContextMiddleware)
+app.add_middleware(RemoteSignatureMiddleware)      # outermost
+```
+
+A route reads who signed with `current_caller()` from
+`remote_framework.context`, in any framework. The key id is also left where
+each framework keeps such things: `request.state.remote_caller` in Starlette
+and FastAPI, `request.environ["remote.signed_by"]` in a WSGI app, and
+`request.signed_by` in Django. A door or a `contract_router` mounted behind
+the signature middleware takes that caller instead of checking the signature a
+second time, which would find the nonce already spent and refuse the request
+as a replay.
+
+Without the identity headers trusted, the context's user is the key id that
+signed, as in a door. To read the user or the tenant from wherever your app
+keeps them, subclass `RemoteContextMiddleware` and override `get_user_id`,
+`get_tenant` or `get_backend_overrides`.
+
 ## gRPC
 
 The same contract over gRPC, with no `protoc` and no generated code: the
@@ -225,7 +275,8 @@ against ([Who may call](contracts.md#who-may-call)):
 | Door | The caller |
 |:--|:--|
 | `wsgi_app`, `asgi_app`, `grpc_server` | What `authenticate` returned, if it is a string: the key id, with `signed()` |
-| `contract_router` (FastAPI) | `request.state.remote_caller`, which `signed()` sets; a dependency of your own can set it too |
+| `wsgi_app`, `asgi_app` behind `RemoteSignatureMiddleware` | The key id the middleware verified ([Your own routes](#your-own-routes-the-middlewares)) |
+| `contract_router` (FastAPI) | `request.state.remote_caller`, which `signed()` and the ASGI `RemoteSignatureMiddleware` set; a dependency of your own can set it too |
 | `serve()` (Django) | The key id `RemoteSignatureMiddleware` verified, else the pk of the user DRF authenticated |
 | `fake()` | `caller=`, or `served.calling_as(...)` ([Testing](testing.md#what-a-fake-gives-you)) |
 

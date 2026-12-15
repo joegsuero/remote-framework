@@ -491,6 +491,22 @@ what they are.
 
 ### Added
 
+- **The signature, context and deadline middlewares for any ASGI or WSGI
+  app**: `RemoteSignatureMiddleware`, `RemoteContextMiddleware` and
+  `RemoteDeadlineMiddleware` in `remote_framework.asgi` (FastAPI, Starlette,
+  Litestar, Quart) and `remote_framework.wsgi` (Flask, any WSGI app), the
+  same three Django has. Until now only the contract's own routes got the
+  deadline, the request context and the signature check outside Django; an
+  app's own routes got none of them. Their rules live once, in
+  `remote_framework.inbound`, which Django's middlewares, these and every
+  door now share, so no framework can believe a header another refuses.
+  Django's middlewares keep their names, settings and behaviour. The
+  signature middleware reads the body, checks it and hands the same bytes on;
+  the key id that signed is `current_caller()` while the app serves the
+  request, `request.state.remote_caller` in Starlette and FastAPI and
+  `environ['remote.signed_by']` in WSGI. A door or a `contract_router`
+  behind it takes that caller instead of verifying again, which would have
+  found the nonce spent and refused the request as a replay.
 - **A load benchmark**, `benchmarks/load.py`: the handler alone, then HTTP
   and gRPC over loopback, from one and eight threads, signed and not, with
   p50/p95/p99. Its numbers and how to read them are in the production guide;
