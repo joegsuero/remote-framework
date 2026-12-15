@@ -35,7 +35,6 @@ INDEX = CONTEXT / 'INDEX.md'
 #: for it would be a paraphrase of the code, which is the kind of prose that
 #: rots. This list is short on purpose.
 NOT_A_FLOW = {
-    'remote_framework/logging.py',        # a getLogger() wrapper, and says so
     'remote_framework/utils/serializers.py',   # aliases of codec.py, kept for imports
 }
 

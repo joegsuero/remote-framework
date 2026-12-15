@@ -24,7 +24,16 @@ it, and one that did produced a circular import.
 
 
 class RemoteModelException(Exception):
-    """Base exception for all remote model operations."""
+    """Base exception for all remote model operations.
+
+    Its message never carries a credential found in a URL: errors are logged,
+    reported and pasted into issues, and many of them name the URL that
+    failed -- with its query string, and with the presigned target of a
+    redirect. See :mod:`remote_framework.logging`.
+    """
+
+    def __init__(self, *args):
+        super().__init__(*(_redacted(arg) for arg in args))
 
 
 class ObjectDoesNotExist(RemoteModelException):
@@ -112,7 +121,7 @@ class RemoteAPIError(RemoteModelException):
     status_codes = ()
 
     def __init__(self, message, status_code=None, response_data=None):
-        self.message = message
+        self.message = _redacted(message)
         self.status_code = status_code
         self.response_data = response_data
         super().__init__(self.message)
@@ -254,3 +263,11 @@ def exception_for_status(status_code):
     if status_code is not None and 500 <= status_code < 600:
         return RemoteServerError
     return RemoteAPIError
+
+
+def _redacted(value):
+    # Imported here: this module imports nothing at import time, so that
+    # anything may raise its errors without a circular import.
+    from .logging import redact
+    return redact(value)
+

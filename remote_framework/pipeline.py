@@ -35,6 +35,7 @@ from .exceptions import (
     RemoteTimeout,
     SecurityError,
 )
+from .logging import redact
 from .observability import DURATION_METRIC, RETRY_METRIC, Span, get_instrumentation
 from .resilience import CircuitOpen, service_key
 
@@ -249,8 +250,9 @@ class RequestPolicy:
             target = urljoin(current, location)
             approved = self._url_validator.approve_redirect(
                 target, from_url=current)
+            # A redirect's target is where presigned credentials travel.
             logger.debug("Redirect %d: %s %s -> %s",
-                         hop + 1, method, current, target)
+                         hop + 1, method, redact(current), redact(target))
 
             method, kwargs = self._redirect_request(response, method, kwargs)
             kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
@@ -421,17 +423,17 @@ class RequestPolicy:
                 self.auth.authenticate_request(kwargs)
 
                 logger.debug("%s %s (attempt %d/%d)",
-                             method, url, attempt + 1, network_attempts)
+                             method, redact(url), attempt + 1, network_attempts)
 
                 response = yield from self._send(method, url, **kwargs)
 
-                logger.debug("%s %s -> %d", method, url, response.status_code)
+                logger.debug("%s %s -> %d", method, redact(url), response.status_code)
 
                 # 2. Post-check auth expiry (e.g., 401 response)
                 if response.status_code == 401 and auth_retries_left > 0:
                     auth_retries_left -= 1
                     logger.warning(
-                        "Received 401 on %s %s, refreshing auth.", method, url)
+                        "Received 401 on %s %s, refreshing auth.", method, redact(url))
                     self.auth.refresh_auth()  # Attempt refresh
                     self._setup_session_headers()
                     continue  # Retry request, without consuming a network try
@@ -456,7 +458,7 @@ class RequestPolicy:
                 })
                 logger.warning(
                     "Network error on %s %s (attempt %d/%d): %s",
-                    method, url, attempt, network_attempts, e
+                    method, redact(url), attempt, network_attempts, redact(str(e))
                 )
                 # A timeout gets its own type: unlike a refused connection, it
                 # leaves open the possibility that the server did the work and

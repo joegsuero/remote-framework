@@ -39,6 +39,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Path prefixes that require a signature. Default: every path. |
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use ``remote_framework.redis.RedisNonceStore`` there. Every door reads it. |
 | `REMOTE_MODEL_IDEMPOTENCY_STORE` | `None` | Dotted path to the store a door's ``idempotency=True`` keeps answers in. The default is per-process, which behind several workers runs a retried write again; use ``remote_framework.redis.RedisIdempotencyStore`` there. |
+| `REMOTE_MODEL_REDACTED_QUERY_PARAMS` | `None` | Query parameters, beyond the built-in ones (``token``, ``api_key``, ``signature``, ``sig``, ``code`` ...), whose values are masked wherever the library logs a URL or puts one in an exception. |
 | `REMOTE_MODEL_REDIS_URL` | `None` | The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or ``unix://``. It usually carries a password, so prefer a secret reference. |
 | `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of the exponential backoff between retries, in seconds. The actual delay is drawn uniformly from [0, base * 2**attempt] -- full jitter. |
 | `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30.0` | Ceiling for that base, in seconds. |

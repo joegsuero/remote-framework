@@ -162,6 +162,18 @@ what they are.
 
 ### Security
 
+- **Credentials in URLs are redacted from every log record and exception
+  the library writes.** A token in a query string, or the signature of a
+  presigned URL followed through a redirect, was logged at debug on every
+  request, at warning on every retry and inside every connection error --
+  the texts that get pasted into issues. The password in `user:password@` and
+  every query parameter named like a credential (`token`, `api_key`,
+  `X-Amz-Signature`, `sig`, `code` ...) now read `***`;
+  `REMOTE_MODEL_REDACTED_QUERY_PARAMS` adds names, and
+  `remote_framework.logging.RedactingFilter` applies the rule to an
+  application's own handlers. Prose is never touched: only what follows `?`,
+  `&` or `;`. A deprecated service is named by host and port, never by a
+  netloc that could carry userinfo.
 - **Each remote model now has its own backend cache.** Django gives every
   model that inherits `objects` from the abstract `RemoteModel` a shallow
   copy of the manager, and the copy shared the dictionary of cached

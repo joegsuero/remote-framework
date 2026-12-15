@@ -72,7 +72,9 @@ def _warn_if_deprecated(response):
     headers = getattr(response, 'headers', None) or {}
     if not headers.get('deprecation'):
         return
-    host = urlsplit(str(getattr(response, 'url', ''))).netloc
+    # Host and port, never the netloc: a URL's userinfo would be logged.
+    parts = urlsplit(str(getattr(response, 'url', '')))
+    host = (parts.hostname or '') + (f':{parts.port}' if parts.port else '')
     with _DEPRECATIONS_LOCK:
         if host in _DEPRECATIONS_SEEN:
             return

@@ -93,6 +93,10 @@ class RemoteSettings:
     #: The default is per-process, which behind several workers runs a retried
     #: write again; use ``remote_framework.redis.RedisIdempotencyStore`` there.
     REMOTE_MODEL_IDEMPOTENCY_STORE: str = None
+    #: Query parameters, beyond the built-in ones (``token``, ``api_key``,
+    #: ``signature``, ``sig``, ``code`` ...), whose values are masked wherever
+    #: the library logs a URL or puts one in an exception.
+    REMOTE_MODEL_REDACTED_QUERY_PARAMS: list = None
     #: The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or
     #: ``unix://``. It usually carries a password, so prefer a secret reference.
     REMOTE_MODEL_REDIS_URL: str = None

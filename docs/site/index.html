@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="ffdec2406e03898a6e7d3ad4c7b46c654ee4bacb3c89d07df13424121dab8c29">
+<meta name="docs-source-digest" content="c654099f786fe55750e6635442d6d36fb52bbeddf2814fd8b252d36a43bc51c9">
 <meta name="description" content="Serve and call Python microservices from one declared contract: Django, FastAPI, Flask, ASGI and gRPC servers, a typed client, a Django model, test fakes, OpenAPI and protobuf.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2177,6 +2177,21 @@ trace across services, even with no collector. To export spans and metrics:</p>
 metric), and query strings are recorded nowhere. A correlation id
 (<code>X-Correlation-Id</code>) is generated when the caller sent none and echoed back,
 so a user can quote it in a bug report.</p>
+<p><strong>Logs and errors carry no credential from a URL.</strong> Wherever the library puts
+a URL in a log record or an exception &ndash; a debug line, a retry warning, a
+connection error, a redirect &ndash; the password of <code>user:password@host</code> and the
+value of every query parameter named like a credential (<code>token</code>,
+<code>access_token</code>, <code>api_key</code>, <code>signature</code>, <code>X-Amz-Signature</code>, <code>sig</code>, <code>code</code> &hellip;)
+read <code>***</code>. Add your own names in <code>REMOTE_MODEL_REDACTED_QUERY_PARAMS</code>. For
+the application&rsquo;s own records, add the same rule to a handler:</p>
+<div class="hl"><pre><span></span><code><span class="n">LOGGING</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">"version"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span>
+    <span class="s2">"filters"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"redact"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"()"</span><span class="p">:</span> <span class="s2">"remote_framework.logging.RedactingFilter"</span><span class="p">}},</span>
+    <span class="s2">"handlers"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"console"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"class"</span><span class="p">:</span> <span class="s2">"logging.StreamHandler"</span><span class="p">,</span> <span class="s2">"filters"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"redact"</span><span class="p">]}},</span>
+    <span class="s2">"root"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"handlers"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"console"</span><span class="p">],</span> <span class="s2">"level"</span><span class="p">:</span> <span class="s2">"INFO"</span><span class="p">},</span>
+<span class="p">}</span>
+</code></pre></div>
+
 <h2 id="production-ci-gates">CI gates</h2>
 <div class="hl"><pre><span></span><code>pytest<span class="w">                                                       </span><span class="c1"># your tests, with fake() for every service you call</span>
 remote<span class="w"> </span>contract<span class="w"> </span>diff<span class="w"> </span>contracts/catalog.v1.json<span class="w"> </span>contracts.catalog:Catalog
@@ -2226,9 +2241,8 @@ surprise:</p>
 <li>The deadline, request context and trace do not cross a hand-made
   <code>ThreadPoolExecutor</code>, Celery or RQ: use <code>fan_out()</code> or
   <code>capture()</code>/<code>restore()</code>.</li>
-<li><code>remote_framework.logging</code> redacts nothing itself: credentials travel in
-  headers, which are not logged, but a URL with a token in its query string
-  would be logged as is.</li>
+<li>Redaction covers URLs. A credential the application puts in a body, or in
+  a message of its own, is the application&rsquo;s to keep out of its logs.</li>
 </ul></section><section class="doc" data-page="releasing"><a class="raw" href="md/releasing.md">Markdown</a><h1 id="releasing">Releasing 0.5.0</h1>
 <p>How the first release reaches PyPI, what has been verified, and what is
 still the maintainer&rsquo;s to decide. This page is for whoever ships the library.</p>
@@ -2513,6 +2527,11 @@ closest real one; it is never ignored. Each can also be set per service in
 <td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_STORE</code></td>
 <td style="text-align: left;"><code>None</code></td>
 <td style="text-align: left;">Dotted path to the store a door&rsquo;s <code>idempotency=True</code> keeps answers in. The default is per-process, which behind several workers runs a retried write again; use <code>remote_framework.redis.RedisIdempotencyStore</code> there.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_REDACTED_QUERY_PARAMS</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">Query parameters, beyond the built-in ones (<code>token</code>, <code>api_key</code>, <code>signature</code>, <code>sig</code>, <code>code</code> &hellip;), whose values are masked wherever the library logs a URL or puts one in an exception.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_REDIS_URL</code></td>

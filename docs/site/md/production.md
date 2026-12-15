@@ -263,6 +263,23 @@ metric), and query strings are recorded nowhere. A correlation id
 (`X-Correlation-Id`) is generated when the caller sent none and echoed back,
 so a user can quote it in a bug report.
 
+**Logs and errors carry no credential from a URL.** Wherever the library puts
+a URL in a log record or an exception -- a debug line, a retry warning, a
+connection error, a redirect -- the password of `user:password@host` and the
+value of every query parameter named like a credential (`token`,
+`access_token`, `api_key`, `signature`, `X-Amz-Signature`, `sig`, `code` ...)
+read `***`. Add your own names in `REMOTE_MODEL_REDACTED_QUERY_PARAMS`. For
+the application's own records, add the same rule to a handler:
+
+```python
+LOGGING = {
+    "version": 1,
+    "filters": {"redact": {"()": "remote_framework.logging.RedactingFilter"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "filters": ["redact"]}},
+    "root": {"handlers": ["console"], "level": "INFO"},
+}
+```
+
 ## CI gates
 
 ```bash
@@ -317,6 +334,5 @@ surprise:
 - The deadline, request context and trace do not cross a hand-made
   `ThreadPoolExecutor`, Celery or RQ: use `fan_out()` or
   `capture()`/`restore()`.
-- `remote_framework.logging` redacts nothing itself: credentials travel in
-  headers, which are not logged, but a URL with a token in its query string
-  would be logged as is.
+- Redaction covers URLs. A credential the application puts in a body, or in
+  a message of its own, is the application's to keep out of its logs.
