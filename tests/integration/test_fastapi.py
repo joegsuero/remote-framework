@@ -146,6 +146,28 @@ class TestSigned:
             prefix='/api')
         return application
 
+    def test_the_key_id_it_verified_is_who_callers_is_checked_against(self):
+        from remote_framework.fastapi import signed
+        from remote_framework.signing import RequestSigner
+
+        @service(name='despacho', version='v1')
+        class Despacho:
+            class Envio(Resource, operations=['list', 'get'], callers=['pedidos']):
+                id: int = Field(pk=True)
+        application = FastAPI()
+        application.include_router(contract_router(
+            Despacho, {'Envio': MemoryStore(contract_of(Despacho).resource('Envio'),
+                                            [{'id': 1}])},
+            dependencies=[Depends(signed({'pedidos': 's3cret', 'otro': 'other'}))]))
+        client = TestClient(application)
+
+        def get(key_id, secret):
+            headers = RequestSigner(secret, key_id=key_id).headers_for('GET', '/v1/envios/1/',
+                                                                       b'')
+            return client.get('/v1/envios/1/', headers=headers).status_code
+        assert get('pedidos', 's3cret') == 200
+        assert get('otro', 'other') == 403
+
     def test_a_nonce_store_that_cannot_answer_is_a_503_not_a_pass(self):
         from remote_framework.redis import SharedStoreUnavailable
         from remote_framework.signing import RequestSigner

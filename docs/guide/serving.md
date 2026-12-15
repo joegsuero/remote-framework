@@ -215,7 +215,23 @@ A door does not start until it knows how to authenticate:
   authenticates for you.
 
 Signatures carry a timestamp and a nonce. Behind several workers or replicas,
-give `signed(nonce_store=...)` a shared store ([Production](production.md#shared-stores)).
+name a shared nonce store ([Production](production.md#shared-stores)).
+
+What a door authenticated is the **caller** a contract's `callers=` is checked
+against ([Who may call](contracts.md#who-may-call)):
+
+| Door | The caller |
+|:--|:--|
+| `wsgi_app`, `asgi_app`, `grpc_server` | What `authenticate` returned, if it is a string: the key id, with `signed()` |
+| `contract_router` (FastAPI) | `request.state.remote_caller`, which `signed()` sets; a dependency of your own can set it too |
+| `serve()` (Django) | The key id `RemoteSignatureMiddleware` verified, else the pk of the user DRF authenticated |
+| `fake()` | `caller=`, or `served.calling_as(...)` ([Testing](testing.md#what-a-fake-gives-you)) |
+
+An `authenticate` of your own returns the identity as a string -- a SPIFFE ID
+from the peer certificate, a token's subject. Anything else (`True`) admits
+the request without naming a caller, and a resource with `callers=` refuses
+it. `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` makes a gateway's `X-User-Id` the
+request's user, never its caller.
 
 ## Idempotency
 

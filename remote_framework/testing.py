@@ -18,6 +18,7 @@ interpret filters themselves, accept forms the server reads differently, and
 are kept for one version for the tests that use them.
 """
 
+import contextlib
 import json as _json
 from contextlib import contextmanager
 from copy import deepcopy
@@ -470,7 +471,7 @@ class Fake:
     """A contract served from memory. Use :func:`fake`."""
 
     def __init__(self, service, seed=None, generate=None, actions=None, hooks=None,
-                 idempotency=True):
+                 idempotency=True, caller=None):
         from .contract import ServiceSpec, contract_of
         from .handler import MemoryStore
         from .serving import ContractApp
@@ -495,10 +496,23 @@ class Fake:
             store = MemoryStore(resource, seed.get(resource.name, ()),
                                 generate=generate.get(resource.name))
             self._resources[resource.name] = FakeResource(store)
+        #: The identity every request is served as: what ``callers=`` is
+        #: checked against, as a door checks what it authenticated. Assign
+        #: it, or use :meth:`calling_as`, to test another caller.
+        self.caller = caller
         self.app = ContractApp(spec, {name: r.store for name, r in self._resources.items()},
-                               anonymous=True, actions=actions, hooks=hooks,
-                               idempotency=idempotency)
+                               authenticate=lambda request: self.caller,
+                               actions=actions, hooks=hooks, idempotency=idempotency)
         self._attached = []
+
+    @contextlib.contextmanager
+    def calling_as(self, caller):
+        """Serve what runs inside as requests from ``caller`` (``None``: nobody)."""
+        before, self.caller = self.caller, caller
+        try:
+            yield self
+        finally:
+            self.caller = before
 
     def __getattr__(self, name):
         resources = self.__dict__.get('_resources', {})
@@ -598,7 +612,8 @@ def _models_of(service_name):
             if getattr(model, 'remote_service', None) == service_name]
 
 
-def fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True):
+def fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True,
+         caller=None):
     """A fake of ``service``: its contract, served from memory, in process.
 
     Used as a context manager, it attaches to every ``RemoteModel`` declaring
@@ -608,7 +623,10 @@ def fake(service, seed=None, generate=None, actions=None, hooks=None, idempotenc
     fields the server fills in (a creation date). ``actions`` maps a resource
     name to ``{action: implementation}``, as a server takes them. Repeats of
     an ``Idempotency-Key`` write are answered once, as a server answers them.
+    ``caller`` is who every request comes from, for a contract that names its
+    ``callers=``: a resource restricted to ``['tienda']`` answers 401 to a fake
+    with no caller and 403 to ``caller='otro'``, as the real service would.
     """
     return Fake(service, seed=seed, generate=generate, actions=actions, hooks=hooks,
-                idempotency=idempotency)
+                idempotency=idempotency, caller=caller)
 

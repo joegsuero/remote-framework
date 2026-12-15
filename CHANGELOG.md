@@ -459,6 +459,21 @@ what they are.
 
 ### Added
 
+- **Authorization by caller, in the contract.** `class X(Resource,
+  callers=[...])` names the identities that may call every operation and
+  action of a resource; a mapping names them per operation (and must name
+  every one, with `'actions'` as the default for actions); `@action(callers=
+  [...])` narrows one action. Every door -- `serve()`, `contract_router`,
+  `wsgi_app`, `asgi_app`, `grpc_server` and `fake()` -- answers `401` to a
+  request it did not authenticate and `403` to a caller the contract does
+  not name, in the handler, before the record or the body is looked at. The
+  caller is the identity the door verified (the key id that signed, the user
+  DRF authenticated, `request.state.remote_caller` in FastAPI), kept in its
+  own context variable that never travels to the next service and is never
+  read from a header. Exported as `x-remote-callers` on each OpenAPI
+  operation, with its 401 and 403, and read back; `remote contract diff`
+  calls removing a caller or restricting an open operation breaking.
+  `fake(..., caller=...)` and `served.calling_as(...)` test it.
 - **Nonces and idempotency keys shared in Redis** (`redis` extra,
   `remote_framework.redis`). `RedisNonceStore` and `RedisIdempotencyStore`
   are the Django-cache stores over a four-call adapter: `SET NX EX` for an

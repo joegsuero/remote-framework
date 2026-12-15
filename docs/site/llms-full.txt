@@ -506,6 +506,50 @@ client calls it as `orders.Order.cancel(7, reason="...")`
 ([Calling](calling.md#actions)). How the server implements it is in
 [Serving](serving.md#actions).
 
+## Who may call
+
+Authentication says who a request is from; `callers=` says who may make it.
+Without it, a resource serves anyone its door admits. With it, every door
+answers `401` to a request it did not authenticate and `403` to a caller the
+contract does not name -- before looking at the record or the body, so a
+refused caller learns nothing else.
+
+```python run
+@service(name="shipping", version="v1")
+class Shipping:
+    # A list: every operation and action of the resource.
+    class Label(Resource, operations=["list", "get"], callers=["orders", "backoffice"]):
+        id: int = Field(pk=True)
+
+    # A mapping: per operation, and every one has to be named; "actions" is
+    # the default for the actions that do not say.
+    class Shipment(Resource, operations=["list", "get", "create"],
+                   callers={"list": ["orders", "backoffice"], "get": ["orders", "backoffice"],
+                            "create": ["orders"], "actions": ["backoffice"]}):
+        id: int = Field(pk=True)
+        address: str = Field(max_length=200)
+
+        @action(callers=["orders"])           # its own list wins over the resource's
+        def cancel(self) -> "Shipment": ...
+
+        @action()                             # "actions": backoffice only
+        def reroute(self, address: str) -> "Shipment": ...
+
+
+shipment = contract_of(Shipping).resource("Shipment")
+assert shipment.callers_for("create") == {"orders"}
+assert shipment.callers_for(shipment.action("reroute")) == {"backoffice"}
+```
+
+A caller is the identity the door verified: the key id that signed the
+request, the SPIFFE ID of its certificate, the subject of its token
+([Serving](serving.md#authentication)). Never a header a client wrote, and
+never passed on to the next service: each hop checks its own. A mapping that
+leaves an operation or an action out is refused, because what it leaves out
+would be open and nothing would say so. The export carries the list as
+`x-remote-callers` on each operation, and narrowing it is a breaking change
+([Evolving contracts](evolving-contracts.md#the-rule)).
+
 ## What the contract refuses
 
 ```python run
@@ -750,7 +794,23 @@ A door does not start until it knows how to authenticate:
   authenticates for you.
 
 Signatures carry a timestamp and a nonce. Behind several workers or replicas,
-give `signed(nonce_store=...)` a shared store ([Production](production.md#shared-stores)).
+name a shared nonce store ([Production](production.md#shared-stores)).
+
+What a door authenticated is the **caller** a contract's `callers=` is checked
+against ([Who may call](contracts.md#who-may-call)):
+
+| Door | The caller |
+|:--|:--|
+| `wsgi_app`, `asgi_app`, `grpc_server` | What `authenticate` returned, if it is a string: the key id, with `signed()` |
+| `contract_router` (FastAPI) | `request.state.remote_caller`, which `signed()` sets; a dependency of your own can set it too |
+| `serve()` (Django) | The key id `RemoteSignatureMiddleware` verified, else the pk of the user DRF authenticated |
+| `fake()` | `caller=`, or `served.calling_as(...)` ([Testing](testing.md#what-a-fake-gives-you)) |
+
+An `authenticate` of your own returns the identity as a string -- a SPIFFE ID
+from the peer certificate, a token's subject. Anything else (`True`) admits
+the request without naming a caller, and a resource with `callers=` refuses
+it. `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` makes a gateway's `X-User-Id` the
+request's user, never its caller.
 
 ## Idempotency
 
@@ -1091,6 +1151,7 @@ test_a_reservation_takes_units_until_none_are_left()
 | `served.client()`, `served.async_client()` | A generated client wired to it |
 | `served.attach(Model)` / `served.detach()` | Point any other `RemoteModel` at it |
 | `served.calls` | Every request: `method`, `path`, `query`, `body`, `headers` |
+| `fake(..., caller="orders")`, `with served.calling_as("other"):` | Who the requests come from, for a contract with `callers=`: no caller is a `401`, one it does not name a `403`, as on the real service |
 
 ```python run
 with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as served:
@@ -1167,6 +1228,7 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Loosening a bound, a longer `max_length` | Tightening what a written field accepts |
 | Making a read-only field writable | Making a writable field read-only, or newly required |
 | Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
+| Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
 
 Removing a field that was never deprecated fails **even across a major
 version**: deprecate first (`Field(deprecated="use price_net")`), so clients
@@ -1255,6 +1317,8 @@ For **every service** that calls or serves a contract:
       ([Profiles](#choose-a-profile))
 - [ ] Every caller has an identity: one signing key **per pair of services**,
       or mTLS, or a short-lived service token. ([Identity](#identity-between-services))
+- [ ] Every resource that not every caller should reach says who may:
+      `callers=` in the contract. ([Who may call](contracts.md#who-may-call))
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live
@@ -1827,7 +1891,9 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 `RemoteAPIError` is the base of every "the service answered" error, and
 `RemoteConnectionError` of every "it may not have". In a door,
 `remote_framework.handler.InvalidInput({"field": ["message"]})` raised from
-an action or hook is a 400 by field. `remote_framework.redis.SharedStoreUnavailable`
+an action or hook is a 400 by field. A caller the contract's `callers=` does
+not name is a 403 (`handler.NotAllowed`); an unauthenticated one a 401
+(`handler.NotAuthenticated`). `remote_framework.redis.SharedStoreUnavailable`
 is a 503: a shared store that did not answer, so the request was refused.
 
 ## Public API
@@ -1836,7 +1902,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 |:--|:--|
 | `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
-| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True)` |
+| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
 | `remote_framework.models` | `RemoteModel` (`django` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
@@ -1851,6 +1917,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |
 | `remote_framework.concurrency` | `fan_out`, `capture`, `restore` |
+| `remote_framework.context` | `request_context`, `current_context`, `current_caller`, `calling_as` |
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
 | `remote_framework.middleware` | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (Django) |
@@ -1885,7 +1952,10 @@ index of every page, or `llms-full.txt` for all of them in one file.
    outside a local example, and say so when you use them there.
 6. **Secrets are references.** `EnvSecret("NAME")`, never a literal key in
    code or settings. One signing key per pair of services.
-7. **Writes need idempotency keys** when they may be retried:
+7. **Restrict with `callers=`, not in code.** Who may call a resource or an
+   action is part of its contract, checked by every door; do not compare
+   the caller's identity by hand in an action or a hook.
+8. **Writes need idempotency keys** when they may be retried:
    `idempotency_key=f"<what makes it one write>-{id}"`, derived, not random
    per attempt.
 
@@ -1929,6 +1999,9 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | `The seed is not what the service would store:` | A seed record misses or breaks a field | Add the field; a seed is a stored record, nothing fills it in |
 | `The 'internal' profile requires an identity ...` | No signing key, token or client certificate | Give the section a `signing_key` and `signing_key_id` |
 | `<service> <version> has no protobuf lock` | gRPC without the committed lock | `remote contract lock module:Class` and commit the file |
+| `<Resource>.<op> is only for the callers its contract names, and this request was not authenticated as any` | A 401: `callers=` names who may call, and the request carried no identity | Sign the request (a `signing_key` and `signing_key_id`); in a test, `fake(..., caller="<id>")` |
+| `'<id>' is not among the callers the contract of <Resource>.<op> allows` | A 403: authenticated, not named | Add the caller to `callers=` if it should be allowed, which is a contract change; never use another service's key |
+| `callers names who may call some operations, not <op>` | A `callers={...}` mapping leaves an operation out | Name it, with the callers that may call it |
 | `... cannot be the remote model of ...` | A `RemoteModel(contract=...)` body contradicts the contract | Remove the field or attribute named; keep `Meta` and methods |
 
 ## Checking your work

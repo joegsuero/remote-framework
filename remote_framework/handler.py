@@ -29,6 +29,7 @@ import threading
 import uuid
 
 from .binding.rest import Query, parse_value
+from .context import current_caller
 from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of
 from .exceptions import ConfigurationError
 from .wire import record_problems, value_problem
@@ -58,6 +59,18 @@ class InvalidInput(HandlerError):
     def __init__(self, errors):
         super().__init__('; '.join(f'{k}: {" ".join(v)}' for k, v in errors.items()))
         self.errors = errors
+
+
+class NotAuthenticated(HandlerError):
+    """A 401: the contract names who may call this, and the request is from nobody."""
+
+    status = 401
+
+
+class NotAllowed(HandlerError):
+    """A 403: the caller is authenticated, and not one the contract allows here."""
+
+    status = 403
 
 
 class Conflict(HandlerError):
@@ -498,8 +511,34 @@ class ResourceHandler:
 
     # --- reading ---
 
+    def _authorize(self, operation):
+        """Refuse unless the caller may run ``operation`` (a name, or an action).
+
+        Before anything else the operation does: a refused caller learns no
+        more than that it was refused -- not whether the record exists, nor
+        what its body got wrong. The identity is the one the door verified
+        (:func:`~remote_framework.context.current_caller`), never a header.
+        """
+        allowed = self.resource.callers_for(operation)
+        if allowed is None:
+            return
+        what = f"{self.resource.name}.{getattr(operation, 'name', operation)}"
+        caller = current_caller()
+        if caller is None:
+            raise NotAuthenticated(
+                f'{what} is only for the callers its contract names, and this request '
+                f'was not authenticated as any. Sign it, or present the certificate or '
+                f'token this service authenticates.')
+        if caller not in allowed:
+            # The list of who is allowed goes to the log, not to the caller.
+            logger.warning('%s refused to %r: the contract allows %s', what, caller,
+                           ', '.join(sorted(allowed)))
+            raise NotAllowed(f'{caller!r} is not among the callers the contract of '
+                             f'{what} allows.')
+
     def list(self, query):
         """A :class:`Page` for ``query``, cut to the contract's page sizes."""
+        self._authorize('list')
         if 'list' not in self.resource.operations:
             raise HandlerError(f"{self.resource.name} does not allow 'list'")
         limit = (self.resource.page_size if query.limit is None
@@ -509,6 +548,7 @@ class ResourceHandler:
                     query.offset)
 
     def get(self, pk_text):
+        self._authorize('get')
         record = self.store.get(self._pk(pk_text))
         if record is None:
             raise NotFound(self._not_found())
@@ -522,6 +562,7 @@ class ResourceHandler:
         With ``idempotency_key`` the create runs once: a repeat of it gets
         the first answer (ADR-028).
         """
+        self._authorize('create')
         return self._once(idempotency_key, caller, 'create', body,
                           lambda: self._create(body))
 
@@ -533,6 +574,7 @@ class ResourceHandler:
         return self._out(_hooked(hook, (dict(values),), self.store.create))
 
     def update(self, pk_text, body, partial=False):
+        self._authorize('update')
         pk = self._pk(pk_text)
         values = self._in(body, creating=False, partial=partial, pk=pk)
         hook = self.hooks.get('update')
@@ -548,6 +590,7 @@ class ResourceHandler:
                 hook, (dict(record), dict(values)), write)))
 
     def delete(self, pk_text):
+        self._authorize('delete')
         pk = self._pk(pk_text)
         hook = self.hooks.get('delete')
         if hook is None:
@@ -582,6 +625,7 @@ class ResourceHandler:
             spec = self.resource.action(name)
         except KeyError:
             raise NotFound(f'{self.resource.name} has no action {name!r}.')
+        self._authorize(spec)
         pk = self._pk(pk_text)
         return self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
                           lambda: self._act(spec, pk, name, body))

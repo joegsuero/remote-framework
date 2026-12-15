@@ -25,7 +25,10 @@ index of every page, or `llms-full.txt` for all of them in one file.
    outside a local example, and say so when you use them there.
 6. **Secrets are references.** `EnvSecret("NAME")`, never a literal key in
    code or settings. One signing key per pair of services.
-7. **Writes need idempotency keys** when they may be retried:
+7. **Restrict with `callers=`, not in code.** Who may call a resource or an
+   action is part of its contract, checked by every door; do not compare
+   the caller's identity by hand in an action or a hook.
+8. **Writes need idempotency keys** when they may be retried:
    `idempotency_key=f"<what makes it one write>-{id}"`, derived, not random
    per attempt.
 
@@ -69,6 +72,9 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | `The seed is not what the service would store:` | A seed record misses or breaks a field | Add the field; a seed is a stored record, nothing fills it in |
 | `The 'internal' profile requires an identity ...` | No signing key, token or client certificate | Give the section a `signing_key` and `signing_key_id` |
 | `<service> <version> has no protobuf lock` | gRPC without the committed lock | `remote contract lock module:Class` and commit the file |
+| `<Resource>.<op> is only for the callers its contract names, and this request was not authenticated as any` | A 401: `callers=` names who may call, and the request carried no identity | Sign the request (a `signing_key` and `signing_key_id`); in a test, `fake(..., caller="<id>")` |
+| `'<id>' is not among the callers the contract of <Resource>.<op> allows` | A 403: authenticated, not named | Add the caller to `callers=` if it should be allowed, which is a contract change; never use another service's key |
+| `callers names who may call some operations, not <op>` | A `callers={...}` mapping leaves an operation out | Name it, with the callers that may call it |
 | `... cannot be the remote model of ...` | A `RemoteModel(contract=...)` body contradicts the contract | Remove the field or attribute named; keep `Meta` and methods |
 
 ## Checking your work

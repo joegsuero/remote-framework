@@ -12,6 +12,8 @@ For **every service** that calls or serves a contract:
       ([Profiles](#choose-a-profile))
 - [ ] Every caller has an identity: one signing key **per pair of services**,
       or mTLS, or a short-lived service token. ([Identity](#identity-between-services))
+- [ ] Every resource that not every caller should reach says who may:
+      `callers=` in the contract. ([Who may call](contracts.md#who-may-call))
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live

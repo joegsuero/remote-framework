@@ -185,3 +185,49 @@ def context_headers(settings, context=None):
     # convenience fields above it.
     out.update({str(k): str(v) for k, v in context.headers.items()})
     return out
+
+
+# --- WHO IS CALLING THIS SERVICE --------------------------------------------
+#
+# Apart from the request context on purpose: that one travels to every service
+# this one calls, and the caller does not. Each hop has its own -- the service
+# that signed or presented a certificate to *this* one -- and a caller
+# inherited from upstream would let any service act as the first one did.
+
+_current_caller = ContextVar('remote_framework_caller', default=None)
+
+
+def current_caller():
+    """The identity a door verified for the request being served, or ``None``.
+
+    Set by the door that authenticated the request -- the key id that signed
+    it, the SPIFFE ID of its certificate, the subject of its token -- and
+    never read from a header the caller wrote. What a contract's ``callers=``
+    is checked against.
+    """
+    return _current_caller.get()
+
+
+def set_caller(identity):
+    """Make ``identity`` the current caller; a token for :func:`reset_caller`.
+
+    Only a non-empty string is an identity: whatever else an ``authenticate``
+    returned (``True``, a user object) leaves the caller unknown, so a
+    resource that names its callers refuses the request rather than guess.
+    """
+    return _current_caller.set(identity if isinstance(identity, str) and identity
+                               else None)
+
+
+def reset_caller(token):
+    _current_caller.reset(token)
+
+
+@contextmanager
+def calling_as(identity):
+    """Serve what runs inside as a request from ``identity`` (see :func:`set_caller`)."""
+    token = set_caller(identity)
+    try:
+        yield
+    finally:
+        reset_caller(token)

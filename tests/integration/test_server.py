@@ -771,7 +771,7 @@ def test_a_writes_caller_is_who_signed_it_else_the_user():
     anonymous = SimpleNamespace(user=SimpleNamespace(is_authenticated=False), headers={})
 
     assert _once(signed) == {'idempotency_key': 'k', 'caller': 'pedidos'}
-    assert _once(logged)['caller'] == 7
+    assert _once(logged)['caller'] == '7'   # text, as every door's identity is
     assert _once(anonymous)['caller'] is None
 
 
@@ -781,3 +781,34 @@ def test_a_django_store_takes_the_resource_class_as_the_sqlalchemy_store_does(db
     from tests.serverapp.models import Producto as Tabla
 
     assert DjangoStore(Catalogo.Producto, Tabla.objects.all()).resource == PRODUCTO
+
+
+def despacho():
+    @service(name='catalogo', version='v1')
+    class Catalogo:
+        class Producto(Resource, operations=['list', 'get'], callers=['tienda']):
+            id: int = Field(pk=True)
+            sku: str = Field(max_length=20)
+    return Catalogo
+
+
+@pytest.mark.parametrize('key_id, status', [('tienda', 200), ('otro', 403)])
+def test_the_key_id_that_signed_is_who_callers_is_checked_against(
+        settings, mount, key_id, status):
+    # Behind RemoteSignatureMiddleware: the caller is what it verified.
+    from remote_framework.signing import RequestSigner
+    settings.MIDDLEWARE = [*settings.MIDDLEWARE,
+                           'remote_framework.middleware.RemoteSignatureMiddleware']
+    settings.REMOTE_MODEL_SIGNING_KEYS = {'tienda': 'k' * 32, 'otro': 'o' * 32}
+    settings.REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ['/api/']
+    client = mount(despacho())
+    Producto.objects.create(sku='A-1', nombre='x', precio=Decimal('1'), stock=1,
+                            activo=True, ratio=0.5, alta=moment(0))
+    secret = settings.REMOTE_MODEL_SIGNING_KEYS[key_id]
+    headers = RequestSigner(secret, key_id=key_id).headers_for('GET', COLLECTION, b'')
+
+    assert client.get(COLLECTION, headers=headers).status_code == status
+
+
+def test_without_an_identity_a_restricted_resource_is_a_401(mount):
+    assert mount(despacho()).get(COLLECTION).status_code == 401

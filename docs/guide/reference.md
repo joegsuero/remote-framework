@@ -134,7 +134,9 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 `RemoteAPIError` is the base of every "the service answered" error, and
 `RemoteConnectionError` of every "it may not have". In a door,
 `remote_framework.handler.InvalidInput({"field": ["message"]})` raised from
-an action or hook is a 400 by field. `remote_framework.redis.SharedStoreUnavailable`
+an action or hook is a 400 by field. A caller the contract's `callers=` does
+not name is a 403 (`handler.NotAllowed`); an unauthenticated one a 401
+(`handler.NotAuthenticated`). `remote_framework.redis.SharedStoreUnavailable`
 is a 503: a shared store that did not answer, so the request was refused.
 
 ## Public API
@@ -143,7 +145,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 |:--|:--|
 | `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
-| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True)` |
+| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
 | `remote_framework.models` | `RemoteModel` (`django` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
@@ -158,6 +160,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |
 | `remote_framework.concurrency` | `fan_out`, `capture`, `restore` |
+| `remote_framework.context` | `request_context`, `current_context`, `current_caller`, `calling_as` |
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
 | `remote_framework.middleware` | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (Django) |

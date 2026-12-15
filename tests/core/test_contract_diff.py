@@ -6,6 +6,7 @@ teaches everyone to bump the version for nothing, after which the version
 means nothing. So each rule is pinned on its own, and the ones that depend on
 whether the resource accepts writes are pinned both ways.
 """
+import dataclasses
 import random
 import uuid
 from decimal import Decimal
@@ -572,11 +573,9 @@ class TestAsAProperty:
                 continue
             smaller = ServiceSpec(
                 name=spec.name, version=spec.version,
-                resources=[ResourceSpec(
-                    name=resource.name, operations=resource.operations,
-                    page_size=resource.page_size,
-                    max_page_size=resource.max_page_size,
-                    fields=[f for f in resource.fields if f is not dropped])]
+                # Everything else kept: actions, page sizes, callers.
+                resources=[dataclasses.replace(
+                    resource, fields=[f for f in resource.fields if f is not dropped])]
                 + list(spec.resources[1:]))
 
             assert diff(spec, smaller).fails, attempt
@@ -584,3 +583,41 @@ class TestAsAProperty:
             required_on_create = (dropped.required
                                   and 'create' in resource.operations)
             assert diff(smaller, spec).fails is required_on_create, attempt
+
+
+class TestCallers:
+    """Narrowing who may call refuses a caller that worked; widening refuses nobody."""
+
+    @staticmethod
+    def restricted(callers):
+        return catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                     operations=READ_ONLY,
+                                     callers=None if callers is None
+                                     else {'get': callers}))
+
+    @staticmethod
+    def action(callers):
+        from remote_framework.contract import ActionSpec
+        return catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                     actions=[ActionSpec(name='cerrar', callers=callers)]))
+
+    def test_restricting_an_open_operation_breaks(self):
+        assert only_verdict(self.restricted(None), self.restricted(['tienda'])) == (
+            BREAKING, 'Producto get', 'is only for tienda now')
+
+    def test_dropping_a_caller_breaks(self):
+        assert only_verdict(self.restricted(['a', 'b']), self.restricted(['a'])) == (
+            BREAKING, 'Producto get', 'no longer allows b')
+
+    def test_adding_a_caller_or_opening_it_does_not(self):
+        assert only_verdict(self.restricted(['a']), self.restricted(['a', 'b']))[0] == COMPATIBLE
+        assert only_verdict(self.restricted(['a']), self.restricted(None))[0] == COMPATIBLE
+
+    def test_swapping_one_caller_for_another_is_both(self):
+        assert sorted(v[0] for v in verdicts(self.restricted(['a']),
+                                             self.restricted(['b']))) == [BREAKING, COMPATIBLE]
+
+    def test_an_actions_callers_are_compared_as_an_operations(self):
+        assert only_verdict(self.action(['a', 'b']), self.action(['b'])) == (
+            BREAKING, 'Producto.cerrar()', 'no longer allows a')
+        assert only_verdict(self.action(['b']), self.action(None))[0] == COMPATIBLE

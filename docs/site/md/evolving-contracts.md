@@ -15,6 +15,7 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Loosening a bound, a longer `max_length` | Tightening what a written field accepts |
 | Making a read-only field writable | Making a writable field read-only, or newly required |
 | Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
+| Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
 
 Removing a field that was never deprecated fails **even across a major
 version**: deprecate first (`Field(deprecated="use price_net")`), so clients

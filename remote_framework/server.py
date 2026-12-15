@@ -67,6 +67,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "pip install 'remote-framework[server]'") from error
 
 from .binding.rest import HEALTH_PATH, QueryRefused, parse_list
+from .context import reset_caller, set_caller
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
 from .exceptions import ConfigurationError
 from .handler import (  # noqa: F401 -- ContractViolation re-exported
@@ -514,14 +515,24 @@ class _ContractViewSet(viewsets.ViewSet):
     renderer_classes = [JSONRenderer]
     parser_classes = [JSONParser]
 
+    def _key(self, kwargs):
+        return kwargs[self.contract_handler.resource.pk.name]
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        # DRF authenticates in initial(); the handler runs after it, inside
+        # dispatch, so the caller is known by then and cleared by
+        # finalize_response(), which dispatch() reaches on every path.
+        self._caller_token = set_caller(_caller(request))
+
     def finalize_response(self, request, response, *args, **kwargs):
+        token = self.__dict__.pop('_caller_token', None)
+        if token is not None:
+            reset_caller(token)
         response = super().finalize_response(request, response, *args, **kwargs)
         for name, value in deprecation_headers(self.contract_service):
             response[name] = value
         return response
-
-    def _key(self, kwargs):
-        return kwargs[self.contract_handler.resource.pk.name]
 
     def list(self, request, **kwargs):
         query = parse_list(self.contract_handler.resource,
@@ -576,14 +587,21 @@ def _link(url, limit, offset):
     return replace_query_param(url, 'offset', offset)
 
 
-def _once(request):
-    """A write's ``Idempotency-Key`` and its caller: the key id that signed it
-    (``RemoteSignatureMiddleware``), else the user DRF authenticated."""
+def _caller(request):
+    """Who is calling: the key id that signed the request
+    (``RemoteSignatureMiddleware``), else the user DRF authenticated, as text;
+    or ``None``."""
     caller = getattr(request, 'signed_by', None)
     user = getattr(request, 'user', None)
     if caller is None and getattr(user, 'is_authenticated', False):
         caller = getattr(user, 'pk', None) or str(user)
-    return {'idempotency_key': request.headers.get('Idempotency-Key'), 'caller': caller}
+    return None if caller is None else str(caller)
+
+
+def _once(request):
+    """A write's ``Idempotency-Key`` and its caller."""
+    return {'idempotency_key': request.headers.get('Idempotency-Key'),
+            'caller': _caller(request)}
 
 
 def _viewset(resource, queryset, actions=None, service=None, hooks=None, idempotency=None):

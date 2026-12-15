@@ -123,3 +123,32 @@ def test_a_fake_runs_the_hooks_it_is_given():
     taller = fake(Taller, hooks={'Pieza': {'create': dated_and_priced}})
     created = taller.client().Pieza.create(nombre='eje', precio=Decimal('9'))
     assert (created.precio, created.alta) == (Decimal('3.00'), moment)
+
+
+@service(name='despacho', version='v1')
+class Despacho:
+    class Envio(Resource, operations=['list', 'get'], callers=['tienda']):
+        id: int = Field(pk=True)
+
+
+class TestItKnowsWhoIsCalling:
+    """A contract that names its callers answers its fake as it answers the service."""
+
+    def test_the_caller_it_is_given_is_served(self):
+        with fake(Despacho, seed={'Envio': [{'id': 1}]}, caller='tienda') as served:
+            assert served.client().Envio.get(1).id == 1
+
+    def test_without_a_caller_it_is_a_401_and_another_is_a_403(self):
+        from remote_framework.exceptions import (
+            RemoteAuthenticationError,
+            RemotePermissionDenied,
+        )
+        with fake(Despacho, seed={'Envio': [{'id': 1}]}) as served:
+            envios = served.client().Envio
+            with pytest.raises(RemoteAuthenticationError):
+                envios.get(1)
+            with served.calling_as('otro'), pytest.raises(RemotePermissionDenied):
+                envios.get(1)
+            with served.calling_as('tienda'):
+                assert envios.get(1).id == 1
+            assert served.caller is None       # restored after the block

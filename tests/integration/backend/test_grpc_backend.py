@@ -445,6 +445,46 @@ def _model():
     return client(Almacen, backend=object.__new__(GrpcBackend)).Caja._model
 
 
+@service(name='despacho', version='v1')
+class Despacho:
+    class Envio(Resource, operations=['list', 'get'], callers=['tienda']):
+        id: int = Field(pk=True)
+
+
+@pytest.mark.parametrize('key_id, refused', [('tienda', None), ('otro', 'denied'),
+                                             (None, 'unauthenticated')])
+def test_over_grpc_the_key_id_that_signed_is_the_caller(key_id, refused):
+    from remote_framework.exceptions import RemoteAuthenticationError, RemotePermissionDenied
+    lock = make_lock(Despacho)
+    keys = {'tienda': 't' * 32, 'otro': 'o' * 32}
+    if key_id is None:
+        server = grpc_server(Despacho, {'Envio': MemoryStore(
+            contract_of(Despacho).resource('Envio'), [{'id': 1}])}, '127.0.0.1:0',
+            anonymous=True, lock=lock)
+    else:
+        server = grpc_server(Despacho, {'Envio': MemoryStore(
+            contract_of(Despacho).resource('Envio'), [{'id': 1}])}, '127.0.0.1:0',
+            authenticate=signed(keys), lock=lock)
+    try:
+        options = {}
+        if key_id is not None:
+            from remote_framework.signing import RequestSigner
+            options['signer'] = RequestSigner(keys[key_id], key_id=key_id)
+        remote = client(Despacho, backend=GrpcBackend(
+            Despacho, base_url=f'grpc://127.0.0.1:{server.port}', lock=lock,
+            auth_method='none', max_retries=0, circuit_breaker=NullCircuitBreaker(),
+            **options)).Envio
+        if refused is None:
+            assert remote.get(1).id == 1
+        else:
+            expected = (RemotePermissionDenied if refused == 'denied'
+                        else RemoteAuthenticationError)
+            with pytest.raises(expected):
+                remote.get(1)
+    finally:
+        server.stop(0)
+
+
 def _tls(profile='dev', **values):
     from remote_framework.security import get_profile
     from remote_framework.tls import TLSConfig

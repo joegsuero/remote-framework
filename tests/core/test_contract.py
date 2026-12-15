@@ -1801,3 +1801,86 @@ class TestDeprecation:
             class Tienda:
                 class Producto(Resource):
                     id: int = Field(pk=True)
+
+
+class TestCallers:
+    """Who may call each operation (callers=), as the contract declares it."""
+
+    def declare(self, resource_callers=None, operations=('list', 'get', 'create'),
+                **action_options):
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Pedido(Resource, operations=list(operations), callers=resource_callers):
+                id: int = Field(pk=True)
+
+                @action(**action_options)
+                def cerrar(self) -> 'Pedido': ...  # noqa: F821 -- read by name
+        return contract_of(Tienda).resource('Pedido')
+
+    def test_by_default_anyone_the_door_admits_may_call(self):
+        pedido = self.declare()
+
+        assert pedido.callers is None
+        assert pedido.callers_for('list') is None
+        assert pedido.callers_for(pedido.action('cerrar')) is None
+
+    def test_a_list_is_every_operation_and_every_action(self):
+        pedido = self.declare(['backoffice', 'tienda'])
+
+        assert {pedido.callers_for(op) for op in pedido.operations} == {
+            frozenset({'backoffice', 'tienda'})}
+        assert pedido.callers_for(pedido.action('cerrar')) == {'backoffice', 'tienda'}
+
+    def test_an_action_of_its_own_narrows_the_resources_list(self):
+        pedido = self.declare(['backoffice', 'tienda'], callers=['backoffice'])
+
+        assert pedido.callers_for(pedido.action('cerrar')) == {'backoffice'}
+        assert pedido.callers_for('get') == {'backoffice', 'tienda'}
+
+    def test_a_mapping_says_it_per_operation(self):
+        pedido = self.declare({'list': ['a', 'b'], 'get': ['a', 'b'], 'create': ['a'],
+                               'actions': ['b']})
+
+        assert pedido.callers_for('create') == {'a'} and pedido.callers_for('list') == {'a', 'b'}
+        assert pedido.callers_for(pedido.action('cerrar')) == {'b'}
+
+    def test_a_mapping_that_leaves_an_operation_out_is_refused(self):
+        # Left out, it would be open, and nothing would say so.
+        with pytest.raises(ContractError, match='not get: name it too'):
+            self.declare({'list': ['a'], 'create': ['a'], 'actions': ['a']})
+
+    def test_a_mapping_that_leaves_an_action_without_callers_is_refused(self):
+        with pytest.raises(ContractError, match='not the action cerrar'):
+            self.declare({'list': ['a'], 'get': ['a'], 'create': ['a']})
+
+    def test_an_action_of_its_own_is_enough_under_a_mapping(self):
+        pedido = self.declare({'list': ['a'], 'get': ['a'], 'create': ['a']}, callers=['b'])
+
+        assert pedido.callers_for(pedido.action('cerrar')) == {'b'}
+
+    @pytest.mark.parametrize('callers, problem', [
+        ([], 'nobody could call it'),
+        ('tienda', 'takes a list of identities'),
+        (['tienda', ''], 'is not an identity'),
+        (['tienda', 7], 'is not an identity'),
+        ({'list': ['a'], 'get': ['a'], 'create': ['a'], 'delete': ['a'], 'actions': ['a']},
+         "'delete', which is not one of its operations"),
+    ])
+    def test_what_cannot_name_a_caller_is_refused(self, callers, problem):
+        with pytest.raises(ContractError, match=problem):
+            self.declare(callers)
+
+    def test_an_actions_callers_are_checked_as_the_resources(self):
+        with pytest.raises(ContractError, match='nobody could call it'):
+            self.declare(callers=[])
+
+    def test_the_order_and_repeats_of_a_list_do_not_make_another_contract(self):
+        assert self.declare(['b', 'a', 'a']) == self.declare(['a', 'b'])
+
+    def test_a_spec_read_from_elsewhere_may_restrict_some_operations_only(self):
+        # A document written by hand names what it restricts; the class
+        # syntax is the strict one, because that is where omissions happen.
+        spec = ResourceSpec(name='Pedido', fields=[FieldSpec(name='id', type=int, pk=True)],
+                            operations=['list', 'get'], callers={'get': ['a']})
+
+        assert spec.callers_for('get') == {'a'} and spec.callers_for('list') is None

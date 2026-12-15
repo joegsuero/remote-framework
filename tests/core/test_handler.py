@@ -726,3 +726,81 @@ def test_a_memory_store_takes_the_resource_class_as_the_sqlalchemy_store_does():
 
     assert MemoryStore(Tienda.Caja).resource == MemoryStore(
         contract_of(Tienda).resource('Caja')).resource
+
+
+class Despacho(Resource, operations=['list', 'get', 'create', 'update', 'delete'],
+               callers={'list': ['tienda', 'backoffice'], 'get': ['tienda', 'backoffice'],
+                        'create': ['tienda'], 'update': ['backoffice'],
+                        'delete': ['backoffice']}):
+    id: int = Field(pk=True)
+    destino: str = Field(max_length=20)
+
+    @action(callers=['backoffice'])
+    def cerrar(self) -> 'Despacho': ...  # noqa: F821 -- read by name
+
+
+DESPACHO = contract_of(Despacho)
+
+
+class TestWhoMayCall:
+    """callers= is enforced where every door goes through: the handler."""
+
+    @pytest.fixture
+    def served(self):
+        return ResourceHandler(DESPACHO, MemoryStore(DESPACHO, [{'id': 1, 'destino': 'Vigo'}]),
+                               actions={'cerrar': lambda record: None})
+
+    def test_a_named_caller_is_served(self, served):
+        from remote_framework.context import calling_as
+        with calling_as('tienda'):
+            assert served.get('1')['destino'] == 'Vigo'
+            assert served.create({'id': 2, 'destino': 'Lugo'})['id'] == 2
+        with calling_as('backoffice'):
+            assert served.act('1', 'cerrar', None)['id'] == 1
+            served.delete('2')
+
+    @pytest.mark.parametrize('call', [
+        lambda h: h.list(parse_list(DESPACHO, [])),
+        lambda h: h.get('1'),
+        lambda h: h.create({'id': 2, 'destino': 'Lugo'}),
+        lambda h: h.update('1', {'destino': 'Ourense'}),
+        lambda h: h.delete('1'),
+        lambda h: h.act('1', 'cerrar', None),
+    ])
+    def test_nobody_is_a_401_on_every_operation(self, served, call):
+        with pytest.raises(HandlerError) as caught:
+            call(served)
+        assert caught.value.status == 401
+
+    def test_another_caller_is_a_403_and_learns_nothing_of_the_list(self, served, caplog):
+        from remote_framework.context import calling_as
+        with calling_as('tienda'), pytest.raises(HandlerError) as caught:
+            served.update('1', {'destino': 'Ourense'})
+
+        assert caught.value.status == 403
+        assert 'backoffice' not in str(caught.value)       # the caller is not told
+        assert 'backoffice' in caplog.text                  # the operator is
+        assert served.store.get(1)['destino'] == 'Vigo'
+
+    def test_an_actions_own_callers_win_over_the_resources(self, served):
+        from remote_framework.context import calling_as
+        with calling_as('tienda'), pytest.raises(HandlerError) as caught:
+            served.act('1', 'cerrar', None)
+        assert caught.value.status == 403
+
+    def test_the_refusal_comes_before_anything_else_is_looked_at(self, served):
+        # A record that does not exist, a body the contract refuses: neither
+        # is any of a refused caller's business. A 404 or a 400 here would
+        # tell it which keys exist and what the resource holds.
+        from remote_framework.context import calling_as
+        with calling_as('otro'):
+            for call in (lambda: served.get('999'), lambda: served.create({'nada': 1}),
+                         lambda: served.act('999', 'cerrar', None),
+                         lambda: served.get('not-a-key'),
+                         lambda: served.act('not-a-key', 'cerrar', None)):
+                with pytest.raises(HandlerError) as caught:
+                    call()
+                assert caught.value.status == 403
+
+    def test_a_resource_that_names_nobody_is_open_as_before(self, store):
+        assert ResourceHandler(RESOURCE, store).get('1')['id'] == 1

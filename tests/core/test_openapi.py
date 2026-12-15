@@ -994,3 +994,51 @@ class TestEachRuleIsChecked:
 
         assert len(problems_importing(edited(break_three_things))) == 3
 
+
+
+class TestCallers:
+    """Who may call each operation, as x-remote-callers on it."""
+
+    def spec(self):
+        @service(name='despacho', version='v1')
+        class Despacho:
+            class Envio(Resource, operations=['list', 'get', 'update'],
+                        callers={'list': ['tienda', 'backoffice'], 'get': ['tienda'],
+                                 'update': ['backoffice'], 'actions': ['backoffice']}):
+                id: int = Field(pk=True)
+                destino: str = Field(default='')
+
+                @action()
+                def cerrar(self) -> 'Envio': ...  # noqa: F821 -- read by name
+
+            class Abierto(Resource):
+                id: int = Field(pk=True)
+        return contract_of(Despacho)
+
+    def test_each_operation_says_who_and_what_anyone_else_gets(self):
+        paths = to_openapi(self.spec())['paths']
+        listing = paths['/v1/envios/']['get']
+        put, patch = paths['/v1/envios/{id}/']['put'], paths['/v1/envios/{id}/']['patch']
+
+        assert listing['x-remote-callers'] == ['backoffice', 'tienda']
+        assert put['x-remote-callers'] == patch['x-remote-callers'] == ['backoffice']
+        assert paths['/v1/envios/{id}/cerrar/']['post']['x-remote-callers'] == ['backoffice']
+        assert {'401', '403'} <= set(listing['responses'])
+
+    def test_an_open_operation_says_nothing(self):
+        operation = to_openapi(self.spec())['paths']['/v1/abiertos/{id}/']['get']
+
+        assert 'x-remote-callers' not in operation and '403' not in operation['responses']
+
+    def test_it_is_valid_openapi_and_comes_back_the_same(self):
+        document = to_openapi(self.spec())
+        validate(document)
+
+        assert loads(dumps(self.spec())) == self.spec()
+
+    def test_put_and_patch_naming_different_callers_is_refused(self):
+        document = to_openapi(self.spec())
+        document['paths']['/v1/envios/{id}/']['patch']['x-remote-callers'] = ['tienda']
+
+        with pytest.raises(ContractError, match='update name different x-remote-callers'):
+            from_openapi(document)

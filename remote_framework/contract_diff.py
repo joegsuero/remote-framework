@@ -148,6 +148,10 @@ def _resource_changes(old, new):
 
     changes += _page_changes(name, old, new)
     changes += _action_changes(name, old, new)
+    for op in new.operations:
+        if op in old.operations:
+            changes += _caller_changes(f'{name} {op}', old.callers_for(op),
+                                       new.callers_for(op))
 
     writable = any(op in new.operations for op in _WRITES)
     creates = 'create' in new.operations
@@ -381,6 +385,28 @@ def _said(bound, side):
     return f'less than {value}' if exclusive else f'at most {value}'
 
 
+def _caller_changes(where, before, after):
+    """Who may call it: narrowing refuses a caller that worked; widening is not."""
+    if before == after:
+        return []
+    if after is None:
+        return [Change(COMPATIBLE, where, 'is open to any caller the door admits now')]
+    if before is None:
+        return [Change(BREAKING, where,
+                       f"is only for {', '.join(sorted(after))} now: any other caller "
+                       f"that called it is refused")]
+    removed, added = sorted(before - after), sorted(after - before)
+    changes = []
+    if removed:
+        changes.append(Change(BREAKING, where,
+                              f"no longer allows {', '.join(removed)}: "
+                              f"{'that caller is' if len(removed) == 1 else 'they are'} "
+                              f"refused"))
+    if added:
+        changes.append(Change(COMPATIBLE, where, f"now allows {', '.join(added)}"))
+    return changes
+
+
 def _action_changes(name, old, new):
     old_actions = {a.name: a for a in old.actions}
     new_actions = {a.name: a for a in new.actions}
@@ -404,6 +430,7 @@ def _action_changes(name, old, new):
             changes.append(Change(BREAKING, where,
                                   f'returns {said} now: a client still reads what it '
                                   f'returned before'))
+        changes += _caller_changes(where, old.callers_for(before), new.callers_for(after))
         if before.idempotent and not after.idempotent:
             changes.append(Change(BREAKING, where,
                                   'is no longer idempotent: a client retries it after a '

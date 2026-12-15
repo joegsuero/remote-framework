@@ -232,3 +232,42 @@ class TestHealth:
     def test_only_reading_it_is_open(self):
         application = app(anonymous=False, authenticate=signed({'pedidos': 's3cret'}))
         assert call(application, 'POST', '/_health', body={})[0] == 401
+
+
+@service(name='despacho', version='v1')
+class Despacho:
+    class Envio(Resource, operations=['list', 'get'], callers=['tienda']):
+        id: int = Field(pk=True)
+
+
+ENVIO = contract_of(Despacho).resource('Envio')
+
+
+class TestWhoMayCall:
+    def door(self, **options):
+        return ContractApp(Despacho, {'Envio': MemoryStore(ENVIO, [{'id': 1}])}, **options)
+
+    def signed_get(self, application, key_id, secret='k' * 32):
+        headers = RequestSigner(secret, key_id=key_id).headers_for('GET', '/v1/envios/1/', b'')
+        return call(application, 'GET', '/v1/envios/1/', headers=headers.items())
+
+    def test_the_key_id_that_signed_is_the_caller(self):
+        door = self.door(authenticate=signed({'tienda': 'k' * 32, 'otro': 'k' * 32}))
+
+        assert self.signed_get(door, 'tienda')[0] == 200
+        status, body, _ = self.signed_get(door, 'otro')
+        assert status == 403 and 'tienda' not in body['detail']
+
+    def test_an_anonymous_door_serves_no_restricted_resource(self):
+        status, body, _ = call(self.door(anonymous=True), 'GET', '/v1/envios/1/')
+
+        assert status == 401 and 'not authenticated' in body['detail']
+
+    def test_a_trusted_identity_header_is_a_user_never_a_caller(self):
+        # REMOTE_MODEL_TRUST_IDENTITY_HEADERS lets a gateway say which user a
+        # request is for. It does not let anyone say which service sent it.
+        with override_settings(REMOTE_MODEL_TRUST_IDENTITY_HEADERS=True):
+            status, _, _ = call(self.door(anonymous=True), 'GET', '/v1/envios/1/',
+                                headers=[('X-User-Id', 'tienda')])
+
+        assert status == 401

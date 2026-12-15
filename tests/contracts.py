@@ -119,6 +119,10 @@ def holding(rng, name, message, writable=True):
     return FieldSpec(name=name, type=message, many=many, nullable=nullable, **extra)
 
 
+#: The identities a drawn contract names in callers=: a key id, a SPIFFE ID.
+IDENTITIES = ('tienda', 'backoffice', 'spiffe://acme.internal/ns/prod/sa/pedidos')
+
+
 def random_service(rng):
     """A valid contract drawn at random: any type, nullability, lookup,
     capability and subset of operations the contract admits."""
@@ -159,10 +163,17 @@ def random_service(rng):
             if messages and rng.random() < 0.4:
                 params.append(holding(rng, 'datos', rng.choice(messages)))
             returns = rng.choice(['record', 'nothing'] + messages[:1])
+            callers = (rng.sample(IDENTITIES, rng.randint(1, len(IDENTITIES)))
+                       if rng.random() < 0.3 else None)
             actions.append(ActionSpec(name=f'accion{number}', params=params,
-                                      returns=returns, idempotent=rng.random() < 0.5))
+                                      returns=returns, idempotent=rng.random() < 0.5,
+                                      callers=callers))
+        # Who may call each operation (callers=), now and then, any subset of them.
+        callers = {op: rng.sample(IDENTITIES, rng.randint(1, len(IDENTITIES)))
+                   for op in operations if rng.random() < 0.4} or None
         resources.append(ResourceSpec(name=f'Recurso{index}', fields=fields,
-                                      operations=operations, actions=actions, **pages))
+                                      operations=operations, actions=actions,
+                                      callers=callers, **pages))
         targets.setdefault(pk.type, []).append(f'Recurso{index}')
     deprecation = ({'deprecated': 'use v99', 'sunset': '2030-01-31'}
                    if rng.random() < 0.2 else {})

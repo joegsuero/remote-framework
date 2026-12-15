@@ -10,7 +10,9 @@ from remote_framework.context import (
     TENANT_HEADER,
     USER_HEADER,
     RequestContext,
+    calling_as,
     context_headers,
+    current_caller,
     current_context,
     request_context,
     reset_context,
@@ -211,3 +213,32 @@ class TestOutboundHeaders:
     def test_it_reads_the_current_context_by_default(self, settings):
         with request_context(tenant='acme'):
             assert context_headers(settings) == {TENANT_HEADER: 'acme'}
+
+
+class TestTheCaller:
+    """Who called this service: verified by its door, and never sent on."""
+
+    def test_nobody_until_a_door_says(self):
+        assert current_caller() is None
+
+    def test_a_scope_sets_it_and_restores_what_was_there(self):
+        with calling_as('tienda'):
+            with calling_as('backoffice'):
+                assert current_caller() == 'backoffice'
+            assert current_caller() == 'tienda'
+        assert current_caller() is None
+
+    @pytest.mark.parametrize('identity', [True, 7, {'sub': 'x'}, ''])
+    def test_only_a_string_is_an_identity(self, identity):
+        # An authenticate that answered True said "let it in", not who it
+        # is: a resource that names its callers must not guess one.
+        with calling_as(identity):
+            assert current_caller() is None
+
+    def test_it_never_travels_to_the_next_service(self, settings):
+        # The next service's caller is this one, as its own door verifies;
+        # sending ours would let any service act as the first one did.
+        with calling_as('tienda'), request_context(user_id='7'):
+            headers = context_headers(settings)
+
+        assert 'tienda' not in headers.values()

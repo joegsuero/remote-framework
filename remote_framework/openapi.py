@@ -428,6 +428,14 @@ def _resource_paths(service, resource):
             resource, 'delete', f'Delete a {resource.name}.',
             {'204': {'description': 'Deleted.'}, '404': _not_found(resource)})
 
+    for method, operation in (('get', 'list'), ('post', 'create')):
+        if method in collection:
+            _restricted(collection[method], resource.callers_for(operation))
+    for method, operation in (('get', 'get'), ('put', 'update'), ('patch', 'update'),
+                              ('delete', 'delete')):
+        if method in item:
+            _restricted(item[method], resource.callers_for(operation))
+
     paths = {}
     if collection:
         paths[collection_path(service, resource)] = collection
@@ -451,6 +459,19 @@ def _resource_paths(service, resource):
     return paths
 
 
+def _restricted(operation, callers):
+    """Say who may call ``operation``, and what anyone else gets.
+
+    ``x-remote-callers`` is the contract's own list, read back by
+    ``from_openapi``; 401 and 403 are what the server answers outside it.
+    """
+    if callers is None:
+        return
+    operation['x-remote-callers'] = sorted(callers)
+    operation['responses']['401'] = {'description': 'Not authenticated as any caller.'}
+    operation['responses']['403'] = {'description': 'Not one of x-remote-callers.'}
+
+
 def _action_operation(resource, act):
     if act.message is not None:
         responses = {'200': _json_response(f'What {act.name} answers.',
@@ -467,8 +488,10 @@ def _action_operation(resource, act):
     if act.params:
         extra['requestBody'] = {'required': True, 'content': {'application/json': {
             'schema': _ref(f'{resource.name}.{act.name}')}}}
-    return _operation(resource, act.name, f'{act.name} a {resource.name}.',
-                      responses, **extra)
+    operation = _operation(resource, act.name, f'{act.name} a {resource.name}.',
+                           responses, **extra)
+    _restricted(operation, resource.callers_for(act))
+    return operation
 
 
 def _operation(resource, action, summary, responses, **extra):
@@ -867,7 +890,8 @@ class _Reader:
             try:
                 actions.append(ActionSpec(
                     name=action_name, params=params, returns=returns,
-                    idempotent=operation.get('x-remote-idempotent') is True))
+                    idempotent=operation.get('x-remote-idempotent') is True,
+                    callers=operation.get('x-remote-callers')))
             except ContractError as error:
                 self.problems += [f'{where}: {p}' for p in error.problems]
         return actions
@@ -920,13 +944,34 @@ class _Reader:
                                     operations=list(operations),
                                     page_size=page_size,
                                     max_page_size=max_page_size,
-                                    actions=self._read_actions(name, schemas))
+                                    actions=self._read_actions(name, schemas),
+                                    callers=self._callers(where, operations))
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None
         if self.binding >= 2:
             self._check_write_schemas(resource, schemas)
         return resource
+
+    def _callers(self, where, operations):
+        """Operation -> its ``x-remote-callers``, for the operations that have it.
+
+        PUT and PATCH are one operation, update: they have to agree, or one of
+        them would be open to callers the other refuses.
+        """
+        callers = {}
+        for operation, served in operations.items():
+            lists = {tuple(sorted(o.get('x-remote-callers')))
+                     if isinstance(o.get('x-remote-callers'), list) else None
+                     for _method, _path, o in served if isinstance(o, dict)}
+            if len(lists) > 1:
+                self.problems.append(f'{where}: the methods of {operation} name different '
+                                     f'x-remote-callers')
+                continue
+            names = lists.pop() if lists else None
+            if names is not None:
+                callers[operation] = list(names)
+        return callers or None
 
     def _page_sizes(self, listings):
         """``(page_size, max_page_size)`` from the ``limit`` parameter of list.

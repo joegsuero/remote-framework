@@ -47,7 +47,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 from .binding.protobuf import binding
 from .binding.rest import QueryRefused, parse_list
 from .config import SETTINGS
-from .context import CORRELATION_HEADER
+from .context import CORRELATION_HEADER, calling_as
 from .deadlines import DEADLINE_HEADER
 from .exceptions import SecurityError
 from .handler import HandlerError, InvalidInput, NotFound, deprecation_headers
@@ -181,7 +181,7 @@ class _Door:
         except Exception as error:      # DecodeError, whatever the runtime calls it
             raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, f'unreadable message: {error}')
 
-        with self.app.ambient(request) as ambient:
+        with self.app.ambient(request) as ambient, calling_as(request.identity):
             header = SETTINGS.get_value('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
             initial = [(name.lower(), value) for name, value
                        in deprecation_headers(self.app.spec)]

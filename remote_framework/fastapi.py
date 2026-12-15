@@ -104,7 +104,10 @@ def _endpoint(app, template):
             method=request.method, path=full[at:], root=full[:at],
             query_string=request.url.query, headers=Headers(request.headers.items()),
             body=await request.body(), scheme=request.url.scheme,
-            host=request.headers.get('host', 'localhost'))
+            host=request.headers.get('host', 'localhost'),
+            # Whoever the router's dependencies authenticated: signed() leaves
+            # the key id here, and so may any dependency of the project's own.
+            identity=getattr(request.state, 'remote_caller', None))
         answer = await run_in_threadpool(app.handle, contract_request)
         return Response(content=answer.body, status_code=answer.status,
                         headers=dict(answer.all_headers()))

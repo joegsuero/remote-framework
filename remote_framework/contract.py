@@ -255,6 +255,48 @@ def _operations(operations):
     return _canonical(operations, OPERATIONS), problems
 
 
+def _names_problems(where, names):
+    """Problems with a list of caller identities, or ``[]``."""
+    if not _is_collection(names) or isinstance(names, (str, bytes)):
+        return [f"{where}: callers takes a list of identities, such as ['tienda'], "
+                f"not {names!r}"]
+    if not names:
+        return [f"{where}: callers is empty, so nobody could call it. Leave the "
+                f"operation out of operations= instead, or name who may call it"]
+    return [f"{where}: {name!r} is not an identity: callers names them as the door "
+            f"authenticates them, a non-empty string such as a signing key id or a "
+            f"SPIFFE ID" for name in names if not (isinstance(name, str) and name.strip())]
+
+
+def _callers(callers, operations):
+    """``(canonical callers, problems)`` for a resource.
+
+    Canonical is ``None`` -- whoever the door admits -- or a tuple of
+    ``(operation, names)`` in the order of :data:`OPERATIONS`, ``names`` sorted
+    so that equal declarations make equal specs. An operation it does not name
+    is open. A list stands for every operation.
+    """
+    if callers is None:
+        return None, []
+    if not isinstance(callers, dict):
+        if _is_collection(callers) and callers and all(_is_collection(item) and len(item) == 2
+                                                       for item in callers):
+            callers = dict(callers)
+        else:
+            problems = _names_problems('the resource', callers)
+            if problems:
+                return None, problems
+            callers = dict.fromkeys(operations, callers)
+    problems = [f"callers names {key!r}, which is not one of its operations "
+                f"({', '.join(operations)})" for key in callers if key not in operations]
+    for operation, names in callers.items():
+        problems += _names_problems(operation, names)
+    if problems:
+        return None, problems
+    return tuple((operation, tuple(sorted(set(callers[operation]))))
+                 for operation in OPERATIONS if operation in callers), []
+
+
 def _pk_count_problems(count):
     if count == 1:
         return []
@@ -948,10 +990,17 @@ class ActionSpec:
     params: tuple = ()
     returns: str = 'record'
     idempotent: bool = False
+    #: The identities that may call it, or ``None`` for whoever the door admits.
+    callers: tuple = None
 
     def __post_init__(self):
         params = tuple(self.params) if _is_collection(self.params) else None
         problems = []
+        if self.callers is not None:
+            caller_problems = _names_problems(self.name, self.callers)
+            problems += caller_problems
+            if not caller_problems:
+                object.__setattr__(self, 'callers', tuple(sorted(set(self.callers))))
         if not (isinstance(self.name, str) and _IDENTIFIER.fullmatch(self.name)):
             problems.append(f'{self.name!r}: an action name becomes a URL segment '
                             f'and a protobuf rpc, so it is an ASCII identifier')
@@ -982,7 +1031,7 @@ class ActionSpec:
         return self.returns if isinstance(self.returns, MessageSpec) else None
 
 
-def action(_function=None, *, idempotent=False):
+def action(_function=None, *, idempotent=False, callers=None):
     """Mark a method of a resource as an action of the contract::
 
         class Pedido(Resource, operations=['list', 'get']):
@@ -994,13 +1043,16 @@ def action(_function=None, *, idempotent=False):
     Its annotated parameters are the body; it returns the resource (the record
     after the action) or ``None``. The body is never run by the contract: a
     server is given each action's implementation when it is built.
+
+    ``callers`` names the identities that may call it (``['backoffice']``),
+    over the resource's own ``callers=`` -- see :class:`Resource`.
     """
     if _function is not None:
         raise TypeError('@action takes its options as keywords: @action() or '
                         '@action(idempotent=True)')
 
     def mark(function):
-        function.__remote_action__ = {'idempotent': idempotent}
+        function.__remote_action__ = {'idempotent': idempotent, 'callers': callers}
         return function
     return mark
 
@@ -1022,6 +1074,9 @@ class ResourceSpec:
     max_page_size: int = DEFAULT_MAX_PAGE_SIZE
     #: Operations on one record that are not CRUD (:class:`ActionSpec`).
     actions: tuple = ()
+    #: Who may call each operation: ``None``, or ``(operation, identities)``
+    #: pairs. An operation not named is open to whoever the door admits.
+    callers: tuple = None
 
     def __post_init__(self):
         actions = tuple(self.actions) if _is_collection(self.actions) else None
@@ -1033,6 +1088,8 @@ class ResourceSpec:
         operations, problems = _operations(self.operations)
         problems = _resource_name_problems(self.name) + problems
         problems += _page_problems(self.page_size, self.max_page_size, operations)
+        callers, caller_problems = _callers(self.callers, operations)
+        problems += caller_problems
 
         if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
             problems.append('fields must be a list of FieldSpec')
@@ -1050,6 +1107,18 @@ class ResourceSpec:
             raise ContractError(f'resource {self.name!r}', problems)
         object.__setattr__(self, 'fields', fields)
         object.__setattr__(self, 'operations', operations)
+        object.__setattr__(self, 'callers', callers)
+
+    def callers_for(self, operation):
+        """The identities that may call ``operation`` -- a CRUD operation's name,
+        or an :class:`ActionSpec` -- as a frozenset, or ``None`` for anyone the
+        door admits."""
+        if isinstance(operation, ActionSpec):
+            return None if operation.callers is None else frozenset(operation.callers)
+        for name, identities in self.callers or ():
+            if name == operation:
+                return frozenset(identities)
+        return None
 
     @property
     def pk(self):
@@ -1368,10 +1437,10 @@ class Resource:
 
     def __init_subclass__(cls, *, operations=DEFAULT_OPERATIONS,
                           page_size=DEFAULT_PAGE_SIZE,
-                          max_page_size=DEFAULT_MAX_PAGE_SIZE):
+                          max_page_size=DEFAULT_MAX_PAGE_SIZE, callers=None):
         super().__init_subclass__()
         cls.__remote_contract__ = _resource_from_class(
-            cls, operations, page_size, max_page_size)
+            cls, operations, page_size, max_page_size, callers)
 
     # An instance of a resource is a record of it: what the generated client
     # (remote_framework.client) answers, typed by the very annotations the
@@ -1740,7 +1809,7 @@ def _stray_attribute_problem(attr, value):
 
 
 def _resource_from_class(cls, operations, page_size=DEFAULT_PAGE_SIZE,
-                         max_page_size=DEFAULT_MAX_PAGE_SIZE):
+                         max_page_size=DEFAULT_MAX_PAGE_SIZE, callers=None):
     problems = []
     if cls.__bases__ != (Resource,):
         bases = ', '.join(base.__qualname__ for base in cls.__bases__)
@@ -1797,12 +1866,50 @@ def _resource_from_class(cls, operations, page_size=DEFAULT_PAGE_SIZE,
     actions, action_problems = _actions_from_class(cls)
     if action_problems:
         raise ContractError(cls.__qualname__, action_problems)
+    callers, actions, caller_problems = _declared_callers(callers, canonical_operations,
+                                                          actions)
+    if caller_problems:
+        raise ContractError(cls.__qualname__, caller_problems)
     try:
         return ResourceSpec(name=cls.__name__, fields=tuple(fields),
                             operations=canonical_operations, page_size=page_size,
-                            max_page_size=max_page_size, actions=actions)
+                            max_page_size=max_page_size, actions=actions,
+                            callers=callers)
     except ContractError as error:
         raise ContractError(cls.__qualname__, list(error.problems))
+
+
+def _declared_callers(callers, operations, actions):
+    """``(resource callers, actions, problems)`` as a resource class declares them.
+
+    Stricter than :class:`ResourceSpec`, which also reads documents written
+    elsewhere: a mapping has to name every operation, and its ``'actions'``
+    key -- or each action's own ``callers=`` -- every action. An operation
+    left out of a restriction would be open, and nothing would say so.
+    """
+    import dataclasses
+    if callers is None:
+        return None, actions, []
+    if isinstance(callers, dict):
+        default = callers.get('actions')
+        declared = {key: value for key, value in callers.items() if key != 'actions'}
+        problems = [f"callers names who may call some operations, not {name}: name it "
+                    f"too, so that nothing is open by omission"
+                    for name in operations if name not in declared]
+        unnamed = [a.name for a in actions if a.callers is None]
+        if unnamed and default is None:
+            problems += [f"callers names who may call each operation, not the action "
+                         f"{name}: give it @action(callers=[...]), or callers= an "
+                         f"'actions' key" for name in unnamed]
+    else:
+        declared, default, problems = callers, callers, []
+    if default is not None:
+        problems += _names_problems('actions', default)
+    if problems:
+        return None, actions, problems
+    actions = tuple(dataclasses.replace(a, callers=default) if a.callers is None else a
+                    for a in actions)
+    return declared, actions, []
 
 
 def _actions_from_class(cls):
@@ -1844,7 +1951,8 @@ def _actions_from_class(cls):
             continue
         try:
             actions.append(ActionSpec(name=attr, params=tuple(params), returns=returns,
-                                      idempotent=marked['idempotent']))
+                                      idempotent=marked['idempotent'],
+                                      callers=marked.get('callers')))
         except ContractError as error:
             problems += [f'{attr}: {p}' for p in error.problems]
     return tuple(actions), problems

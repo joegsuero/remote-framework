@@ -40,6 +40,7 @@ from .context import (
     CORRELATION_HEADER,
     TENANT_HEADER,
     USER_HEADER,
+    calling_as,
     current_context,
     reset_context,
     set_context,
@@ -268,7 +269,10 @@ class ContractApp:
                 logger.error('Refused %s %s: %s', request.method, request.path, error)
                 return Response(error.status, {'detail': str(error)})
 
-        with self.ambient(request) as context:
+        # The caller a contract's `callers=` is checked against: what this
+        # door authenticated, or what the framework in front of it did (a
+        # FastAPI dependency) -- never a header.
+        with self.ambient(request) as context, calling_as(request.identity):
             response = self._route(request)
         header = _setting('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
         if header:

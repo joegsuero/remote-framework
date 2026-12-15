@@ -165,6 +165,50 @@ client calls it as `orders.Order.cancel(7, reason="...")`
 ([Calling](calling.md#actions)). How the server implements it is in
 [Serving](serving.md#actions).
 
+## Who may call
+
+Authentication says who a request is from; `callers=` says who may make it.
+Without it, a resource serves anyone its door admits. With it, every door
+answers `401` to a request it did not authenticate and `403` to a caller the
+contract does not name -- before looking at the record or the body, so a
+refused caller learns nothing else.
+
+```python run
+@service(name="shipping", version="v1")
+class Shipping:
+    # A list: every operation and action of the resource.
+    class Label(Resource, operations=["list", "get"], callers=["orders", "backoffice"]):
+        id: int = Field(pk=True)
+
+    # A mapping: per operation, and every one has to be named; "actions" is
+    # the default for the actions that do not say.
+    class Shipment(Resource, operations=["list", "get", "create"],
+                   callers={"list": ["orders", "backoffice"], "get": ["orders", "backoffice"],
+                            "create": ["orders"], "actions": ["backoffice"]}):
+        id: int = Field(pk=True)
+        address: str = Field(max_length=200)
+
+        @action(callers=["orders"])           # its own list wins over the resource's
+        def cancel(self) -> "Shipment": ...
+
+        @action()                             # "actions": backoffice only
+        def reroute(self, address: str) -> "Shipment": ...
+
+
+shipment = contract_of(Shipping).resource("Shipment")
+assert shipment.callers_for("create") == {"orders"}
+assert shipment.callers_for(shipment.action("reroute")) == {"backoffice"}
+```
+
+A caller is the identity the door verified: the key id that signed the
+request, the SPIFFE ID of its certificate, the subject of its token
+([Serving](serving.md#authentication)). Never a header a client wrote, and
+never passed on to the next service: each hop checks its own. A mapping that
+leaves an operation or an action out is refused, because what it leaves out
+would be open and nothing would say so. The export carries the list as
+`x-remote-callers` on each operation, and narrowing it is a breaking change
+([Evolving contracts](evolving-contracts.md#the-rule)).
+
 ## What the contract refuses
 
 ```python run
