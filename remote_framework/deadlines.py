@@ -41,9 +41,13 @@ assumption, and a wrong one is silently catastrophic; two machines agreeing on
 how long a second is, is not.
 """
 
+from __future__ import annotations
+
 import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
+from typing import Any
 
 from .exceptions import RemoteModelException
 
@@ -52,7 +56,8 @@ from .exceptions import RemoteModelException
 #: closest thing, and it is relative for the same reason.
 DEADLINE_HEADER = 'X-Request-Deadline-Ms'
 
-_current_deadline = ContextVar('remote_framework_deadline', default=None)
+_current_deadline: ContextVar[Deadline | None] = ContextVar('remote_framework_deadline',
+                                                            default=None)
 
 
 class DeadlineExceeded(RemoteModelException):
@@ -69,7 +74,8 @@ class DeadlineExceeded(RemoteModelException):
     one really is ambiguous, because the server may have done the work.
     """
 
-    def __init__(self, message, deadline=None, overrun=None):
+    def __init__(self, message: str, deadline: Deadline | None = None,
+                 overrun: float | None = None) -> None:
         #: The deadline that was already spent.
         self.deadline = deadline
         #: Seconds past it, at the moment of the refusal.
@@ -86,20 +92,21 @@ class Deadline:
 
     __slots__ = ('expires_at', '_now')
 
-    def __init__(self, expires_at, time_source=time.monotonic):
+    def __init__(self, expires_at: float,
+                 time_source: Callable[[], float] = time.monotonic) -> None:
         self.expires_at = expires_at
         self._now = time_source
 
     @classmethod
-    def after(cls, seconds, time_source=time.monotonic):
+    def after(cls, seconds: float, time_source: Callable[[], float] = time.monotonic) -> Deadline:
         """A deadline ``seconds`` from now."""
         return cls(time_source() + seconds, time_source=time_source)
 
-    def remaining(self):
+    def remaining(self) -> float:
         """Seconds left. Negative once it has passed."""
         return self.expires_at - self._now()
 
-    def remaining_ms(self):
+    def remaining_ms(self) -> int:
         """Seconds left, as the integer milliseconds that go on the wire.
 
         Rounded **down**: handing the callee a millisecond you no longer have
@@ -108,10 +115,10 @@ class Deadline:
         return max(0, int(self.remaining() * 1000))
 
     @property
-    def expired(self):
+    def expired(self) -> bool:
         return self.remaining() <= 0
 
-    def check(self, operation=None):
+    def check(self, operation: str | None = None) -> float:
         """Raise :class:`DeadlineExceeded` if there is no time left."""
         remaining = self.remaining()
         if remaining > 0:
@@ -124,22 +131,22 @@ class Deadline:
             overrun=-remaining,
         )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f'<Deadline remaining={self.remaining():.3f}s>'
 
 
-def current_deadline():
+def current_deadline() -> Deadline | None:
     """The deadline in force here, or ``None``."""
     return _current_deadline.get()
 
 
-def remaining_time():
+def remaining_time() -> float | None:
     """Seconds left on the current deadline, or ``None`` when there is none."""
     active = current_deadline()
     return None if active is None else active.remaining()
 
 
-def set_deadline(new_deadline):
+def set_deadline(new_deadline: Deadline | None) -> Token[Deadline | None]:
     """Install ``new_deadline``, keeping whichever budget is tighter.
 
     Returns a token for :func:`reset_deadline`. Prefer the :func:`deadline`
@@ -161,13 +168,14 @@ def set_deadline(new_deadline):
     return _current_deadline.set(new_deadline)
 
 
-def reset_deadline(token):
+def reset_deadline(token: Token[Deadline | None]) -> None:
     """Undo a :func:`set_deadline`."""
     _current_deadline.reset(token)
 
 
 @contextmanager
-def deadline(budget, time_source=time.monotonic):
+def deadline(budget: float | Deadline | None,
+             time_source: Callable[[], float] = time.monotonic) -> Iterator[Deadline | None]:
     """Run the block under a budget, in seconds or as a :class:`Deadline`.
 
     ``None`` clears the deadline for the block -- for the background job that
@@ -187,7 +195,7 @@ def deadline(budget, time_source=time.monotonic):
         reset_deadline(token)
 
 
-def clamp_timeout(timeout, operation=None):
+def clamp_timeout(timeout: float | None, operation: str | None = None) -> float | None:
     """The shorter of ``timeout`` and what is left of the deadline.
 
     Raises :class:`DeadlineExceeded` when nothing is left, rather than sending
@@ -202,7 +210,8 @@ def clamp_timeout(timeout, operation=None):
     return min(timeout, remaining)
 
 
-def parse_deadline_header(value, time_source=time.monotonic):
+def parse_deadline_header(value: Any,
+                          time_source: Callable[[], float] = time.monotonic) -> Deadline | None:
     """Turn an inbound header into a :class:`Deadline`, or ``None``.
 
     Junk is ignored rather than rejected: a malformed header from an upstream

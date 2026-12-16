@@ -35,11 +35,18 @@ minting span ids for the same request is how a trace tree ends up with two
 roots, so exactly one of them gets to be the authority: the sink.
 """
 
+from __future__ import annotations
+
 import os
 import typing as t
+from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, replace
+from types import TracebackType
+
+if t.TYPE_CHECKING:
+    from .otel import OpenTelemetryInstrumentation
 
 #: W3C Trace Context. `traceparent` is the parent span; `tracestate` is
 #: vendor data that must be forwarded untouched.
@@ -57,11 +64,11 @@ RETRY_METRIC = 'remote_framework.client.retries'
 CIRCUIT_METRIC = 'remote_framework.circuit.state_changes'
 
 
-def generate_trace_id():
+def generate_trace_id() -> str:
     return os.urandom(16).hex()
 
 
-def generate_span_id():
+def generate_span_id() -> str:
     return os.urandom(8).hex()
 
 
@@ -82,21 +89,21 @@ class TraceContext:
     state: str = ''
 
     @classmethod
-    def start(cls, sampled=True):
+    def start(cls, sampled: bool = True) -> TraceContext:
         """Begin a new trace."""
         return cls(trace_id=generate_trace_id(), span_id=generate_span_id(),
                    sampled=sampled)
 
-    def child(self):
+    def child(self) -> TraceContext:
         """A new span in the same trace, parented to this one."""
         return replace(self, span_id=generate_span_id())
 
-    def to_header(self):
+    def to_header(self) -> str:
         return (f'{_VERSION}-{self.trace_id}-{self.span_id}-'
                 f'{"01" if self.sampled else "00"}')
 
     @classmethod
-    def from_header(cls, value, state=''):
+    def from_header(cls, value: t.Any, state: str = '') -> TraceContext | None:
         """Parse a ``traceparent``, or return ``None`` if it is unusable.
 
         Malformed input is ignored rather than rejected: a broken header from
@@ -125,21 +132,21 @@ class TraceContext:
                    state=state or '')
 
 
-_current_trace: ContextVar[t.Optional[TraceContext]] = ContextVar(
+_current_trace: ContextVar[TraceContext | None] = ContextVar(
     'remote_framework_trace', default=None)
 
 
-def current_trace():
+def current_trace() -> TraceContext | None:
     """The trace this code is running under, or ``None``."""
     return _current_trace.get()
 
 
-def set_trace(trace):
+def set_trace(trace: TraceContext | None) -> Token[TraceContext | None]:
     """Install ``trace``. Returns a token for :func:`reset_trace`."""
     return _current_trace.set(trace)
 
 
-def reset_trace(token):
+def reset_trace(token: Token[TraceContext | None]) -> None:
     _current_trace.reset(token)
 
 
@@ -154,29 +161,30 @@ class Span:
     scattered through the transport.
     """
 
-    def __init__(self, name, attributes=None):
+    def __init__(self, name: str, attributes: Mapping[str, t.Any] | None = None) -> None:
         self.name = name
         self.attributes = dict(attributes or {})
 
-    def set_attribute(self, key, value):
+    def set_attribute(self, key: str, value: t.Any) -> None:
         self.attributes[key] = value
 
-    def set_attributes(self, attributes):
+    def set_attributes(self, attributes: Mapping[str, t.Any] | None) -> None:
         self.attributes.update(attributes or {})
 
-    def record_exception(self, exception):
+    def record_exception(self, exception: BaseException) -> None:
         pass
 
-    def set_error(self, error_type):
+    def set_error(self, error_type: str) -> None:
         self.attributes['error.type'] = error_type
 
-    def end(self):
+    def end(self) -> None:
         pass
 
-    def __enter__(self):
+    def __enter__(self) -> Span:
         return self
 
-    def __exit__(self, exc_type, exc, tb):
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                 tb: TracebackType | None) -> t.Literal[False]:
         if exc is not None:
             self.record_exception(exc)
             self.set_error(type(exc).__name__)
@@ -191,17 +199,19 @@ class Instrumentation:
     makes telemetry optional without making the call sites conditional.
     """
 
-    def start_span(self, name, attributes=None):
+    def start_span(self, name: str, attributes: Mapping[str, t.Any] | None = None) -> Span:
         """Begin a span, and make its trace context current for its duration."""
         return _TracingSpan(name, attributes)
 
-    def counter(self, name, value=1, attributes=None):
+    def counter(self, name: str, value: float = 1,
+                attributes: Mapping[str, t.Any] | None = None) -> None:
         """Add to a monotonic counter."""
 
-    def histogram(self, name, value, attributes=None):
+    def histogram(self, name: str, value: float,
+                  attributes: Mapping[str, t.Any] | None = None) -> None:
         """Record one observation of a distribution -- a latency, typically."""
 
-    def inject(self, headers):
+    def inject(self, headers: MutableMapping[str, str]) -> None:
         """Add propagation headers for the current trace to ``headers``.
 
         The sink owns this because the sink owns span identity. A subclass
@@ -216,7 +226,7 @@ class Instrumentation:
             headers[TRACESTATE_HEADER] = trace.state
 
     @contextmanager
-    def extract(self, headers):
+    def extract(self, headers: Mapping[str, str]) -> Iterator[TraceContext | None]:
         """Continue the caller's trace for the duration of the block.
 
         The mirror of :meth:`inject`, and the sink's job for the same reason:
@@ -243,17 +253,18 @@ class Instrumentation:
 class _TracingSpan(Span):
     """A span that maintains the in-house trace context and nothing else."""
 
-    def __init__(self, name, attributes=None):
+    def __init__(self, name: str, attributes: Mapping[str, t.Any] | None = None) -> None:
         super().__init__(name, attributes)
-        self._token = None
+        self._token: Token[TraceContext | None] | None = None
 
-    def __enter__(self):
+    def __enter__(self) -> _TracingSpan:
         parent = current_trace()
         trace = parent.child() if parent is not None else TraceContext.start()
         self._token = set_trace(trace)
         return self
 
-    def __exit__(self, exc_type, exc, tb):
+    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
+                 tb: TracebackType | None) -> t.Literal[False]:
         try:
             return super().__exit__(exc_type, exc, tb)
         finally:
@@ -264,11 +275,11 @@ class _TracingSpan(Span):
 
 # --- THE PROCESS-WIDE SINK --------------------------------------------------
 
-_instrumentation = None
+_instrumentation: Instrumentation | OpenTelemetryInstrumentation | None = None
 _DEFAULT = Instrumentation()
 
 
-def _load(path):
+def _load(path: object) -> t.Any:
     """Import a dotted path and call it if it is a class or factory."""
     module_name, _, attribute = str(path).rpartition('.')
     if not module_name:
@@ -279,7 +290,7 @@ def _load(path):
     return target() if callable(target) else target
 
 
-def get_instrumentation():
+def get_instrumentation() -> Instrumentation | OpenTelemetryInstrumentation:
     """The configured sink, resolved once per process.
 
     Resolution is deferred to first use rather than done at import: the sink
@@ -293,7 +304,9 @@ def get_instrumentation():
     return _instrumentation
 
 
-def set_instrumentation(instrumentation):
+def set_instrumentation(
+    instrumentation: Instrumentation | OpenTelemetryInstrumentation | None,
+) -> Instrumentation | OpenTelemetryInstrumentation | None:
     """Install a sink directly, bypassing settings. Returns the previous one."""
     global _instrumentation
     previous = _instrumentation
@@ -301,7 +314,7 @@ def set_instrumentation(instrumentation):
     return previous
 
 
-def reset_instrumentation():
+def reset_instrumentation() -> None:
     """Forget the resolved sink so the next call re-reads settings."""
     global _instrumentation
     _instrumentation = None

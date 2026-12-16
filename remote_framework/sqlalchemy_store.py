@@ -29,9 +29,14 @@ built, all at once, as ``serve()`` does against a model. ADR-022 has the
 reasoning. Needs the ``sqlalchemy`` extra.
 """
 
+from __future__ import annotations
+
+import builtins
 import datetime
 import decimal
 import uuid
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 try:
     import sqlalchemy as sa
@@ -45,9 +50,13 @@ from .contract import _TYPE_NAMES, ResourceSpec, contract_of
 from .exceptions import ConfigurationError
 from .handler import Conflict, InvalidInput, Store, from_json, to_wire
 
+if TYPE_CHECKING:
+    from .binding.rest import Condition, Query
+    from .contract import MessageSpec
+
 #: The SQLAlchemy type classes that hold each contract type. Checked with
 #: isinstance, so a dialect's subclass (postgresql.UUID) counts.
-_COLUMN_TYPES = {
+_COLUMN_TYPES: dict[type, tuple[type, ...]] = {
     bool: (sa.Boolean,),
     int: (sa.Integer,),
     float: (sa.Float,),
@@ -68,7 +77,7 @@ class SQLAlchemyStore(Store):
     spec. Each contract field is the column of the same name.
     """
 
-    def __init__(self, resource, table, engine):
+    def __init__(self, resource: Any, table: sa.Table, engine: sa.Engine) -> None:
         if not isinstance(resource, ResourceSpec):
             resource = contract_of(resource)
         self.resource = resource
@@ -82,8 +91,8 @@ class SQLAlchemyStore(Store):
 
     # --- values in and out -------------------------------------------------
 
-    def _out(self, row):
-        record = {}
+    def _out(self, row: sa.Row[Any]) -> dict[str, Any]:
+        record: dict[str, Any] = {}
         for spec in self.resource.fields:
             value = row._mapping[spec.name]
             if value is not None:
@@ -96,8 +105,8 @@ class SQLAlchemyStore(Store):
             record[spec.name] = value
         return record
 
-    def _in(self, values):
-        out = {}
+    def _in(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
         for name, value in values.items():
             spec = self.resource.field(name)
             column = self.table.c[name]
@@ -113,7 +122,7 @@ class SQLAlchemyStore(Store):
 
     # --- the query -------------------------------------------------------------
 
-    def _condition(self, condition):
+    def _condition(self, condition: Condition) -> sa.ColumnElement[bool]:
         column = self.table.c[condition.field]
         value = condition.value
         lookup = condition.lookup
@@ -144,14 +153,15 @@ class SQLAlchemyStore(Store):
             return sa.not_(sa.and_(clause, column.is_not(None)))
         return sa.not_(clause)
 
-    def _where(self, query):
+    def _where(self, query: Query) -> builtins.list[sa.ColumnElement[bool]]:
         clauses = [self._condition(c) for c in query.conditions]
         for term in query.search:
             clauses.append(sa.or_(*[self.table.c[name].icontains(term, autoescape=True)
                                     for name in query.searched_fields]))
         return clauses
 
-    def list(self, query, limit, offset):
+    def list(self, query: Query, limit: int,
+             offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
         where = self._where(query)
         order = [self.table.c[name.lstrip('-')].desc() if name.startswith('-')
                  else self.table.c[name].asc() for name in query.ordering]
@@ -167,18 +177,22 @@ class SQLAlchemyStore(Store):
 
     # --- one record ----------------------------------------------------------------
 
-    def get(self, pk):
+    def get(self, pk: Any) -> dict[str, Any] | None:
         with self.engine.connect() as connection:
             row = connection.execute(sa.select(self.table).where(self._pk == pk)).first()
         return None if row is None else self._out(row)
 
-    def create(self, values):
+    def create(self, values: dict[str, Any]) -> dict[str, Any]:
         with self.engine.begin() as connection:
             result = connection.execute(sa.insert(self.table).values(**self._in(values)))
-            pk = values.get(self.resource.pk.name) or result.inserted_primary_key[0]
-        return self.get(pk)
+            # An INSERT always has an inserted_primary_key; SQLAlchemy types it Optional.
+            pk = (values.get(self.resource.pk.name)
+                  or cast(Any, result.inserted_primary_key)[0])
+        # The row was inserted just above.
+        return cast('dict[str, Any]', self.get(pk))
 
-    def update(self, pk, values, expected=None):
+    def update(self, pk: Any, values: dict[str, Any],
+               expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """The write, and with ``expected`` only where the row still holds it.
 
         One ``UPDATE ... WHERE pk = ? AND col = ?``: atomic in every database,
@@ -204,13 +218,14 @@ class SQLAlchemyStore(Store):
             return None
         return self.get(pk)
 
-    def delete(self, pk):
+    def delete(self, pk: Any) -> bool:
         with self.engine.begin() as connection:
             return connection.execute(sa.delete(self.table).where(self._pk == pk)).rowcount > 0
 
-    def check(self, values, pk=None):
+    def check(self, values: dict[str, Any],
+              pk: Any = None) -> dict[str, builtins.list[str]]:
         """A key or a unique column already holding the value: a 400, asked first."""
-        errors = {}
+        errors: dict[str, builtins.list[str]] = {}
         unique = [column for column in self.table.columns
                   if column.primary_key or column.unique]
         with self.engine.connect() as connection:
@@ -226,9 +241,9 @@ class SQLAlchemyStore(Store):
         return errors
 
 
-def _problems(resource, table):
+def _problems(resource: ResourceSpec, table: sa.Table) -> list[str]:
     """What the table could not honour of the contract, as sentences."""
-    problems = []
+    problems: list[str] = []
     for spec in resource.fields:
         where = f'{resource.name}.{spec.name}'
         if spec.name not in table.c:
@@ -237,7 +252,9 @@ def _problems(resource, table):
         column = table.c[spec.name]
         if spec.stored_as_json:
             if not isinstance(column.type, sa.JSON):
-                problems.append(f'{where}: a {"list" if spec.many else spec.message.name} '
+                # Stored as JSON and not a list: it holds a message.
+                held = 'list' if spec.many else cast('MessageSpec', spec.message).name
+                problems.append(f'{where}: a {held} '
                                 f'is stored in a JSON column, and {spec.name} is '
                                 f'{column.type!r}')
             elif column.nullable and not spec.nullable and not column.primary_key:

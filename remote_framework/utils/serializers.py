@@ -5,6 +5,11 @@ need Django. This module used to subclass ``DjangoJSONEncoder``, and because
 the HTTP backend imported it, the whole client needed Django to import.
 """
 
+from __future__ import annotations
+
+from collections.abc import Container
+from typing import Any
+
 from ..codec import JSONEncoder, to_json
 
 
@@ -12,17 +17,18 @@ class RemoteModelJSONEncoder(JSONEncoder):
     """Alias of :class:`remote_framework.codec.JSONEncoder`."""
 
 
-def json_serializer(data):
+def json_serializer(data: Any) -> Any:
     """Alias of :func:`remote_framework.codec.to_json`."""
     return to_json(data)
 
 
-def model_to_dict(instance, fields=None, exclude=None):
+def model_to_dict(instance: Any, fields: Container[str] | None = None,
+                  exclude: Container[str] | None = None) -> dict[str, Any]:
     """The model's non-null field values, like Django's ``model_to_dict``.
 
     Reads ``instance._meta`` only, so it imports nothing from Django.
     """
-    data = {}
+    data: dict[str, Any] = {}
     for field in instance._meta.fields:
         if fields and field.name not in fields:
             continue

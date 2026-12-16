@@ -11,14 +11,21 @@ Problems name the field and what is wrong with it, never the value: a record
 can carry anything, and these messages end up in logs.
 """
 
+from __future__ import annotations
+
 import datetime
 import decimal
 import uuid
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from .contract import constraint_problem
 
+if TYPE_CHECKING:
+    from .contract import FieldSpec, MessageSpec, ResourceSpec
 
-def record_problems(resource, record):
+
+def record_problems(resource: ResourceSpec, record: object) -> list[str]:
     """Why ``record`` breaks ``resource``'s contract; empty when it does not.
 
     Fields the contract does not declare are not checked: the answer is open
@@ -27,7 +34,7 @@ def record_problems(resource, record):
     if not isinstance(record, dict):
         return ['the record is not a JSON object']
 
-    problems = []
+    problems: list[str] = []
     for field in resource.fields:
         if field.name not in record:
             problems.append(f'{field.name}: missing, and every declared field '
@@ -45,7 +52,7 @@ def record_problems(resource, record):
     return problems
 
 
-def value_problem(field, value):
+def value_problem(field: FieldSpec, value: Any) -> str | None:
     """Why a non-null wire value breaks ``field``, or ``None``."""
     if field.many:
         if not isinstance(value, list):
@@ -60,7 +67,7 @@ def value_problem(field, value):
     return _one(field, value)
 
 
-def _one(field, value):
+def _one(field: FieldSpec, value: Any) -> str | None:
     if field.message is not None:
         return _message_problem(field.message, value)
     problem = _CHECKS[field.type](field, value)
@@ -75,7 +82,7 @@ def _one(field, value):
     return problem
 
 
-def _message_problem(message, value):
+def _message_problem(message: MessageSpec, value: Any) -> str | None:
     """Why a value breaks a message, field by field, or ``None`` (ADR-030).
 
     As a record: every field it declares is there, and keys it does not
@@ -83,7 +90,7 @@ def _message_problem(message, value):
     """
     if not isinstance(value, dict):
         return f'not a JSON object, as a {message.name} is'
-    problems = []
+    problems: list[str] = []
     for field in message.fields:
         if field.name not in value:
             problems.append(f'{field.name} missing')
@@ -97,23 +104,26 @@ def _message_problem(message, value):
     return f'a {message.name} with ' + '; '.join(problems) if problems else None
 
 
-def _boolean(field, value):
+def _boolean(field: FieldSpec, value: Any) -> str | None:
     if not isinstance(value, bool):
         return 'not a boolean'
+    return None
 
 
-def _integer(field, value):
+def _integer(field: FieldSpec, value: Any) -> str | None:
     # bool is an int in Python and not in JSON.
     if isinstance(value, bool) or not isinstance(value, int):
         return 'not an integer'
+    return None
 
 
-def _number(field, value):
+def _number(field: FieldSpec, value: Any) -> str | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 'not a number'
+    return None
 
 
-def _decimal(field, value):
+def _decimal(field: FieldSpec, value: Any) -> str | None:
     if not isinstance(value, str):
         return ('not a string: a decimal travels as a string of digits, which '
                 'a JSON number would round')
@@ -123,21 +133,24 @@ def _decimal(field, value):
         return 'not a decimal number'
     if not parsed.is_finite():
         return 'not a finite decimal number'
+    return None
 
 
-def _text(field, value):
+def _text(field: FieldSpec, value: Any) -> str | None:
     if not isinstance(value, str):
         return 'not a string'
+    return None
 
 
-def _date(field, value):
+def _date(field: FieldSpec, value: Any) -> str | None:
     try:
         datetime.date.fromisoformat(value)
     except (TypeError, ValueError):
         return 'not a date in YYYY-MM-DD form'
+    return None
 
 
-def _datetime(field, value):
+def _datetime(field: FieldSpec, value: Any) -> str | None:
     if not isinstance(value, str):
         return 'not an RFC 3339 date-time'
     # `fromisoformat` reads a trailing Z only from Python 3.11.
@@ -149,16 +162,18 @@ def _datetime(field, value):
     if parsed.tzinfo is None:
         return ('a date-time with no offset: RFC 3339 requires one, and a '
                 'reader would have to guess the time zone')
+    return None
 
 
-def _uuid(field, value):
+def _uuid(field: FieldSpec, value: Any) -> str | None:
     try:
         uuid.UUID(value)
     except (AttributeError, TypeError, ValueError):
         return 'not a UUID'
+    return None
 
 
-_CHECKS = {
+_CHECKS: dict[type, Callable[[FieldSpec, Any], str | None]] = {
     bool: _boolean,
     int: _integer,
     float: _number,

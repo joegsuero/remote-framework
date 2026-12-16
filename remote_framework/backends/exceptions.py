@@ -7,6 +7,8 @@ the backend registry, which is a cycle for any top-level module that only
 wants to raise one.
 """
 
+from __future__ import annotations
+
 from ..exceptions import BackendError, ConfigurationError, SerializationError
 
 __all__ = ['BackendError', 'ConfigurationError', 'SerializationError']

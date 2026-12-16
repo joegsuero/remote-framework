@@ -5,7 +5,10 @@ That keeps optional dependencies optional: ``jwt`` auth needs PyJWT, which an
 install that only ever uses token auth should not require.
 """
 
+from __future__ import annotations
+
 import importlib
+from typing import Any
 
 from ...config import SETTINGS
 from .base import BaseAuth
@@ -46,7 +49,7 @@ RETIRED_AUTH_METHODS = {
 }
 
 
-def _import_string(dotted_path):
+def _import_string(dotted_path: str) -> Any:
     """Import ``module.Class`` from a dotted path, absolute or package-relative."""
     if dotted_path.startswith('.'):
         module_path, class_name = dotted_path.rsplit('.', 1)
@@ -57,7 +60,7 @@ def _import_string(dotted_path):
     return getattr(module, class_name)
 
 
-def get_auth_class(method_name=None):
+def get_auth_class(method_name: str | None = None) -> type[BaseAuth]:
     """Return the auth *class* registered under ``method_name``."""
     if method_name is None:
         method_name = SETTINGS.get_value('REMOTE_MODEL_AUTH_METHOD', 'none')
@@ -77,7 +80,7 @@ def get_auth_class(method_name=None):
             f"Could not import auth method '{method_name}': {e}") from e
 
 
-def get_auth_method(method_name=None, **kwargs):
+def get_auth_method(method_name: str | None = None, **kwargs: Any) -> BaseAuth:
     """Return a configured auth *instance* for ``method_name``."""
     auth_class = get_auth_class(method_name)
     try:
@@ -93,17 +96,17 @@ def get_auth_method(method_name=None, **kwargs):
             f"Error initializing auth '{method_name}': {e}") from e
 
 
-def register_auth_method(name, class_path):
+def register_auth_method(name: str, class_path: str) -> None:
     """Register a custom authentication method by dotted import path."""
     _AUTH_METHODS[name] = class_path
 
 
-def get_available_auth_methods():
+def get_available_auth_methods() -> list[str]:
     """List the registered authentication method names."""
     return list(_AUTH_METHODS.keys())
 
 
-def __getattr__(name):
+def __getattr__(name: str) -> Any:
     """PEP 562 lazy attribute access for the concrete auth classes."""
     if name in _LAZY_EXPORTS:
         module = importlib.import_module(_LAZY_EXPORTS[name], package=__package__)

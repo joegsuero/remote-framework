@@ -22,8 +22,12 @@ deadline, the correlation id and the trace survive the hop). Pass
 ``DjangoStore``, for instance.
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping
+from typing import TYPE_CHECKING, Any, cast
 
 from . import inbound
 from .context import calling_as, current_context
@@ -37,9 +41,29 @@ from .serving import ContractApp, Headers, Request, reason  # noqa: F401
 SIGNED_BY_STATE = 'remote_signed_by'
 CALLER_STATE = 'remote_caller'
 
+if TYPE_CHECKING:
+    from typing import Protocol
 
-def asgi_app(service, stores, authenticate=None, anonymous=False, run_sync=None,
-             actions=None, hooks=None, idempotency=True):
+    Scope = MutableMapping[str, Any]
+    Message = MutableMapping[str, Any]
+    Receive = Callable[[], Awaitable[Message]]
+    Send = Callable[[Message], Awaitable[None]]
+    ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
+
+    class ContractASGIApp(Protocol):
+        """What :func:`asgi_app` returns: an ASGI app that keeps its ``ContractApp``."""
+
+        contract_app: ContractApp
+
+        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None: ...
+
+
+def asgi_app(service: Any, stores: Mapping[str, Any],
+             authenticate: Callable[[Request], Any] | None = None, anonymous: bool = False,
+             run_sync: Callable[..., Awaitable[Any]] | None = None,
+             actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+             hooks: Mapping[str, Any] | None = None,
+             idempotency: Any = True) -> ContractASGIApp:
     """An ASGI application serving ``service`` over ``stores`` (name -> Store).
 
     ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018).
@@ -48,9 +72,10 @@ def asgi_app(service, stores, authenticate=None, anonymous=False, run_sync=None,
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
                       actions=actions, hooks=hooks, idempotency=idempotency)
-    run = run_sync or (lambda function, *args: asyncio.to_thread(function, *args))
+    run: Callable[..., Awaitable[Any]] = run_sync or (
+        lambda function, *args: asyncio.to_thread(function, *args))
 
-    async def application(scope, receive, send):
+    async def application(scope: Scope, receive: Receive, send: Send) -> None:
         if scope['type'] == 'lifespan':
             await _lifespan(receive, send)
             return
@@ -86,11 +111,12 @@ def asgi_app(service, stores, authenticate=None, anonymous=False, run_sync=None,
                                 for name, value in response.all_headers()]})
         await send({'type': 'http.response.body', 'body': response.body})
 
-    application.contract_app = app
-    return application
+    asgi = cast('ContractASGIApp', application)
+    asgi.contract_app = app
+    return asgi
 
 
-async def _lifespan(receive, send):
+async def _lifespan(receive: Receive, send: Send) -> None:
     while True:
         message = await receive()
         if message['type'] == 'lifespan.startup':
@@ -106,13 +132,13 @@ async def _lifespan(receive, send):
 # bare ASGI callable alike. Only HTTP requests are touched; lifespan and
 # websocket connections pass straight through.
 
-def headers_of(scope):
+def headers_of(scope: Scope) -> Headers:
     """An ASGI scope's headers, looked up without regard to case."""
     return Headers((name.decode('latin-1'), value.decode('latin-1'))
                    for name, value in scope.get('headers', ()))
 
 
-def _paths(scope):
+def _paths(scope: Scope) -> tuple[str, str]:
     """``(path, path with query string)``, as the caller requested and signed them.
 
     The mount point is part of what the caller signed. Servers disagree on
@@ -126,7 +152,7 @@ def _paths(scope):
     return path, (f'{path}?{query}' if query else path)
 
 
-async def _answer(send, status, data):
+async def _answer(send: Send, status: int, data: Any) -> None:
     body = json.dumps(data).encode('utf-8')
     await send({'type': 'http.response.start', 'status': status,
                 'headers': [(b'content-type', b'application/json'),
@@ -135,14 +161,17 @@ async def _answer(send, status, data):
 
 
 class _HTTPMiddleware:
-    def __init__(self, app):
+    def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
-    async def __call__(self, scope, receive, send):
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope['type'] != 'http':
             await self.app(scope, receive, send)
             return
         await self.handle(scope, receive, send)
+
+    if TYPE_CHECKING:
+        async def handle(self, scope: Scope, receive: Receive, send: Send) -> None: ...
 
 
 class RemoteDeadlineMiddleware(_HTTPMiddleware):
@@ -154,7 +183,7 @@ class RemoteDeadlineMiddleware(_HTTPMiddleware):
     the request makes; it does not cancel the request itself.
     """
 
-    async def handle(self, scope, receive, send):
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
         budget = inbound.deadline_for(headers_of(scope))
         if budget is None:
             await self.app(scope, receive, send)
@@ -179,18 +208,18 @@ class RemoteContextMiddleware(_HTTPMiddleware):
     say.
     """
 
-    def get_user_id(self, scope):
+    def get_user_id(self, scope: Scope) -> str | None:
         """The authenticated user, as a string, or ``None``."""
         signed_by = (scope.get('state') or {}).get(SIGNED_BY_STATE)
         if isinstance(signed_by, str) and signed_by:
             return signed_by
         return inbound.trusted_user(headers_of(scope))
 
-    def get_tenant(self, scope):
+    def get_tenant(self, scope: Scope) -> str | None:
         """The tenant being served, or ``None``: its header, when trusted."""
         return inbound.trusted_tenant(headers_of(scope))
 
-    def get_backend_overrides(self, scope):
+    def get_backend_overrides(self, scope: Scope) -> Mapping[str, Any]:
         """Backend arguments this request needs, e.g. a per-tenant base URL.
 
         Empty by default. Whatever this returns keys the backend cache, so
@@ -199,7 +228,7 @@ class RemoteContextMiddleware(_HTTPMiddleware):
         """
         return {}
 
-    async def handle(self, scope, receive, send):
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
         headers = headers_of(scope)
         context = current_context().merge(
             tenant=self.get_tenant(scope),
@@ -210,13 +239,14 @@ class RemoteContextMiddleware(_HTTPMiddleware):
         header = inbound.correlation_header()
         name = header.lower().encode('latin-1') if header else None
 
-        async def send_with_correlation_id(message):
+        async def send_with_correlation_id(message: Message) -> None:
             if name and message['type'] == 'http.response.start':
                 # Echoed back so the caller can quote it in a bug report;
                 # replacing, not adding, as Django's response[header] = does.
                 kept = [(key, value) for key, value in message.get('headers', ())
                         if key.lower() != name]
-                kept.append((name, context.correlation_id.encode('latin-1')))
+                # Set: correlation_id_for never answers None.
+                kept.append((name, cast(str, context.correlation_id).encode('latin-1')))
                 message = {**message, 'headers': kept}
             await send(message)
 
@@ -241,11 +271,11 @@ class RemoteSignatureMiddleware(_HTTPMiddleware):
     signature a second time.
     """
 
-    def __init__(self, app):
+    def __init__(self, app: ASGIApp) -> None:
         super().__init__(app)
         self.gate = inbound.SignatureGate('RemoteSignatureMiddleware')
 
-    async def handle(self, scope, receive, send):
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
         path, full_path = _paths(scope)
         if not self.gate.applies_to(path):
             await self.app(scope, receive, send)
@@ -269,7 +299,7 @@ class RemoteSignatureMiddleware(_HTTPMiddleware):
 
         delivered = False
 
-        async def replay():
+        async def replay() -> Message:
             nonlocal delivered
             if not delivered:
                 delivered = True

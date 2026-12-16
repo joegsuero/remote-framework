@@ -22,6 +22,11 @@ a ``ConfigurationError`` should not have to import the backend registry to do
 it, and one that did produced a circular import.
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Any
+
 
 class RemoteModelException(Exception):
     """Base exception for all remote model operations.
@@ -32,7 +37,7 @@ class RemoteModelException(Exception):
     redirect. See :mod:`remote_framework.logging`.
     """
 
-    def __init__(self, *args):
+    def __init__(self, *args: Any) -> None:
         super().__init__(*(_redacted(arg) for arg in args))
 
 
@@ -80,7 +85,7 @@ class ContractError(RemoteModelException):
     round of fix-and-reimport costs a restart.
     """
 
-    def __init__(self, subject, problems):
+    def __init__(self, subject: object, problems: Iterable[object]) -> None:
         self.subject = subject
         self.problems = tuple(problems)
         listing = '\n'.join(f'  - {problem}' for problem in self.problems)
@@ -118,9 +123,10 @@ class RemoteAPIError(RemoteModelException):
     """
 
     #: Statuses this class is the natural type for. Subclasses narrow it.
-    status_codes = ()
+    status_codes: tuple[int, ...] = ()
 
-    def __init__(self, message, status_code=None, response_data=None):
+    def __init__(self, message: Any, status_code: int | None = None,
+                 response_data: Any = None) -> None:
         self.message = _redacted(message)
         self.status_code = status_code
         self.response_data = response_data
@@ -143,7 +149,7 @@ class RemoteValidationError(RemoteAPIError):
     status_codes = (400, 422)
 
     @property
-    def error_dict(self):
+    def error_dict(self) -> dict[Any, list[Any]]:
         """Field name -> list of messages. Empty when the body was not a dict."""
         data = self.response_data
         if not isinstance(data, dict):
@@ -154,7 +160,7 @@ class RemoteValidationError(RemoteAPIError):
         }
 
     @property
-    def messages(self):
+    def messages(self) -> list[str]:
         """Every message, flattened, whatever shape the body arrived in."""
         data = self.response_data
         if isinstance(data, dict):
@@ -197,8 +203,8 @@ class RemoteRateLimited(RemoteAPIError):
 
     status_codes = (429,)
 
-    def __init__(self, message, status_code=None, response_data=None,
-                 retry_after=None):
+    def __init__(self, message: Any, status_code: int | None = None,
+                 response_data: Any = None, retry_after: float | None = None) -> None:
         self.retry_after = retry_after
         super().__init__(message, status_code=status_code,
                          response_data=response_data)
@@ -242,7 +248,7 @@ class RemoteTimeout(RemoteConnectionError):
 
 
 #: Maps an HTTP status to the exception class that names it.
-_STATUS_EXCEPTIONS = {}
+_STATUS_EXCEPTIONS: dict[int, type[RemoteAPIError]] = {}
 for _cls in (RemoteValidationError, RemoteAuthenticationError,
              RemotePermissionDenied, RemoteNotFound, RemoteConflict,
              RemoteRateLimited, RemoteServerError, RemoteUnavailable):
@@ -251,7 +257,7 @@ for _cls in (RemoteValidationError, RemoteAuthenticationError,
 del _cls, _status
 
 
-def exception_for_status(status_code):
+def exception_for_status(status_code: int | None) -> type[RemoteAPIError]:
     """Return the most specific exception class for ``status_code``.
 
     Falls back by class of status, so an unlisted 5xx is still a
@@ -265,7 +271,7 @@ def exception_for_status(status_code):
     return RemoteAPIError
 
 
-def _redacted(value):
+def _redacted(value: Any) -> Any:
     # Imported here: this module imports nothing at import time, so that
     # anything may raise its errors without a circular import.
     from .logging import redact

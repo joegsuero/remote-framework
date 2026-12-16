@@ -175,6 +175,15 @@ class TestConfigure:
         with pytest.raises(ConfigurationError, match='REMOTE_MODEL_PIN_ADDRESS'):
             settings_from_env({'REMOTE_MODEL_PIN_ADDRESS': 'perhaps'})
 
+    def test_a_setting_that_defaults_to_none_reads_as_its_declared_type(self):
+        # Declared t.Optional[bool]. Compared with bool as written, "false"
+        # would be kept as the text "false", which is true: HTTPS required
+        # where the environment turned it off.
+        from remote_framework.config import settings_from_env
+        found = settings_from_env({'REMOTE_MODEL_REQUIRE_HTTPS': 'false',
+                                   'REMOTE_MODEL_DEADLINE': '2.5'})
+        assert found == {'REMOTE_MODEL_REQUIRE_HTTPS': False, 'REMOTE_MODEL_DEADLINE': 2.5}
+
 
 # --- SOURCES (ADR-033) -------------------------------------------------------
 

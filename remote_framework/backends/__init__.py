@@ -9,14 +9,20 @@ Conflating the two is what broke ``Model.objects`` before: callers received an
 instance from the factory and then called it as if it were a class.
 """
 
+from __future__ import annotations
+
 import importlib
+from typing import TYPE_CHECKING, Any
 
 from ..config import SETTINGS
 from .exceptions import BackendError
 from .http import HttpBackend
 
+if TYPE_CHECKING:
+    from .base import BaseBackend
+
 #: Registry mapping a backend name to either a class or a dotted import path.
-_BACKENDS = {
+_BACKENDS: dict[str, type[BaseBackend] | str] = {
     'http': HttpBackend,
     # 'protobuf' was a stub that could never work under a REST-shaped
     # RemoteModel; gRPC is the generated client's GrpcBackend (ADR-025).
@@ -25,14 +31,14 @@ _BACKENDS = {
 DEFAULT_BACKEND = 'http'
 
 
-def _resolve_backend_name(backend_name=None):
+def _resolve_backend_name(backend_name: str | None = None) -> str:
     if backend_name is None:
         backend_name = SETTINGS.get_value(
             'REMOTE_MODEL_BACKEND', DEFAULT_BACKEND) or DEFAULT_BACKEND
     return backend_name
 
 
-def get_backend_class(backend_name=None):
+def get_backend_class(backend_name: str | None = None) -> type[BaseBackend]:
     """Return the backend *class* registered under ``backend_name``.
 
     Does not instantiate anything. Use :func:`build_backend` for that.
@@ -63,7 +69,7 @@ def get_backend_class(backend_name=None):
     return backend_class
 
 
-def build_backend(backend_name=None, **kwargs):
+def build_backend(backend_name: str | None = None, **kwargs: Any) -> BaseBackend:
     """Resolve ``backend_name`` and return a configured backend *instance*."""
     backend_class = get_backend_class(backend_name)
     try:
@@ -77,7 +83,7 @@ def build_backend(backend_name=None, **kwargs):
         ) from e
 
 
-def get_backend(backend_name=None, **kwargs):
+def get_backend(backend_name: str | None = None, **kwargs: Any) -> BaseBackend:
     """Deprecated alias for :func:`build_backend`.
 
     Kept so existing code keeps working; new code should say which of the two
@@ -86,11 +92,11 @@ def get_backend(backend_name=None, **kwargs):
     return build_backend(backend_name, **kwargs)
 
 
-def register_backend(name, backend):
+def register_backend(name: str, backend: type[BaseBackend] | str) -> None:
     """Register a custom backend by class or by dotted import path."""
     _BACKENDS[name] = backend
 
 
-def get_available_backends():
+def get_available_backends() -> list[str]:
     """List the registered backend names."""
     return list(_BACKENDS.keys())

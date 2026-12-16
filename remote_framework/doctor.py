@@ -27,9 +27,13 @@ host on the path can read and rewrite every request" is the reason somebody
 acts on it.
 """
 
+from __future__ import annotations
+
 import importlib
 import os
-from urllib.parse import urlparse
+from collections.abc import Callable, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, overload
+from urllib.parse import ParseResult, urlparse
 
 from .config import (
     CREDENTIAL_KEYS,
@@ -47,10 +51,14 @@ from .secret import AWSSecret, VaultSecret, is_ref
 from .security import (
     BLOCKED_HOSTNAMES,
     PROFILES,
+    SecurityProfile,
     classify_address,
     parse_ip_literal,
     resolve_hostname,
 )
+
+if TYPE_CHECKING:
+    CheckFunction = Callable[['Audit'], Iterator['Finding']]
 
 CRITICAL = 'critical'
 WARNING = 'warning'
@@ -88,25 +96,32 @@ class Finding:
 
     __slots__ = ('level', 'code', 'summary', 'detail', 'fix')
 
-    def __init__(self, level, code, summary, detail='', fix=''):
+    level: str
+    code: str
+    summary: str
+    detail: str
+    fix: str
+
+    def __init__(self, level: str, code: str, summary: str, detail: str = '',
+                 fix: str = '') -> None:
         self.level = level
         self.code = code
         self.summary = summary
         self.detail = detail
         self.fix = fix
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, str]:
         return {'level': self.level, 'code': self.code,
                 'summary': self.summary, 'detail': self.detail, 'fix': self.fix}
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f'<Finding {self.level} {self.code}>'
 
 
-CHECKS = []
+CHECKS: list[CheckFunction] = []
 
 
-def check(func):
+def check(func: CheckFunction) -> CheckFunction:
     """Register a check. Each one is a generator yielding :class:`Finding`."""
     CHECKS.append(func)
     return func
@@ -123,8 +138,8 @@ class Audit:
     ``override_settings``.
     """
 
-    def __init__(self, settings=None, online=False, django=_UNSET,
-                 read_secrets=True):
+    def __init__(self, settings: Any = None, online: bool = False, django: Any = _UNSET,
+                 read_secrets: bool = True) -> None:
         self.settings = settings if settings is not None else SETTINGS
         self.online = online
         #: Read the environment variables and files secrets point at. Off in
@@ -138,7 +153,7 @@ class Audit:
 
     # --- READING ---
 
-    def value(self, name, default=None):
+    def value(self, name: str, default: Any = None) -> Any:
         """The setting as written: a secret reference stays a reference.
 
         Auditing must never be the thing that calls Vault. A check that needs
@@ -150,7 +165,7 @@ class Audit:
             return self.settings.get_value(name, default)
         return get_raw(name, default)
 
-    def django_value(self, name, default=None):
+    def django_value(self, name: str, default: Any = None) -> Any:
         """A plain Django setting -- ``DEBUG``, ``MIDDLEWARE``.
 
         Returns ``default`` when Django is not configured, which is a normal
@@ -164,49 +179,49 @@ class Audit:
     # --- DERIVED ---
 
     @property
-    def profile_name(self):
+    def profile_name(self) -> str:
         return self.value('REMOTE_MODEL_SECURITY_PROFILE', 'public')
 
     @property
-    def profile(self):
+    def profile(self) -> SecurityProfile | None:
         """The resolved profile, or ``None`` when the name is not one."""
         return PROFILES.get(self.profile_name)
 
     @property
-    def base_url(self):
+    def base_url(self) -> str:
         return self.value('REMOTE_MODEL_BASE_URL', '') or ''
 
     @property
-    def parsed_url(self):
+    def parsed_url(self) -> ParseResult | None:
         return urlparse(self.base_url) if self.base_url else None
 
     @property
-    def auth_method(self):
+    def auth_method(self) -> str:
         return self.value('REMOTE_MODEL_AUTH_METHOD', 'none') or 'none'
 
     @property
-    def client_cert(self):
+    def client_cert(self) -> str | None:
         return self.value('REMOTE_MODEL_TLS_CLIENT_CERT')
 
     @property
-    def spiffe_required(self):
+    def spiffe_required(self) -> bool:
         return bool(self.value('REMOTE_MODEL_SPIFFE_TRUST_DOMAIN')
                     or self.value('REMOTE_MODEL_SPIFFE_ALLOWED_IDS'))
 
     @property
-    def token_configured(self):
+    def token_configured(self) -> bool:
         return bool(self.value('REMOTE_MODEL_TOKEN_FILE')
                     or self.value('REMOTE_MODEL_TOKEN_SOURCE'))
 
     @property
-    def middleware(self):
+    def middleware(self) -> tuple[str, ...]:
         return tuple(self.django_value('MIDDLEWARE', ()) or ())
 
-    def has_middleware(self, dotted_path):
+    def has_middleware(self, dotted_path: str) -> bool:
         return dotted_path in self.middleware
 
     @property
-    def requires_https(self):
+    def requires_https(self) -> bool:
         """Whether HTTPS is mandatory, honouring an explicit override."""
         explicit = self.value('REMOTE_MODEL_REQUIRE_HTTPS')
         if explicit is not None:
@@ -214,7 +229,7 @@ class Audit:
         return bool(self.profile and self.profile.require_https)
 
     @property
-    def safe_base_url(self):
+    def safe_base_url(self) -> str:
         """The base URL with any password blanked out.
 
         This module's first rule is that its output is safe to paste into an
@@ -231,23 +246,23 @@ class Audit:
         return parsed._replace(
             netloc=f'{parsed.username}:***@{host}').geturl()
 
-    def origin(self, name):
+    def origin(self, name: str) -> str | None:
         """Where the value of ``name`` came from, if the settings can say."""
         find = getattr(self.settings, 'origin', None)
         return find(name) if find is not None else None
 
-    def sources(self):
+    def sources(self) -> list[str]:
         """Every source the settings were read from, if the settings can say."""
         find = getattr(self.settings, 'sources', None)
         return list(find()) if find is not None else []
 
-    def secret_settings(self):
+    def secret_settings(self) -> list[tuple[str, Any]]:
         """``(label, value)`` for every place a secret is configured.
 
         The label names the setting -- and the key, for a mapping -- so a
         finding can say where without saying what.
         """
-        found = []
+        found: list[tuple[str, Any]] = []
         for name in SECRET_SETTINGS:
             raw = self.value(name)
             if isinstance(raw, dict):
@@ -266,7 +281,7 @@ class Audit:
             found.append(('REMOTE_MODEL_REDIS_URL', url))
         return found
 
-    def local_secret(self, value):
+    def local_secret(self, value: Any) -> str | None:
         """A secret's value, if reading it is allowed and needs no network.
 
         ``None`` otherwise: a remote reference while offline, any reference
@@ -283,7 +298,7 @@ class Audit:
         except ConfigurationError:
             return None
 
-    def read_text(self, path, limit=64 * 1024):
+    def read_text(self, path: str | os.PathLike[str], limit: int = 64 * 1024) -> str | None:
         """Read a file, or return ``None``. Never raises, never logs content."""
         try:
             with open(path, encoding='utf-8', errors='replace') as handle:
@@ -295,7 +310,7 @@ class Audit:
 # --- PROFILE AND DESTINATION ------------------------------------------------
 
 @check
-def profile_is_known(audit):
+def profile_is_known(audit: Audit) -> Iterator[Finding]:
     if audit.profile is not None:
         return
     yield Finding(
@@ -308,7 +323,7 @@ def profile_is_known(audit):
 
 
 @check
-def dev_profile_outside_debug(audit):
+def dev_profile_outside_debug(audit: Audit) -> Iterator[Finding]:
     if audit.profile_name != 'dev':
         return
     debug = audit.django_value('DEBUG')
@@ -325,7 +340,7 @@ def dev_profile_outside_debug(audit):
 
 
 @check
-def profile_left_at_the_default(audit):
+def profile_left_at_the_default(audit: Audit) -> Iterator[Finding]:
     if audit.django is None:
         return
     if hasattr(audit.django, 'REMOTE_MODEL_SECURITY_PROFILE'):
@@ -340,7 +355,7 @@ def profile_left_at_the_default(audit):
 
 
 @check
-def base_url_is_set(audit):
+def base_url_is_set(audit: Audit) -> Iterator[Finding]:
     if audit.base_url:
         return
     yield Finding(
@@ -351,7 +366,7 @@ def base_url_is_set(audit):
 
 
 @check
-def base_url_is_well_formed(audit):
+def base_url_is_well_formed(audit: Audit) -> Iterator[Finding]:
     parsed = audit.parsed_url
     if parsed is None:
         return
@@ -370,7 +385,7 @@ def base_url_is_well_formed(audit):
 
 
 @check
-def base_url_requires_https(audit):
+def base_url_requires_https(audit: Audit) -> Iterator[Finding]:
     parsed = audit.parsed_url
     if parsed is None or parsed.scheme != 'http' or not audit.requires_https:
         return
@@ -384,7 +399,7 @@ def base_url_requires_https(audit):
 
 
 @check
-def base_url_carries_credentials(audit):
+def base_url_carries_credentials(audit: Audit) -> Iterator[Finding]:
     parsed = audit.parsed_url
     if parsed is None or not (parsed.username or parsed.password):
         return
@@ -398,7 +413,7 @@ def base_url_carries_credentials(audit):
 
 
 @check
-def base_url_host_is_blocked(audit):
+def base_url_host_is_blocked(audit: Audit) -> Iterator[Finding]:
     parsed = audit.parsed_url
     if parsed is None or not parsed.hostname:
         return
@@ -414,7 +429,7 @@ def base_url_host_is_blocked(audit):
 
 
 @check
-def base_url_resolves(audit):
+def base_url_resolves(audit: Audit) -> Iterator[Finding]:
     """Resolve the destination and classify what comes back. Online only."""
     parsed = audit.parsed_url
     profile = audit.profile
@@ -471,7 +486,7 @@ def base_url_resolves(audit):
 
 
 @check
-def allowed_hosts_is_open(audit):
+def allowed_hosts_is_open(audit: Audit) -> Iterator[Finding]:
     if audit.value('REMOTE_MODEL_ALLOWED_HOSTS') or audit.profile_name == 'dev':
         return
     yield Finding(
@@ -486,7 +501,7 @@ def allowed_hosts_is_open(audit):
 # --- IDENTITY ---------------------------------------------------------------
 
 @check
-def auth_method_exists(audit):
+def auth_method_exists(audit: Audit) -> Iterator[Finding]:
     from .backends.auth import RETIRED_AUTH_METHODS, get_available_auth_methods
     available = get_available_auth_methods()
     # A retired method has its own finding, which says what to use instead.
@@ -501,7 +516,7 @@ def auth_method_exists(audit):
 
 
 @check
-def session_auth_was_removed(audit):
+def session_auth_was_removed(audit: Audit) -> Iterator[Finding]:
     # Same identifier as when the method was merely broken, so a saved report
     # or a CI filter keyed on it still points at the same finding.
     if audit.auth_method != 'session':
@@ -517,7 +532,7 @@ def session_auth_was_removed(audit):
 
 
 @check
-def profile_requires_an_identity(audit):
+def profile_requires_an_identity(audit: Audit) -> Iterator[Finding]:
     profile = audit.profile
     if profile is None or not profile.require_identity:
         return
@@ -538,7 +553,7 @@ def profile_requires_an_identity(audit):
 
 
 @check
-def requests_carry_no_identity(audit):
+def requests_carry_no_identity(audit: Audit) -> Iterator[Finding]:
     if audit.profile_name != 'public' or audit.auth_method != 'none':
         return
     if audit.client_cert or audit.value('REMOTE_MODEL_SIGNING_KEY'):
@@ -550,7 +565,7 @@ def requests_carry_no_identity(audit):
 
 
 @check
-def identity_headers_are_trusted(audit):
+def identity_headers_are_trusted(audit: Audit) -> Iterator[Finding]:
     if not audit.value('REMOTE_MODEL_TRUST_IDENTITY_HEADERS'):
         return
     user_header = audit.value('REMOTE_MODEL_USER_HEADER', 'X-User-Id')
@@ -568,7 +583,7 @@ def identity_headers_are_trusted(audit):
 # --- TLS --------------------------------------------------------------------
 
 @check
-def tls_verification_is_off(audit):
+def tls_verification_is_off(audit: Audit) -> Iterator[Finding]:
     if audit.value('REMOTE_MODEL_TLS_VERIFY', True):
         return
     if audit.profile_name == 'dev':
@@ -590,7 +605,7 @@ def tls_verification_is_off(audit):
 
 
 @check
-def tls_paths_exist(audit):
+def tls_paths_exist(audit: Audit) -> Iterator[Finding]:
     for name, path, allow_directory in (
         ('REMOTE_MODEL_TLS_CLIENT_CERT', audit.client_cert, False),
         ('REMOTE_MODEL_TLS_CLIENT_KEY',
@@ -617,7 +632,7 @@ def tls_paths_exist(audit):
 
 
 @check
-def tls_key_without_a_certificate(audit):
+def tls_key_without_a_certificate(audit: Audit) -> Iterator[Finding]:
     if not audit.value('REMOTE_MODEL_TLS_CLIENT_KEY') or audit.client_cert:
         return
     yield Finding(
@@ -628,7 +643,7 @@ def tls_key_without_a_certificate(audit):
 
 
 @check
-def client_certificate_carries_its_key(audit):
+def client_certificate_carries_its_key(audit: Audit) -> Iterator[Finding]:
     """A cert with no key, and no key path, fails deep inside OpenSSL.
 
     The error is ``[SSL] PEM lib``, which says nothing about the cause. Worth
@@ -659,7 +674,7 @@ def client_certificate_carries_its_key(audit):
 
 
 @check
-def spiffe_without_a_client_certificate(audit):
+def spiffe_without_a_client_certificate(audit: Audit) -> Iterator[Finding]:
     if not audit.spiffe_required or audit.client_cert:
         return
     yield Finding(
@@ -672,7 +687,7 @@ def spiffe_without_a_client_certificate(audit):
 
 
 @check
-def spiffe_needs_verification(audit):
+def spiffe_needs_verification(audit: Audit) -> Iterator[Finding]:
     if not audit.spiffe_required or audit.value('REMOTE_MODEL_TLS_VERIFY', True):
         return
     yield Finding(
@@ -686,7 +701,7 @@ def spiffe_needs_verification(audit):
 
 
 @check
-def spiffe_ids_are_well_formed(audit):
+def spiffe_ids_are_well_formed(audit: Audit) -> Iterator[Finding]:
     from .tls import parse_spiffe_id
     for value in audit.value('REMOTE_MODEL_SPIFFE_ALLOWED_IDS') or ():
         if parse_spiffe_id(value) is None:
@@ -701,7 +716,7 @@ def spiffe_ids_are_well_formed(audit):
 # --- SERVICE TOKENS ---------------------------------------------------------
 
 @check
-def token_source_is_unambiguous(audit):
+def token_source_is_unambiguous(audit: Audit) -> Iterator[Finding]:
     if not (audit.value('REMOTE_MODEL_TOKEN_FILE')
             and audit.value('REMOTE_MODEL_TOKEN_SOURCE')):
         return
@@ -713,7 +728,7 @@ def token_source_is_unambiguous(audit):
 
 
 @check
-def token_source_imports(audit):
+def token_source_imports(audit: Audit) -> Iterator[Finding]:
     path = audit.value('REMOTE_MODEL_TOKEN_SOURCE')
     if not path or not isinstance(path, str):
         return
@@ -726,7 +741,7 @@ def token_source_imports(audit):
 
 
 @check
-def token_file_is_present(audit):
+def token_file_is_present(audit: Audit) -> Iterator[Finding]:
     path = audit.value('REMOTE_MODEL_TOKEN_FILE')
     if not path:
         return
@@ -746,7 +761,7 @@ def token_file_is_present(audit):
 
 
 @check
-def token_on_disk_is_usable(audit):
+def token_on_disk_is_usable(audit: Audit) -> Iterator[Finding]:
     """Read the claims of the token that is actually there.
 
     Only the claims, never the token. An expired token in the file is the
@@ -807,7 +822,7 @@ def token_on_disk_is_usable(audit):
 
 
 @check
-def token_has_an_audience(audit):
+def token_has_an_audience(audit: Audit) -> Iterator[Finding]:
     if not audit.token_configured:
         return
     if audit.value('REMOTE_MODEL_TOKEN_AUDIENCE'):
@@ -825,7 +840,7 @@ def token_has_an_audience(audit):
 
 
 @check
-def audience_without_a_token(audit):
+def audience_without_a_token(audit: Audit) -> Iterator[Finding]:
     if audit.token_configured or not audit.value('REMOTE_MODEL_TOKEN_AUDIENCE'):
         return
     yield Finding(
@@ -835,7 +850,7 @@ def audience_without_a_token(audit):
 
 
 @check
-def service_token_auth_has_a_source(audit):
+def service_token_auth_has_a_source(audit: Audit) -> Iterator[Finding]:
     if audit.auth_method != 'service_token' or audit.token_configured:
         return
     yield Finding(
@@ -846,7 +861,7 @@ def service_token_auth_has_a_source(audit):
 
 
 @check
-def token_leeway_is_sane(audit):
+def token_leeway_is_sane(audit: Audit) -> Iterator[Finding]:
     if not audit.token_configured:
         return
     raw = audit.value('REMOTE_MODEL_TOKEN_LEEWAY', 30.0)
@@ -874,7 +889,7 @@ def token_leeway_is_sane(audit):
 # --- REQUEST SIGNING --------------------------------------------------------
 
 @check
-def signing_key_id_without_a_key(audit):
+def signing_key_id_without_a_key(audit: Audit) -> Iterator[Finding]:
     if audit.value('REMOTE_MODEL_SIGNING_KEY'):
         return
     if not audit.value('REMOTE_MODEL_SIGNING_KEY_ID'):
@@ -889,7 +904,7 @@ def signing_key_id_without_a_key(audit):
 
 
 @check
-def signing_key_is_strong(audit):
+def signing_key_is_strong(audit: Audit) -> Iterator[Finding]:
     secret = audit.local_secret(audit.value('REMOTE_MODEL_SIGNING_KEY'))
     if not secret:
         return
@@ -911,7 +926,7 @@ def signing_key_is_strong(audit):
 
 
 @check
-def signing_without_a_key_id(audit):
+def signing_without_a_key_id(audit: Audit) -> Iterator[Finding]:
     if not audit.value('REMOTE_MODEL_SIGNING_KEY'):
         return
     if audit.value('REMOTE_MODEL_SIGNING_KEY_ID'):
@@ -926,7 +941,7 @@ def signing_without_a_key_id(audit):
 
 
 @check
-def verification_keys_without_the_middleware(audit):
+def verification_keys_without_the_middleware(audit: Audit) -> Iterator[Finding]:
     if not audit.value('REMOTE_MODEL_SIGNING_KEYS'):
         return
     if audit.django is None or audit.has_middleware(SIGNATURE_MIDDLEWARE):
@@ -942,7 +957,7 @@ def verification_keys_without_the_middleware(audit):
 
 
 @check
-def the_middleware_without_verification_keys(audit):
+def the_middleware_without_verification_keys(audit: Audit) -> Iterator[Finding]:
     if audit.django is None or not audit.has_middleware(SIGNATURE_MIDDLEWARE):
         return
     if audit.value('REMOTE_MODEL_SIGNING_KEYS'):
@@ -957,7 +972,7 @@ def the_middleware_without_verification_keys(audit):
 
 
 @check
-def the_middleware_is_high_in_the_stack(audit):
+def the_middleware_is_high_in_the_stack(audit: Audit) -> Iterator[Finding]:
     """It reads ``request.body``; whatever consumed the stream first wins.
 
     Django's own middleware does not touch the body, so the concrete
@@ -981,7 +996,7 @@ def the_middleware_is_high_in_the_stack(audit):
 
 
 @check
-def signature_max_age(audit):
+def signature_max_age(audit: Audit) -> Iterator[Finding]:
     if not (audit.value('REMOTE_MODEL_SIGNING_KEYS')
             or audit.value('REMOTE_MODEL_SIGNING_KEY')):
         return
@@ -1008,7 +1023,7 @@ def signature_max_age(audit):
 
 
 @check
-def nonce_store_is_per_process(audit):
+def nonce_store_is_per_process(audit: Audit) -> Iterator[Finding]:
     if audit.django is None or not audit.has_middleware(SIGNATURE_MIDDLEWARE):
         return
     if audit.value('REMOTE_MODEL_SIGNATURE_NONCE_STORE'):
@@ -1027,7 +1042,7 @@ def nonce_store_is_per_process(audit):
 
 
 @check
-def nonce_store_imports(audit):
+def nonce_store_imports(audit: Audit) -> Iterator[Finding]:
     path = audit.value('REMOTE_MODEL_SIGNATURE_NONCE_STORE')
     if not path or not isinstance(path, str):
         return
@@ -1041,7 +1056,7 @@ def nonce_store_imports(audit):
 
 
 @check
-def idempotency_store_imports(audit):
+def idempotency_store_imports(audit: Audit) -> Iterator[Finding]:
     path = audit.value('REMOTE_MODEL_IDEMPOTENCY_STORE')
     if not path or not isinstance(path, str):
         return
@@ -1060,14 +1075,14 @@ REDIS_STORES = ('remote_framework.redis.RedisNonceStore',
                 'remote_framework.redis.RedisIdempotencyStore')
 
 
-def _redis_stores(audit):
+def _redis_stores(audit: Audit) -> list[str]:
     return [name for name in ('REMOTE_MODEL_SIGNATURE_NONCE_STORE',
                               'REMOTE_MODEL_IDEMPOTENCY_STORE')
             if audit.value(name) in REDIS_STORES]
 
 
 @check
-def redis_stores_are_usable(audit):
+def redis_stores_are_usable(audit: Audit) -> Iterator[Finding]:
     using = _redis_stores(audit)
     if not using:
         return
@@ -1092,7 +1107,7 @@ def redis_stores_are_usable(audit):
 
 
 @check
-def redis_traffic_is_encrypted(audit):
+def redis_traffic_is_encrypted(audit: Audit) -> Iterator[Finding]:
     if not _redis_stores(audit) or audit.profile_name == 'dev':
         return
     url = audit.value('REMOTE_MODEL_REDIS_URL')
@@ -1110,7 +1125,7 @@ def redis_traffic_is_encrypted(audit):
 
 
 @check
-def every_path_requires_a_signature(audit):
+def every_path_requires_a_signature(audit: Audit) -> Iterator[Finding]:
     if audit.django is None or not audit.has_middleware(SIGNATURE_MIDDLEWARE):
         return
     if audit.value('REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES'):
@@ -1126,12 +1141,12 @@ def every_path_requires_a_signature(audit):
 
 # --- SECRETS ----------------------------------------------------------------
 
-def _plural(count, one, many):
+def _plural(count: int, one: str, many: str) -> str:
     return one if count == 1 else many
 
 
 @check
-def secrets_written_into_settings(audit):
+def secrets_written_into_settings(audit: Audit) -> Iterator[Finding]:
     if audit.profile_name == 'dev':
         return
     literal = []
@@ -1160,7 +1175,7 @@ def secrets_written_into_settings(audit):
 
 
 @check
-def referenced_secrets_can_be_read(audit):
+def referenced_secrets_can_be_read(audit: Audit) -> Iterator[Finding]:
     """Read what is local; say what was not read, and why.
 
     A reference that cannot be read stops whatever needs it from being built,
@@ -1198,7 +1213,7 @@ def referenced_secrets_can_be_read(audit):
 
 
 @check
-def vault_references_have_somewhere_to_go(audit):
+def vault_references_have_somewhere_to_go(audit: Audit) -> Iterator[Finding]:
     """Address and token are checked locally; nothing is sent to Vault."""
     if not audit.read_secrets:
         return
@@ -1221,7 +1236,7 @@ def vault_references_have_somewhere_to_go(audit):
 
 
 @check
-def aws_references_have_boto3(audit):
+def aws_references_have_boto3(audit: Audit) -> Iterator[Finding]:
     # A fact about the install, not the environment: checked even in CI.
     labels = [label for label, value in audit.secret_settings()
               if isinstance(value, AWSSecret) and value._client is None]
@@ -1242,7 +1257,7 @@ def aws_references_have_boto3(audit):
 # --- DEADLINES, RETRIES, BREAKER --------------------------------------------
 
 @check
-def deadline_without_the_middleware(audit):
+def deadline_without_the_middleware(audit: Audit) -> Iterator[Finding]:
     if audit.value('REMOTE_MODEL_DEADLINE') is None:
         return
     if audit.django is None or audit.has_middleware(DEADLINE_MIDDLEWARE):
@@ -1257,7 +1272,7 @@ def deadline_without_the_middleware(audit):
 
 
 @check
-def context_propagation_without_the_middleware(audit):
+def context_propagation_without_the_middleware(audit: Audit) -> Iterator[Finding]:
     if not audit.value('REMOTE_MODEL_PROPAGATE_CONTEXT', True):
         return
     if audit.django is None or audit.has_middleware(CONTEXT_MIDDLEWARE):
@@ -1271,7 +1286,7 @@ def context_propagation_without_the_middleware(audit):
 
 
 @check
-def worst_case_latency(audit):
+def worst_case_latency(audit: Audit) -> Iterator[Finding]:
     """The number nobody computes until an incident makes them.
 
     Retries multiply the timeout, and without a deadline nothing caps the
@@ -1282,7 +1297,7 @@ def worst_case_latency(audit):
     retries = _number(audit.value('REMOTE_MODEL_MAX_RETRIES', 3), None)
     backoff = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF', 0.5), None)
     ceiling = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF_MAX', 30.0), None)
-    if None in (timeout, retries, backoff, ceiling):
+    if timeout is None or retries is None or backoff is None or ceiling is None:
         yield Finding(
             CRITICAL, 'resilience.not-numbers',
             'One of the timeout or retry settings is not a number.',
@@ -1317,7 +1332,7 @@ def worst_case_latency(audit):
 
 
 @check
-def backoff_ceiling_below_its_base(audit):
+def backoff_ceiling_below_its_base(audit: Audit) -> Iterator[Finding]:
     backoff = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF', 0.5), None)
     ceiling = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF_MAX', 30.0), None)
     if backoff is None or ceiling is None or ceiling >= backoff:
@@ -1331,7 +1346,7 @@ def backoff_ceiling_below_its_base(audit):
 
 
 @check
-def retries_without_a_breaker(audit):
+def retries_without_a_breaker(audit: Audit) -> Iterator[Finding]:
     if audit.value('REMOTE_MODEL_CIRCUIT_BREAKER', True):
         return
     retries = audit.value('REMOTE_MODEL_MAX_RETRIES', 3)
@@ -1352,7 +1367,7 @@ def retries_without_a_breaker(audit):
 # --- TRANSPORT --------------------------------------------------------------
 
 @check
-def address_pinning_is_off(audit):
+def address_pinning_is_off(audit: Audit) -> Iterator[Finding]:
     if audit.value('REMOTE_MODEL_PIN_ADDRESS', True):
         return
     yield Finding(
@@ -1367,7 +1382,7 @@ def address_pinning_is_off(audit):
 
 
 @check
-def a_proxy_is_configured(audit):
+def a_proxy_is_configured(audit: Audit) -> Iterator[Finding]:
     proxies = sorted(name for name in ('HTTPS_PROXY', 'https_proxy',
                                        'HTTP_PROXY', 'http_proxy')
                      if os.environ.get(name))
@@ -1415,7 +1430,7 @@ def a_proxy_is_configured(audit):
 # --- OBSERVABILITY ----------------------------------------------------------
 
 @check
-def instrumentation_imports(audit):
+def instrumentation_imports(audit: Audit) -> Iterator[Finding]:
     path = audit.value('REMOTE_MODEL_INSTRUMENTATION')
     if not path or not isinstance(path, str):
         return
@@ -1438,7 +1453,7 @@ def instrumentation_imports(audit):
 
 
 @check
-def trace_propagation_is_off(audit):
+def trace_propagation_is_off(audit: Audit) -> Iterator[Finding]:
     if audit.value('REMOTE_MODEL_PROPAGATE_TRACE', True):
         return
     yield Finding(
@@ -1450,14 +1465,14 @@ def trace_propagation_is_off(audit):
 
 # --- HELPERS ----------------------------------------------------------------
 
-def _password_in(url):
+def _password_in(url: str) -> bool:
     try:
         return bool(urlparse(url).password)
     except ValueError:
         return False
 
 
-def _import_error(dotted_path):
+def _import_error(dotted_path: str) -> str:
     """Return why ``dotted_path`` cannot be imported, or ``''``."""
     module_path, _, name = dotted_path.rpartition('.')
     if not module_path or not name:
@@ -1471,7 +1486,15 @@ def _import_error(dotted_path):
     return ''
 
 
-def _number(value, default):
+@overload
+def _number(value: Any, default: float) -> float: ...
+
+
+@overload
+def _number(value: Any, default: None) -> float | None: ...
+
+
+def _number(value: Any, default: float | None) -> float | None:
     """``float(value)``, or ``default`` when it is not a number."""
     if isinstance(value, bool) or value is None:
         return default
@@ -1481,7 +1504,7 @@ def _number(value, default):
         return default
 
 
-def _duration(seconds):
+def _duration(seconds: float) -> str:
     """Human-sized seconds. Report numbers people can react to."""
     seconds = float(seconds)
     if seconds < 90:
@@ -1499,16 +1522,16 @@ def _duration(seconds):
 
 #: Checks about REMOTE_SERVICES as a whole. They run once, on the global
 #: settings, and not again inside each service's audit.
-SERVICE_CHECKS = []
+SERVICE_CHECKS: list[CheckFunction] = []
 
 
-def _services(audit):
+def _services(audit: Audit) -> dict[str, Any] | None:
     services = audit.value('REMOTE_SERVICES') or {}
     return services if isinstance(services, dict) else None
 
 
 @check
-def services_are_well_formed(audit):
+def services_are_well_formed(audit: Audit) -> Iterator[Finding]:
     services = audit.value('REMOTE_SERVICES')
     if services is None:
         return
@@ -1532,7 +1555,7 @@ SERVICE_CHECKS.append(services_are_well_formed)
 
 
 @check
-def a_credential_is_shared_between_services(audit):
+def a_credential_is_shared_between_services(audit: Audit) -> Iterator[Finding]:
     services = _services(audit)
     if not services:
         return
@@ -1561,8 +1584,9 @@ def a_credential_is_shared_between_services(audit):
 SERVICE_CHECKS.append(a_credential_is_shared_between_services)
 
 
-def _service_findings(audit, global_findings, online, checks, django,
-                      read_secrets):
+def _service_findings(audit: Audit, global_findings: Iterable[Finding], online: bool,
+                      checks: Iterable[CheckFunction] | None, django: Any,
+                      read_secrets: bool) -> list[Finding]:
     """Run the audit again for each service, on its effective settings.
 
     Only what differs from the global audit is kept, under the service's
@@ -1575,7 +1599,7 @@ def _service_findings(audit, global_findings, online, checks, django,
     seen = {(finding.code, finding.summary) for finding in global_findings}
     selected = [func for func in (CHECKS if checks is None else checks)
                 if func not in SERVICE_CHECKS]
-    findings = []
+    findings: list[Finding] = []
     for name, section in services.items():
         if service_section_problems(name, section):
             continue  # already reported by services_are_well_formed
@@ -1598,30 +1622,35 @@ class Report:
 
     __slots__ = ('findings', 'checked', 'summary')
 
-    def __init__(self, findings, checked, summary):
+    findings: list[Finding]
+    checked: int
+    summary: dict[str, Any]
+
+    def __init__(self, findings: list[Finding], checked: int,
+                 summary: dict[str, Any]) -> None:
         self.findings = findings
         self.checked = checked
         self.summary = summary
 
-    def count(self, level):
+    def count(self, level: str) -> int:
         return sum(1 for finding in self.findings if finding.level == level)
 
     @property
-    def critical(self):
+    def critical(self) -> int:
         return self.count(CRITICAL)
 
     @property
-    def warnings(self):
+    def warnings(self) -> int:
         return self.count(WARNING)
 
     @property
-    def notes(self):
+    def notes(self) -> int:
         return self.count(NOTE)
 
-    def codes(self):
+    def codes(self) -> list[str]:
         return [finding.code for finding in self.findings]
 
-    def failed(self, strict=False):
+    def failed(self, strict: bool = False) -> bool:
         """Whether this run should fail a build.
 
         Warnings do not fail by default. A doctor that goes red on day one for
@@ -1632,7 +1661,7 @@ class Report:
             return bool(self.critical or self.warnings)
         return bool(self.critical)
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, Any]:
         return {
             'summary': self.summary,
             'checks': self.checked,
@@ -1642,8 +1671,8 @@ class Report:
         }
 
 
-def _run_checks(audit, selected):
-    findings = []
+def _run_checks(audit: Audit, selected: Iterable[CheckFunction]) -> list[Finding]:
+    findings: list[Finding] = []
     for func in selected:
         try:
             findings.extend(func(audit) or ())
@@ -1657,11 +1686,11 @@ def _run_checks(audit, selected):
     return findings
 
 
-def describe(audit):
+def describe(audit: Audit) -> dict[str, Any]:
     """The configuration in one block, so a finding can be read in context."""
     from . import __version__
 
-    tls = []
+    tls: list[str] = []
     if audit.client_cert:
         tls.append('client cert')
     if audit.value('REMOTE_MODEL_TLS_CA_BUNDLE'):
@@ -1694,12 +1723,12 @@ def describe(audit):
     }
 
 
-def _describe_secrets(audit):
+def _describe_secrets(audit: Audit) -> str:
     configured = audit.secret_settings()
     if not configured:
         return 'none'
     refs = [value for _, value in configured if is_ref(value)]
-    parts = []
+    parts: list[str] = []
     if refs:
         kinds = sorted({type(ref).__name__.replace('Secret', '').lower()
                         for ref in refs})
@@ -1709,8 +1738,9 @@ def _describe_secrets(audit):
     return ', '.join(parts)
 
 
-def run(settings=None, online=False, checks=None, django=_UNSET,
-        read_secrets=True):
+def run(settings: Any = None, online: bool = False,
+        checks: Iterable[CheckFunction] | None = None, django: Any = _UNSET,
+        read_secrets: bool = True) -> Report:
     """Run every check and return a :class:`Report`.
 
     ``settings`` and ``django`` are two different sources -- the library's

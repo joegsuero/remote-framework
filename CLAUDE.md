@@ -55,6 +55,7 @@ pip install -e ".[dev]"
 
 pytest -q                  # about 2800 tests, about 25 seconds
 ruff check .               # must be clean
+mypy                       # must be clean; configured in pyproject.toml
 remote doctor --settings myproject.settings   # audits a configuration
 python -m build --wheel
 ```
@@ -73,7 +74,14 @@ python -m build --wheel
   absence, `remote doctor` asks the question instead.
 - **Secrets never reach a log, a `repr`, an exception or a report.** See
   `remote_framework/secret.py` and the `TestNothingLeaks` classes.
-- No type hints yet, and `mypy` is not in CI — do not add them piecemeal.
+- **Every function is annotated, and `mypy` must pass** (ADR-034, the
+  maintainer's decision of 2026-12-16). Every module starts with
+  `from __future__ import annotations`, because Python 3.9 is supported;
+  `config.py` and `fastapi.py` are the exceptions, since their annotations are
+  read at runtime, and are written in a form 3.9 evaluates (`t.Optional`).
+  A `# type: ignore` names its error code and says why. A public name added
+  to `remote_framework/__init__.py` goes in its `TYPE_CHECKING` block too, or
+  users' type checkers read it as `Any` (`tests/test_packaging.py` checks).
 - Line length 100. Ruff rules `E,F,W,I,UP,B,C4`. `ruff format` has
   deliberately not been run: it would touch every file and deserves its own
   commit, separate from any behaviour change.
@@ -86,7 +94,7 @@ python -m build --wheel
 
 ## The bar a change has to clear
 
-1. `ruff check .` clean and the whole suite green. Run it twice if anything
+1. `ruff check .` and `mypy` clean, and the whole suite green. Run it twice if anything
    is time- or order-dependent.
 2. **Mutation-test any subtle guarantee**: break the code on purpose, confirm
    the specific test fails, restore the file byte for byte. A green test that

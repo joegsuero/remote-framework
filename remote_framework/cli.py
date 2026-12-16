@@ -17,14 +17,24 @@ bare install would do, and misleading if you thought you were auditing your
 project, so the header always names what it read.
 """
 
+from __future__ import annotations
+
 import argparse
 import importlib
 import json
 import os
 import sys
 import textwrap
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any
 
 from . import doctor
+
+if TYPE_CHECKING:
+    from .contract import ServiceSpec
+    from .contract_diff import Diff
+
+    Painter = Callable[[str, str | None], str]
 
 #: ANSI, applied only to a terminal. A report redirected to a file or a CI log
 #: has to stay readable, and escape codes in a pasted issue do not.
@@ -40,7 +50,7 @@ _DIM = '\033[2m'
 WIDTH = 78
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     """Entry point. Returns the process exit code."""
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -50,7 +60,7 @@ def main(argv=None):
     return args.handler(args)
 
 
-def _build_parser():
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='remote',
         description='Tools for remote-framework.')
@@ -167,7 +177,7 @@ def _build_parser():
     return parser
 
 
-def _doctor_command(args):
+def _doctor_command(args: argparse.Namespace) -> int:
     without_django = bool(args.config or args.from_env or args.app)
     if without_django and args.settings:
         print('--settings audits a Django settings module; --config, --env and '
@@ -194,12 +204,12 @@ def _doctor_command(args):
     return 1 if report.failed(strict=args.strict) else 0
 
 
-def _usage(parser):
+def _usage(parser: argparse.ArgumentParser) -> int:
     parser.print_help()
     return 2
 
 
-def _export_command(args):
+def _export_command(args: argparse.Namespace) -> int:
     from . import openapi
     from .exceptions import ContractError
 
@@ -234,7 +244,7 @@ def _export_command(args):
     return 0
 
 
-def _contract_diff_command(args):
+def _contract_diff_command(args: argparse.Namespace) -> int:
     from .contract_diff import diff
     from .exceptions import ContractError
 
@@ -255,7 +265,7 @@ def _contract_diff_command(args):
     return 1 if result.fails else 0
 
 
-def _contract_lock_command(args):
+def _contract_lock_command(args: argparse.Namespace) -> int:
     from .binding import protobuf
     from .exceptions import ContractError
 
@@ -286,13 +296,15 @@ def _contract_lock_command(args):
         _write(f'{spec.name} {spec.version}: the lock covers the contract')
         return 0
     text = protobuf.dump_lock(protobuf.make_lock(spec, previous))
-    with open(where, 'w', encoding='utf-8', newline='\n') as out:
+    # `where` is None for a contract whose source file cannot be found and no
+    # --output: open() then raises TypeError. Kept as it was (ADR-034).
+    with open(where, 'w', encoding='utf-8', newline='\n') as out:  # type: ignore[arg-type]
         out.write(text)
     _write(f'{spec.name} {spec.version}: wrote {where}')
     return 0
 
 
-def render_diff(result):
+def render_diff(result: Diff) -> str:
     """The diff as text for a terminal or a CI log."""
     old, new = result.old, result.new
     lines = [f'{new.name} {old.version} -> {new.version}: '
@@ -329,11 +341,11 @@ def render_diff(result):
     return '\n'.join(lines)
 
 
-def _count(number, noun):
+def _count(number: int, noun: str) -> str:
     return f'{number} {noun}' + ('' if number == 1 else 's')
 
 
-def _contract_from(target):
+def _contract_from(target: str) -> ServiceSpec:
     """A ServiceSpec from an exported .json file or from module:Class."""
     from . import openapi
 
@@ -350,7 +362,7 @@ def _contract_from(target):
     return _service_from_target(target)
 
 
-def _service_from_target(target):
+def _service_from_target(target: str) -> ServiceSpec:
     """Import module:Class and return its ServiceSpec.
 
     ``LookupError`` for a target that does not name a service; a contract that
@@ -368,7 +380,7 @@ def _service_from_target(target):
     return spec
 
 
-def _import_target(target):
+def _import_target(target: str) -> Any:
     """Import ``module:Attribute`` and return the attribute.
 
     Raises ``LookupError`` with a message for whoever typed it when the
@@ -406,7 +418,7 @@ def _import_target(target):
     return value
 
 
-def _make_working_directory_importable():
+def _make_working_directory_importable() -> None:
     # The `remote` console script runs with its own directory first on the
     # path, not the working directory, which is where a project's modules
     # live. `python -m` would put it there; the script has to do it itself.
@@ -414,7 +426,7 @@ def _make_working_directory_importable():
         sys.path.insert(0, os.getcwd())
 
 
-def _write(text):
+def _write(text: str) -> None:
     """Print, surviving a console that cannot encode what is in the report.
 
     Findings quote hostnames and paths, which need not be ASCII, and a Windows
@@ -427,7 +439,8 @@ def _write(text):
         print(text.encode(encoding, 'replace').decode(encoding))
 
 
-def _configure_without_django(files, from_env, app):
+def _configure_without_django(files: Sequence[str], from_env: bool,
+                              app: str | None) -> str | None:
     """Build the configuration a FastAPI, Flask or plain process starts with.
 
     Returns an error string, or ``None``. Files first, then the environment,
@@ -448,7 +461,7 @@ def _configure_without_django(files, from_env, app):
     return None
 
 
-def _import_app(target):
+def _import_app(target: str) -> str | None:
     """Import ``module[:name]`` and call ``name``, so its configure() runs."""
     _make_working_directory_importable()
     module_name, _, attribute = target.partition(':')
@@ -471,7 +484,7 @@ def _import_app(target):
     return None
 
 
-def _setup_django(settings_module=None):
+def _setup_django(settings_module: str | None = None) -> str | None:
     """Configure Django when there is something to configure.
 
     Returns an error string, or ``None``. Running with no settings module at
@@ -525,7 +538,7 @@ def _setup_django(settings_module=None):
     return None
 
 
-def _loaded_settings_module(settings):
+def _loaded_settings_module(settings: Any) -> str | None:
     """The settings module Django actually loaded, or ``None``.
 
     ``override_settings`` -- and pytest-django's ``settings`` fixture --
@@ -545,7 +558,7 @@ def _loaded_settings_module(settings):
 
 # --- RENDERING --------------------------------------------------------------
 
-def render(report, color=False):
+def render(report: doctor.Report, color: bool = False) -> str:
     """The whole report as text."""
     paint = _painter(color)
     lines = [
@@ -566,13 +579,18 @@ def render(report, color=False):
     return '\n'.join(lines)
 
 
-def _painter(color):
+def _painter(color: bool) -> Painter:
     if not color:
-        return lambda text, _code=None: text
-    return lambda text, code=None: f'{code}{text}{_RESET}' if code else text
+        def plain(text: str, _code: str | None = None) -> str:
+            return text
+        return plain
+
+    def paint(text: str, code: str | None = None) -> str:
+        return f'{code}{text}{_RESET}' if code else text
+    return paint
 
 
-def _render_summary(summary, paint):
+def _render_summary(summary: dict[str, Any], paint: Painter) -> list[str]:
     rows = [
         ('profile', summary['profile']),
         ('base url', summary['base_url']),
@@ -587,7 +605,7 @@ def _render_summary(summary, paint):
     return [f'  {paint(label.ljust(9), _DIM)} {value}' for label, value in rows]
 
 
-def _describe_sources(summary):
+def _describe_sources(summary: dict[str, Any]) -> str:
     sources = summary.get('sources') or []
     if summary['django'] == 'configured' and not sources:
         return 'django'
@@ -596,7 +614,7 @@ def _describe_sources(summary):
     return 'library defaults (no Django settings module, nothing configured)'
 
 
-def _render_finding(finding, paint):
+def _render_finding(finding: doctor.Finding, paint: Painter) -> list[str]:
     label = paint(finding.level.upper().ljust(8), _COLORS[finding.level])
     lines = [f'{label}  {paint(finding.code, _BOLD)}',
              *_wrap(finding.summary)]
@@ -608,12 +626,12 @@ def _render_finding(finding, paint):
     return lines
 
 
-def _wrap(text, first='  ', rest='  '):
+def _wrap(text: str, first: str = '  ', rest: str = '  ') -> list[str]:
     return textwrap.wrap(text, width=WIDTH, initial_indent=first,
                          subsequent_indent=rest) or [first.rstrip()]
 
 
-def _render_tally(report, paint):
+def _render_tally(report: doctor.Report, paint: Painter) -> str:
     parts = [f'{report.checked} checks']
     for level, count, code in ((doctor.CRITICAL, report.critical,
                                 _COLORS[doctor.CRITICAL]),

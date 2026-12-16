@@ -39,11 +39,20 @@ and it is how most deployments feed certificates to a process that is not
 SPIFFE-aware.
 """
 
+from __future__ import annotations
+
 import os
 import time
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from .exceptions import ConfigurationError, SecurityError
+
+if TYPE_CHECKING:
+    import ssl
+
+    from .security import SecurityProfile
 
 #: URI scheme of a SPIFFE identity.
 SPIFFE_SCHEME = 'spiffe'
@@ -55,7 +64,7 @@ SPIFFE_SCHEME = 'spiffe'
 ROTATION_CHECK_INTERVAL = 5.0
 
 
-def parse_spiffe_id(value):
+def parse_spiffe_id(value: object) -> tuple[str, str] | None:
     """Return ``(trust_domain, path)`` for a SPIFFE ID, or ``None``.
 
     Deliberately strict: a trust domain is what authorises an identity, so
@@ -75,7 +84,7 @@ def parse_spiffe_id(value):
     return parsed.netloc.lower(), parsed.path
 
 
-def spiffe_ids_of(peercert):
+def spiffe_ids_of(peercert: Mapping[str, Any] | None) -> tuple[str, ...]:
     """Every SPIFFE ID in a peer certificate's URI SANs.
 
     ``peercert`` is what :meth:`ssl.SSLSocket.getpeercert` returns. It is an
@@ -102,7 +111,8 @@ class SpiffeVerifier:
     #: stricter question than "does the name match a DNS SAN".
     replaces_hostname_check = True
 
-    def __init__(self, trust_domain=None, allowed_ids=None):
+    def __init__(self, trust_domain: str | None = None,
+                 allowed_ids: Iterable[str] | None = None) -> None:
         self.trust_domain = trust_domain.lower() if trust_domain else None
         self.allowed_ids = frozenset(allowed_ids or ())
 
@@ -119,7 +129,7 @@ class SpiffeVerifier:
                 'having replaced the hostname check.'
             )
 
-    def accepts(self, identity):
+    def accepts(self, identity: str) -> bool:
         """Whether ``identity`` satisfies this verifier."""
         if identity in self.allowed_ids:
             return True
@@ -128,7 +138,7 @@ class SpiffeVerifier:
         parsed = parse_spiffe_id(identity)
         return parsed is not None and parsed[0] == self.trust_domain
 
-    def verify(self, sock):
+    def verify(self, sock: ssl.SSLSocket | ssl.SSLObject) -> None:
         """Raise :class:`SecurityError` unless the peer's SVID is acceptable."""
         presented = spiffe_ids_of(sock.getpeercert())
         if not presented:
@@ -145,7 +155,7 @@ class SpiffeVerifier:
                 f"required."
             )
 
-    def _expectation(self):
+    def _expectation(self) -> str:
         if self.allowed_ids and self.trust_domain:
             return (f"one of {', '.join(sorted(self.allowed_ids))} or any "
                     f"identity from '{self.trust_domain}'")
@@ -153,7 +163,7 @@ class SpiffeVerifier:
             return f"one of {', '.join(sorted(self.allowed_ids))}"
         return f"an identity from trust domain '{self.trust_domain}'"
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f'<SpiffeVerifier trust_domain={self.trust_domain!r} '
                 f'allowed={len(self.allowed_ids)}>')
 
@@ -170,9 +180,18 @@ class TLSConfig:
     __slots__ = ('client_cert', 'client_key', 'ca_bundle', 'verify',
                  'spiffe_verifier')
 
-    def __init__(self, client_cert=None, client_key=None, ca_bundle=None,
-                 verify=True, spiffe_trust_domain=None, spiffe_allowed_ids=None,
-                 profile=None):
+    client_cert: str | None
+    client_key: str | None
+    ca_bundle: str | None
+    verify: bool
+    spiffe_verifier: SpiffeVerifier | None
+
+    def __init__(self, client_cert: str | os.PathLike[str] | None = None,
+                 client_key: str | os.PathLike[str] | None = None,
+                 ca_bundle: str | os.PathLike[str] | None = None,
+                 verify: bool = True, spiffe_trust_domain: str | None = None,
+                 spiffe_allowed_ids: Iterable[str] | None = None,
+                 profile: SecurityProfile | None = None) -> None:
         self.client_cert = self._existing_path(client_cert, 'client certificate')
         self.client_key = self._existing_path(client_key, 'client private key')
         self.ca_bundle = self._existing_path(ca_bundle, 'CA bundle',
@@ -206,7 +225,7 @@ class TLSConfig:
     # --- WHAT `requests` NEEDS ---
 
     @property
-    def requests_cert(self):
+    def requests_cert(self) -> str | tuple[str, str] | None:
         """The value for ``session.cert``: ``None``, a path, or a pair."""
         if not self.client_cert:
             return None
@@ -215,7 +234,7 @@ class TLSConfig:
         return self.client_cert
 
     @property
-    def requests_verify(self):
+    def requests_verify(self) -> bool | str:
         """The value for ``session.verify``: ``False``, a bundle path, or ``True``."""
         if not self.verify:
             return False
@@ -224,7 +243,7 @@ class TLSConfig:
     # --- QUERIES ---
 
     @property
-    def presents_identity(self):
+    def presents_identity(self) -> bool:
         """Whether this backend proves who it is at the transport layer.
 
         A client certificate is an identity the `internal` profile accepts: it
@@ -234,12 +253,12 @@ class TLSConfig:
         return self.client_cert is not None
 
     @property
-    def is_configured(self):
+    def is_configured(self) -> bool:
         """Whether anything here differs from `requests`' defaults."""
         return bool(self.client_cert or self.ca_bundle or not self.verify
                     or self.spiffe_verifier)
 
-    def material_paths(self):
+    def material_paths(self) -> tuple[str, ...]:
         """The files whose contents can be rotated underneath us."""
         return tuple(path for path in (self.client_cert, self.client_key,
                                        self.ca_bundle)
@@ -248,7 +267,8 @@ class TLSConfig:
     # --- INTERNALS ---
 
     @staticmethod
-    def _existing_path(value, what, allow_directory=False):
+    def _existing_path(value: str | os.PathLike[str] | None, what: str,
+                       allow_directory: bool = False) -> str | None:
         if value is None:
             return None
         path = os.fspath(value)
@@ -264,7 +284,7 @@ class TLSConfig:
         return path
 
     @staticmethod
-    def _refuse_unverified(profile):
+    def _refuse_unverified(profile: SecurityProfile | None) -> None:
         if profile is not None and getattr(profile, 'name', None) == 'dev':
             return
         name = getattr(profile, 'name', 'public')
@@ -277,7 +297,7 @@ class TLSConfig:
             f"profile if you mean it."
         )
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return (f'<TLSConfig cert={bool(self.client_cert)} '
                 f'verify={self.requests_verify!r} '
                 f'spiffe={self.spiffe_verifier is not None}>')
@@ -293,21 +313,22 @@ class RotationWatcher:
     that into a pool reset.
     """
 
-    def __init__(self, paths, interval=ROTATION_CHECK_INTERVAL, clock=None):
+    def __init__(self, paths: Iterable[str], interval: float = ROTATION_CHECK_INTERVAL,
+                 clock: Callable[[], float] | None = None) -> None:
         self._paths = tuple(paths)
         self._interval = interval
         self._clock = clock or time.monotonic
         self._checked_at = self._clock()
         self._state = self._read()
 
-    def _read(self):
+    def _read(self) -> tuple[tuple[str, int | None, int | None], ...]:
         """A cheap identity for the current material.
 
         Size and modification time, not a hash of the contents: this runs on
         the request path, and a rotation that produced a byte-identical file
         would not have changed anything worth reopening a connection for.
         """
-        state = []
+        state: list[tuple[str, int | None, int | None]] = []
         for path in self._paths:
             try:
                 info = os.stat(path)
@@ -319,7 +340,7 @@ class RotationWatcher:
                 state.append((path, None, None))
         return tuple(state)
 
-    def rotated(self):
+    def rotated(self) -> bool:
         """Whether the material changed since the last time this said so."""
         if not self._paths:
             return False

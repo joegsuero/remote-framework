@@ -32,28 +32,52 @@ process does to a socket can change that. ``requests`` builds a separate pool
 manager for each proxy, so those connections never reach the classes below.
 """
 
+from __future__ import annotations
+
 import contextlib
 import contextvars
+from collections.abc import Iterable, Iterator
+from typing import TYPE_CHECKING, Any, cast
 
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPConnection, HTTPSConnection
 from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 from urllib3.exceptions import HTTPError
 
+if TYPE_CHECKING:
+    import socket
+    from typing import Protocol
+
+    # The mixin below only ever sits in front of urllib3's connection classes.
+    from urllib3.connection import HTTPConnection as _ConnectionBase
+
+    class PeerVerifier(Protocol):
+        """What :func:`peer_must_be` takes: :class:`remote_framework.tls.SpiffeVerifier`."""
+
+        @property
+        def replaces_hostname_check(self) -> bool: ...
+
+        def verify(self, sock: Any) -> None: ...
+else:
+    _ConnectionBase = object
+
 #: The addresses approved for the request being sent, as
 #: ``(hostname, (address, ...))``. A ContextVar rather than a thread-local for
 #: the same reason as the deadline and the request context: it is ambient state
 #: belonging to one logical operation.
-_pinned = contextvars.ContextVar('remote_framework.transport.pin', default=None)
+_pinned: contextvars.ContextVar[tuple[str, tuple[str, ...]] | None] = contextvars.ContextVar(
+    'remote_framework.transport.pin', default=None)
 
 #: What the peer must prove on the next handshake, or ``None``. Anything with
 #: a ``verify(sock)`` method and a ``replaces_hostname_check`` flag will do;
 #: :class:`remote_framework.tls.SpiffeVerifier` is the one implementation.
-_peer = contextvars.ContextVar('remote_framework.transport.peer', default=None)
+_peer: contextvars.ContextVar[PeerVerifier | None] = contextvars.ContextVar(
+    'remote_framework.transport.peer', default=None)
 
 
 @contextlib.contextmanager
-def pinned_to(hostname, addresses):
+def pinned_to(hostname: str | None,
+              addresses: Iterable[object] | None) -> Iterator[tuple[str, ...]]:
     """Connect to ``addresses`` for any request to ``hostname`` in this block.
 
     An empty ``addresses`` is not an error and not a failure: it means there
@@ -74,7 +98,7 @@ def pinned_to(hostname, addresses):
         _pinned.reset(token)
 
 
-def current_pin(hostname):
+def current_pin(hostname: str | None) -> tuple[str, ...]:
     """The addresses pinned for ``hostname``, or ``()`` if none are.
 
     The hostname is part of the answer on purpose. A pin is approved for one
@@ -92,7 +116,7 @@ def current_pin(hostname):
 
 
 @contextlib.contextmanager
-def peer_must_be(verifier):
+def peer_must_be(verifier: PeerVerifier | None) -> Iterator[PeerVerifier | None]:
     """Require the peer to satisfy ``verifier`` for connections in this block.
 
     ``None`` is the ordinary case and costs nothing: TLS still verifies the
@@ -109,12 +133,12 @@ def peer_must_be(verifier):
         _peer.reset(token)
 
 
-def current_peer_verifier():
+def current_peer_verifier() -> PeerVerifier | None:
     """What the peer must prove on the next handshake, or ``None``."""
     return _peer.get()
 
 
-class _PinnedConnection:
+class _PinnedConnection(_ConnectionBase):
     """Mixin: dial the pinned address instead of resolving the hostname.
 
     ``_dns_host`` is the attribute urllib3 resolves and ``host`` is derived
@@ -123,13 +147,15 @@ class _PinnedConnection:
     the time the ``Host`` header is built, the name is the caller's again.
     """
 
-    def _new_conn(self):
+    _dns_host: str
+
+    def _new_conn(self) -> socket.socket:
         addresses = current_pin(self.host)
         if not addresses:
             return super()._new_conn()
 
         original = self._dns_host
-        last_error = None
+        last_error: BaseException | None = None
         for address in addresses:
             # Every address here cleared the same policy, so trying the next
             # one is safe. Without this loop, pinning would silently remove
@@ -143,7 +169,8 @@ class _PinnedConnection:
             finally:
                 self._dns_host = original
 
-        raise last_error
+        # Never None here: ``addresses`` is not empty, so the loop ran.
+        raise cast(BaseException, last_error)
 
 
 class _PinnedHTTPConnection(_PinnedConnection, HTTPConnection):
@@ -153,7 +180,7 @@ class _PinnedHTTPConnection(_PinnedConnection, HTTPConnection):
 class _PinnedHTTPSConnection(_PinnedConnection, HTTPSConnection):
     """HTTPS with the pin, and with whatever the peer has to prove."""
 
-    def connect(self):
+    def connect(self) -> None:
         verifier = current_peer_verifier()
         if verifier is not None and verifier.replaces_hostname_check:
             # Not a relaxation. A workload certificate usually carries no DNS
@@ -192,7 +219,7 @@ _POOL_CLASSES = {
 class PinnedHTTPAdapter(HTTPAdapter):
     """A ``requests`` adapter whose connections honour :func:`pinned_to`."""
 
-    def init_poolmanager(self, *args, **kwargs):
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
         super().init_poolmanager(*args, **kwargs)
         # Set on the manager instance, never on urllib3's module-level
         # mapping: this library has no business changing how `requests`
@@ -200,7 +227,7 @@ class PinnedHTTPAdapter(HTTPAdapter):
         self.poolmanager.pool_classes_by_scheme = dict(_POOL_CLASSES)
 
 
-def install(session):
+def install(session: Any) -> bool:
     """Mount :class:`PinnedHTTPAdapter` on ``session`` for http and https.
 
     Returns whether it was mounted. Anything that is not a ``requests``

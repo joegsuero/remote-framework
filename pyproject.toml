@@ -139,6 +139,10 @@ test = [
 ]
 lint = [
     "ruff>=0.6",
+    # Type checking (ADR-034). 1.10 is the oldest that reads this
+    # configuration as written; 2.x cannot target Python 3.9, which is why
+    # `python_version` below says 3.10.
+    "mypy>=1.10",
 ]
 # Builds the documentation site (python docs/build.py). Not needed to check it:
 # tests/test_docs.py compares a digest of the sources, not rendered HTML.
@@ -156,6 +160,11 @@ dev = [
 include = ["remote_framework*"]
 exclude = ["tests*", "docs*"]
 
+[tool.setuptools.package-data]
+# PEP 561: without the marker, mypy and pyright treat the installed package as
+# untyped and every annotation in it is ignored by the code that calls it.
+remote_framework = ["py.typed"]
+
 [tool.pytest.ini_options]
 DJANGO_SETTINGS_MODULE = "tests.settings"
 pythonpath = ["."]
@@ -163,6 +172,49 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+
+[tool.mypy]
+# ADR-034. The package promises Python 3.9, but mypy 2 refuses to target it.
+# Every module but config.py starts with `from __future__ import annotations`,
+# so no annotation is evaluated at import time; what would break on 3.9 is a
+# runtime expression (an alias, a cast, a base class), and the Python 3.9 job
+# in CI imports every module.
+python_version = "3.10"
+packages = ["remote_framework"]
+# Every function carries a signature: an unannotated one is skipped by mypy
+# entirely, which is how a typed codebase quietly stops being checked.
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+strict_equality = true
+extra_checks = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+warn_unused_configs = true
+show_error_codes = true
+
+[[tool.mypy.overrides]]
+# Optional dependencies, and packages that ship no type information: Django
+# and DRF have stubs only as third-party plugins, requests only as
+# types-requests. Read as Any rather than failing the check for someone who
+# installed one extra and not the rest.
+module = [
+    "django.*",
+    "rest_framework.*",
+    "url_filter.*",
+    "requests.*",
+    "urllib3.*",
+    "grpc.*",
+    "google.protobuf.*",
+    "opentelemetry.*",
+    "boto3.*",
+    "jwt.*",
+    "tomli.*",
+    "certifi.*",
+    "pygments.*",
+]
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 100

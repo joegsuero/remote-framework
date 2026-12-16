@@ -13,8 +13,11 @@ and :class:`~remote_framework.pipeline.TransportTimeout`, so the policy can
 retry them without knowing which library raised them.
 """
 
+from __future__ import annotations
+
 import logging
 import os
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from requests.exceptions import ConnectionError, RequestException, Timeout
@@ -22,6 +25,21 @@ from requests.exceptions import ConnectionError, RequestException, Timeout
 from ..exceptions import ConfigurationError
 from ..pipeline import TransportError, TransportTimeout
 from ..transport import peer_must_be, pinned_to
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    from ..pipeline import Send
+    from ..tls import RotationWatcher, TLSConfig
+
+    class Transport(Protocol):
+        """What a backend sends its policy's :class:`Send` effects through."""
+
+        rotation: RotationWatcher | None
+
+        def send(self, effect: Send) -> Any: ...
+
+        def close(self) -> None: ...
 
 logger = logging.getLogger('remote_framework.http')
 
@@ -37,15 +55,16 @@ class RequestsTransport:
     ``None``.
     """
 
-    def __init__(self, session, tls, trust_env_proxies=True,
-                 profile_name='public', rotation=None):
+    def __init__(self, session: Any, tls: TLSConfig, trust_env_proxies: bool = True,
+                 profile_name: str = 'public',
+                 rotation: RotationWatcher | None = None) -> None:
         self.session = session
         self.tls = tls
         self.trust_env_proxies = trust_env_proxies
         self.profile_name = profile_name
         self.rotation = rotation
 
-    def send(self, effect):
+    def send(self, effect: Send) -> Any:
         """Perform one :class:`~remote_framework.pipeline.Send`.
 
         Dialled at the addresses the policy approved for the host, with the
@@ -68,11 +87,11 @@ class RequestsTransport:
         except REQUESTS_CONNECTION_EXCEPTIONS as e:
             raise TransportError(e) from e
 
-    def close(self):
+    def close(self) -> None:
         """Close the pooled connections."""
         self.session.close()
 
-    def _refuse_unpinnable_proxy(self, proxies):
+    def _refuse_unpinnable_proxy(self, proxies: dict[str, str] | None) -> None:
         """Fail rather than send pinned-only traffic through an explicit proxy.
 
         Turning off ``trust_env`` keeps the environment's proxy out, but a
@@ -95,7 +114,7 @@ class RequestsTransport:
                 f"proxy, or set REMOTE_MODEL_TRUST_ENV_PROXIES = True to accept "
                 f"that.")
 
-    def _trust_store(self):
+    def _trust_store(self) -> bool | str:
         """What to verify the peer against, decided here and not by the environment.
 
         Left to `requests`, a ``REQUESTS_CA_BUNDLE`` in the environment replaces
@@ -115,7 +134,7 @@ class RequestsTransport:
                     or os.environ.get('CURL_CA_BUNDLE') or True)
         return verify
 
-    def _drop_pool_if_rotated(self):
+    def _drop_pool_if_rotated(self) -> None:
         """Reopen connections when the certificate on disk has been replaced.
 
         A short-lived workload certificate is the point of SPIFFE, and the

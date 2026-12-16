@@ -30,11 +30,15 @@ The rules of the resource itself are the
 reasoning for this module.
 """
 
+from __future__ import annotations
+
 import contextlib
 import json
 import logging
 import re
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 from urllib.parse import parse_qsl, urlencode
 
 from . import inbound
@@ -55,22 +59,35 @@ from .handler import (
 from .idempotency import store_for
 from .openapi import collection_path
 
+if TYPE_CHECKING:
+    from .context import RequestContext
+    from .handler import Store
+
+_T = TypeVar('_T')
+
 logger = logging.getLogger('remote_framework.server')
 
 
-class Headers(dict):
+class Headers(dict[str, str]):
     """Request headers, looked up without regard to case."""
 
-    def __init__(self, pairs=()):
+    def __init__(self, pairs: Iterable[tuple[str, str]] = ()) -> None:
         super().__init__((name.lower(), value) for name, value in pairs)
 
-    def get(self, name, default=None):
+    @overload
+    def get(self, name: str, default: None = None) -> str | None: ...
+
+    @overload
+    def get(self, name: str, default: str | _T) -> str | _T: ...
+
+    def get(self, name: str, default: object = None) -> object:
         return super().get(name.lower(), default)
 
-    def __getitem__(self, name):
+    def __getitem__(self, name: str) -> str:
         return super().__getitem__(name.lower())
 
-    def __contains__(self, name):
+    # Any, as dict's own takes object: the name is always text.
+    def __contains__(self, name: Any) -> bool:
         return super().__contains__(name.lower())
 
 
@@ -96,7 +113,7 @@ class Request:
     signed_by: object = None
 
     @property
-    def full_path(self):
+    def full_path(self) -> str:
         """Mount point, path and query string: what the caller sent and signed.
 
         Not the routed path alone. The client signs the URL it requested, and
@@ -106,7 +123,7 @@ class Request:
         path = self.root + self.path
         return f'{path}?{self.query_string}' if self.query_string else path
 
-    def url(self, query_string):
+    def url(self, query_string: str) -> str:
         query = f'?{query_string}' if query_string else ''
         return f'{self.scheme}://{self.host}{self.root}{self.path}{query}'
 
@@ -117,15 +134,15 @@ class Response:
 
     status: int
     data: object = None
-    headers: list = field(default_factory=list)
+    headers: list[tuple[str, str]] = field(default_factory=list)
 
     @property
-    def body(self):
+    def body(self) -> bytes:
         if self.status == 204 or self.data is None:
             return b''
         return json.dumps(self.data, ensure_ascii=False).encode('utf-8')
 
-    def all_headers(self):
+    def all_headers(self) -> list[tuple[str, str]]:
         headers = list(self.headers)
         if self.body:
             headers.append(('Content-Type', 'application/json'))
@@ -138,11 +155,12 @@ _REASONS = {200: 'OK', 201: 'Created', 204: 'No Content', 400: 'Bad Request',
             415: 'Unsupported Media Type', 500: 'Internal Server Error'}
 
 
-def reason(status):
+def reason(status: int) -> str:
     return _REASONS.get(status, 'Unknown')
 
 
-def signed(keys=None, max_age=None, nonce_store=None):
+def signed(keys: Any = None, max_age: float | None = None,
+           nonce_store: Any = None) -> Callable[[Request], object]:
     """An ``authenticate`` that requires a valid HMAC signature on every request.
 
     ``keys`` defaults to ``REMOTE_MODEL_SIGNING_KEYS``. The caller's identity is
@@ -160,7 +178,7 @@ def signed(keys=None, max_age=None, nonce_store=None):
                                               DEFAULT_MAX_AGE),
         nonce_store=nonce_store)
 
-    def authenticate(request):
+    def authenticate(request: Request) -> object:
         if request.signed_by:
             # Verified already, by the signature middleware in front of this
             # door. Verifying again would find the nonce spent and refuse a
@@ -175,7 +193,7 @@ def signed(keys=None, max_age=None, nonce_store=None):
 IDEMPOTENCY_HEADER = 'Idempotency-Key'
 
 
-def _once(request):
+def _once(request: Request) -> dict[str, Any]:
     """What a write needs to run once: its ``Idempotency-Key``, and who sent it."""
     return {'idempotency_key': request.headers.get(IDEMPOTENCY_HEADER),
             'caller': request.identity}
@@ -189,12 +207,16 @@ class ContractApp:
     resource that does not exist, refuses to start.
     """
 
-    def __init__(self, service, stores, authenticate=None, anonymous=False, actions=None,
-                 hooks=None, idempotency=True):
+    def __init__(self, service: Any, stores: Mapping[str, Store],
+                 authenticate: Callable[[Request], object] | None = None,
+                 anonymous: bool = False,
+                 actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+                 hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+                 idempotency: Any = True) -> None:
         spec = service if isinstance(service, ServiceSpec) else contract_of(service)
         if not isinstance(spec, ServiceSpec):
             raise ConfigurationError(f'{service!r} is a resource; serve the service')
-        problems = []
+        problems: list[str] = []
         if authenticate is None and not anonymous:
             problems.append(
                 'no authenticate= and no anonymous=True. A door serves whoever '
@@ -220,8 +242,10 @@ class ContractApp:
         self.spec = spec
         self.authenticate = authenticate
         #: Resource name -> its handler: what another door (gRPC) serves through.
-        self.handlers = {}
-        self._collections, self._items, self._actions = {}, [], []
+        self.handlers: dict[str, ResourceHandler] = {}
+        self._collections: dict[str, ResourceHandler] = {}
+        self._items: list[tuple[re.Pattern[str], ResourceHandler]] = []
+        self._actions: list[tuple[re.Pattern[str], ResourceHandler]] = []
         # One per door, so repeats are recognised whichever resource they hit;
         # the handler scopes each key by resource, operation and caller.
         kept = store_for(idempotency)
@@ -240,7 +264,7 @@ class ContractApp:
 
     # --- the request ---
 
-    def handle(self, request):
+    def handle(self, request: Request) -> Response:
         """The :class:`Response` to ``request``. Never raises."""
         try:
             return self._handle(request)
@@ -251,11 +275,11 @@ class ContractApp:
                              request.path)
             return Response(500, {'detail': 'Internal server error.'})
 
-    def health(self):
+    def health(self) -> dict[str, str]:
         """What ``GET <mount>/_health`` answers: the service is up, and which it is."""
         return {'status': 'ok', 'service': self.spec.name, 'version': self.spec.version}
 
-    def _handle(self, request):
+    def _handle(self, request: Request) -> Response:
         # Before authentication: an orchestrator's liveness probe cannot sign,
         # and the answer says nothing the OpenAPI document does not.
         if request.path == HEALTH_PATH and request.method in ('GET', 'HEAD'):
@@ -284,12 +308,13 @@ class ContractApp:
             response = self._route(request)
         header = inbound.correlation_header()
         if header:
-            response.headers.append((header, context.correlation_id))
+            # context_for() always sets one.
+            response.headers.append((header, cast(str, context.correlation_id)))
         response.headers.extend(deprecation_headers(self.spec))
         return response
 
     @contextlib.contextmanager
-    def ambient(self, request):
+    def ambient(self, request: Request) -> Iterator[RequestContext]:
         """What a call runs under, in any door: the request context (correlation
         id, the authenticated caller, a trusted tenant), the caller's trace, and
         the tighter of its deadline and this service's own. Yields the context.
@@ -306,7 +331,7 @@ class ContractApp:
                 with deadline(budget):
                     yield context
 
-    def _route(self, request):
+    def _route(self, request: Request) -> Response:
         handler = self._collections.get(request.path)
         if handler is not None:
             allowed = [method for method, operation in
@@ -327,11 +352,12 @@ class ContractApp:
                 return self._act(request, handler, match.group(1), match.group(2))
         return Response(404, {'detail': 'Not found.'})
 
-    def _act(self, request, handler, key, name):
+    def _act(self, request: Request, handler: ResourceHandler, key: str,
+             name: str) -> Response:
         if request.method != 'POST':
             return Response(405, {'detail': f'Method "{request.method}" not allowed.'},
                             [('Allow', 'POST')])
-        body = None
+        body: Any = None
         if request.body:
             body = _json_body(request)
             if isinstance(body, Response):
@@ -346,7 +372,8 @@ class ContractApp:
             return Response(error.status, {'detail': str(error)})
         return Response(204) if result is None else Response(200, result)
 
-    def _call(self, request, handler, key, allowed):
+    def _call(self, request: Request, handler: ResourceHandler, key: str | None,
+              allowed: list[str]) -> Response:
         if request.method not in allowed:
             return Response(405, {'detail': f'Method "{request.method}" not allowed.'},
                             [('Allow', ', '.join(allowed))])
@@ -374,8 +401,8 @@ class ContractApp:
         except HandlerError as error:
             return Response(error.status, {'detail': str(error)})
 
-    def _list(self, request, handler):
-        parameters = {}
+    def _list(self, request: Request, handler: ResourceHandler) -> Response:
+        parameters: dict[str, list[str]] = {}
         for name, value in parse_qsl(request.query_string, keep_blank_values=True):
             parameters.setdefault(name, []).append(value)
         page = handler.list(parse_list(handler.resource, list(parameters.items())))
@@ -391,7 +418,7 @@ class ContractApp:
 
 # --- helpers -----------------------------------------------------------------
 
-def _json_body(request):
+def _json_body(request: Request) -> Any:
     content_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
     if content_type != 'application/json':
         return Response(415, {'detail': f'Unsupported media type "{content_type}" in '
@@ -402,7 +429,8 @@ def _json_body(request):
         return Response(400, {'detail': f'JSON parse error - {error}'})
 
 
-def _link(request, parameters, limit, offset):
+def _link(request: Request, parameters: Mapping[str, list[str]], limit: int,
+          offset: int) -> str:
     query = {name: values[-1] for name, values in parameters.items()}
     query['limit'] = str(limit)
     if offset > 0:

@@ -1,7 +1,13 @@
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING, Any, overload
 
 from ...config import SETTINGS
 from ...secret import reveal
+
+if TYPE_CHECKING:
+    from ..base import SettingsReader
 
 
 class Credential:
@@ -14,19 +20,27 @@ class Credential:
     a rotation lands within one ``ttl``. A plain value is returned as it is.
     """
 
-    def __set_name__(self, owner, name):
+    slot: str
+
+    def __set_name__(self, owner: type[Any], name: str) -> None:
         self.slot = f'_credential_{name}'
 
-    def __get__(self, instance, owner=None):
+    @overload
+    def __get__(self, instance: None, owner: type[Any] | None = None) -> Credential: ...
+
+    @overload
+    def __get__(self, instance: object, owner: type[Any] | None = None) -> Any: ...
+
+    def __get__(self, instance: object, owner: type[Any] | None = None) -> Any:
         if instance is None:
             return self
         return reveal(instance.__dict__.get(self.slot))
 
-    def __set__(self, instance, value):
+    def __set__(self, instance: Any, value: Any) -> None:
         instance.__dict__[self.slot] = value
 
 
-def raw_setting(settings, name, default=None):
+def raw_setting(settings: SettingsReader, name: str, default: Any = None) -> Any:
     """A setting as written, a reference left unresolved, for a :class:`Credential`."""
     get_raw = getattr(settings, 'get_raw', None)
     if get_raw is None:
@@ -39,16 +53,16 @@ class BaseAuth(ABC):
     Clase base abstracta para todos los métodos de autenticación
     """
 
-    def __init__(self, settings=None, **kwargs):
+    def __init__(self, settings: SettingsReader | None = None, **kwargs: Any) -> None:
         #: Where a credential not given in ``auth_config`` is read from: the
         #: settings of the service this backend talks to (see
         #: ``config.service_settings``), not necessarily the process-wide
         #: ones. Reading the global ``SETTINGS`` here is how one service's
         #: token would end up on requests to another.
-        self.settings = settings if settings is not None else SETTINGS
-        self.config = kwargs
+        self.settings: SettingsReader = settings if settings is not None else SETTINGS
+        self.config: dict[str, Any] = kwargs
 
-    def check_credentials(self):
+    def check_credentials(self) -> None:
         """Read every :class:`Credential` once, so that a reference that cannot be
         read fails while the backend is built -- at startup, naming it -- and
         not on the first request."""
@@ -58,32 +72,32 @@ class BaseAuth(ABC):
                     getattr(self, name)
 
     @abstractmethod
-    def get_headers(self):
+    def get_headers(self) -> dict[str, str]:
         """
         Retornar headers de autenticación para la petición
         """
         pass
 
     @abstractmethod
-    def authenticate_request(self, request_kwargs):
+    def authenticate_request(self, request_kwargs: dict[str, Any]) -> None:
         """
         Autenticar una petición (modificar request_kwargs)
         """
         pass
 
-    def refresh_auth(self):
+    def refresh_auth(self) -> object:
         """
         Refrescar credenciales (para tokens expirables)
         """
         pass
 
-    def is_expired(self):
+    def is_expired(self) -> bool:
         """
         Verificar si la autenticación ha expirado
         """
         return False
 
-    def get_session(self):
+    def get_session(self) -> Any:
         """
         Obtener sesión configurada (para métodos que usan sesión)
         """
@@ -95,9 +109,9 @@ class NoAuth(BaseAuth):
     Sin autenticación (por defecto)
     """
 
-    def get_headers(self):
+    def get_headers(self) -> dict[str, str]:
         return {}
 
-    def authenticate_request(self, request_kwargs):
+    def authenticate_request(self, request_kwargs: dict[str, Any]) -> None:
         # No hacer nada
         pass

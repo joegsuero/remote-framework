@@ -29,7 +29,13 @@ Authentication is not optional, as with the doors: pass ``dependencies`` that
 authenticate, or ``anonymous=True``. ADR-023 has the reasoning.
 """
 
+# No `from __future__ import annotations` here: FastAPI reads the endpoint and
+# dependency signatures at runtime, so they must stay evaluable (3.9 syntax).
+
 import copy
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, cast
 
 try:
     from fastapi import APIRouter, Request, Response
@@ -46,9 +52,20 @@ from .openapi import to_openapi
 from .serving import ContractApp, Headers
 from .serving import Request as ContractRequest
 
+if TYPE_CHECKING:
+    from starlette.applications import Starlette
 
-def contract_router(service, stores, dependencies=None, anonymous=False, actions=None, hooks=None,
-                    tags=None, idempotency=True):
+    from .inbound import Refusal
+
+_App = TypeVar('_App', bound='Starlette')
+
+
+def contract_router(service: Any, stores: Mapping[str, Any],
+                    dependencies: Optional[Sequence[Any]] = None, anonymous: bool = False,
+                    actions: Optional[Mapping[str, Mapping[str, Callable[..., Any]]]] = None,
+                    hooks: Optional[Mapping[str, Any]] = None,
+                    tags: Optional[list[Union[str, Enum]]] = None,
+                    idempotency: Any = True) -> APIRouter:
     """An ``APIRouter`` serving ``service`` over ``stores`` (resource name -> Store).
 
     ``dependencies`` are FastAPI dependencies run before every route -- where
@@ -89,8 +106,8 @@ def contract_router(service, stores, dependencies=None, anonymous=False, actions
     return router
 
 
-def _endpoint(app, template):
-    async def endpoint(request: Request):
+def _endpoint(app: ContractApp, template: str) -> Callable[[Request], Awaitable[Response]]:
+    async def endpoint(request: Request) -> Response:
         full = request.url.path
         # The root is whatever the route was mounted under -- a router
         # prefix, a mounted sub-app, a proxy's root_path -- and the contract's
@@ -114,13 +131,14 @@ def _endpoint(app, template):
     return endpoint
 
 
-def _described(operation, path_parameters, document):
+def _described(operation: Mapping[str, Any], path_parameters: Sequence[Any],
+               document: Mapping[str, Any]) -> dict[str, Any]:
     """The operation as ``remote export`` writes it, with every ``$ref`` inlined.
 
     Inlined because a router has no say over the app's ``components``, and a
     reference to a schema the document does not hold is an invalid document.
     """
-    described = {
+    described: dict[str, Any] = {
         'parameters': list(path_parameters) + list(operation.get('parameters', [])),
         'responses': operation['responses'],
     }
@@ -132,7 +150,7 @@ def _described(operation, path_parameters, document):
     return _inline(copy.deepcopy(described), document['components']['schemas'])
 
 
-def _inline(value, schemas):
+def _inline(value: Any, schemas: Mapping[str, Any]) -> Any:
     if isinstance(value, dict):
         reference = value.get('$ref')
         if isinstance(reference, str) and reference.startswith('#/components/schemas/'):
@@ -145,7 +163,8 @@ def _inline(value, schemas):
 
 # --- WHO IS CALLING --------------------------------------------------------------
 
-def signed(keys=None, max_age=None, nonce_store=None):
+def signed(keys: Any = None, max_age: Optional[float] = None,
+           nonce_store: Any = None) -> Callable[[Request], Awaitable[Optional[str]]]:
     """A dependency that requires the framework's HMAC signature, as ``serving.signed()``.
 
     ``contract_router(Inventario, stores, dependencies=[Depends(signed())])``,
@@ -162,7 +181,7 @@ def signed(keys=None, max_age=None, nonce_store=None):
     from .serving import signed as door_signed
     authenticate = door_signed(keys=keys, max_age=max_age, nonce_store=nonce_store)
 
-    async def dependency(request: Request):
+    async def dependency(request: Request) -> Optional[str]:
         body = await request.body()        # Starlette keeps it for the route
         try:
             request.state.remote_caller = authenticate(ContractRequest(
@@ -179,7 +198,7 @@ def signed(keys=None, max_age=None, nonce_store=None):
 
 # --- ANSWERING FOR ANOTHER SERVICE -------------------------------------------------
 
-def install_error_handlers(app):
+def install_error_handlers(app: _App) -> _App:
     """Answer the generated client's errors from the app's own routes.
 
     A route that calls another service and lets its error escape gets a 500
@@ -194,8 +213,9 @@ def install_error_handlers(app):
 
     from .inbound import remote_error_answer, remote_error_kinds
 
-    async def handler(request, error):
-        status, body = remote_error_answer(error)
+    async def handler(request: Request, error: Exception) -> JSONResponse:
+        # Registered only for the kinds remote_error_answer answers.
+        status, body = cast('Refusal', remote_error_answer(error))
         return JSONResponse(status_code=status, content=body)
 
     for kind in remote_error_kinds():
@@ -205,10 +225,10 @@ def install_error_handlers(app):
 
 # --- CALLING A CONTRACT FROM A ROUTE --------------------------------------------
 
-_CLIENTS = {}
+_CLIENTS: dict[ServiceSpec, Any] = {}
 
 
-def remote_client(service, backend=None):
+def remote_client(service: Any, backend: Any = None) -> Callable[[], Any]:
     """A FastAPI dependency giving the service's generated client, async.
 
     One client per service and process, over the awaitable backend
@@ -218,7 +238,7 @@ def remote_client(service, backend=None):
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
 
-    def dependency():
+    def dependency() -> Any:
         client = _CLIENTS.get(spec)
         if client is None:
             # HTTP or gRPC, as REMOTE_SERVICES says (ADR-025).
@@ -231,7 +251,7 @@ def remote_client(service, backend=None):
     return dependency
 
 
-async def close_clients():
+async def close_clients() -> None:
     """Close every client :func:`remote_client` opened. Call it from the app's lifespan."""
     while _CLIENTS:
         _, client = _CLIENTS.popitem()

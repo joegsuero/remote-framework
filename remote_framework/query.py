@@ -1,3 +1,8 @@
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterable, Iterator
+from typing import Any, TypeVar, cast, overload
+
 from remote_framework.backends.auth.exceptions import AuthError
 
 from .deadlines import DeadlineExceeded
@@ -17,8 +22,10 @@ REPR_OUTPUT_SIZE = 20
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError,
                      CircuitOpen, DeadlineExceeded, InvalidFilter, AsyncOnly)
 
+_QS = TypeVar('_QS', bound='RemoteQuerySet')
 
-def _add_conditions(conditions, new, method):
+
+def _add_conditions(conditions: dict[str, Any], new: dict[str, Any], method: str) -> None:
     """Add ``new`` to ``conditions``, refusing to replace one that is there.
 
     The ORM keeps both of ``.filter(x__gt=1).filter(x__gt=5)``. The wire
@@ -38,32 +45,34 @@ def _add_conditions(conditions, new, method):
 class RemoteQuerySet:
     """QuerySet for remote models mimicking Django ORM over HTTP APIs."""
 
-    def __init__(self, model, backend=None):
+    def __init__(self, model: Any, backend: Any = None) -> None:
         self.model = model
-        self._cached_raw = None
-        self._cached_count = None
+        self._cached_raw: list[dict[str, Any]] | None = None
+        self._cached_count: int | None = None
         # Built lazily: a queryset created without a backend still works.
-        self._backend_obj = backend
+        # Any: the queryset asks a backend for optional methods (patch,
+        # bulk_create, alist, acreate) by name.
+        self._backend_obj: Any = backend
 
         # Query parameters
-        self._filters = {}
-        self._excludes = {}
-        self._limit = None
-        self._offset = None
-        self._ordering = []
-        self._values_fields = None   # For values()
-        self._values_list_fields = None  # For values_list()
+        self._filters: dict[str, Any] = {}
+        self._excludes: dict[str, Any] = {}
+        self._limit: int | None = None
+        self._offset: int | None = None
+        self._ordering: list[str] = []
+        self._values_fields: tuple[str, ...] | None = None   # For values()
+        self._values_list_fields: tuple[str, ...] | None = None  # For values_list()
         self._values_list_flat = False
         self._raw_mode = False
 
     @property
-    def _backend(self):
+    def _backend(self) -> Any:
         """The backend for this queryset, built on first use if not injected."""
         if self._backend_obj is None:
             self._backend_obj = self._initialize_backend()
         return self._backend_obj
 
-    def _initialize_backend(self, backend=None):
+    def _initialize_backend(self, backend: Any = None) -> Any:
         """Return ``backend``, or build one from the model configuration."""
         if backend is not None:
             return backend
@@ -79,17 +88,17 @@ class RemoteQuerySet:
 
     # === CHAINABLE METHODS ===
 
-    def all(self):
+    def all(self: _QS) -> _QS:
         """Return a new QuerySet copy."""
         return self._clone()
 
-    def filter(self, **kwargs):
+    def filter(self: _QS, **kwargs: Any) -> _QS:
         """Return new QuerySet with matching objects."""
         clone = self._clone()
         _add_conditions(clone._filters, kwargs, 'filter')
         return clone
 
-    def exclude(self, **kwargs):
+    def exclude(self: _QS, **kwargs: Any) -> _QS:
         """Return new QuerySet with non-matching objects.
 
         Exclusion filters are sent to the backend prefixed with 'exclude__',
@@ -112,19 +121,19 @@ class RemoteQuerySet:
         _add_conditions(clone._excludes, kwargs, 'exclude')
         return clone
 
-    def order_by(self, *fields):
+    def order_by(self: _QS, *fields: str) -> _QS:
         """Return new QuerySet with specified ordering."""
         clone = self._clone()
         clone._ordering = list(fields)
         return clone
 
-    def limit(self, count):
+    def limit(self: _QS, count: int | None) -> _QS:
         """Limit number of results."""
         clone = self._clone()
         clone._limit = count
         return clone
 
-    def offset(self, count):
+    def offset(self: _QS, count: int | None) -> _QS:
         """Skip number of results."""
         clone = self._clone()
         clone._offset = count
@@ -132,7 +141,7 @@ class RemoteQuerySet:
 
     # === EXECUTION METHODS ===
 
-    def get(self, **kwargs):
+    def get(self, **kwargs: Any) -> Any:
         """Get exactly one matching object."""
         queryset = self.filter(**kwargs) if kwargs else self
         try:
@@ -152,7 +161,7 @@ class RemoteQuerySet:
                 f"get() returned more than one {self.model._meta.object_name}")
         return results[0]
 
-    def first(self):
+    def first(self) -> Any:
         """Return first object or None."""
         try:
             clone = self.limit(1)
@@ -163,7 +172,7 @@ class RemoteQuerySet:
         except Exception as e:
             raise RemoteConnectionError(f"Failed to get first object: {e}")
 
-    def last(self):
+    def last(self) -> Any:
         """Return last object or None."""
         try:
             results = list(self)
@@ -173,7 +182,7 @@ class RemoteQuerySet:
         except Exception as e:
             raise RemoteConnectionError(f"Failed to get last object: {e}")
 
-    def count(self):
+    def count(self) -> int:
         """Return total number of objects."""
         if self._cached_count is not None:
             return self._cached_count
@@ -182,13 +191,14 @@ class RemoteQuerySet:
             clone._limit = 0  # Convention to ask the backend for count
             clone._fetch_raw()
             self._cached_count = clone._cached_count
-            return self._cached_count
+            # Set by _fetch_raw from the backend's answer.
+            return cast(int, self._cached_count)
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
             raise RemoteConnectionError(f"Failed to count objects: {e}")
 
-    def exists(self):
+    def exists(self) -> bool:
         """Return True if QuerySet contains any results."""
         try:
             return bool(self.limit(1)._fetch_raw())
@@ -199,7 +209,7 @@ class RemoteQuerySet:
 
     # === WRITE OPERATIONS ===
 
-    def create(self, **kwargs):
+    def create(self, **kwargs: Any) -> Any:
         """Create new object with given parameters."""
         try:
             return self._backend.create(self.model, data=kwargs)
@@ -208,7 +218,7 @@ class RemoteQuerySet:
         except Exception as e:
             raise RemoteConnectionError(f"Failed to create object: {e}")
 
-    def update(self, **kwargs):
+    def update(self, **kwargs: Any) -> int:
         """Update all objects in QuerySet (WARNING: Executes N requests)."""
         if not kwargs:
             return 0
@@ -231,7 +241,7 @@ class RemoteQuerySet:
         except Exception as e:
             raise RemoteConnectionError(f"Failed to update objects: {e}")
 
-    def delete(self):
+    def delete(self) -> int:
         """Delete all objects in QuerySet (WARNING: Executes N requests)."""
         try:
             rows_deleted = 0
@@ -248,7 +258,7 @@ class RemoteQuerySet:
         except Exception as e:
             raise RemoteConnectionError(f"Failed to delete objects: {e}")
 
-    def bulk_create(self, objs, batch_size=None):
+    def bulk_create(self, objs: Iterable[Any], batch_size: int | None = None) -> Any:
         """Create multiple objects in single operation (if supported)."""
         try:
             if not objs:
@@ -273,7 +283,8 @@ class RemoteQuerySet:
 
     # === UTILITY METHODS ===
 
-    def in_bulk(self, id_list=None, field_name='remote_id'):
+    def in_bulk(self, id_list: Iterable[Any] | None = None,
+                field_name: str = 'remote_id') -> dict[Any, Any]:
         """Return dictionary mapping IDs to objects."""
         try:
             if id_list is None:
@@ -288,30 +299,30 @@ class RemoteQuerySet:
             raise RemoteConnectionError(f"Failed to get objects in bulk: {e}")
 
     # earliest() and latest() simplified as they rely on order_by and first()
-    def earliest(self, field_name=None):
+    def earliest(self, field_name: str | None = None) -> Any:
         """Return earliest object by given field."""
         field_name = field_name or self.model._meta.pk.name
         return self.order_by(field_name).first()
 
-    def latest(self, field_name=None):
+    def latest(self, field_name: str | None = None) -> Any:
         """Return latest object by given field."""
         field_name = field_name or self.model._meta.pk.name
         return self.order_by(f'-{field_name}').first()
 
-    def none(self):
+    def none(self: _QS) -> _QS:
         """Return empty QuerySet."""
         clone = self._clone()
         clone._cached_raw = []
         clone._cached_count = 0
         return clone
 
-    def json(self):
+    def json(self) -> list[dict[str, Any]]:
         """Return raw serialized data as list of dicts."""
         return list(self._fetch_raw())
 
         # === UNIMPLEMENTED METHODS (FOR FUTURE) ===
 
-    def values(self, *fields):
+    def values(self: _QS, *fields: str) -> _QS:
         """Return QuerySet that returns dictionaries instead of model instances.
 
         If no fields are specified, all fields from the raw data are returned.
@@ -320,7 +331,7 @@ class RemoteQuerySet:
         clone._values_fields = fields  # () means all fields, None means not in values mode
         return clone
 
-    def values_list(self, *fields, flat=False):
+    def values_list(self: _QS, *fields: str, flat: bool = False) -> _QS:
         """Return QuerySet that returns tuples of values.
 
         If flat=True as a single field, returns a flat list of values.
@@ -334,19 +345,19 @@ class RemoteQuerySet:
         clone._values_list_flat = flat
         return clone
 
-    def raw(self):
+    def raw(self: _QS) -> _QS:
         """Modifier that ensures evaluation returns raw data (list of dicts)."""
         clone = self._clone()
         clone._raw_mode = True
         return clone
 
-    def iterator(self, chunk_size=None):
+    def iterator(self, chunk_size: int | None = None) -> Iterator[Any]:
         """Return iterator over results."""
         return iter(self)
 
     # === INTERNAL METHODS ===
 
-    def _clone(self):
+    def _clone(self: _QS) -> _QS:
         """Create exact copy of current queryset."""
         # Pass the stored backend, not the property, so cloning an unevaluated
         # queryset does not force a backend to be built.
@@ -362,7 +373,7 @@ class RemoteQuerySet:
         clone._raw_mode = self._raw_mode
         return clone
 
-    def _fetch_raw(self):
+    def _fetch_raw(self) -> list[dict[str, Any]]:
         """Fetch and cache raw results from backend."""
         if self._cached_raw is not None:
             return self._cached_raw
@@ -398,7 +409,7 @@ class RemoteQuerySet:
 
     # === PYTHON PROTOCOLS ===
 
-    def _get_item_slicing(self, key):
+    def _get_item_slicing(self: _QS, key: slice) -> _QS:
         """Handles queryset slicing (e.g., qs[1:5])."""
         clone = self._clone()
         start = key.start or 0
@@ -416,15 +427,17 @@ class RemoteQuerySet:
             raise NotImplementedError("Slicing step not supported")
         return clone
 
-    def _get_item_index(self, key):
+    def _get_item_index(self, key: int) -> Any:
         """Handles single index access (e.g., qs[3])."""
         # Handle negative index by calculating absolute position relative to count
         if key < 0:
             if self._cached_count is None:
                 self.count()
-            if abs(key) > self._cached_count:
+            # Set by count() just above, if it was not already.
+            total = cast(int, self._cached_count)
+            if abs(key) > total:
                 raise IndexError("Index out of range")
-            key = self._cached_count + key
+            key = total + key
 
         # Request single object from the API based on offset + index
         clone = self._clone()
@@ -436,7 +449,7 @@ class RemoteQuerySet:
             raise IndexError("Index out of range")
         return self.model(**raw[0])
 
-    def _materialise(self, item):
+    def _materialise(self, item: dict[str, Any]) -> Any:
         """One raw record as this queryset answers it: raw, values, values_list or model."""
         if self._raw_mode:
             return item
@@ -449,7 +462,7 @@ class RemoteQuerySet:
             return tuple(item.get(f) for f in self._values_list_fields)
         return self.model(**item)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[Any]:
         """Make QuerySet iterable. Supports values() and values_list() modes."""
         try:
             for item in self._fetch_raw():
@@ -465,7 +478,7 @@ class RemoteQuerySet:
     # Over a backend with an awaitable ``alist`` (AsyncHttpBackend). The query
     # is built the same way; only the fetch is awaited.
 
-    async def _afetch_raw(self):
+    async def _afetch_raw(self) -> list[dict[str, Any]]:
         if self._cached_raw is not None:
             return self._cached_raw
         alist = getattr(self._backend, 'alist', None)
@@ -482,20 +495,21 @@ class RemoteQuerySet:
         self._cached_count = data.get('count', len(self._cached_raw))
         return self._cached_raw
 
-    async def __aiter__(self):
+    async def __aiter__(self) -> AsyncIterator[Any]:
         for item in await self._afetch_raw():
             yield self._materialise(item)
 
-    async def acount(self):
+    async def acount(self) -> int:
         if self._cached_count is not None:
             return self._cached_count
         clone = self._clone()
         clone._limit = 0
         await clone._afetch_raw()
         self._cached_count = clone._cached_count
-        return self._cached_count
+        # Set by _afetch_raw from the backend's answer.
+        return cast(int, self._cached_count)
 
-    async def aget(self, **kwargs):
+    async def aget(self, **kwargs: Any) -> Any:
         queryset = self.filter(**kwargs) if kwargs else self
         results = [item async for item in queryset[:2]]
         if not results:
@@ -506,17 +520,23 @@ class RemoteQuerySet:
                 f"get() returned more than one {self.model._meta.object_name}")
         return results[0]
 
-    async def afirst(self):
+    async def afirst(self) -> Any:
         raw = await self.limit(1)._afetch_raw()
         return self._materialise(raw[0]) if raw else None
 
-    async def aexists(self):
+    async def aexists(self) -> bool:
         return bool(await self.limit(1)._afetch_raw())
 
-    async def acreate(self, **kwargs):
+    async def acreate(self, **kwargs: Any) -> Any:
         return await self._backend.acreate(self.model, data=kwargs)
 
-    def __getitem__(self, key):
+    @overload
+    def __getitem__(self: _QS, key: slice) -> _QS: ...
+
+    @overload
+    def __getitem__(self, key: int) -> Any: ...
+
+    def __getitem__(self, key: int | slice) -> Any:
         """Support slicing and index access."""
         try:
             if isinstance(key, slice):
@@ -530,7 +550,7 @@ class RemoteQuerySet:
                 raise
             raise RemoteConnectionError(f"Failed to access element: {e}")
 
-    def __len__(self):
+    def __len__(self) -> int:
         """Return the number of *fetched* elements, evaluating and caching once.
 
         Matches Django: ``len(qs)`` evaluates the queryset. It is deliberately
@@ -540,7 +560,7 @@ class RemoteQuerySet:
         """
         return len(self._fetch_raw())
 
-    def __bool__(self):
+    def __bool__(self) -> bool:
         """Return True if the QuerySet has results, evaluating and caching once.
 
         Use ``.exists()`` when you want the cheap limit-1 probe instead.
@@ -548,7 +568,7 @@ class RemoteQuerySet:
         return bool(self._fetch_raw())
 
     # Repr is left as-is, it's clear and robust in its error handling
-    def __repr__(self):
+    def __repr__(self) -> str:
         try:
             data = list(self[: REPR_OUTPUT_SIZE + 1])
             if len(data) > REPR_OUTPUT_SIZE:

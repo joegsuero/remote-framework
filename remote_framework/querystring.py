@@ -26,6 +26,11 @@ parameters; dj-url-filter would keep the last one and answer with the wrong
 rows, so a hand-written ``RemoteModel`` still refuses it.
 """
 
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
 from .exceptions import InvalidFilter
 
 #: What separates the values of a sequence lookup. It is dj-url-filter's, and
@@ -58,7 +63,7 @@ class MatchesNothing(Exception):
     """
 
 
-def encode_filters(filters, repeat=False):
+def encode_filters(filters: Mapping[str, Any], repeat: bool = False) -> dict[str, Any]:
     """Return ``filters`` as the query parameters the server reads correctly.
 
     ``repeat=True`` for a server that reads a repeated ``in`` member by member
@@ -69,7 +74,7 @@ def encode_filters(filters, repeat=False):
     and :class:`~remote_framework.exceptions.InvalidFilter` for a filter that
     cannot be sent as written.
     """
-    encoded = {}
+    encoded: dict[str, Any] = {}
     for key, value in filters.items():
         excluded = key.startswith(EXCLUDE_PREFIX)
         path = key[len(EXCLUDE_PREFIX):] if excluded else key
@@ -93,7 +98,7 @@ def encode_filters(filters, repeat=False):
     return encoded
 
 
-def _encode_scalar(value):
+def _encode_scalar(value: Any) -> Any:
     if value is True:
         return 'true'
     if value is False:
@@ -101,7 +106,7 @@ def _encode_scalar(value):
     return value
 
 
-def _encode_null(key, parts, lookup):
+def _encode_null(key: str, parts: Sequence[str], lookup: str | None) -> tuple[str, str]:
     if lookup is None:
         return f'{key}__isnull', 'true'
     if lookup in NULL_LOOKUPS:
@@ -113,7 +118,8 @@ def _encode_null(key, parts, lookup):
         f"'null' instead. Use {field}__isnull=True")
 
 
-def _encode_sequence(key, lookup, values, repeat=False):
+def _encode_sequence(key: str, lookup: str | None, values: Iterable[Any],
+                     repeat: bool = False) -> str | list[str] | None:
     """The comma-joined sequence, or ``None`` when an ``in`` has no members.
 
     With ``repeat``, an ``in`` with a member that holds a comma is a list of

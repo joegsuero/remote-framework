@@ -26,6 +26,8 @@ exactly one pair of services. Sharing one key across three services lets any
 of them replay the others' traffic.
 """
 
+from __future__ import annotations
+
 import base64
 import hashlib
 import hmac
@@ -33,9 +35,19 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 from .exceptions import ConfigurationError, SecurityError
-from .secret import is_ref, reveal
+from .secret import SecretRef, is_ref, reveal
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    from requests import PreparedRequest
+
+    class NonceStoreLike(Protocol):
+        def add_if_new(self, nonce: str, ttl: float) -> bool: ...
 
 logger = logging.getLogger('remote_framework.signing')
 
@@ -58,7 +70,7 @@ DEFAULT_MAX_AGE = 300.0
 DEFAULT_FUTURE_TOLERANCE = 60.0
 
 
-def _body_bytes(body):
+def _body_bytes(body: object) -> bytes:
     """The request body as bytes, for hashing."""
     if body is None:
         return b''
@@ -73,7 +85,8 @@ def _body_bytes(body):
     )
 
 
-def canonical_request(method, path, timestamp, nonce, body):
+def canonical_request(method: str, path: str, timestamp: int | str, nonce: str,
+                      body: bytes | str | None) -> bytes:
     """The exact bytes a signature covers.
 
     Every component is fixed-shape or hashed, so no two different requests can
@@ -91,11 +104,12 @@ def canonical_request(method, path, timestamp, nonce, body):
     )).encode('utf-8')
 
 
-def _secret_bytes(secret):
+def _secret_bytes(secret: str | bytes) -> bytes:
     return secret.encode('utf-8') if isinstance(secret, str) else secret
 
 
-def sign(secret, method, path, timestamp, nonce, body):
+def sign(secret: str | bytes, method: str, path: str, timestamp: int | str,
+         nonce: str, body: bytes | str | None) -> str:
     """The hex signature for one request."""
     return hmac.new(
         _secret_bytes(secret),
@@ -104,7 +118,7 @@ def sign(secret, method, path, timestamp, nonce, body):
     ).hexdigest()
 
 
-def new_nonce():
+def new_nonce() -> str:
     """A value that will not repeat. 128 bits, url-safe."""
     return base64.urlsafe_b64encode(os.urandom(16)).rstrip(b'=').decode()
 
@@ -121,7 +135,8 @@ class RequestSigner:
     something other than what is sent.
     """
 
-    def __init__(self, secret, key_id=None, clock=None):
+    def __init__(self, secret: str | bytes | SecretRef, key_id: str | None = None,
+                 clock: Callable[[], float] | None = None) -> None:
         # Resolved once here so a missing or unreadable secret fails while the
         # backend is being built. The reference itself is what is kept: it is
         # resolved again per request, through its cache, so a rotated key is
@@ -135,14 +150,15 @@ class RequestSigner:
         self._clock = clock or time.time
 
     @property
-    def secret(self):
+    def secret(self) -> str | bytes:
         return reveal(self._secret)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         source = self._secret if is_ref(self._secret) else 'a literal secret'
         return f'<RequestSigner key_id={self.key_id!r} from {source}>'
 
-    def headers_for(self, method, path, body):
+    def headers_for(self, method: str, path: str,
+                    body: bytes | str | None) -> dict[str, str]:
         """The signature headers for one request."""
         timestamp = int(self._clock())
         nonce = new_nonce()
@@ -155,9 +171,11 @@ class RequestSigner:
             headers[KEY_ID_HEADER] = self.key_id
         return headers
 
-    def __call__(self, request):
-        request.headers.update(
-            self.headers_for(request.method, request.path_url, request.body))
+    def __call__(self, request: PreparedRequest) -> PreparedRequest:
+        # A prepared request always has a method, and its body is bytes or text.
+        request.headers.update(self.headers_for(
+            cast(str, request.method), request.path_url,
+            cast('bytes | str | None', request.body)))
         return request
 
 
@@ -176,13 +194,14 @@ class NonceStore:
     configuration and the check becomes shared.
     """
 
-    def __init__(self, max_entries=100_000, clock=None):
-        self._seen = {}
+    def __init__(self, max_entries: int = 100_000,
+                 clock: Callable[[], float] | None = None) -> None:
+        self._seen: dict[str, float] = {}
         self._lock = threading.Lock()
         self._max_entries = max_entries
         self._clock = clock or time.monotonic
 
-    def add_if_new(self, nonce, ttl):
+    def add_if_new(self, nonce: str, ttl: float) -> bool:
         """Record ``nonce``. ``False`` means it had been seen already."""
         now = self._clock()
         with self._lock:
@@ -199,7 +218,7 @@ class NonceStore:
             self._seen[nonce] = now + ttl
             return True
 
-    def _prune(self, now):
+    def _prune(self, now: float) -> None:
         if len(self._seen) < self._max_entries // 2:
             return
         self._seen = {nonce: expires for nonce, expires in self._seen.items()
@@ -215,18 +234,18 @@ class DjangoCacheNonceStore:
     nothing, while Redis or Memcached makes the check genuinely shared.
     """
 
-    def __init__(self, prefix='remote_framework:nonce:', cache=None):
+    def __init__(self, prefix: str = 'remote_framework:nonce:', cache: Any = None) -> None:
         self.prefix = prefix
         self._cache = cache
 
     @property
-    def cache(self):
+    def cache(self) -> Any:
         if self._cache is not None:
             return self._cache
         from django.core.cache import cache
         return cache
 
-    def add_if_new(self, nonce, ttl):
+    def add_if_new(self, nonce: str, ttl: float) -> bool:
         return bool(self.cache.add(f'{self.prefix}{nonce}', 1, int(ttl) + 1))
 
 
@@ -235,10 +254,15 @@ class DjangoCacheNonceStore:
 class SignatureVerifier:
     """Checks an inbound signature, its age, and whether it is a repeat."""
 
-    def __init__(self, keys, max_age=DEFAULT_MAX_AGE,
-                 future_tolerance=DEFAULT_FUTURE_TOLERANCE, nonce_store=None,
-                 clock=None):
-        if isinstance(keys, (str, bytes)) or is_ref(keys):
+    keys: Mapping[str | None, str | bytes | SecretRef]
+
+    def __init__(self,
+                 keys: Mapping[str | None, str | bytes | SecretRef] | str | bytes | SecretRef,
+                 max_age: float = DEFAULT_MAX_AGE,
+                 future_tolerance: float = DEFAULT_FUTURE_TOLERANCE,
+                 nonce_store: NonceStoreLike | None = None,
+                 clock: Callable[[], float] | None = None) -> None:
+        if isinstance(keys, (str, bytes, SecretRef)):
             keys = {None: keys}
         if not keys:
             raise ConfigurationError(
@@ -257,7 +281,8 @@ class SignatureVerifier:
         self.nonce_store = nonce_store if nonce_store is not None else NonceStore()
         self._clock = clock or time.time
 
-    def verify(self, method, path, headers, body):
+    def verify(self, method: str, path: str, headers: Mapping[str, str],
+               body: bytes | str | None) -> str | None:
         """Raise :class:`SecurityError` unless the request is signed and fresh.
 
         Returns the key id that signed it, so the caller can be identified by
@@ -297,7 +322,7 @@ class SignatureVerifier:
 
     # --- INTERNALS ---
 
-    def _secret_for(self, key_id):
+    def _secret_for(self, key_id: str | None) -> str | bytes:
         try:
             return reveal(self.keys[key_id])
         except KeyError:
@@ -305,7 +330,7 @@ class SignatureVerifier:
                 f"No signing key is configured for key id {key_id!r}."
             ) from None
 
-    def _age_of(self, timestamp):
+    def _age_of(self, timestamp: str) -> float:
         try:
             signed_at = float(timestamp)
         except (TypeError, ValueError):

@@ -7,6 +7,11 @@ vector (ordering by an unindexed column). ``User.password`` was exposed as a
 filterable, orderable field.
 """
 
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
 try:
     from django.core.exceptions import ImproperlyConfigured
     from django.utils.functional import cached_property
@@ -38,6 +43,12 @@ SENSITIVE_FIELD_FRAGMENTS = (
 #: Never exposed: identity plumbing the client addresses by URL, not by filter.
 ALWAYS_EXCLUDED_FIELDS = ('id', 'pk')
 
+if TYPE_CHECKING:
+    # The DRF viewset this is mixed into, which has no types of its own.
+    _ViewSet = Any
+else:
+    _ViewSet = object
+
 
 class RemoteLimitOffsetPagination(LimitOffsetPagination):
     """``LimitOffsetPagination`` in which ``limit=0`` asks for the count alone.
@@ -52,24 +63,24 @@ class RemoteLimitOffsetPagination(LimitOffsetPagination):
     what an existing mixin server answers. The generated server pages always.
     """
 
-    def get_limit(self, request):
+    def get_limit(self, request: Any) -> int | None:
         if self._asks_for_the_count(request):
             return 0
         return super().get_limit(request)
 
-    def get_next_link(self):
+    def get_next_link(self) -> str | None:
         # An empty page has nothing after it. The parent's link would point
         # back at this very request, and a client following it would loop.
         if self.limit == 0:
             return None
         return super().get_next_link()
 
-    def get_previous_link(self):
+    def get_previous_link(self) -> str | None:
         if self.limit == 0:
             return None
         return super().get_previous_link()
 
-    def _asks_for_the_count(self, request):
+    def _asks_for_the_count(self, request: Any) -> bool:
         value = request.query_params.get(self.limit_query_param)
         try:
             return value is not None and int(value) == 0
@@ -77,12 +88,12 @@ class RemoteLimitOffsetPagination(LimitOffsetPagination):
             return False
 
 
-def _is_sensitive(field_name):
+def _is_sensitive(field_name: str) -> bool:
     lowered = field_name.lower()
     return any(fragment in lowered for fragment in SENSITIVE_FIELD_FRAGMENTS)
 
 
-class RemoteFrameworkMixin:
+class RemoteFrameworkMixin(_ViewSet):
     """Mixin for ViewSets consumed by ``remote_framework`` clients.
 
     Declare what the endpoint exposes::
@@ -105,16 +116,16 @@ class RemoteFrameworkMixin:
     pagination_class = RemoteLimitOffsetPagination
 
     #: The whitelist. Every capability below falls back to it.
-    remote_fields = None
+    remote_fields: Sequence[str] | None = None
     #: Per-capability overrides; each defaults to ``remote_fields``.
-    remote_filter_fields = None
-    remote_search_fields = None
-    remote_ordering_fields = None
+    remote_filter_fields: Sequence[str] | None = None
+    remote_search_fields: Sequence[str] | None = None
+    remote_ordering_fields: Sequence[str] | None = None
     #: Opt in to the old auto-discovery. Sensitive names stay excluded.
-    remote_expose_all_fields = False
+    remote_expose_all_fields: bool = False
 
     @property
-    def filter_backends(self):
+    def filter_backends(self) -> list[Any]:
         backends = [filters.SearchFilter, filters.OrderingFilter]
         if DjangoFilterBackend is not None:
             backends.insert(0, DjangoFilterBackend)
@@ -122,7 +133,7 @@ class RemoteFrameworkMixin:
 
     # --- FIELD RESOLUTION ---
 
-    def _declared_on_subclass(self, name):
+    def _declared_on_subclass(self, name: str) -> Any:
         """Return ``name`` as declared by a subclass, or ``None``.
 
         Resolved against the class hierarchy rather than ``self`` on purpose:
@@ -140,7 +151,7 @@ class RemoteFrameworkMixin:
         return None
 
     @cached_property
-    def _model_field_names(self):
+    def _model_field_names(self) -> list[str]:
         """Concrete field names on the viewset's model."""
         if not hasattr(self, 'get_queryset'):
             return []
@@ -151,14 +162,14 @@ class RemoteFrameworkMixin:
         ]
 
     @cached_property
-    def _auto_discovered_fields(self):
+    def _auto_discovered_fields(self) -> list[str]:
         """Every model field minus the obviously sensitive ones.
 
         Only reachable with ``remote_expose_all_fields = True``.
         """
         return [name for name in self._model_field_names if not _is_sensitive(name)]
 
-    def _resolve_exposed_fields(self, capability):
+    def _resolve_exposed_fields(self, capability: str) -> list[str]:
         """Resolve the whitelist for ``'filter'``, ``'search'`` or ``'ordering'``."""
         specific = getattr(self, f'remote_{capability}_fields', None)
         if specific is not None:
@@ -179,30 +190,30 @@ class RemoteFrameworkMixin:
             f"-- but note that opens internal columns to filtering and sorting."
         )
 
-    def get_filter_fields(self):
+    def get_filter_fields(self) -> Any:
         declared = self._declared_on_subclass('filterset_fields')
         if declared is not None:
             return declared
         return self._resolve_exposed_fields('filter')
 
     @property
-    def filterset_fields(self):
+    def filterset_fields(self) -> Any:
         return self.get_filter_fields()
 
     @property
-    def filter_fields(self):
+    def filter_fields(self) -> Any:
         # Compatibility with older DRF/url-filter versions.
         return self.get_filter_fields()
 
     @property
-    def ordering_fields(self):
+    def ordering_fields(self) -> Any:
         declared = self._declared_on_subclass('ordering_fields')
         if declared is not None:
             return declared
         return self._resolve_exposed_fields('ordering')
 
     @property
-    def search_fields(self):
+    def search_fields(self) -> Any:
         declared = self._declared_on_subclass('search_fields')
         if declared is not None:
             return declared
@@ -210,7 +221,7 @@ class RemoteFrameworkMixin:
 
     # --- FILTERING ---
 
-    def filter_queryset(self, queryset):
+    def filter_queryset(self, queryset: Any) -> Any:
         """Standard filtering plus ``exclude__`` support.
 
         Exclusions honour the same whitelist as inclusions; otherwise
@@ -220,7 +231,7 @@ class RemoteFrameworkMixin:
         queryset = super().filter_queryset(queryset)
 
         allowed = set(self.get_filter_fields())
-        exclude_params = {}
+        exclude_params: dict[str, Any] = {}
 
         for param, value in self.request.query_params.items():
             if not param.startswith('exclude__'):
@@ -245,7 +256,7 @@ class RemoteFrameworkMixin:
         return queryset
 
     @classmethod
-    def _exclusion_value(cls, lookup, value):
+    def _exclusion_value(cls, lookup: str, value: str) -> Any:
         """The value of one ``exclude__`` parameter, read as the ORM needs it.
 
         dj-url-filter splits ``in`` and ``range`` on commas on the inclusion
@@ -259,7 +270,7 @@ class RemoteFrameworkMixin:
         return cls._normalize_value(value)
 
     @staticmethod
-    def _normalize_value(value):
+    def _normalize_value(value: str) -> str | bool | None:
         """Turn DRF's query-string strings back into Python values."""
         lowered = value.lower()
         if lowered == 'true':

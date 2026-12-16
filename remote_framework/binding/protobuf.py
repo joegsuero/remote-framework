@@ -42,11 +42,15 @@ silently swap their data on the wire. ``remote contract lock`` writes
 removed field's number is reserved forever.
 """
 
+from __future__ import annotations
+
 import datetime
 import decimal
 import json
 import os
 import uuid
+from collections.abc import Container, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 from ..contract import MessageSpec, ServiceSpec, contract_of
 from ..exceptions import ConfigurationError, ContractError
@@ -60,6 +64,21 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "not installed. Install the grpc extra: "
         "pip install 'remote-framework[grpc]'") from error
 
+if TYPE_CHECKING:
+    from ..contract import FieldSpec, ResourceSpec
+
+    #: What :func:`spec_of` takes: a contract, or the class that declares one.
+    _Service = ServiceSpec | type
+    #: A lock as given: the dict, or the path of its file.
+    _Lock = Mapping[str, Any] | str | os.PathLike[str]
+    #: What an operation is: its name, or ``('act', name)`` for an action.
+    _Operation = str | tuple[str, str]
+    #: ``(rpc, resource, operation, request, response)``.
+    _Method = tuple[str, ResourceSpec, _Operation, str, str]
+    #: ``(field, type, has_presence, repeated)``: ``type`` is a Python type,
+    #: ``'Timestamp'`` or the name of another message.
+    _LayoutField = tuple[str, type | str, bool, bool]
+
 F = descriptor_pb2.FieldDescriptorProto
 TIMESTAMP = '.google.protobuf.Timestamp'
 LOCK_FORMAT = 1
@@ -71,35 +90,35 @@ _TYPE_NAMES = {F.TYPE_BOOL: 'bool', F.TYPE_INT64: 'int64', F.TYPE_DOUBLE: 'doubl
                F.TYPE_STRING: 'string'}
 
 
-def spec_of(service):
+def spec_of(service: _Service) -> ServiceSpec:
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not isinstance(spec, ServiceSpec):
         raise ConfigurationError(f'{service!r} is a resource; the binding takes the service')
     return spec
 
 
-def package(spec):
+def package(spec: ServiceSpec) -> str:
     return f'{spec.name}.{spec.version}'
 
 
-def service_name(spec):
+def service_name(spec: ServiceSpec) -> str:
     """The gRPC service's full name: ``catalogo.v1.Catalogo``."""
     return f'{package(spec)}.{spec.name[:1].upper()}{spec.name[1:]}'
 
 
-def _camel(name):
+def _camel(name: str) -> str:
     return ''.join(part[:1].upper() + part[1:] for part in name.split('_'))
 
 
 # --- WHAT EACH RESOURCE BECOMES -----------------------------------------------------
 
-def methods(spec):
+def methods(spec: ServiceSpec) -> list[_Method]:
     """``[(rpc, resource, operation, request, response)]``, in a stable order.
 
     ``operation`` is ``'list'``, ``'get'``, ``'create'``, ``'update'``,
     ``'delete'`` or ``('act', name)``.
     """
-    found = []
+    found: list[_Method] = []
     for r in spec.resources:
         n = r.name
         if 'list' in r.operations:
@@ -120,19 +139,19 @@ def methods(spec):
     return found
 
 
-def _layout(spec):
+def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
     """``{message: [(field, type, has_presence, repeated)]}``, in declaration order.
 
     ``type`` is a Python type, ``'Timestamp'``, or the name of another message.
     """
-    def kind(t):
+    def kind(t: Any) -> type | str:
         if isinstance(t, MessageSpec):
             return t.name
         return 'Timestamp' if t is datetime.datetime else t
 
-    layout = {}
+    layout: dict[str, list[_LayoutField]] = {}
 
-    def add(name, fields):
+    def add(name: str, fields: list[_LayoutField]) -> None:
         if name in layout:
             raise ContractError(
                 f'{spec.name} {spec.version}',
@@ -144,7 +163,7 @@ def _layout(spec):
         add(r.name, [(f.name, kind(f.type), f.nullable, f.many) for f in r.fields])
         pk = ('pk', kind(r.pk.type), False, False)
         if 'list' in r.operations:
-            filters = []
+            filters: list[_LayoutField] = []
             for name, (field, lookup, _negated) in filter_parameters(r).items():
                 if lookup == 'in':
                     filters.append((name, kind(field.type), False, True))
@@ -184,20 +203,21 @@ def _layout(spec):
 
 # --- THE LOCK -------------------------------------------------------------------------
 
-def lock_path(service):
+def lock_path(service: _Service) -> str | None:
     """Where the lock of a contract declared in a module lives: next to it."""
     import inspect
     spec = spec_of(service)
     if isinstance(service, ServiceSpec):
         return None
     try:
-        where = os.path.dirname(os.path.abspath(inspect.getsourcefile(service)))
+        # A class with no source file gives None, whose TypeError is caught below.
+        where = os.path.dirname(os.path.abspath(cast(str, inspect.getsourcefile(service))))
     except (TypeError, OSError):
         return None
     return os.path.join(where, f'{spec.name}.{spec.version}.lock.json')
 
 
-def make_lock(service, previous=None):
+def make_lock(service: _Service, previous: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The lock for the contract as it stands, keeping every number ``previous`` gave.
 
     A field new since ``previous`` gets the next free number of its message;
@@ -208,12 +228,13 @@ def make_lock(service, previous=None):
     previous = previous or {}
     old_messages = previous.get('messages', {})
     old_reserved = previous.get('reserved', {})
-    messages, reserved = {}, {}
+    messages: dict[str, dict[str, int]] = {}
+    reserved: dict[str, list[int]] = {}
     layout = _layout(spec)
     for message, fields in layout.items():
         before = old_messages.get(message, {})
         taken = set(before.values()) | set(old_reserved.get(message, ()))
-        numbers = {}
+        numbers: dict[str, int] = {}
         for name, *_ in fields:
             if name in before:
                 numbers[name] = before[name]
@@ -234,12 +255,12 @@ def make_lock(service, previous=None):
             'messages': messages, 'reserved': reserved}
 
 
-def dump_lock(lock):
+def dump_lock(lock: Mapping[str, Any]) -> str:
     """The lock as the text that is committed: sorted, stable, one trailing newline."""
     return json.dumps(lock, indent=2, sort_keys=True, ensure_ascii=False) + '\n'
 
 
-def load_lock(service, lock=None):
+def load_lock(service: _Service, lock: _Lock | None = None) -> Mapping[str, Any]:
     """The lock to build the binding with: ``lock`` (a dict or a path), or the file
     next to the contract. Refuses a missing or outdated one, naming the command."""
     spec = spec_of(service)
@@ -259,23 +280,25 @@ def load_lock(service, lock=None):
     if where is not None:
         with open(where, encoding='utf-8') as handle:
             lock = json.load(handle)
-    if (lock.get('service'), lock.get('version')) != (spec.name, spec.version):
+    # A path, or no lock at all, was read from its file just above.
+    table = cast('Mapping[str, Any]', lock)
+    if (table.get('service'), table.get('version')) != (spec.name, spec.version):
         raise ConfigurationError(
-            f'the lock is for {lock.get("service")} {lock.get("version")}, not '
+            f'the lock is for {table.get("service")} {table.get("version")}, not '
             f'{spec.name} {spec.version}')
-    stale = lock_problems(spec, lock)
+    stale = lock_problems(spec, table)
     if stale:
         raise ConfigurationError(
             f'the protobuf lock of {spec.name} {spec.version} is out of date: '
             + '; '.join(stale[:5]) + ('; ...' if len(stale) > 5 else '')
             + '. Run `remote contract lock` again and commit it')
-    return lock
+    return table
 
 
-def lock_problems(service, lock):
+def lock_problems(service: _Service, lock: Mapping[str, Any]) -> list[str]:
     """What the contract has that ``lock`` gives no number, as sentences."""
     messages = lock.get('messages', {})
-    problems = []
+    problems: list[str] = []
     for message, fields in _layout(spec_of(service)).items():
         numbered = messages.get(message)
         if numbered is None:
@@ -288,7 +311,7 @@ def lock_problems(service, lock):
 
 # --- THE DESCRIPTOR -------------------------------------------------------------------
 
-def _file(spec, lock):
+def _file(spec: ServiceSpec, lock: Mapping[str, Any]) -> descriptor_pb2.FileDescriptorProto:
     layout = _layout(spec)
     numbers = lock['messages']
     built = descriptor_pb2.FileDescriptorProto(
@@ -325,7 +348,7 @@ def _file(spec, lock):
 class ProtobufBinding:
     """A contract's messages and methods. One per contract and lock; cached."""
 
-    def __init__(self, service, lock=None):
+    def __init__(self, service: _Service, lock: _Lock | None = None) -> None:
         self.spec = spec_of(service)
         self.lock = load_lock(service, lock)
         self.file = _file(self.spec, self.lock)
@@ -334,21 +357,22 @@ class ProtobufBinding:
         self.pool.Add(self.file)
         self.file_descriptor = self.pool.FindFileByName(self.file.name)
         self.service = service_name(self.spec)
-        self.methods = {rpc: (resource, operation, request, response)
-                        for rpc, resource, operation, request, response in methods(self.spec)}
-        self._classes = {}
+        self.methods: dict[str, tuple[ResourceSpec, _Operation, str, str]] = {
+            rpc: (resource, operation, request, response)
+            for rpc, resource, operation, request, response in methods(self.spec)}
+        self._classes: dict[str, Any] = {}
 
-    def message(self, name):
+    def message(self, name: str) -> Any:
         if name not in self._classes:
             descriptor = self.pool.FindMessageTypeByName(f'{package(self.spec)}.{name}')
             self._classes[name] = message_factory.GetMessageClass(descriptor)
         return self._classes[name]
 
-    def path(self, rpc):
+    def path(self, rpc: str) -> str:
         """``/catalogo.v1.Catalogo/ListProducto``: what is called, and signed."""
         return f'/{self.service}/{rpc}'
 
-    def rpc_for(self, resource, operation):
+    def rpc_for(self, resource: ResourceSpec, operation: _Operation) -> str:
         for rpc, (r, op, _, _) in self.methods.items():
             if r.name == resource.name and op == operation:
                 return rpc
@@ -356,7 +380,7 @@ class ProtobufBinding:
 
     # --- between a message and the contract's wire form ---
 
-    def to_message(self, name, values):
+    def to_message(self, name: str, values: Mapping[str, Any]) -> Any:
         """A message of type ``name`` from wire values (``None`` left unset)."""
         message = self.message(name)()
         fields = message.DESCRIPTOR.fields_by_name
@@ -387,13 +411,14 @@ class ProtobufBinding:
                 setattr(message, key, value)
         return message
 
-    def from_message(self, message, specs, only=None):
+    def from_message(self, message: Any, specs: Iterable[FieldSpec],
+                     only: Container[str] | None = None) -> dict[str, Any]:
         """``{name: wire value}`` for the fields of ``specs`` the message carries.
 
         ``only``: a field mask; a named field without a value is ``None``. A
         nullable field not set is ``None``; anything else not set is left out.
         """
-        values = {}
+        values: dict[str, Any] = {}
         fields = message.DESCRIPTOR.fields_by_name
         for spec in specs:
             if spec.name not in fields or (only is not None and spec.name not in only):
@@ -409,20 +434,20 @@ class ProtobufBinding:
                 values[spec.name] = self._wire(spec, getattr(message, spec.name))
         return values
 
-    def _wire(self, spec, value):
+    def _wire(self, spec: FieldSpec, value: Any) -> Any:
         if spec.message is not None:
             # Every field of it, as an answer carries them all.
             return self.from_message(value, spec.message.fields)
         return _wire(spec, value)
 
-    def record(self, resource, wire):
+    def record(self, resource: ResourceSpec, wire: Mapping[str, Any]) -> Any:
         return self.to_message(resource.name, _for_message(resource.fields, wire))
 
-    def record_values(self, resource, message):
+    def record_values(self, resource: ResourceSpec, message: Any) -> dict[str, Any]:
         return self.from_message(message, resource.fields)
 
 
-def _aware(value):
+def _aware(value: str | datetime.datetime) -> datetime.datetime:
     if isinstance(value, str):
         value = datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
     if value.tzinfo is None:
@@ -430,22 +455,22 @@ def _aware(value):
     return value.astimezone(datetime.timezone.utc)
 
 
-def _wire(spec, value):
+def _wire(spec: FieldSpec, value: Any) -> Any:
     if spec.type is datetime.datetime:
         # +00:00 and not Z: fromisoformat reads Z only from Python 3.11.
         return value.ToDatetime(tzinfo=datetime.timezone.utc).isoformat()
     return value
 
 
-def _for_message(specs, wire):
+def _for_message(specs: Iterable[FieldSpec], wire: Mapping[str, Any]) -> dict[str, Any]:
     """Wire values as a message takes them: datetimes stay text, parsed on the way in."""
     return {spec.name: wire.get(spec.name) for spec in specs if spec.name in wire}
 
 
-_BINDINGS = {}
+_BINDINGS: dict[tuple[ServiceSpec, Any, str | None], ProtobufBinding] = {}
 
 
-def binding(service, lock=None):
+def binding(service: _Service, lock: _Lock | None = None) -> ProtobufBinding:
     """The :class:`ProtobufBinding` of ``service``, built once per lock."""
     spec = spec_of(service)
     key = (spec, json.dumps(lock, sort_keys=True) if isinstance(lock, dict) else lock,
@@ -457,7 +482,7 @@ def binding(service, lock=None):
 
 # --- THE .proto FILE ------------------------------------------------------------------
 
-def to_proto(service, lock=None):
+def to_proto(service: _Service, lock: _Lock | None = None) -> str:
     """The contract as a ``.proto`` file, for consumers in other languages."""
     spec = spec_of(service)
     built = _file(spec, load_lock(service, lock))

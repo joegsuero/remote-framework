@@ -135,3 +135,60 @@ def test_requirements_file_is_utf8_readable():
 ])
 def test_public_names_are_reachable_from_the_root_package(name):
     assert getattr(remote_framework, name) is not None
+
+
+# --- TYPE INFORMATION (ADR-034) ----------------------------------------------
+
+def test_the_package_says_it_is_typed():
+    # PEP 561: without the marker shipped in the wheel, a type checker treats
+    # the installed package as untyped and ignores every annotation in it.
+    assert (PROJECT_ROOT / 'remote_framework' / 'py.typed').is_file()
+    pyproject = (PROJECT_ROOT / 'pyproject.toml').read_text(encoding='utf-8')
+    assert re.search(r'remote_framework = \["py\.typed"\]', pyproject)
+
+
+def _names_imported_for_type_checkers(path):
+    import ast
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    found = set()
+    for node in tree.body:
+        if (isinstance(node, ast.If) and isinstance(node.test, ast.Name)
+                and node.test.id == 'TYPE_CHECKING'):
+            for statement in ast.walk(node):
+                if isinstance(statement, ast.ImportFrom):
+                    found |= {alias.asname for alias in statement.names
+                              if alias.asname == alias.name}
+    return found
+
+
+def test_every_public_name_is_visible_to_a_type_checker():
+    # The root package hands out its names through __getattr__, so that
+    # importing it has no side effects. A type checker cannot follow that: a
+    # name missing from the TYPE_CHECKING block reads as Any in users' code,
+    # and every mistake made with it goes unreported.
+    visible = _names_imported_for_type_checkers(
+        PROJECT_ROOT / 'remote_framework' / '__init__.py')
+    missing = set(remote_framework.__all__) - {'__version__'} - visible
+    assert not missing, f'add to the TYPE_CHECKING block of __init__.py: {sorted(missing)}'
+    django = _names_imported_for_type_checkers(
+        PROJECT_ROOT / 'remote_framework' / 'django' / '__init__.py')
+    from remote_framework import django as django_package
+    assert set(django_package.__all__) <= django
+
+
+def test_every_module_but_two_defers_its_annotations():
+    # Python 3.9 is supported, and `X | None` in an evaluated annotation is a
+    # TypeError there. config.py and fastapi.py are the exceptions, because
+    # their annotations are read at runtime (RemoteSettings' types by the
+    # environment parser, endpoint signatures by FastAPI), and are written in
+    # a form 3.9 evaluates.
+    evaluated = {'remote_framework/config.py', 'remote_framework/fastapi.py'}
+    missing = []
+    for path in sorted((PROJECT_ROOT / 'remote_framework').rglob('*.py')):
+        relative = path.relative_to(PROJECT_ROOT).as_posix()
+        text = path.read_text(encoding='utf-8')
+        if relative in evaluated or not text.strip():
+            continue
+        if 'from __future__ import annotations' not in text:
+            missing.append(relative)
+    assert not missing, missing
