@@ -16,7 +16,13 @@ viewsets = pytest.importorskip(
     reason='server extra not installed (pip install -e ".[server]")',
 )
 
-from remote_framework.mixins import RemoteFrameworkMixin  # noqa: E402
+from rest_framework.request import Request  # noqa: E402
+from rest_framework.test import APIRequestFactory  # noqa: E402
+
+from remote_framework.mixins import (  # noqa: E402
+    RemoteFrameworkMixin,
+    RemoteLimitOffsetPagination,
+)
 
 
 class Undeclared(RemoteFrameworkMixin, viewsets.ModelViewSet):
@@ -137,9 +143,11 @@ class _ExclusionView(RemoteFrameworkMixin, _PassthroughBase):
 class _RecordingQuerySet:
     def __init__(self):
         self.excluded = {}
+        self.calls = []
 
     def exclude(self, **kwargs):
         self.excluded.update(kwargs)
+        self.calls.append(kwargs)
         return self
 
 
@@ -169,6 +177,31 @@ class TestExclusionFiltering:
         assert self._excludes_for(
             {'exclude__password__startswith': 'pbkdf2'}) == {}
 
+    @pytest.mark.parametrize('param, raw, expected', [
+        ('exclude__username__in', 'ana,bea', ['ana', 'bea']),
+        ('exclude__username__range', 'a,m', ['a', 'm']),
+        ('exclude__is_active__in', 'true,false', [True, False]),
+    ])
+    def test_a_sequence_is_split_as_the_inclusion_path_splits_it(
+            self, param, raw, expected):
+        # Passed through whole, exclude(username__in='ana,bea') iterates the
+        # string character by character and excludes nothing.
+        lookup = param[len('exclude__'):]
+
+        assert self._excludes_for({param: raw}) == {lookup: expected}
+
+    def test_each_exclusion_is_applied_on_its_own(self):
+        # One exclude(**both) leaves out only the records matching both at
+        # once; chained .exclude() on the client means leaving out each.
+        view = _ExclusionView()
+        view.request = self._FakeRequest({'exclude__username': 'bob',
+                                          'exclude__is_active': 'false'})
+        queryset = _RecordingQuerySet()
+
+        view.filter_queryset(queryset)
+
+        assert queryset.calls == [{'username': 'bob'}, {'is_active': False}]
+
     def test_non_exclusion_params_are_ignored_here(self):
         assert self._excludes_for({'username': 'bob', 'limit': '10'}) == {}
 
@@ -179,3 +212,41 @@ class TestExclusionFiltering:
     ])
     def test_query_string_values_are_normalised(self, raw, expected):
         assert RemoteFrameworkMixin._normalize_value(raw) == expected
+
+
+class TestPagination:
+    """``limit=0`` is what ``count()`` sends, and has to cost a count."""
+
+    ROWS = list(range(1, 6))
+
+    def paginate(self, query):
+        paginator = RemoteLimitOffsetPagination()
+        request = Request(APIRequestFactory().get(f'/items/?{query}'))
+        page = paginator.paginate_queryset(self.ROWS, request)
+        if page is None:
+            return None, None
+        return page, paginator.get_paginated_response(page).data
+
+    def test_the_mixin_uses_it(self):
+        assert RemoteFrameworkMixin.pagination_class is RemoteLimitOffsetPagination
+
+    @pytest.mark.parametrize('query', ['limit=0', 'limit=00', 'limit=0&offset=2'])
+    def test_a_zero_limit_answers_the_count_and_no_rows(self, query):
+        # DRF on its own reads limit=0 as "no limit" and sends every row.
+        page, body = self.paginate(query)
+
+        assert page == []
+        assert body == {'count': 5, 'next': None, 'previous': None,
+                        'results': []}
+
+    def test_any_other_limit_pages_as_before(self):
+        page, body = self.paginate('limit=2&offset=1')
+
+        assert page == [2, 3]
+        assert 'offset=3' in body['next'] and body['previous'] is not None
+
+    def test_no_limit_still_answers_every_row(self):
+        # Paging by default would truncate silently: the client does not
+        # follow `next` yet.
+        assert self.paginate('') == (None, None)
+

@@ -1,7 +1,7 @@
 """Guards against shipping a package that cannot import itself.
 
 The published wheel once contained only the root package: every subpackage was
-missing, so ``pip install django-remote-framework`` produced something that
+missing, so ``pip install django-remote-framework`` (its name then) produced something that
 failed on first import. These tests keep the package list and the declared
 version honest without needing a full build.
 """
@@ -130,6 +130,8 @@ def test_requirements_file_is_utf8_readable():
     'Instrumentation', 'Span', 'TraceContext', 'set_instrumentation',
     'TLSConfig', 'SpiffeVerifier', 'ConfigurationError',
     'ServiceToken', 'TokenManager', 'RequestSigner', 'SignatureVerifier',
+    'service', 'Resource', 'Message', 'Field', 'contract_of', 'ContractError',
+    'InvalidFilter',
 ])
 def test_public_names_are_reachable_from_the_root_package(name):
     assert getattr(remote_framework, name) is not None

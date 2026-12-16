@@ -1,0 +1,251 @@
+# Calling a service
+
+Three ways to call a service, all from the same contract:
+
+| | Use it when | Framework |
+|:--|:--|:--|
+| `client(Catalog)` | Any Python process: a FastAPI, Flask or Django service, a worker, a script | none |
+| `client(Catalog, asynchronous=True)` | Async code: FastAPI, Starlette, any asyncio program | none |
+| `class Product(RemoteModel, contract=Catalog.Product)` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
+
+The client is the way to call a service; the Django model is an adapter on
+top of it for Django's own idioms. In FastAPI, `Depends(remote_client(Catalog))`
+hands a route its client.
+
+All three check a query, a write and an action's parameters against the
+contract **before** sending, and go through the same policy: retries,
+deadline, breaker, signing, TLS.
+
+## Configure where the service is
+
+Each service you call gets a section in `REMOTE_SERVICES`, keyed by the
+contract's `name`. In Django it goes in `settings.py`; elsewhere, call
+`configure()` once at startup.
+
+```python
+from remote_framework import configure
+from remote_framework.secret import EnvSecret
+
+configure(
+    REMOTE_MODEL_SECURITY_PROFILE="internal",
+    REMOTE_SERVICES={
+        "catalog": {"url": "http://catalog.internal/api",
+                    "signing_key": EnvSecret("SHOP_TO_CATALOG_KEY"),
+                    "signing_key_id": "shop"},
+        "inventory": {"url": "grpcs://inventory.internal:9002",
+                      "signing_key": EnvSecret("SHOP_TO_INVENTORY_KEY"),
+                      "signing_key_id": "shop"},
+    },
+)
+```
+
+A section's keys are the [settings](reference.md#settings) in lower case
+without the `REMOTE_MODEL_` prefix, plus `url` and `profile`; what a section
+leaves out comes from the global settings. A misspelt key is an error, not a
+silent fallback. `configure(from_env=True)` reads every setting from an
+environment variable of the same name.
+
+**The URL picks the transport**: `http://` or `https://` is HTTP, `grpc://`
+or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
+`grpc` extra and the contract's committed lock file.
+
+## The generated client
+
+```python
+from decimal import Decimal
+from remote_framework.client import client
+
+catalog = client(Catalog)
+
+product = catalog.Product.get(7)
+product.price                                    # Decimal('9.99'): the contract's type
+product.as_dict()                                # {'id': 7, 'name': ..., 'price': ...}
+
+catalog.Product.objects.filter(price__lt=Decimal("10"), stock__gt=0).order_by("price")[:20]
+catalog.Product.objects.exclude(status="retired").count()
+catalog.Product.objects.search("steel hammer")   # over the searchable fields
+catalog.Product.objects.filter(name__icontains="drill").first()
+
+created = catalog.Product.create(name="Drill", price=Decimal("49.00"))
+catalog.Product.update(created.id, price=Decimal("45.00"))
+catalog.Product.delete(created.id)
+
+catalog.ping()                                   # the service's health route, through the policy
+```
+
+Iterating a query follows the server's pages until the answer is whole,
+asking for each page with its own parameters. A filter, an ordering or an
+operation the contract does not declare raises `InvalidFilter` before any
+request; a value it rules out raises `RemoteValidationError` with
+`status_code=None`.
+
+### Actions
+
+```python
+order = orders.Order.cancel(41, reason="customer asked")      # the record after it
+quote = orders.Order.quote(41)                                # a Quote message
+orders.Order.act("cancel", 41, reason="customer asked")      # the same, by name
+```
+
+### Idempotency keys
+
+`POST` and `PATCH` are not retried after a network error: the server may
+have done the work. Make a write safe to retry with a key derived from what
+makes it one write:
+
+```python
+inventory.Stock.reserve("TRN-1", quantity=2, idempotency_key=f"order-{order.id}")
+orders.Order.create(customer=7, lines=lines, idempotency_key=f"checkout-{cart.id}")
+```
+
+Every server this library generates answers a repeated key with the first
+answer instead of running the write again. Actions declared
+`@action(idempotent=True)` get a key automatically.
+
+### Async
+
+```python
+catalog = client(Catalog, asynchronous=True)
+
+product = await catalog.Product.aget(7)
+created = await catalog.Product.acreate(name="Drill", price=Decimal("49.00"))
+async for p in catalog.Product.objects.filter(price__lt=Decimal("10")):
+    ...
+total = await catalog.Product.objects.acount()
+await orders.Order.acancel(41, reason="customer asked")
+```
+
+`aupdate`, `adelete` and `aact` complete the set. An async client refuses a
+synchronous call (`AsyncOnly`) instead of blocking the event loop. In
+FastAPI, take one per request with `Depends(remote_client(Catalog))`.
+
+## A Django model from the contract
+
+```python
+from remote_framework.models import RemoteModel
+
+class Stock(RemoteModel, contract=Inventory.Stock):
+    class Meta:
+        verbose_name_plural = "stock"
+
+Stock.objects.filter(sku__in=["TRN-1", "TRN-2"])    # checked against the contract first
+stock = Stock.objects.get(pk="TRN-1")               # fetched by key; a 404 is Stock.DoesNotExist
+stock.reserve(quantity=2, idempotency_key="order-41")   # an action is a method
+stock.quantity = 10
+stock.save()                                        # sends only the writable fields
+```
+
+The Django fields, the key (`pk_field`), the endpoint (with the version) and
+the service come from the contract. A `ModelForm` shows the writable fields
+with their choices and defaults, and `full_clean()` names what the contract
+rules out next to each field. The model uses its service's transport, gRPC
+included.
+
+The class body holds `Meta`, methods and configuration attributes
+(`remote_timeout`...). A Django field, `pk_field`, `remote_endpoint`,
+`remote_service` or `Meta.managed = True` in the body is refused when the
+module is imported: it could only contradict the contract.
+
+Know these before relying on it:
+
+- A list or a message is a `JSONField` holding its wire form (a `dict`),
+  not the `Message` instance the generated client returns.
+- With a writable key, `save()` on a new instance that already carries the
+  key is an update. Create with `Stock.objects.create(...)` or
+  `save(force_insert=True)`.
+- Action methods are synchronous; the model has no `asave()`.
+- `.update()` and `.delete()` on a queryset send one request per record.
+
+A **hand-written** `RemoteModel` (fields declared by hand, plus
+`remote_endpoint` and `pk_field`) still works over HTTP, for services that
+do not publish a contract. Prefer `contract=` whenever there is one.
+
+## Errors
+
+Failures are typed by what you can conclude from them:
+
+| The service answered | The service may never have answered |
+|:--|:--|
+| `RemoteAPIError` (base) | `RemoteConnectionError` (base) |
+| `RemoteValidationError` (400/422): `.error_dict` by field | `RemoteTimeout` |
+| `RemoteAuthenticationError` (401) | `CircuitOpen`: nothing was sent |
+| `RemotePermissionDenied` (403) | `DeadlineExceeded`: nothing was sent |
+| `RemoteNotFound` (404) | |
+| `RemoteConflict` (409) | |
+| `RemoteRateLimited` (429): `.retry_after` | |
+| `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
+
+A `RemoteAPIError` proves the request arrived; a `RemoteConnectionError`
+proves nothing, which is why writes are not retried after one. Error bodies
+kept on an exception are redacted by key: a value under `token` or
+`password` is masked.
+
+```python
+from remote_framework.exceptions import RemoteValidationError
+from remote_framework.resilience import CircuitOpen
+
+try:
+    orders.Order.create(customer=7, lines=lines)
+except RemoteValidationError as error:
+    show_form_errors(error.error_dict)     # {'lines': ['element 0: quantity: ...']}
+except CircuitOpen as error:
+    retry_later(error.retry_after)         # the service is failing; nothing was sent
+```
+
+Inside a door's hook or action you do not need to catch these: another
+service's error escaping it becomes the right status for your caller. In
+your own FastAPI routes, `install_error_handlers(app)` does the same.
+
+## Deadlines
+
+A timeout is per hop; a deadline is one budget for the whole operation.
+
+```python
+from remote_framework import deadline
+
+with deadline(2.0):
+    order = orders.Order.get(41)
+    stock = inventory.Stock.get(order.sku)      # gets whatever is left of the 2 seconds
+```
+
+The budget clamps every socket timeout, stops retries that no longer fit,
+refuses to send once spent (`DeadlineExceeded`), and travels to the callee as
+`X-Request-Deadline-Ms`. Nesting only ever shrinks it; `deadline(None)` opts
+out for work that outlives the request. A door adopts the caller's deadline;
+in Django add `RemoteDeadlineMiddleware` and set `REMOTE_MODEL_DEADLINE` as
+the local ceiling.
+
+## Several calls at once, and task queues
+
+```python
+from remote_framework.concurrency import capture, fan_out, restore
+
+products, orders_today = fan_out(
+    lambda: list(catalog.Product.objects.filter(status="active")),
+    lambda: orders.Order.objects.filter(placed__gte=today).count(),
+)
+
+captured = capture()                 # where the task is enqueued
+# ... in the worker:
+with restore(captured):
+    inventory.Stock.reserve("TRN-1", quantity=1)
+```
+
+The deadline, request context and trace live in context variables, which a
+`ThreadPoolExecutor`, Celery or RQ do not inherit. `fan_out` copies them into
+each thread; `capture()` and `restore()` carry them across a queue.
+Credentials never travel this way.
+
+## Request context
+
+```python
+from remote_framework import request_context
+
+with request_context(tenant="acme", user_id=str(user.pk)):
+    orders.Order.objects.filter(customer=7)     # sends X-Tenant-Id, X-User-Id, X-Correlation-Id
+```
+
+In Django, `RemoteContextMiddleware` fills it from the request. An inbound
+identity header is never believed unless `REMOTE_MODEL_TRUST_IDENTITY_HEADERS
+= True`, which is right only behind a gateway that strips and re-sets those
+headers.

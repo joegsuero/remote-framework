@@ -1,0 +1,381 @@
+# Production
+
+What changes between the quickstart and a deploy. Start with the checklist;
+each item links to the section that explains it.
+
+## Checklist
+
+For **every service** that calls or serves a contract:
+
+- [ ] `REMOTE_MODEL_SECURITY_PROFILE` is set explicitly: `internal` on a
+      private network or mesh, `public` across the internet. Never `dev`.
+      ([Profiles](#choose-a-profile))
+- [ ] Every caller has an identity: one signing key **per pair of services**,
+      or mTLS, or a short-lived service token. ([Identity](#identity-between-services))
+- [ ] Every resource that not every caller should reach says who may:
+      `callers=` in the contract. ([Who may call](contracts.md#who-may-call))
+- [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
+      `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
+- [ ] With more than one worker or replica, nonces and idempotency keys live
+      in **Redis**: three settings. ([Shared stores](#shared-stores))
+- [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
+      doctor` reports no `resilience.worst-case` warning you have not
+      accepted. ([Resilience](#resilience))
+- [ ] Probes point at `/_health` (HTTP) or `grpc.health.v1` (gRPC). ([Health](#health-checks))
+- [ ] Traces and metrics go somewhere: `REMOTE_MODEL_INSTRUMENTATION`. ([Observability](#observability))
+- [ ] CI runs the tests, `remote contract diff`, `remote contract lock
+      --check` and `remote doctor --strict`. ([CI gates](#ci-gates))
+
+## Choose a profile
+
+| | `public` | `internal` | `dev` |
+|:--|:--|:--|:--|
+| HTTPS required | yes | no: the mesh encrypts | no |
+| Private ranges (`10.x`, `192.168.x`) | blocked | allowed | allowed |
+| Loopback | blocked | blocked | allowed |
+| Link-local and cloud metadata (`169.254.169.254`) | always blocked | always blocked | always blocked |
+| Caller identity required | no | **yes** | no |
+| Proxy from the environment | used | ignored | used |
+
+`internal` is the profile for service-to-service traffic on a pod network or
+a VPC. It allows plain HTTP because the mesh already encrypts, and for exactly
+that reason refuses a call with no identity. Destinations are checked after
+DNS resolution and the connection is made to the address that was approved,
+so DNS rebinding cannot redirect a call to a metadata endpoint.
+
+A service section can override the global profile:
+`REMOTE_SERVICES = {"payments": {"url": "https://...", "profile": "public"}}`.
+
+## Identity between services
+
+Pick one per pair of services; they combine.
+
+**Signed requests** prove the request is the one the caller made: method,
+path, body, a timestamp and a nonce, under HMAC. It is the simplest identity
+that survives TLS terminating at an ingress.
+
+```python
+# the caller (orders), calling inventory
+REMOTE_SERVICES = {"inventory": {
+    "url": "http://inventory.internal/api",
+    "signing_key": EnvSecret("ORDERS_TO_INVENTORY_KEY"),
+    "signing_key_id": "orders",
+}}
+
+# inventory, the answering side
+REMOTE_MODEL_SIGNING_KEYS = {"orders": EnvSecret("ORDERS_TO_INVENTORY_KEY"),
+                             "shop": EnvSecret("SHOP_TO_INVENTORY_KEY")}
+```
+
+One key per pair: a key authorises whoever holds it, so a shared key lets
+whoever compromises one service sign requests to every other. `remote doctor`
+warns when one credential is inherited by several destinations. A rotated key
+takes effect within one secret re-read, without a restart.
+
+**mTLS and SPIFFE** prove the process holds a private key it never sent:
+
+```python
+REMOTE_MODEL_TLS_CLIENT_CERT = "/run/spiffe/svid.pem"
+REMOTE_MODEL_TLS_CLIENT_KEY = "/run/spiffe/svid.key"
+REMOTE_MODEL_TLS_CA_BUNDLE = "/run/spiffe/bundle.pem"
+REMOTE_MODEL_SPIFFE_TRUST_DOMAIN = "prod.example"     # check who answered, by SPIFFE ID
+```
+
+Paths are checked when the backend is built, and a rotated certificate is
+picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
+refused rather than half-checked, and certificate rotation needs a restart.
+
+**Service tokens** are short-lived, audience-bound bearer tokens, for example
+a Kubernetes projected token:
+
+```python
+REMOTE_MODEL_AUTH_METHOD = "service_token"
+REMOTE_MODEL_TOKEN_FILE = "/var/run/secrets/tokens/inventory"
+REMOTE_MODEL_TOKEN_AUDIENCE = "inventory"     # a token for another audience is never sent
+```
+
+## Secrets
+
+A setting that holds a secret can hold a reference instead, so key material
+stays out of the repository and every image built from it:
+
+| Reference | Reads from | Re-read after |
+|:--|:--|:--|
+| `EnvSecret("NAME")` | an environment variable | every read |
+| `FileSecret("/path")` | a file, such as a mounted Kubernetes secret | 5 s |
+| `VaultSecret("path", key="current")` | HashiCorp Vault KV (`VAULT_ADDR`, `VAULT_TOKEN`) | 5 min |
+| `AWSSecret("secret-id", key=None)` | AWS Secrets Manager (`aws` extra) | 5 min |
+
+A reference that cannot be read stops the service at startup with a
+`ConfigurationError` naming it. Later, a failed re-read keeps the last good
+value and logs a warning: an outage of the secret store does not become an
+outage of every service. Every credential rotates live: signing keys, and
+the auth methods' (`token`, `basic`, `jwt`, `oauth2`) too, which resolve
+their references on each request through the reference's cache -- a
+rotation lands within one `ttl` (5 minutes for Vault and AWS, 1 for a file,
+at once for an environment variable).
+
+## Shared stores
+
+Two things are remembered per process by default:
+
+- **Nonces**, so a replayed signed request is refused. Behind several
+  workers, a replay landing on another worker is not seen as one.
+- **Idempotency keys**, so a retried write runs once. Behind several workers,
+  a retry landing on another worker runs again.
+
+With one process this is fine. With gunicorn workers or replicas, share them
+in Redis: `pip install "remote-framework[redis]"`, then three settings.
+
+```python
+# settings.py, or settings_from_env() and the same names in the environment
+from remote_framework.secret import EnvSecret
+
+REMOTE_MODEL_REDIS_URL = EnvSecret("REDIS_URL")     # rediss://:password@cache:6380/0
+REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.redis.RedisNonceStore"
+REMOTE_MODEL_IDEMPOTENCY_STORE = "remote_framework.redis.RedisIdempotencyStore"
+```
+
+Every door reads them: `serve()`, `contract_router` and `signed()` in
+FastAPI, `wsgi_app`, `asgi_app`, `grpc_server` and `RemoteSignatureMiddleware`.
+A door built with `idempotency=True` (the default) keeps its answers in the
+store `REMOTE_MODEL_IDEMPOTENCY_STORE` names; `signed()` without a
+`nonce_store=` checks nonces in the one `REMOTE_MODEL_SIGNATURE_NONCE_STORE`
+names. Without Django settings, `settings_from_env()` reads the same names
+from the environment.
+
+What they guarantee:
+
+- A nonce or a key is claimed with `SET NX EX`, one atomic step: of two
+  workers racing for it, exactly one wins.
+- Values are JSON, never pickle: whoever can write to Redis cannot make a
+  worker run code.
+- **Redis down means refused, not unprotected.** A signed request is answered
+  `503` (gRPC `UNAVAILABLE`) and a keyed write does not run. The answer says
+  Redis did not answer; the URL, and its password, appear nowhere.
+- A connection or a read that takes more than 2 seconds counts as down, so a
+  hung Redis cannot hang every request.
+
+To share a Redis between services, give each its own prefix:
+`RedisNonceStore(prefix="orders:nonce:")`, passed to `signed(nonce_store=...)`
+and to a door's `idempotency=`. Both stores also take `url=` or an existing
+`client=`.
+
+`remote doctor` reports a Redis store with no URL or without the package as
+critical, a password written into the URL as a literal secret, and a
+`redis://` URL to another host as traffic in clear (use `rediss://`).
+
+**Over Django's cache instead**, if a Redis or Memcached cache is already
+configured: `remote_framework.signing.DjangoCacheNonceStore` and
+`remote_framework.idempotency.DjangoCacheIdempotencyStore`, named in the same
+two settings. Never over `LocMemCache`, which is per process too.
+
+## Resilience
+
+| Setting | Default | Production advice |
+|:--|:--|:--|
+| `REMOTE_MODEL_TIMEOUT` | `30` | Seconds per attempt. Lower it to what the callee's p99 justifies, often 2-5 |
+| `REMOTE_MODEL_MAX_RETRIES` | `3` | Retries on network failure, idempotent methods only. 1-2 inside a request |
+| `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of full-jitter exponential backoff |
+| `REMOTE_MODEL_DEADLINE` | `None` | The budget an inbound request may use here. Set it at the edge |
+| `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before calls fail fast with `CircuitOpen` |
+| `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | Re-runs of an action that lost a race before a 409 |
+
+With the defaults, one call can take two minutes (4 attempts of 30 s, plus
+backoff). `remote doctor` prints that worst case; wrap request handling in a
+`deadline(...)` so the whole chain shares one budget instead. Only transport
+failures and 5xx open the breaker: a 400 is the service working.
+
+## Running the processes
+
+The library has no server of its own; use your framework's:
+
+```bash
+uvicorn inventory.app:app --host 0.0.0.0 --port 8000 --workers 4         # FastAPI, any ASGI app
+gunicorn "orders.app:app" -w 4 -b 0.0.0.0:8000                           # Flask, any WSGI app
+gunicorn catalog.wsgi -w 4 -b 0.0.0.0:8000                              # Django
+```
+
+Configure once, at import time, before the first request. Plain settings
+can come from the environment; build the service sections in code, so that
+secrets stay references rather than literal values in a JSON variable:
+
+```python
+import os
+from remote_framework import configure
+from remote_framework.secret import EnvSecret
+
+configure(
+    from_env=True,           # REMOTE_MODEL_SECURITY_PROFILE, REMOTE_MODEL_TIMEOUT, ...
+    REMOTE_SERVICES={
+        "inventory": {"url": os.environ["INVENTORY_URL"],
+                      "signing_key": EnvSecret("ORDERS_TO_INVENTORY_KEY"),
+                      "signing_key_id": "orders"},
+    },
+)
+```
+
+`from_env=True` reads every setting present in the environment under its own
+name, parsing booleans, numbers and JSON (`REMOTE_SERVICES` too); keyword
+arguments win over it.
+
+A gRPC door is a separate port: start `grpc_server(...)` in its own process,
+or in the same process next to the HTTP server, and stop it on shutdown
+(`server.stop(grace)`). Each process gets its own connection pools and
+circuit breakers; that is intended.
+
+## Health checks
+
+```yaml
+# Kubernetes, HTTP door mounted at /api
+livenessProbe:
+  httpGet: {path: /api/_health, port: 8000}
+readinessProbe:
+  httpGet: {path: /api/_health, port: 8000}
+---
+# gRPC door
+livenessProbe:
+  grpc: {port: 9002}
+```
+
+Both answer without authentication and say which service and version
+answered. Kubernetes' built-in gRPC probe does not speak TLS: on a TLS gRPC
+port, probe the HTTP door, or use an `exec` probe with `grpc_health_probe
+-tls`. Readiness that should depend on a database belongs in a route of
+your own.
+
+## Observability
+
+Every outbound call carries a W3C `traceparent`, so one user action is one
+trace across services, even with no collector. To export spans and metrics:
+
+```python
+# pip install "remote-framework[otel]"
+REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentation"
+```
+
+| Metric | Answers |
+|:--|:--|
+| `http.client.request.duration` | Latency per service, method and status |
+| `remote_framework.client.retries` | Which service is flaky rather than down |
+| `remote_framework.circuit.state_changes` | When a breaker opened or closed |
+| `remote_framework.circuit.state` | Whether it is open right now |
+
+Metric labels are low-cardinality (the path goes on the span, never on a
+metric), and query strings are recorded nowhere. A correlation id
+(`X-Correlation-Id`) is generated when the caller sent none and echoed back,
+so a user can quote it in a bug report.
+
+**Logs and errors carry no credential from a URL.** Wherever the library puts
+a URL in a log record or an exception -- a debug line, a retry warning, a
+connection error, a redirect -- the password of `user:password@host` and the
+value of every query parameter named like a credential (`token`,
+`access_token`, `api_key`, `signature`, `X-Amz-Signature`, `sig`, `code` ...)
+read `***`. Add your own names in `REMOTE_MODEL_REDACTED_QUERY_PARAMS`. For
+the application's own records, add the same rule to a handler:
+
+```python
+LOGGING = {
+    "version": 1,
+    "filters": {"redact": {"()": "remote_framework.logging.RedactingFilter"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "filters": ["redact"]}},
+    "root": {"handlers": ["console"], "level": "INFO"},
+}
+```
+
+## CI gates
+
+```bash
+pytest                                                       # your tests, with fake() for every service you call
+remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog
+remote contract lock --check contracts.catalog:Catalog       # if you serve gRPC
+remote doctor --settings myproject.settings --strict --no-read-secrets   # a Django project
+```
+
+`remote doctor` audits the configuration and exits 1 on a critical finding
+(`--strict`: on warnings too). It never prints key material, and makes no
+network call unless you pass `--online`. Any other service audits the
+configuration it builds at startup:
+
+```python
+# check_config.py
+import sys
+from remote_framework import configure, doctor
+
+configure(from_env=True)                   # the same call the service makes
+report = doctor.run(read_secrets=False)
+for finding in report.findings:
+    print(f"{finding.level:9} {finding.code}: {finding.summary}")
+sys.exit(1 if report.failed(strict=True) else 0)
+```
+
+## Deploying a contract change
+
+- **Additive change** (a new field, action or lookup): deploy the server
+  first, then the clients that use it. Old clients ignore what they do not
+  know.
+- **Breaking change**: a new version. Serve `v1` and `v2` side by side,
+  move the clients, watch the `Deprecation` warnings stop, then remove `v1`.
+- **gRPC**: commit the lock in the same change as the contract; a server and
+  a client with different locks refuse to start rather than misread data.
+
+## Performance
+
+`python benchmarks/load.py` measures the same record reached several ways:
+the handler alone (what the library costs, with no network), then HTTP and
+gRPC over loopback, from one thread and from eight, with and without request
+signing. On a 2-CPU Linux VM, Python 3.13, client and servers in one process
+(December 2026):
+
+| Path | Threads | Requests/s | p50 ms | p95 ms | p99 ms |
+|:--|--:|--:|--:|--:|--:|
+| handler.get (no network) | 1 | 49,273 | 0.01 | 0.02 | 0.04 |
+| HTTP get | 1 | 554 | 1.71 | 2.34 | 3.79 |
+| HTTP get | 8 | 525 | 11.82 | 17.86 | 21.76 |
+| HTTP list, 50 records | 1 | 343 | 2.80 | 3.82 | 5.58 |
+| HTTP get, signed | 1 | 535 | 1.75 | 2.54 | 3.58 |
+| HTTP get, signed | 8 | 413 | 13.66 | 19.57 | 24.06 |
+| gRPC get | 1 | 922 | 1.00 | 1.53 | 2.78 |
+| gRPC get | 8 | 1,050 | 7.21 | 11.65 | 15.18 |
+| gRPC get, signed | 1 | 795 | 1.19 | 1.67 | 2.65 |
+| gRPC get, signed | 8 | 910 | 8.58 | 12.85 | 16.63 |
+
+How to read it:
+
+- **The library's own work is about 0.02 ms a request**: parsing the key,
+  reading the store, checking the record against the contract and building
+  its wire form. What a request costs is the network stack around it.
+- **The HTTP rows are the standard library's WSGI server**, which opens a
+  connection per request and serves it in a thread. A production server with
+  keep-alive (gunicorn, uvicorn) does not pay for a new connection each time;
+  it was not measured here, so measure yours.
+- **gRPC is about twice as fast** for one record: one long-lived HTTP/2
+  connection and a binary message.
+- **Signing costs 0.05 to 0.2 ms** per request at the median, for an HMAC
+  on each side and a nonce check, and more with eight threads; a Redis nonce
+  store adds one round trip to Redis.
+- With eight threads on two cores, throughput stays flat and latency grows:
+  the machine is saturated, client and servers together.
+
+Run it where you deploy, against your own stores; the script prints the
+machine it ran on.
+
+## Known limits
+
+Read these before going live; each is a choice or an open item, not a
+surprise:
+
+- Nonce and idempotency stores are per process until you name shared ones
+  ([above](#shared-stores)).
+- Traffic through a proxy is not address-pinned: the proxy resolves the
+  name. Under `internal` the environment's proxy is ignored unless
+  `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.
+- Over gRPC, a SPIFFE requirement on the peer is refused and certificate
+  rotation needs a restart.
+- `.update()` and `.delete()` on a queryset send one request per record.
+- The deadline, request context and trace do not cross a hand-made
+  `ThreadPoolExecutor`, Celery or RQ: use `fan_out()` or
+  `capture()`/`restore()`.
+- Redaction covers URLs. A credential the application puts in a body, or in
+  a message of its own, is the application's to keep out of its logs.

@@ -8,7 +8,6 @@ later, and the failure looks like the remote service rejecting a valid
 credential.
 """
 
-from ...config import SETTINGS
 from ...tokens import DEFAULT_LEEWAY, TokenManager, build_source
 from .base import BaseAuth
 from .exceptions import AuthError
@@ -34,19 +33,19 @@ class ServiceTokenAuth(BaseAuth):
         if isinstance(source, str):
             source = _resolve(source)
         token_file = (token_file or self.config.get('token_file')
-                      or SETTINGS.get_value('REMOTE_MODEL_TOKEN_FILE'))
+                      or self.settings.get_value('REMOTE_MODEL_TOKEN_FILE'))
         if source is None and token_file is None:
-            configured = SETTINGS.get_value('REMOTE_MODEL_TOKEN_SOURCE')
+            configured = self.settings.get_value('REMOTE_MODEL_TOKEN_SOURCE')
             if configured:
                 source = _resolve(configured)
 
         self.header = header
         self.scheme = scheme
         self.audience = (audience or self.config.get('audience')
-                         or SETTINGS.get_value('REMOTE_MODEL_TOKEN_AUDIENCE'))
+                         or self.settings.get_value('REMOTE_MODEL_TOKEN_AUDIENCE'))
         leeway = (leeway if leeway is not None else self.config.get('leeway'))
         if leeway is None:
-            leeway = SETTINGS.get_value('REMOTE_MODEL_TOKEN_LEEWAY',
+            leeway = self.settings.get_value('REMOTE_MODEL_TOKEN_LEEWAY',
                                         DEFAULT_LEEWAY)
 
         built = build_source(source=source, token_file=token_file)

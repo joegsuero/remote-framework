@@ -1,0 +1,2103 @@
+"""The contract: a service declared once, from which everything else derives.
+
+Today the contract between two services is implicit. Filters travel as query
+parameters, and they only mean something if the server is DRF with
+``dj-url-filter``; nothing states which fields exist, which of them may be
+filtered or with which lookups, and nothing can tell a compatible change from
+a breaking one. This module is where the contract becomes an artefact::
+
+    @service(name='catalogo', version='v1')
+    class Catalogo:
+
+        class Producto(Resource, operations=['list', 'get', 'create']):
+            id: int = Field(pk=True)
+            nombre: str = Field(max_length=100, filterable=True, searchable=True)
+            precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
+            stock: Optional[int] = Field(ge=0, filterable=['gt', 'isnull'])
+            # `coste` is not declared, so it is not in the contract: nobody
+            # can read it, filter on it or order by it.
+
+    contract_of(Catalogo)            # -> ServiceSpec
+
+There are two layers. ``Resource`` and ``Field`` are the syntax a person
+writes. ``ServiceSpec``, ``ResourceSpec`` and ``FieldSpec`` are the contract
+itself: frozen, comparable, and constructible with no class behind them,
+because an imported OpenAPI document and a contract diff both need contracts
+that no Python declaration produced. Every spec validates itself on
+construction, so a contract obeys the same rules whatever it came from.
+
+Everything is checked when the declaration is imported, and every problem in
+one declaration is reported at once. Everything else is derived from it: the
+servers (``server.serve``, ``asgi``, ``wsgi``, ``fastapi``, ``grpc_server``),
+the typed client (``client.client``), the fake (``testing.fake``), the OpenAPI
+document and the protobuf messages, and ``contract diff``. None of them adds
+a rule of its own: a bound, a length or a choice is judged here
+(:func:`constraint_problem`), so they cannot disagree about it.
+
+This module imports nothing from Django, on purpose. The contract is the first
+piece of the framework-free core described in ``docs/ANALISIS_PRODUCTO.md``
+section 9.
+"""
+
+import datetime
+import decimal
+import enum
+import functools
+import inspect
+import math
+import re
+import sys
+import types
+import typing
+import uuid
+from dataclasses import dataclass
+
+from .exceptions import ContractError
+
+# --- THE VOCABULARY ---------------------------------------------------------
+
+#: The types a field may carry. Closed on purpose: each one has a single JSON
+#: form, an OpenAPI type and a protobuf equivalent, so a contract that uses it
+#: can always be served, faked and exported. A type outside this list would be
+#: found to be unexportable only on the day somebody tried to export it.
+SCALAR_TYPES = (bool, int, float, decimal.Decimal, str,
+                datetime.date, datetime.datetime, uuid.UUID)
+
+#: What a primary key may be. It has to identify one record exactly, inside a
+#: URL: a float cannot do that reliably, and a date or a boolean is not an
+#: identity.
+PK_TYPES = (int, str, uuid.UUID)
+
+_TYPE_NAMES = {
+    bool: 'bool', int: 'int', float: 'float', decimal.Decimal: 'Decimal',
+    str: 'str', datetime.date: 'date', datetime.datetime: 'datetime',
+    uuid.UUID: 'UUID',
+}
+
+#: Every lookup a contract may allow, in the order specs keep them. The list is
+#: what the in-memory fake can honour: a lookup the server serves and the fake
+#: cannot reproduce gives tests that pass against behaviour production lacks.
+LOOKUPS = ('exact', 'in', 'gt', 'gte', 'lt', 'lte',
+           'contains', 'icontains', 'startswith', 'endswith', 'isnull')
+
+#: What ``filterable=True`` means. Equality only: a range or a text lookup is
+#: a way to learn a value one question at a time -- ``startswith`` on a hash is
+#: an oracle for the hash -- so each one has to be asked for by name.
+EQUALITY_LOOKUPS = ('exact', 'in')
+
+_RANGE_LOOKUPS = ('gt', 'gte', 'lt', 'lte')
+_TEXT_LOOKUPS = ('contains', 'icontains', 'startswith', 'endswith')
+
+#: The lookups each type admits; ``isnull`` is added for a nullable field and
+#: only for one. Text has no range lookups: they are rare, and they compare by
+#: collation, which the database decides and a fake cannot reproduce. Ordering
+#: by text has the same problem and is allowed anyway, because refusing it
+#: would refuse the most common ordering there is.
+LOOKUPS_BY_TYPE = {
+    bool: EQUALITY_LOOKUPS,
+    int: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    float: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    decimal.Decimal: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    str: EQUALITY_LOOKUPS + _TEXT_LOOKUPS,
+    datetime.date: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    datetime.datetime: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
+    uuid.UUID: EQUALITY_LOOKUPS,
+}
+
+#: What a client may do to a resource. ``update`` covers both a full and a
+#: partial update, since ``save(update_fields=...)`` sends a PATCH.
+OPERATIONS = ('list', 'get', 'create', 'update', 'delete')
+
+#: Reading is the default and writing is opt-in: the whitelist the fields
+#: follow, applied to verbs. A default of "everything" would give each resource
+#: served from a contract a ``delete`` that nobody asked for.
+DEFAULT_OPERATIONS = ('list', 'get')
+
+#: How many records a page of ``list`` holds when the client asks for no
+#: ``limit``, and the most it holds when it asks for more. Every answer is a
+#: page (ADR-005 §2), and a page without a ceiling is a way to make a server
+#: read a whole table into memory with one request.
+DEFAULT_PAGE_SIZE = 100
+DEFAULT_MAX_PAGE_SIZE = 1000
+
+#: Field names a contract cannot use, and why. The first six share the query
+#: string with the filters (see ``HttpBackend._build_query_params``) or name a
+#: parameter DRF reads from it, so a field under one of them could never be
+#: filtered on unambiguously. The last two are already taken by the query API.
+RESERVED_FIELD_NAMES = {
+    'limit': 'pagination travels under it, in the same query string as the '
+             'filters',
+    'offset': 'pagination travels under it, in the same query string as the '
+              'filters',
+    'ordering': 'the requested ordering travels under it',
+    'search': "DRF's SearchFilter reads the search term from it",
+    'format': 'DRF reads it to choose the response format',
+    'exclude': 'exclude__<lookup> is how a negated filter travels',
+    'pk': 'the query layer reads it as an alias for the primary key',
+    'objects': 'the client attaches its manager under that name',
+    'idempotency_key': "the generated client takes it as the write's Idempotency-Key",
+}
+
+#: An ASCII identifier. Python accepts ``año`` as a name; protobuf, most code
+#: generators and plenty of HTTP tooling do not, and a contract has to survive
+#: all of them.
+_IDENTIFIER = re.compile(r'[A-Za-z][A-Za-z0-9_]*')
+#: A service name becomes a URL segment and a protobuf package, which admits
+#: no hyphen and, by convention, no capital letters.
+_SERVICE_NAME = re.compile(r'[a-z][a-z0-9_]*')
+#: The major version alone, without leading zeros so that ``v1`` and ``v01``
+#: cannot be two versions of one service.
+_VERSION = re.compile(r'v(0|[1-9][0-9]*)')
+
+_UNION_TYPES = (typing.Union,) + (
+    (types.UnionType,) if hasattr(types, 'UnionType') else ())
+
+#: Attributes a resource may carry besides its fields. Methods have an obvious
+#: meaning on a record type; anything else in the class body does not, yet.
+_METHOD_TYPES = (types.FunctionType, property, staticmethod, classmethod)
+
+_UNSET = object()
+
+
+class _NoDefault:
+    """The absence of a default: a create that omits the field is refused.
+
+    A singleton rather than ``None``, because ``None`` is a legitimate default
+    for an ``Optional`` field.
+    """
+
+    _instance = None
+
+    def __new__(cls):
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self):
+        return 'NO_DEFAULT'
+
+    def __reduce__(self):
+        return (_NoDefault, ())
+
+
+#: The value of ``FieldSpec.default`` when the field has none.
+NO_DEFAULT = _NoDefault()
+
+
+def _type_name(value):
+    if isinstance(value, type) and value in _TYPE_NAMES:
+        return _TYPE_NAMES[value]
+    if isinstance(value, MessageSpec):
+        return value.name
+    # A generic alias such as list[int] pretends to be a class on 3.9 and 3.10,
+    # and would print as plain "list".
+    if typing.get_origin(value) is None and isinstance(value, type):
+        return value.__qualname__
+    return repr(value)
+
+
+def _is_collection(value):
+    return isinstance(value, (list, tuple, set, frozenset))
+
+
+def _canonical(values, order):
+    """``values`` as a tuple in ``order``, so equal sets make equal specs."""
+    return tuple(item for item in order if item in values)
+
+
+# --- VALIDATION SHARED BY THE SPECS AND THE CLASS SYNTAX ----------------------
+
+
+def _field_name_problems(name):
+    if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
+        if isinstance(name, str) and name.startswith('_'):
+            return [f"{name!r}: a name beginning with an underscore is "
+                    f"private in Python and cannot be part of a contract"]
+        return [f"{name!r} is not an ASCII identifier, which protobuf, code "
+                f"generators and plenty of HTTP tooling require. "
+                f"Transliterate it (año -> anio)"]
+
+    problems = []
+    if '__' in name:
+        problems.append(
+            f"{name}: '__' separates a field from its lookup (precio__lt), so "
+            f"a name containing it could never be filtered on unambiguously")
+    if name.endswith('_'):
+        problems.append(
+            f"{name}: a trailing underscore runs into the lookup separator "
+            f"({name}__lt reads as {name[:-1]} with the lookup '_lt')")
+    if name in RESERVED_FIELD_NAMES:
+        problems.append(f"{name} is reserved: {RESERVED_FIELD_NAMES[name]}. "
+                        f"Rename the field")
+    return problems
+
+
+def _resource_name_problems(name):
+    if isinstance(name, str) and _IDENTIFIER.fullmatch(name):
+        return []
+    return [f"resource name {name!r} is not an ASCII identifier starting with "
+            f"a letter: it becomes a protobuf message and part of a URL"]
+
+
+def _operations(operations):
+    """Return ``(canonical operations, problems)``."""
+    if not _is_collection(operations):
+        return (), [f"operations takes a list such as ['list', 'get'], not "
+                    f"{operations!r}"]
+
+    problems = [f"{operation!r} is not an operation. A resource can allow "
+                f"{', '.join(OPERATIONS)}"
+                for operation in operations if operation not in OPERATIONS]
+    if not operations:
+        problems.append(
+            "operations is empty: a resource nobody may read or write has "
+            "nothing to serve. Leave it out for the default, "
+            f"{list(DEFAULT_OPERATIONS)}")
+    return _canonical(operations, OPERATIONS), problems
+
+
+def _names_problems(where, names):
+    """Problems with a list of caller identities, or ``[]``."""
+    if not _is_collection(names) or isinstance(names, (str, bytes)):
+        return [f"{where}: callers takes a list of identities, such as ['tienda'], "
+                f"not {names!r}"]
+    if not names:
+        return [f"{where}: callers is empty, so nobody could call it. Leave the "
+                f"operation out of operations= instead, or name who may call it"]
+    return [f"{where}: {name!r} is not an identity: callers names them as the door "
+            f"authenticates them, a non-empty string such as a signing key id or a "
+            f"SPIFFE ID" for name in names if not (isinstance(name, str) and name.strip())]
+
+
+def _callers(callers, operations):
+    """``(canonical callers, problems)`` for a resource.
+
+    Canonical is ``None`` -- whoever the door admits -- or a tuple of
+    ``(operation, names)`` in the order of :data:`OPERATIONS`, ``names`` sorted
+    so that equal declarations make equal specs. An operation it does not name
+    is open. A list stands for every operation.
+    """
+    if callers is None:
+        return None, []
+    if not isinstance(callers, dict):
+        if _is_collection(callers) and callers and all(_is_collection(item) and len(item) == 2
+                                                       for item in callers):
+            callers = dict(callers)
+        else:
+            problems = _names_problems('the resource', callers)
+            if problems:
+                return None, problems
+            callers = dict.fromkeys(operations, callers)
+    problems = [f"callers names {key!r}, which is not one of its operations "
+                f"({', '.join(operations)})" for key in callers if key not in operations]
+    for operation, names in callers.items():
+        problems += _names_problems(operation, names)
+    if problems:
+        return None, problems
+    return tuple((operation, tuple(sorted(set(callers[operation]))))
+                 for operation in OPERATIONS if operation in callers), []
+
+
+def _pk_count_problems(count):
+    if count == 1:
+        return []
+    if count == 0:
+        return ["it has no primary key: nothing could fetch, update or delete "
+                "one of its records. Mark the identifying field with "
+                "Field(pk=True)"]
+    return [f"it declares {count} primary keys; a record is addressed by "
+            f"exactly one"]
+
+
+def _unlisted_capability_problems(fields, operations):
+    """Filtering, searching and ordering on a resource that cannot be listed.
+
+    They only ever apply to ``list``, so without it they are promises nothing
+    can keep -- and an exported document, which only describes them as
+    parameters of ``list``, could not carry them either.
+    """
+    if 'list' in operations:
+        return []
+    problems = []
+    for field in fields:
+        capabilities = [name for name, on in (('filterable', field.lookups),
+                                              ('searchable', field.searchable),
+                                              ('orderable', field.orderable))
+                        if on]
+        if capabilities:
+            problems.append(
+                f"{field.name} is {' and '.join(capabilities)}, but the "
+                f"resource does not allow 'list', the only operation those "
+                f"apply to. Add 'list' to its operations, or drop the option")
+    return problems
+
+
+#: The options that bound a number. Their order is the order messages use.
+BOUNDS = ('ge', 'gt', 'le', 'lt')
+
+#: Every option that narrows what a field's value may be, beyond its type.
+CONSTRAINTS = BOUNDS + ('min_length', 'max_length', 'pattern')
+
+#: The types a bound applies to.
+NUMBER_TYPES = (int, float, decimal.Decimal)
+
+
+def _is_bound_of(field_type, bound):
+    """Whether ``bound`` can bound a ``field_type``, exactly."""
+    if isinstance(bound, bool):
+        return False
+    if field_type is int:
+        return isinstance(bound, int)
+    if field_type is float:
+        return isinstance(bound, (int, float)) and math.isfinite(bound)
+    return (isinstance(bound, int)
+            or isinstance(bound, decimal.Decimal) and bound.is_finite())
+
+
+def constraint_problem(field, value):
+    """Why ``value`` -- one non-null value of the field's type -- breaks its
+    constraints, or ``None``.
+
+    The one place a bound, a length or a pattern is judged, so the handler,
+    the check of an answer, the client and a default agree to the character.
+    The message names the constraint and never the value: it ends up in logs.
+    """
+    if field.type is str:
+        if field.max_length is not None and len(value) > field.max_length:
+            return f'longer than its max_length of {field.max_length}'
+        if field.min_length is not None and len(value) < field.min_length:
+            return f'shorter than its min_length of {field.min_length}'
+        if field.pattern is not None and re.search(field.pattern, value) is None:
+            return f'not a match for its pattern {field.pattern}'
+        return None
+    if field.type not in NUMBER_TYPES:
+        return None
+    # `not value >= bound` rather than `value < bound`: a NaN compares false
+    # with everything, so it fails each bound instead of passing them all.
+    if field.ge is not None and not value >= field.ge:
+        return f'less than its minimum of {field.ge} (ge)'
+    if field.gt is not None and not value > field.gt:
+        return f'not greater than {field.gt} (gt)'
+    if field.le is not None and not value <= field.le:
+        return f'more than its maximum of {field.le} (le)'
+    if field.lt is not None and not value < field.lt:
+        return f'not less than {field.lt} (lt)'
+    return None
+
+
+def _is_value_of(field_type, value):
+    """Whether ``value`` is exactly a ``field_type``, as a default must be.
+
+    Strict on purpose. ``True`` is an ``int`` to Python and a different JSON
+    value; a ``datetime`` is a ``date`` to Python and a different wire form; a
+    float default for a ``Decimal`` would carry the float's rounding into
+    every record that omits the field.
+    """
+    if isinstance(value, bool) or field_type is bool:
+        return isinstance(value, bool) and field_type is bool
+    if field_type is float:
+        return isinstance(value, (int, float))
+    if field_type is datetime.date:
+        return (isinstance(value, datetime.date)
+                and not isinstance(value, datetime.datetime))
+    return isinstance(value, field_type)
+
+
+def _unwritten_default_problems(fields, operations):
+    """A default on a resource that accepts no write.
+
+    A default applies when a create or a replace omits the field. Without
+    either it never applies, and an exported document -- which writes defaults
+    in the bodies of those writes -- could not carry it either.
+    """
+    if 'create' in operations or 'update' in operations:
+        return []
+    return [f"{field.name} has a default, but the resource allows neither "
+            f"'create' nor 'update', the only operations a default applies "
+            f"to. Allow one of them, or drop the default"
+            for field in fields if field.has_default]
+
+
+def _page_problems(page_size, max_page_size, operations):
+    problems = []
+    for option, value in (('page_size', page_size),
+                          ('max_page_size', max_page_size)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            problems.append(f"{option} must be a positive integer, not {value!r}")
+    if problems:
+        return problems
+    if page_size > max_page_size:
+        problems.append(
+            f"page_size ({page_size}) is larger than max_page_size "
+            f"({max_page_size}): the default page would be cut down to the "
+            f"ceiling on every request")
+    if 'list' not in operations and (page_size, max_page_size) != (
+            DEFAULT_PAGE_SIZE, DEFAULT_MAX_PAGE_SIZE):
+        problems.append(
+            "page sizes only apply to 'list', which the resource does not "
+            "allow, and an exported document could not carry them. Add "
+            "'list' to its operations, or drop them")
+    return problems
+
+
+def _action_problems(actions, field_names):
+    names = [a.name for a in actions]
+    problems = [f"action {n!r} is declared more than once"
+                for n in sorted({n for n in names if names.count(n) > 1})]
+    # An action lives at .../{pk}/<name>/; under one of these names it would
+    # be mistaken for something else by a reader of the URL, or of the client.
+    taken = set(OPERATIONS) | set(field_names) | {'objects'}
+    problems += [f"action {n!r} shares its name with a field or an operation"
+                 for n in names if n in taken]
+    return problems
+
+
+def _deprecation_problems(name, message):
+    if message is None:
+        return []
+    if not (isinstance(message, str) and message.strip()):
+        return [f"{name}: deprecated takes the reason and what to use instead, "
+                f"as text: deprecated='use precio_neto'"]
+    return []
+
+
+def _flag_problems(name, **flags):
+    return [f"{name}: {option} must be True or False, not {value!r}"
+            for option, value in flags.items() if not isinstance(value, bool)]
+
+
+# --- THE CONTRACT -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    """One field of a resource, as the contract states it.
+
+    ``type`` is one of :data:`SCALAR_TYPES`, or a :class:`MessageSpec` for a
+    structure without identity (ADR-030); ``nullable`` says whether the value
+    may be null. ``lookups`` is always a tuple in the order of :data:`LOOKUPS`,
+    whatever order it was given in, so two specs allowing the same lookups
+    compare and print the same.
+    """
+
+    name: str
+    type: type
+    nullable: bool = False
+    pk: bool = False
+    #: The filter lookups a client may use. Exclusion is governed by the same
+    #: list: otherwise ``exclude`` would reopen what the list closes.
+    lookups: tuple = ()
+    searchable: bool = False
+    orderable: bool = False
+    max_length: typing.Optional[int] = None
+    #: Set by the server: never in a write's body. ``None`` means "what the
+    #: field's role implies" -- read-only for the primary key, whose identity
+    #: the server assigns unless the contract says otherwise (ADR-011).
+    read_only: typing.Optional[bool] = None
+    #: What a create that omits the field stores, or :data:`NO_DEFAULT`.
+    default: object = NO_DEFAULT
+    #: The only values the field may hold, when it is an enumeration
+    #: (``Literal['a', 'b']`` or an ``Enum``). Empty for any other field.
+    choices: tuple = ()
+    #: A list of values of ``type`` rather than one (``list[int]``).
+    many: bool = False
+    #: The resource whose key this field holds, or ``None``: ``'Categoria'``
+    #: in this service, whose key type the service checks, or
+    #: ``'catalogo.Producto'`` in another one, which nothing here can check
+    #: and the schema documents (ADR-029).
+    ref: typing.Optional[str] = None
+    #: Why the field is on its way out, and what to use instead; ``None`` when
+    #: it is not. Removing a field that was never deprecated fails
+    #: ``contract diff`` even across a major version (ADR-019).
+    deprecated: typing.Optional[str] = None
+    #: Bounds of a number (int, float, Decimal): ``ge`` and ``le`` include the
+    #: bound, ``gt`` and ``lt`` exclude it. ``None`` where there is none. A
+    #: list's bounds bound each element (ADR-027).
+    ge: object = None
+    gt: object = None
+    le: object = None
+    lt: object = None
+    #: The fewest characters a text may hold.
+    min_length: typing.Optional[int] = None
+    #: A regular expression the text has to contain a match of -- searched,
+    #: as JSON Schema's ``pattern`` is: ``^...$`` to mean the whole text.
+    pattern: typing.Optional[str] = None
+    #: What every create stores in a read-only field, or :data:`NO_DEFAULT`.
+    #: A default is what a client may leave out; this is what no client
+    #: sends, and the server starts the field at (ADR-027).
+    initial: object = NO_DEFAULT
+
+    def __post_init__(self):
+        if self.read_only is None:
+            object.__setattr__(self, 'read_only', self.pk is True)
+        # Tuples, so that two specs saying the same compare and hash the same.
+        if _is_collection(self.choices):
+            object.__setattr__(self, 'choices', tuple(self.choices))
+        for option in ('default', 'initial'):
+            if self.many is True and isinstance(getattr(self, option), (list, tuple)):
+                object.__setattr__(self, option, tuple(getattr(self, option)))
+        problems = self._problems()
+        if problems:
+            raise ContractError(f'field {self.name!r}', problems)
+        object.__setattr__(self, 'lookups',
+                           _canonical(self.lookups, LOOKUPS))
+
+    @property
+    def has_default(self):
+        return self.default is not NO_DEFAULT
+
+    @property
+    def message(self):
+        """The :class:`MessageSpec` the field holds, or ``None`` for a scalar."""
+        return self.type if isinstance(self.type, MessageSpec) else None
+
+    @property
+    def stored_as_json(self):
+        """Whether a database keeps it in a JSON column, in its wire form:
+        a list, or a message (ADR-016, ADR-030)."""
+        return self.many is True or self.message is not None
+
+    @property
+    def ref_service(self):
+        """The other service a reference points into, or ``None`` (ADR-029)."""
+        if isinstance(self.ref, str) and '.' in self.ref:
+            return self.ref.split('.', 1)[0]
+        return None
+
+    @property
+    def has_initial(self):
+        return self.initial is not NO_DEFAULT
+
+    @property
+    def constrained(self):
+        """Whether a value of the field can break a constraint besides its type."""
+        return any(getattr(self, option) is not None for option in CONSTRAINTS)
+
+    @property
+    def required(self):
+        """Whether a create has to carry this field.
+
+        Writable, never null and without a default. Derived, not declared: a
+        separate ``required=`` would be a fourth source that could contradict
+        the other three.
+        """
+        return not self.read_only and not self.nullable and not self.has_default
+
+    def _problems(self):
+        name = self.name
+        problems = _field_name_problems(name)
+        problems += _flag_problems(name, nullable=self.nullable, pk=self.pk,
+                                   searchable=self.searchable,
+                                   orderable=self.orderable,
+                                   read_only=self.read_only, many=self.many)
+
+        if isinstance(self.type, MessageSpec):
+            return problems + self._message_problems()
+        if self.type not in SCALAR_TYPES:
+            problems.append(_unsupported_type(name, self.type))
+            # Every rule below depends on the type.
+            return problems
+        type_name = _type_name(self.type)
+
+        if self.pk is True:
+            if self.type not in PK_TYPES:
+                problems.append(
+                    f"{name}: a primary key must be int, str or UUID, not "
+                    f"{type_name}: it has to identify one record exactly, in "
+                    f"a URL")
+            if self.nullable is True:
+                problems.append(
+                    f"{name}: a primary key cannot be Optional: a record "
+                    f"without an identity cannot be fetched, updated or "
+                    f"deleted")
+
+        problems += self._lookup_problems(type_name)
+
+        problems += self._choice_problems(type_name)
+        problems += self._many_problems()
+        problems += self._ref_problems(type_name)
+        problems += _deprecation_problems(name, self.deprecated)
+        if self.deprecated is not None and self.pk is True:
+            problems.append(f"{name}: a primary key cannot be deprecated: every "
+                            f"record is addressed by it until the resource goes")
+
+        if self.searchable is True and self.type is not str:
+            problems.append(
+                f"{name}: only text can be searchable, since search is a "
+                f"case-insensitive substring match. For {type_name}, list "
+                f"the lookups in filterable")
+
+        constraint_problems = self._constraint_problems(type_name)
+        problems += constraint_problems
+        if not constraint_problems:
+            # Each needs constraints that make sense to check a value against.
+            problems += self._choice_constraint_problems()
+            problems += self._default_problems(type_name)
+            problems += self._initial_problems(type_name)
+        return problems
+
+    def _message_problems(self):
+        """What a field holding a message cannot be (ADR-030)."""
+        name, message = self.name, self.type.name
+        problems = []
+        if self.pk is True:
+            problems.append(f"{name}: a primary key is one scalar value, not a {message}")
+        if not _is_collection(self.lookups) or self.lookups or self.searchable is True \
+                or self.orderable is True:
+            problems.append(
+                f"{name}: a {message} can be neither filtered, searched nor ordered by: "
+                f"it is stored as one JSON value, whose parts no portable SQL reaches")
+        if self.choices:
+            problems.append(f"{name}: choices go on the fields of {message}")
+        given = [option for option in CONSTRAINTS if getattr(self, option) is not None]
+        if given:
+            problems.append(f"{name}: {', '.join(given)} constrain a value of {message}'s "
+                            f"own fields; declare them there")
+        if self.ref is not None:
+            problems.append(f"{name}: a reference holds a key, and a {message} is a "
+                            f"structure; declare ref= on the field of it that holds one")
+        if self.has_initial:
+            problems.append(f"{name}: a {message} has no initial value; the server "
+                            f"stores what it computes")
+        problems += _deprecation_problems(name, self.deprecated)
+        if self.has_default and self.read_only is True:
+            problems.append(f"{name}: it is read-only, so no write carries it and a "
+                            f"default would never apply")
+        elif self.has_default:
+            empty = () if self.many is True else None
+            if self.default != empty or (empty is None and self.nullable is not True):
+                problems.append(
+                    f"{name}: the default of a {message} field is "
+                    + ("an empty list" if self.many is True else
+                       "None, on an Optional one")
+                    + ": a structure's defaults live on its own fields")
+        return problems
+
+    def _constraint_problems(self, type_name):
+        name = self.name
+        problems = []
+        for option in ('max_length', 'min_length'):
+            value = getattr(self, option)
+            if value is None:
+                continue
+            if self.type is not str:
+                problems.append(f"{name}: {option} only applies to str, "
+                                f"not {type_name}")
+            elif isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                problems.append(f"{name}: {option} must be a positive "
+                                f"integer, not {value!r}")
+        if not problems and self.min_length is not None and self.max_length is not None \
+                and self.min_length > self.max_length:
+            problems.append(f"{name}: min_length ({self.min_length}) is more than "
+                            f"max_length ({self.max_length}): no text could be stored")
+        if self.pattern is not None:
+            if self.type is not str:
+                problems.append(f"{name}: pattern only applies to str, not {type_name}")
+            elif not isinstance(self.pattern, str):
+                problems.append(f"{name}: pattern is a regular expression, as text")
+            else:
+                try:
+                    re.compile(self.pattern)
+                except re.error as error:
+                    problems.append(f"{name}: pattern is not a regular expression "
+                                    f"({error})")
+        return problems + self._bound_problems(type_name)
+
+    def _bound_problems(self, type_name):
+        name = self.name
+        given = [option for option in BOUNDS if getattr(self, option) is not None]
+        if not given:
+            return []
+        if self.type not in NUMBER_TYPES:
+            return [f"{name}: {', '.join(given)} bound a number (int, float, "
+                    f"Decimal), not {type_name}"]
+        problems = []
+        for option in given:
+            bound = getattr(self, option)
+            if not _is_bound_of(self.type, bound):
+                problems.append(
+                    f"{name}: {option} has to be a finite "
+                    f"{'int or Decimal' if self.type is decimal.Decimal else type_name}"
+                    f", not {bound!r}"
+                    + (": a float bound would be compared through its binary "
+                       "expansion" if isinstance(bound, float) else ''))
+        if problems:
+            return problems
+        if self.ge is not None and self.gt is not None:
+            problems.append(f"{name}: ge and gt both say where it starts; keep one")
+        if self.le is not None and self.lt is not None:
+            problems.append(f"{name}: le and lt both say where it ends; keep one")
+        lower = self.ge if self.ge is not None else self.gt
+        upper = self.le if self.le is not None else self.lt
+        if not problems and lower is not None and upper is not None and (
+                lower > upper
+                or lower == upper and (self.gt is not None or self.lt is not None)):
+            problems.append(f"{name}: no number is within its bounds, so no value "
+                            f"could ever be stored")
+        return problems
+
+    def _choice_constraint_problems(self):
+        # Constraints on an enumeration are for the client that reads the
+        # schema; a choice they rule out could be listed and never written.
+        if not self.choices or not _is_collection(self.choices):
+            return []
+        for choice in self.choices:
+            if _is_value_of(self.type, choice) and constraint_problem(self, choice):
+                return [f"{self.name}: the choice {choice!r} is "
+                        f"{constraint_problem(self, choice)}, so it could never be stored"]
+        return []
+
+    def _initial_problems(self, type_name):
+        name = self.name
+        if not self.has_initial:
+            return []
+        if self.read_only is not True or self.pk is True:
+            return [f"{name}: initial is what the server stores in a read-only "
+                    f"field no client sends. For a writable one, default= is what "
+                    f"a create that omits it stores"]
+        if self.has_default:
+            return [f"{name}: a field has a default or an initial value, not both"]
+        value = self.initial
+        if value is None:
+            return [] if self.nullable is True else [
+                f"{name}: initial=None on a field that is never null"]
+        if self.many is True:
+            if not isinstance(value, tuple):
+                return [f"{name}: the initial value of a list is a list of "
+                        f"{type_name}, not a {type(value).__name__}"]
+            for item in value:
+                problems = self._one_value_problems('initial value', item, type_name)
+                if problems:
+                    return problems
+            return []
+        return self._one_value_problems('initial value', value, type_name)
+
+    def _choice_problems(self, type_name):
+        name, choices = self.name, self.choices
+        if not _is_collection(choices):
+            return [f"{name}: choices must be a list of values, not {choices!r}"]
+        if not choices:
+            return []
+        problems = []
+        if self.type not in (str, int):
+            problems.append(f"{name}: an enumeration holds text or integers, not "
+                            f"{type_name}: those are the values every JSON "
+                            f"parser, OpenAPI tool and protobuf enum agree on")
+            return problems
+        wrong = [value for value in choices if not _is_value_of(self.type, value)]
+        if wrong:
+            problems.append(f"{name}: every choice has to be a {type_name}")
+        if len(set(choices)) != len(choices):
+            problems.append(f"{name}: a choice is listed more than once")
+        if self.searchable is True:
+            problems.append(f"{name}: an enumeration is filtered by equality, "
+                            f"never searched")
+        return problems
+
+    def _ref_problems(self, type_name):
+        name, ref = self.name, self.ref
+        if ref is None:
+            return []
+        if not isinstance(ref, str):
+            return [f"{name}: ref names a resource, as text: ref='Categoria', or "
+                    f"ref='catalogo.Producto' for one of another service"]
+        service_name, _, resource_name = ref.rpartition('.')
+        problems = _resource_name_problems(resource_name)
+        if '.' in ref and not _SERVICE_NAME.fullmatch(service_name):
+            problems.append(f"ref {ref!r}: before the dot goes the other service's "
+                            f"name, lowercase as in @service(name=...): 'catalogo.Producto'")
+        if problems:
+            return [f"{name}: {problem}" for problem in problems]
+        if self.pk is True:
+            problems.append(f"{name}: a primary key is the record's own identity, "
+                            f"not a reference to another one")
+        if self.type not in PK_TYPES:
+            problems.append(f"{name}: a reference holds a key, which is int, str or "
+                            f"UUID, not {type_name}")
+        if self.choices:
+            problems.append(f"{name}: a reference takes any key its resource has, "
+                            f"not a fixed list of values")
+        return problems
+
+    def _many_problems(self):
+        if self.many is not True:
+            return []
+        name = self.name
+        problems = []
+        if self.pk is True:
+            problems.append(f"{name}: a primary key is one value, not a list")
+        if _is_collection(self.lookups) and self.lookups:
+            problems.append(
+                f"{name}: a list cannot be filtered: what 'contains' means for "
+                f"a list differs from one database to the next, so the fake "
+                f"and the server would disagree")
+        if self.searchable is True or self.orderable is True:
+            problems.append(f"{name}: a list can be neither searched nor "
+                            f"ordered by")
+        return problems
+
+    def _default_problems(self, type_name):
+        name = self.name
+        if not self.has_default:
+            return []
+        if self.read_only is True:
+            return [f"{name}: it is read-only, so no write carries it and a "
+                    f"default would never apply. The server sets it; drop the "
+                    f"default, or make the field writable"]
+        if self.pk is True:
+            return [f"{name}: a primary key cannot have a default: every "
+                    f"record would get the same identity"]
+        value = self.default
+        if value is None:
+            if self.nullable is True:
+                return []
+            return [f"{name}: default=None on a field that is never null. "
+                    f"Declare it Optional[{type_name}], or give a {type_name}"]
+        if self.many is True:
+            if not isinstance(value, tuple):
+                return [f"{name}: the default of a list is a list of "
+                        f"{type_name}, not a {type(value).__name__}"]
+            for item in value:
+                problems = self._one_value_problems('default', item, type_name)
+                if problems:
+                    return problems
+            return []
+        return self._one_value_problems('default', value, type_name)
+
+    def _one_value_problems(self, what, value, type_name):
+        name = self.name
+        if self.choices and value not in self.choices:
+            return [f"{name}: the {what} {value!r} is not one of its choices"]
+        if not _is_value_of(self.type, value):
+            return [f"{name}: the {what} has to be a {type_name}, not a "
+                    f"{type(value).__name__}: it is stored as it is, and sent "
+                    f"back in the field's wire form"]
+        if (self.type is datetime.datetime and value.utcoffset() is None):
+            return [f"{name}: a datetime {what} needs a time zone. The wire "
+                    f"form of a datetime carries its offset (RFC 3339), and a "
+                    f"naive one has none to send"]
+        problem = constraint_problem(self, value)
+        if problem:
+            return [f"{name}: the {what} is {problem}, so it could never be stored"]
+        return []
+
+    def _lookup_problems(self, type_name):
+        name = self.name
+        if not _is_collection(self.lookups):
+            return [f"{name}: lookups must be a list of lookup names, not "
+                    f"{self.lookups!r}"]
+
+        # An enumeration is compared for equality and nothing else: text
+        # lookups on it would be a way to ask about values it cannot hold.
+        allowed = EQUALITY_LOOKUPS if self.choices else LOOKUPS_BY_TYPE[self.type]
+        if self.nullable is True:
+            allowed += ('isnull',)
+
+        problems = []
+        for lookup in self.lookups:
+            if lookup not in LOOKUPS:
+                problems.append(
+                    f"{name}: {lookup!r} is not a lookup a contract can "
+                    f"allow. The ones it can: {', '.join(LOOKUPS)}")
+            elif lookup == 'isnull' and self.nullable is not True:
+                problems.append(
+                    f"{name}: 'isnull' on a field that is never null would "
+                    f"always give the same answer. Declare it "
+                    f"Optional[{type_name}] if it can be null, or drop the "
+                    f"lookup")
+            elif lookup not in allowed:
+                problems.append(
+                    f"{name}: {lookup!r} does not apply to {type_name}, "
+                    f"which admits {', '.join(allowed)}")
+        return problems
+
+
+@dataclass(frozen=True)
+class MessageSpec:
+    """A structure without identity, held by a field, a parameter or an
+    action's answer: the lines of an order, an address, a quote (ADR-030).
+
+    Its fields are written whole with the record or the call that carries
+    them: none is a key, none is read-only, none is filtered on. A message may
+    hold other messages, and lists of them.
+    """
+
+    name: str
+    fields: tuple
+
+    def __post_init__(self):
+        fields = tuple(self.fields) if _is_collection(self.fields) else None
+        problems = list(_resource_name_problems(self.name))
+        if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
+            problems.append('fields must be a list of FieldSpec')
+        else:
+            if not fields:
+                problems.append('it has no fields, so it would always travel empty')
+            problems += _message_field_problems(fields)
+        if problems:
+            raise ContractError(f'message {self.name!r}', problems)
+        object.__setattr__(self, 'fields', fields)
+
+    def field(self, name):
+        for candidate in self.fields:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(f"{self.name} has no field {name!r}; it has "
+                       f"{', '.join(f.name for f in self.fields)}")
+
+    def messages(self):
+        """Every message this one holds, at any depth, itself last."""
+        found = {}
+        for field in self.fields:
+            if field.message is not None:
+                for inner in field.message.messages():
+                    found.setdefault(inner.name, inner)
+        found.setdefault(self.name, self)
+        return list(found.values())
+
+
+def _message_field_problems(fields):
+    problems = []
+    for field in fields:
+        if field.pk:
+            problems.append(f"{field.name}: a message has no identity, so no key; "
+                            f"a structure with one is a resource")
+        if field.read_only:
+            problems.append(f"{field.name}: a message is written whole; make the "
+                            f"field that holds it read-only instead")
+        if field.lookups or field.searchable or field.orderable:
+            problems.append(f"{field.name}: nothing inside a message is filtered, "
+                            f"searched or ordered by")
+        if field.has_initial:
+            problems.append(f"{field.name}: initial= is for a read-only field of a "
+                            f"resource")
+    names = [f.name for f in fields]
+    problems += [f"field {n!r} is declared more than once"
+                 for n in sorted({n for n in names if names.count(n) > 1})]
+    return problems
+
+
+@dataclass(frozen=True)
+class ActionSpec:
+    """An operation on one record that is not CRUD: ``POST .../{pk}/<name>/``.
+
+    ``params`` are the body, as fields (``read_only`` and ``pk`` never apply).
+    ``returns`` is ``'record'`` -- the record, as it stands after the action --,
+    ``'nothing'``, or a :class:`MessageSpec` the action answers with (ADR-030). ``idempotent`` says repeating it is safe, which is what
+    lets the client retry it after a network failure (ADR-018).
+    """
+
+    name: str
+    params: tuple = ()
+    returns: str = 'record'
+    idempotent: bool = False
+    #: The identities that may call it, or ``None`` for whoever the door admits.
+    callers: tuple = None
+
+    def __post_init__(self):
+        params = tuple(self.params) if _is_collection(self.params) else None
+        problems = []
+        if self.callers is not None:
+            caller_problems = _names_problems(self.name, self.callers)
+            problems += caller_problems
+            if not caller_problems:
+                object.__setattr__(self, 'callers', tuple(sorted(set(self.callers))))
+        if not (isinstance(self.name, str) and _IDENTIFIER.fullmatch(self.name)):
+            problems.append(f'{self.name!r}: an action name becomes a URL segment '
+                            f'and a protobuf rpc, so it is an ASCII identifier')
+        if params is None or not all(isinstance(p, FieldSpec) for p in params):
+            problems.append('params must be a list of FieldSpec')
+        else:
+            problems += [f'{p.name}: a parameter is neither a key nor read-only'
+                         for p in params if p.pk or p.read_only]
+            problems += [f'{p.name}: a parameter is not filtered, searched or ordered'
+                         for p in params if p.lookups or p.searchable or p.orderable]
+            names = [p.name for p in params]
+            problems += [f'parameter {n!r} is declared more than once'
+                         for n in sorted({n for n in names if names.count(n) > 1})]
+        if not (isinstance(self.returns, MessageSpec) or self.returns in ('record', 'nothing')):
+            problems.append(f"returns is 'record', 'nothing' or a message, not "
+                            f"{self.returns!r}")
+        problems += _flag_problems(self.name, idempotent=self.idempotent)
+        if problems:
+            raise ContractError(f'action {self.name!r}', problems)
+        object.__setattr__(self, 'params', params)
+
+    def param(self, name):
+        return next(p for p in self.params if p.name == name)
+
+    @property
+    def message(self):
+        """The :class:`MessageSpec` it answers with, or ``None``."""
+        return self.returns if isinstance(self.returns, MessageSpec) else None
+
+
+def action(_function=None, *, idempotent=False, callers=None):
+    """Mark a method of a resource as an action of the contract::
+
+        class Pedido(Resource, operations=['list', 'get']):
+            id: int = Field(pk=True)
+
+            @action(idempotent=True)
+            def cancelar(self, motivo: str) -> 'Pedido': ...
+
+    Its annotated parameters are the body; it returns the resource (the record
+    after the action) or ``None``. The body is never run by the contract: a
+    server is given each action's implementation when it is built.
+
+    ``callers`` names the identities that may call it (``['backoffice']``),
+    over the resource's own ``callers=`` -- see :class:`Resource`.
+    """
+    if _function is not None:
+        raise TypeError('@action takes its options as keywords: @action() or '
+                        '@action(idempotent=True)')
+
+    def mark(function):
+        # A record the generated client answers is an instance of the
+        # resource, so it has this method. Kept as written, calling it on a
+        # record ran the `...` body: it returned None and sent nothing, and a
+        # write was lost without a word. Its signature stays the declared
+        # one (functools.wraps), which is all the contract reads.
+        @functools.wraps(function)
+        def declared_only(self, *args, **kwargs):
+            owner = type(self).__name__
+            raise TypeError(
+                f'{owner}.{function.__name__}() is an action of the contract: it is '
+                f'declared here and run by the server, and calling it on a record sends '
+                f'nothing. Call it through the client, '
+                f'client.{owner}.{function.__name__}(<pk>, ...), or on an instance of a '
+                f'RemoteModel(contract=...).')
+        declared_only.__remote_action__ = {'idempotent': idempotent, 'callers': callers}
+        return declared_only
+    return mark
+
+
+@dataclass(frozen=True)
+class ResourceSpec:
+    """A record type in a service, and what a client may do with it.
+
+    ``fields`` keeps declaration order; ``operations`` is a tuple in the order
+    of :data:`OPERATIONS`.
+    """
+
+    name: str
+    fields: tuple
+    operations: tuple = DEFAULT_OPERATIONS
+    #: Records in a page of ``list`` when no ``limit`` is asked for.
+    page_size: int = DEFAULT_PAGE_SIZE
+    #: The most records one page holds, whatever ``limit`` asks for.
+    max_page_size: int = DEFAULT_MAX_PAGE_SIZE
+    #: Operations on one record that are not CRUD (:class:`ActionSpec`).
+    actions: tuple = ()
+    #: Who may call each operation: ``None``, or ``(operation, identities)``
+    #: pairs. An operation not named is open to whoever the door admits.
+    callers: tuple = None
+
+    def __post_init__(self):
+        actions = tuple(self.actions) if _is_collection(self.actions) else None
+        if actions is None or not all(isinstance(a, ActionSpec) for a in actions):
+            raise ContractError(f'resource {self.name!r}',
+                                ['actions must be a list of ActionSpec'])
+        object.__setattr__(self, 'actions', actions)
+        fields = tuple(self.fields) if _is_collection(self.fields) else None
+        operations, problems = _operations(self.operations)
+        problems = _resource_name_problems(self.name) + problems
+        problems += _page_problems(self.page_size, self.max_page_size, operations)
+        callers, caller_problems = _callers(self.callers, operations)
+        problems += caller_problems
+
+        if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
+            problems.append('fields must be a list of FieldSpec')
+        else:
+            problems += _pk_count_problems(sum(f.pk for f in fields))
+            problems += _unlisted_capability_problems(fields, operations)
+            problems += _unwritten_default_problems(fields, operations)
+            names = [f.name for f in fields]
+            problems += [f"field {name!r} is declared more than once"
+                         for name in sorted({n for n in names
+                                             if names.count(n) > 1})]
+            problems += _action_problems(actions, names)
+
+        if problems:
+            raise ContractError(f'resource {self.name!r}', problems)
+        object.__setattr__(self, 'fields', fields)
+        object.__setattr__(self, 'operations', operations)
+        object.__setattr__(self, 'callers', callers)
+
+    def callers_for(self, operation):
+        """The identities that may call ``operation`` -- a CRUD operation's name,
+        or an :class:`ActionSpec` -- as a frozenset, or ``None`` for anyone the
+        door admits."""
+        if isinstance(operation, ActionSpec):
+            return None if operation.callers is None else frozenset(operation.callers)
+        for name, identities in self.callers or ():
+            if name == operation:
+                return frozenset(identities)
+        return None
+
+    @property
+    def pk(self):
+        """The field that identifies a record."""
+        return next(f for f in self.fields if f.pk)
+
+    def action(self, name):
+        for candidate in self.actions:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(f'{self.name} has no action {name!r}')
+
+    def field(self, name):
+        for candidate in self.fields:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(
+            f"{self.name} has no field {name!r}; it has "
+            f"{', '.join(f.name for f in self.fields)}")
+
+
+@dataclass(frozen=True)
+class ServiceSpec:
+    """A named, versioned service and the resources it serves."""
+
+    name: str
+    version: str
+    resources: tuple
+    #: Why this version is on its way out and what replaces it, or ``None``.
+    #: Served, it answers with the ``Deprecation`` header (ADR-019).
+    deprecated: typing.Optional[str] = None
+    #: The date (``YYYY-MM-DD``) after which this version may stop answering,
+    #: sent as the ``Sunset`` header (RFC 8594). Only with ``deprecated``.
+    sunset: typing.Optional[str] = None
+
+    def __post_init__(self):
+        resources = (tuple(self.resources) if _is_collection(self.resources)
+                     else self.resources)
+        problems = (_service_identity_problems(self.name, self.version)
+                    + _service_resource_problems(resources, self.name)
+                    + _deprecation_problems('the service', self.deprecated)
+                    + _sunset_problems(self.deprecated, self.sunset))
+        if problems:
+            raise ContractError(f'service {self.name!r}', problems)
+        object.__setattr__(self, 'resources', resources)
+
+    def resource(self, name):
+        for candidate in self.resources:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(
+            f"service {self.name} {self.version} has no resource {name!r}; it "
+            f"has {', '.join(r.name for r in self.resources)}")
+
+    @property
+    def messages(self):
+        """Every message the service uses, by name, inner ones first (ADR-030).
+
+        Derived from the resources, so it cannot list one nobody uses, nor
+        miss one somebody does.
+        """
+        return _messages_of(self.resources)
+
+    def message(self, name):
+        for candidate in self.messages:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(f"service {self.name} {self.version} uses no message {name!r}")
+
+
+def _holders(resources):
+    """``(where, FieldSpec or MessageSpec)``: every field, parameter and answer
+    of the resources that can hold a message."""
+    for resource in resources:
+        for field in resource.fields:
+            yield f'{resource.name}.{field.name}', field.message
+        for act in resource.actions:
+            for param in act.params:
+                yield f'{resource.name}.{act.name}() {param.name}', param.message
+            yield f'{resource.name}.{act.name}()', act.message
+
+
+def _messages_of(resources):
+    found = {}
+    for _where, message in _holders(resources):
+        if message is not None:
+            for inner in message.messages():
+                found.setdefault(inner.name, inner)
+    return tuple(found.values())
+
+
+def _sunset_problems(deprecated, sunset):
+    if sunset is None:
+        return []
+    problems = []
+    if deprecated is None:
+        problems.append("sunset is the end of a deprecated version: give "
+                        "deprecated= the reason and what replaces it too")
+    try:
+        datetime.date.fromisoformat(sunset)
+    except (TypeError, ValueError):
+        problems.append(f"sunset is a date, YYYY-MM-DD, not {sunset!r}")
+    return problems
+
+
+def _service_identity_problems(name, version):
+    problems = []
+    if name is None:
+        problems.append("the service has no name: "
+                        "@service(name='catalogo', version='v1')")
+    elif not (isinstance(name, str) and _SERVICE_NAME.fullmatch(name)):
+        problems.append(
+            f"service name {name!r}: it becomes a URL segment and a protobuf "
+            f"package, so it has to be lowercase ASCII letters, digits and "
+            f"underscores, starting with a letter (catalogo, order_history)")
+
+    if version is None:
+        problems.append("the service has no version: "
+                        "@service(name='catalogo', version='v1')")
+    elif not (isinstance(version, str) and _VERSION.fullmatch(version)):
+        problems.append(
+            f"version {version!r}: a version is the major number alone -- v1, "
+            f"v2 -- because it becomes /v1/ in a URL and catalogo.v1 as a "
+            f"protobuf package. A compatible change keeps the version; a "
+            f"breaking one takes the next")
+    return problems
+
+
+def _referring_fields(resources):
+    """``(where, field)`` for every field that may hold a reference: the
+    resources' own, and those of every message they use, at any depth."""
+    for resource in resources:
+        for field in resource.fields:
+            yield f'{resource.name}.{field.name}', field
+    for message in _messages_of(resources):
+        for field in message.fields:
+            yield f'{message.name}.{field.name}', field
+
+
+def _reference_problems(resources, service_name=None):
+    """Every ``ref`` names a resource of the service, by a key of its type."""
+    by_name = {resource.name: resource for resource in resources}
+    problems = []
+    for where, field in _referring_fields(resources):
+        if field.ref is not None and field.ref_service == service_name:
+            problems.append(
+                f"{where}: {field.ref} is in this service; "
+                f"write ref={field.ref.split('.', 1)[1]!r}, so one resource is "
+                f"never named two ways")
+            continue
+        if field.ref is None or field.ref_service is not None:
+            continue    # another service's: nothing here to check it against
+        target = by_name.get(field.ref)
+        if target is None:
+            problems.append(
+                f"{where} refers to {field.ref}, which this service does not "
+                f"declare. A resource of another service is named with its "
+                f"service: ref='catalogo.{field.ref}'")
+        elif target.pk.type is not field.type:
+            problems.append(
+                f"{where} holds a {_TYPE_NAMES[field.type]}, and "
+                f"{target.name}.{target.pk.name} is a "
+                f"{_TYPE_NAMES[target.pk.type]}: a reference holds the key "
+                f"of what it refers to")
+    return problems
+
+
+def _service_resource_problems(resources, service_name=None):
+    if not (isinstance(resources, tuple)
+            and all(isinstance(r, ResourceSpec) for r in resources)):
+        return ['resources must be a list of ResourceSpec']
+    if not resources:
+        return ["it declares no resources, so it has nothing to serve"]
+
+    problems = _reference_problems(resources, service_name)
+    problems += _message_name_problems(resources)
+    seen = {}
+    for resource in resources:
+        key = resource.name.lower()
+        if key not in seen:
+            seen[key] = resource.name
+        elif seen[key] == resource.name:
+            problems.append(f"resource {resource.name} is declared more "
+                            f"than once")
+        else:
+            problems.append(
+                f"{seen[key]} and {resource.name} differ only in case: a URL "
+                f"derived from one would serve the other")
+    return problems
+
+
+def _message_name_problems(resources):
+    """One name, one structure: two messages called the same, or a message
+    called as a resource, would be one schema and one protobuf message for
+    two different things."""
+    problems = []
+    taken = {resource.name.lower(): ('resource', resource.name, None)
+             for resource in resources}
+    for where, holder in _holders(resources):
+        if holder is None:
+            continue
+        for message in holder.messages():
+            kind, name, spec = taken.setdefault(message.name.lower(),
+                                                ('message', message.name, message))
+            if kind == 'resource':
+                problem = (f"{where}: the message {message.name} is named as the "
+                           f"resource {name}; a schema and a protobuf message would "
+                           f"be both. Rename the message")
+            elif spec is not message:
+                if spec == message:
+                    continue
+                problem = (f"{where}: two different messages are called "
+                           f"{message.name}" if name == message.name else
+                           f"{where}: the messages {name} and {message.name} differ only "
+                           f"in case")
+                problem += "; each name is one structure"
+            else:
+                continue
+            if problem not in problems:
+                problems.append(problem)
+    return problems
+
+
+def _unsupported_type(name, value):
+    if isinstance(value, Field):
+        return (f"{name}: the annotation resolved to the field itself, which "
+                f"happens when a field shares its name with its type "
+                f"(date: date = Field()). Refer to the type some other way, "
+                f"such as through its module: import datetime; "
+                f"date: datetime.date")
+    if isinstance(value, type) and issubclass(value, Resource):
+        return (f"{name}: {value.__name__} is a resource, which has an identity of its "
+                f"own; a field holds its key: {name}: int = Field(ref="
+                f"{value.__name__!r}). A structure without identity is a Message")
+    supported = ', '.join(_TYPE_NAMES[t] for t in SCALAR_TYPES)
+    return (f"{name}: {_type_name(value)} is not a type a contract can carry. "
+            f"Each field needs one JSON form, an OpenAPI type and a protobuf "
+            f"type, which {supported} have, alone, as Optional[...] or as "
+            f"list[...]; so do enumerations (Literal, Enum) and structures "
+            f"declared as a Message subclass. A free-form dict has none")
+
+
+# --- THE SYNTAX -------------------------------------------------------------
+
+
+class Field:
+    """The options of one attribute of a :class:`Resource`.
+
+    Only the options: the type comes from the annotation, so that one place
+    says what a field holds, and nullability is ``Optional[...]`` in that same
+    annotation for the same reason::
+
+        precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
+
+    ``filterable=True`` allows ``exact`` and ``in``; any other lookup has to be
+    named. Everything is keyword-only, so a misspelt option is a ``TypeError``
+    on the line that has it rather than a capability quietly left off.
+    """
+
+    __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length',
+                 'read_only', 'default', 'ref', 'deprecated', 'ge', 'gt', 'le',
+                 'lt', 'min_length', 'pattern', 'initial')
+
+    _DEFAULTS = {'pk': False, 'filterable': False, 'searchable': False,
+                 'orderable': False, 'max_length': None, 'read_only': None,
+                 'default': NO_DEFAULT, 'ref': None, 'deprecated': None,
+                 'ge': None, 'gt': None, 'le': None, 'lt': None,
+                 'min_length': None, 'pattern': None, 'initial': NO_DEFAULT}
+
+    def __init__(self, *, pk=False, filterable=False, searchable=False,
+                 orderable=False, max_length=None, read_only=None,
+                 default=NO_DEFAULT, ref=None, deprecated=None, ge=None, gt=None,
+                 le=None, lt=None, min_length=None, pattern=None, initial=NO_DEFAULT):
+        # Stored as written and validated with the type, which is not known
+        # until the resource that holds this field is complete.
+        self.pk = pk
+        self.filterable = filterable
+        self.searchable = searchable
+        self.orderable = orderable
+        self.max_length = max_length
+        self.read_only = read_only
+        self.default = default
+        self.ref = ref
+        self.deprecated = deprecated
+        self.ge, self.gt, self.le, self.lt = ge, gt, le, lt
+        self.min_length = min_length
+        self.pattern = pattern
+        self.initial = initial
+
+    def _given(self):
+        """The options this declaration sets, away from their defaults."""
+        return {option for option, default in self._DEFAULTS.items()
+                if getattr(self, option) is not default and getattr(self, option) != default}
+
+    def __repr__(self):
+        options = ', '.join(f'{option}={getattr(self, option)!r}'
+                            for option, default in self._DEFAULTS.items()
+                            if getattr(self, option) != default)
+        return f'Field({options})'
+
+
+class Resource:
+    """A record type in a contract, and what a client may do with it.
+
+    Declared inside the class decorated with :func:`service`::
+
+        class Producto(Resource, operations=['list', 'get', 'create']):
+            id: int = Field(pk=True)
+            nombre: str = Field(max_length=100, filterable=True)
+
+    Every annotated attribute is a field, and ``Field(...)`` gives it options.
+    ``operations`` defaults to ``['list', 'get']``: writing is opt-in.
+
+    A resource is a declaration, not a record, and it has no instances yet.
+    """
+
+    def __init_subclass__(cls, *, operations=DEFAULT_OPERATIONS,
+                          page_size=DEFAULT_PAGE_SIZE,
+                          max_page_size=DEFAULT_MAX_PAGE_SIZE, callers=None):
+        super().__init_subclass__()
+        cls.__remote_contract__ = _resource_from_class(
+            cls, operations, page_size, max_page_size, callers)
+
+    # An instance of a resource is a record of it: what the generated client
+    # (remote_framework.client) answers, typed by the very annotations the
+    # contract was declared with. A record is whole -- every declared field,
+    # as every answer of the binding carries them all -- and takes its values
+    # by name, already in their Python types.
+
+    def __new__(cls, *args, **values):
+        if cls is Resource:
+            raise TypeError('Resource is the base of a declaration; declare a '
+                            'subclass and build records of that')
+        return super().__new__(cls)
+
+    def __init__(self, *args, **values):
+        if args:
+            raise TypeError(f'{type(self).__name__} takes its fields by name')
+        names = [field.name for field in contract_of(type(self)).fields]
+        unknown = sorted(set(values) - set(names))
+        missing = [name for name in names if name not in values]
+        if unknown or missing:
+            raise TypeError(
+                f"a {type(self).__name__} record has exactly the fields "
+                f"{', '.join(names)}"
+                + (f"; unknown: {', '.join(unknown)}" if unknown else '')
+                + (f"; missing: {', '.join(missing)}" if missing else ''))
+        for name in names:
+            object.__setattr__(self, name, values[name])
+
+    def as_dict(self):
+        """The record's values, by field name."""
+        return {field.name: getattr(self, field.name)
+                for field in contract_of(type(self)).fields}
+
+    def __eq__(self, other):
+        return type(other) is type(self) and other.as_dict() == self.as_dict()
+
+    __hash__ = None   # mutable, like a model instance
+
+    def __repr__(self):
+        # The key only: a record can hold anything, and reprs end up in logs.
+        pk = contract_of(type(self)).pk.name
+        return f'<{type(self).__name__} {pk}={getattr(self, pk, None)!r}>'
+
+
+class Message:
+    """A structure without identity, declared once and used by name (ADR-030)::
+
+        class Linea(Message):
+            producto: int = Field(ref='catalogo.Producto')
+            cantidad: int = Field(ge=1)
+
+        class Pedido(Resource, operations=['list', 'get', 'create']):
+            id: int = Field(pk=True)
+            lineas: list[Linea]
+
+    Declared at module level, not inside the service: a class body does not
+    see the names of the class around it. A field, an action parameter and an
+    action's answer can hold one, ``Optional[...]`` or ``list[...]``. Its
+    fields take every option a resource field does except the ones that need
+    an identity or a column: ``pk``, ``read_only``, ``initial``, filters.
+
+    An instance is a value of it: what the generated client answers, and what
+    it may send. Fields with a default may be left out.
+    """
+
+    #: How the JSON encoder (``remote_framework.codec``) knows one without
+    #: importing the contract.
+    __remote_message__ = True
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        cls.__remote_contract__ = _message_from_class(cls)
+        _MESSAGE_CLASSES.setdefault(cls.__remote_contract__, cls)
+
+    def __new__(cls, *args, **values):
+        if cls is Message:
+            raise TypeError('Message is the base of a declaration; declare a '
+                            'subclass and build values of that')
+        return super().__new__(cls)
+
+    def __init__(self, *args, **values):
+        if args:
+            raise TypeError(f'{type(self).__name__} takes its fields by name')
+        fields = contract_of(type(self)).fields
+        names = [field.name for field in fields]
+        unknown = sorted(set(values) - set(names))
+        missing = [f.name for f in fields
+                   if f.name not in values and not f.has_default and not f.nullable]
+        if unknown or missing:
+            raise TypeError(
+                f"a {type(self).__name__} has the fields {', '.join(names)}"
+                + (f"; unknown: {', '.join(unknown)}" if unknown else '')
+                + (f"; missing: {', '.join(missing)}" if missing else ''))
+        for field in fields:
+            value = values.get(field.name, field.default if field.has_default else None)
+            # A list default is a tuple in the spec; a value gets its own list.
+            object.__setattr__(self, field.name,
+                               list(value) if field.many and isinstance(value, tuple)
+                               else value)
+
+    def as_dict(self):
+        """Its values by field name; a message inside, as a dict too."""
+        return {field.name: _plain(getattr(self, field.name))
+                for field in contract_of(type(self)).fields}
+
+    def __eq__(self, other):
+        return type(other) is type(self) and other.as_dict() == self.as_dict()
+
+    __hash__ = None   # mutable, like a record
+
+    def __repr__(self):
+        # The name only: a value can hold anything, and reprs end up in logs.
+        return f'<{type(self).__name__}>'
+
+
+#: The class declared for each message, so that the client answers with
+#: instances of it. Keyed by the spec: two declarations saying the same are
+#: interchangeable, and the first one is used.
+_MESSAGE_CLASSES = {}
+
+
+def message_class(spec):
+    """The :class:`Message` subclass declared for ``spec``, or ``None`` (a
+    message read from an OpenAPI document has no class)."""
+    return _MESSAGE_CLASSES.get(spec)
+
+
+def _plain(value):
+    if isinstance(value, Message):
+        return value.as_dict()
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _is_message_class(value):
+    return (isinstance(value, type) and issubclass(value, Message) and value is not Message
+            and isinstance(value.__dict__.get('__remote_contract__'), MessageSpec))
+
+
+def _message_from_class(cls):
+    problems = []
+    if cls.__bases__ != (Message,):
+        bases = ', '.join(base.__qualname__ for base in cls.__bases__)
+        problems.append(f"it inherits from {bases}; a message derives from Message alone, "
+                        f"and declares its fields in full")
+    annotations = _own_annotations(cls)
+    for attr, value in cls.__dict__.items():
+        if attr.startswith('_') or attr in annotations:
+            continue
+        if getattr(value, '__remote_action__', None) is not None:
+            problems.append(f"{attr}: an action acts on a record; a message has none")
+        elif isinstance(value, _METHOD_TYPES):
+            continue
+        else:
+            problem = _stray_attribute_problem(attr, value)
+            if problem:
+                problems.append(problem.replace('A resource', 'A message')
+                                .replace('a resource', 'a message'))
+    fields = []
+    for name, annotation in annotations.items():
+        declared = cls.__dict__.get(name, _UNSET)
+        if declared is _UNSET:
+            declared = Field()
+        elif not isinstance(declared, Field):
+            problems.append(f"{name} has a plain value ({type(declared).__name__}). A "
+                            f"default goes in Field(default=...)")
+            continue
+        spec, field_problems = _field_from_declaration(cls, name, annotation, declared)
+        problems += field_problems
+        if spec is not None:
+            fields.append(spec)
+    if problems:
+        raise ContractError(cls.__qualname__, problems)
+    try:
+        return MessageSpec(name=cls.__name__, fields=tuple(fields))
+    except ContractError as error:
+        raise ContractError(cls.__qualname__, list(error.problems))
+
+
+def _own_annotations(cls):
+    # From the class itself: on Python 3.9, `cls.__annotations__` falls
+    # through to a base class's when the class declares none of its own.
+    if hasattr(inspect, 'get_annotations'):
+        return dict(inspect.get_annotations(cls))
+    return dict(cls.__dict__.get('__annotations__', {}))
+
+
+def _resolve(cls, name, annotation):
+    """Evaluate one annotation the way ``typing.get_type_hints`` would.
+
+    One at a time, through a class holding nothing else, so that one
+    annotation that cannot be evaluated is reported against its own field
+    rather than hiding every other problem in the class. The probe shares the
+    resource's module, which is where the names in the annotation live.
+    """
+    probe = type(cls.__name__, (), {'__annotations__': {name: annotation},
+                                    '__module__': cls.__module__})
+    return typing.get_type_hints(probe, include_extras=True)[name]
+
+
+def _enumeration(name, annotation):
+    """``(type, choices, problem)`` for ``Literal[...]`` or an ``Enum``;
+    ``(annotation, (), None)`` for anything else.
+
+    An ``Enum`` is reduced to its values: the contract carries what travels on
+    the wire, and a document read back has no class to rebuild.
+    """
+    if typing.get_origin(annotation) is typing.Literal:
+        values = typing.get_args(annotation)
+    elif isinstance(annotation, type) and issubclass(annotation, enum.Enum):
+        values = tuple(member.value for member in annotation)
+    else:
+        return annotation, (), None
+    kinds = {type(value) for value in values}
+    if kinds == {str}:
+        return str, values, None
+    if kinds == {int}:
+        return int, values, None
+    return None, (), (f"{name}: an enumeration holds only text or only "
+                      f"integers, not {', '.join(sorted(k.__name__ for k in kinds))}")
+
+
+def _split_optional(annotation):
+    """Return ``(type, nullable)``; ``type`` is ``None`` for any other union."""
+    if typing.get_origin(annotation) not in _UNION_TYPES:
+        return annotation, False
+    members = typing.get_args(annotation)
+    others = [member for member in members if member is not type(None)]
+    if len(members) == 2 and len(others) == 1:
+        return others[0], True
+    return None, False
+
+
+def _annotated(name, annotation, declared):
+    """``(type, declaration, problem)`` once ``Annotated[T, Field(...)]`` is unwrapped.
+
+    The two declarations are merged when they set different options. One
+    option set in both would leave a reader to guess which one the contract
+    took, so that is refused.
+    """
+    if typing.get_origin(annotation) is not typing.Annotated:
+        return annotation, declared, None
+    inner, *extras = typing.get_args(annotation)
+    fields = [extra for extra in extras if isinstance(extra, Field)]
+    if len(fields) != 1 or len(extras) != 1:
+        # Other metadata -- annotated_types.Ge(1), a pydantic Field -- would
+        # be read by nothing here, and a bound the reader sees in it would
+        # not be enforced. Better refused than silently decorative.
+        return inner, declared, (
+            f"{name}: Annotated carries one Field(...) and nothing else here: "
+            f"other metadata would be ignored, and a constraint written in it "
+            f"would not be enforced. Write Annotated[{_type_name(inner)}, Field(ge=1)]")
+    written = fields[0]
+    both = sorted(written._given() & declared._given())
+    if both:
+        return inner, declared, (f"{name}: {', '.join(both)} set both in Annotated[...] "
+                                 f"and after the '=': say it once")
+    merged = Field()
+    for option in Field._DEFAULTS:
+        source = written if option in written._given() else declared
+        setattr(merged, option, getattr(source, option))
+    return inner, merged, None
+
+
+def _field_from_declaration(cls, name, annotation, declared):
+    """Return ``(FieldSpec or None, problems)`` for one annotated attribute."""
+    try:
+        resolved = _resolve(cls, name, annotation)
+    except Exception as error:
+        problem = (f"{name}: its annotation {annotation!r} could not be "
+                   f"evaluated ({type(error).__name__}: {error})")
+        if (sys.version_info < (3, 10) and isinstance(annotation, str)
+                and '|' in annotation):
+            problem += ". Python 3.9 cannot evaluate X | None: write Optional[X]"
+        # Without a type nothing else about the field can be checked, but its
+        # name can.
+        return None, _field_name_problems(name) + [problem]
+
+    # Annotated[int, Field(ge=1)] -- outside Optional or inside it -- is the
+    # form a parameter needs, whose default slot holds the default itself.
+    resolved, declared, problem = _annotated(name, resolved, declared)
+    field_type, nullable = _split_optional(resolved)
+    if field_type is not None and problem is None:
+        field_type, declared, problem = _annotated(name, field_type, declared)
+    if problem:
+        return None, _field_name_problems(name) + [problem]
+    if field_type is None:
+        return None, _field_name_problems(name) + [
+            f"{name}: {_type_name(resolved)} has no single wire form. The "
+            f"only union a contract takes is Optional[X]"]
+
+    problems = []
+    many = typing.get_origin(field_type) is list
+    if many:
+        arguments = typing.get_args(field_type)
+        if len(arguments) != 1:
+            return None, _field_name_problems(name) + [
+                f"{name}: a list says what it holds: list[int], list[str]"]
+        field_type = arguments[0]
+    if _is_message_class(field_type):
+        field_type = field_type.__remote_contract__
+    field_type, choices, problem = _enumeration(name, field_type)
+    if problem:
+        return None, _field_name_problems(name) + [problem]
+
+    filterable = declared.filterable
+    if filterable is True:
+        lookups = EQUALITY_LOOKUPS
+    elif filterable is False:
+        lookups = ()
+    elif _is_collection(filterable):
+        lookups = tuple(filterable)
+    else:
+        problem = (f"{name}: filterable takes True, False or a list of lookups "
+                   f"such as ['lt', 'gt'], not {filterable!r}")
+        if isinstance(filterable, str):
+            problem += f". Did you mean [{filterable!r}]?"
+        problems.append(problem)
+        # Checked as not filterable, so the field's other problems are still
+        # reported alongside this one.
+        lookups = ()
+
+    try:
+        spec = FieldSpec(name=name, type=field_type, nullable=nullable,
+                         pk=declared.pk, lookups=lookups,
+                         searchable=declared.searchable,
+                         orderable=declared.orderable,
+                         max_length=declared.max_length,
+                         read_only=declared.read_only,
+                         default=declared.default, choices=choices, many=many,
+                         ref=declared.ref, deprecated=declared.deprecated,
+                         ge=declared.ge, gt=declared.gt, le=declared.le,
+                         lt=declared.lt, min_length=declared.min_length,
+                         pattern=declared.pattern, initial=declared.initial)
+    except ContractError as error:
+        return None, list(error.problems) + problems
+    if problems:
+        return None, problems
+    return spec, []
+
+
+def _stray_attribute_problem(attr, value):
+    """Why a non-field attribute has no place in a resource, or ``None``.
+
+    Values are never echoed: a constant that does not belong in a contract
+    may well be a key that does not belong in an error message either.
+    """
+    if isinstance(value, _METHOD_TYPES):
+        return None   # methods, and actions among them, belong in a resource
+    if isinstance(value, Field):
+        return (f"{attr} = Field(...) has no annotation, so it has no type. "
+                f"Write {attr}: <type> = Field(...)")
+    if attr == 'operations':
+        return ("operations is set in the class body, where it would be a "
+                "field. It goes in the class header: "
+                "class X(Resource, operations=['list', 'get'])")
+    if isinstance(value, type):
+        return (f"{attr}: a resource takes no nested classes. A Django-style "
+                f"`class Meta` means nothing here, and would be ignored; "
+                f"operations go in the class header, "
+                f"class X(Resource, operations=[...])")
+    return (f"{attr} = <{type(value).__name__}> has no annotation. A resource "
+            f"holds fields and methods only: annotate it if it is a field, or "
+            f"move it out of the class")
+
+
+def _resource_from_class(cls, operations, page_size=DEFAULT_PAGE_SIZE,
+                         max_page_size=DEFAULT_MAX_PAGE_SIZE, callers=None):
+    problems = []
+    if cls.__bases__ != (Resource,):
+        bases = ', '.join(base.__qualname__ for base in cls.__bases__)
+        problems.append(
+            f"it inherits from {bases}; a resource derives from Resource alone. "
+            f"Inherited fields would tie one contract to another class, so "
+            f"declare each resource's fields in full")
+    problems += _resource_name_problems(cls.__name__)
+
+    annotations = _own_annotations(cls)
+    for attr, value in cls.__dict__.items():
+        # Underscored attributes are Python's or the author's private ones.
+        if attr.startswith('_') or attr in annotations:
+            continue
+        problem = _stray_attribute_problem(attr, value)
+        if problem:
+            problems.append(problem)
+
+    fields = []
+    declared_pks = 0
+    for name, annotation in annotations.items():
+        declared = cls.__dict__.get(name, _UNSET)
+        if declared is _UNSET:
+            declared = Field()
+        elif not isinstance(declared, Field):
+            problems.append(
+                f"{name} has a plain value ({type(declared).__name__}). A "
+                f"default goes in Field(default=...), so that a contract "
+                f"never takes a stray class attribute for one: write "
+                f"{name}: <type> = Field(default=...)")
+            continue
+
+        # Counted from the declaration, not from the specs that were built:
+        # a primary key with a bad option is still the primary key, and
+        # reporting it as missing as well would send the reader looking for
+        # the wrong problem.
+        declared_pks += declared.pk is True
+        spec, field_problems = _field_from_declaration(
+            cls, name, annotation, declared)
+        problems += field_problems
+        if spec is not None:
+            fields.append(spec)
+
+    canonical_operations, operation_problems = _operations(operations)
+    problems += operation_problems
+    problems += _pk_count_problems(declared_pks)
+    if not operation_problems:
+        problems += _unlisted_capability_problems(fields, canonical_operations)
+        problems += _unwritten_default_problems(fields, canonical_operations)
+        problems += _page_problems(page_size, max_page_size, canonical_operations)
+
+    if problems:
+        raise ContractError(cls.__qualname__, problems)
+    actions, action_problems = _actions_from_class(cls)
+    if action_problems:
+        raise ContractError(cls.__qualname__, action_problems)
+    callers, actions, caller_problems = _declared_callers(callers, canonical_operations,
+                                                          actions)
+    if caller_problems:
+        raise ContractError(cls.__qualname__, caller_problems)
+    try:
+        return ResourceSpec(name=cls.__name__, fields=tuple(fields),
+                            operations=canonical_operations, page_size=page_size,
+                            max_page_size=max_page_size, actions=actions,
+                            callers=callers)
+    except ContractError as error:
+        raise ContractError(cls.__qualname__, list(error.problems))
+
+
+def _declared_callers(callers, operations, actions):
+    """``(resource callers, actions, problems)`` as a resource class declares them.
+
+    Stricter than :class:`ResourceSpec`, which also reads documents written
+    elsewhere: a mapping has to name every operation, and its ``'actions'``
+    key -- or each action's own ``callers=`` -- every action. An operation
+    left out of a restriction would be open, and nothing would say so.
+    """
+    import dataclasses
+    if callers is None:
+        return None, actions, []
+    if isinstance(callers, dict):
+        default = callers.get('actions')
+        declared = {key: value for key, value in callers.items() if key != 'actions'}
+        problems = [f"callers names who may call some operations, not {name}: name it "
+                    f"too, so that nothing is open by omission"
+                    for name in operations if name not in declared]
+        unnamed = [a.name for a in actions if a.callers is None]
+        if unnamed and default is None:
+            problems += [f"callers names who may call each operation, not the action "
+                         f"{name}: give it @action(callers=[...]), or callers= an "
+                         f"'actions' key" for name in unnamed]
+    else:
+        declared, default, problems = callers, callers, []
+    if default is not None:
+        problems += _names_problems('actions', default)
+    if problems:
+        return None, actions, problems
+    actions = tuple(dataclasses.replace(a, callers=default) if a.callers is None else a
+                    for a in actions)
+    return declared, actions, []
+
+
+def _actions_from_class(cls):
+    """``(actions, problems)``: every ``@action`` method of the resource."""
+    actions, problems = [], []
+    for attr, value in cls.__dict__.items():
+        marked = getattr(value, '__remote_action__', None)
+        if marked is None:
+            continue
+        signature = inspect.signature(value)
+        parameters = list(signature.parameters.values())[1:]     # self
+        params = []
+        for parameter in parameters:
+            if parameter.kind not in (parameter.POSITIONAL_OR_KEYWORD,
+                                      parameter.KEYWORD_ONLY):
+                problems.append(f'{attr}: *args and **kwargs have no wire form')
+                continue
+            if parameter.annotation is parameter.empty:
+                problems.append(f'{attr}: {parameter.name} has no annotation, '
+                                f'so it has no type')
+                continue
+            # `cantidad: int = Field(ge=1, default=1)` declares as a field
+            # does; `cantidad: Annotated[int, Field(ge=1)] = 1` as a function does.
+            if isinstance(parameter.default, Field):
+                declared = parameter.default
+            else:
+                declared = (Field() if parameter.default is parameter.empty
+                            else Field(default=parameter.default))
+            probe = type(cls.__name__, (), {'__module__': cls.__module__})
+            spec, field_problems = _field_from_declaration(
+                probe, parameter.name, parameter.annotation, declared)
+            problems += [f'{attr}: {p}' for p in field_problems]
+            if spec is not None:
+                params.append(spec)
+        returns = _action_returns(cls, attr, value, signature)
+        if returns is None:
+            problems.append(f'{attr}: an action returns the resource ({cls.__name__}), '
+                            f'a Message, or None')
+            continue
+        try:
+            actions.append(ActionSpec(name=attr, params=tuple(params), returns=returns,
+                                      idempotent=marked['idempotent'],
+                                      callers=marked.get('callers')))
+        except ContractError as error:
+            problems += [f'{attr}: {p}' for p in error.problems]
+    return tuple(actions), problems
+
+
+def _action_returns(cls, attr, function, signature):
+    annotation = signature.return_annotation
+    if annotation in (signature.empty, None, 'None', type(None)):
+        return 'nothing'
+    if annotation is cls or annotation == cls.__name__:
+        return 'record'
+    if isinstance(annotation, str):
+        # A forward reference to a message: looked up where the resource is
+        # declared, as typing would.
+        annotation = vars(sys.modules.get(cls.__module__, types)).get(annotation)
+    if _is_message_class(annotation):
+        return annotation.__remote_contract__
+    return None
+
+
+def service(_cls=None, *, name=None, version=None, deprecated=None, sunset=None):
+    """Declare a service: a name, a major version and the resources it serves.
+
+    ::
+
+        @service(name='catalogo', version='v1')
+        class Catalogo:
+            class Producto(Resource):
+                ...
+
+    Returns the class unchanged, so ``Catalogo.Producto`` is still there; the
+    contract is what :func:`contract_of` returns. The class holds resources and
+    nothing else, and each resource belongs to one service only.
+    """
+    if _cls is not None:
+        raise TypeError(
+            "@service takes its name and version as keywords: "
+            "@service(name='catalogo', version='v1')")
+
+    def decorate(cls):
+        _declare_service(cls, name, version, deprecated, sunset)
+        return cls
+
+    return decorate
+
+
+def _declare_service(cls, name, version, deprecated=None, sunset=None):
+    if not isinstance(cls, type):
+        raise TypeError(f"@service decorates a class, not a "
+                        f"{type(cls).__name__}")
+    if issubclass(cls, Resource):
+        raise ContractError(f'@service {cls.__qualname__}', [
+            "a resource cannot also be a service: put the resource inside "
+            "the class the decorator is on"])
+
+    problems = []
+    if '__remote_contract__' in cls.__dict__:
+        problems.append("it is already a service; decorate it once")
+    if cls.__bases__ != (object,):
+        bases = ', '.join(base.__qualname__ for base in cls.__bases__)
+        problems.append(
+            f"it inherits from {bases}. A service would silently leave out "
+            f"every resource it inherited, so it declares its own in full; a "
+            f"new version is a new declaration")
+
+    resources = []
+    classes = []
+    refused = 0
+    for attr, value in cls.__dict__.items():
+        if attr.startswith('_'):
+            continue
+        if not (isinstance(value, type) and issubclass(value, Resource)
+                and value is not Resource):
+            kind = ('a method' if isinstance(value, _METHOD_TYPES)
+                    else f'<{type(value).__name__}>')
+            problems.append(
+                f"{attr} is not a resource ({kind}). A service holds "
+                f"resources and nothing else, for now: move it out of the "
+                f"class")
+            continue
+        owner = value.__dict__.get('__remote_service__')
+        if attr != value.__name__:
+            refused += 1
+            problems.append(
+                f"{attr} holds the resource {value.__name__}. A resource is "
+                f"served under its own name, so an alias would rename it on "
+                f"the wire without saying so. Call the attribute "
+                f"{value.__name__}")
+        elif owner is not None and owner is not cls:
+            refused += 1
+            problems.append(
+                f"{attr} already belongs to {owner.__qualname__}. A resource "
+                f"is served by one service; declare it again in this one")
+        else:
+            resources.append(value.__dict__['__remote_contract__'])
+            classes.append(value)
+
+    problems += _service_identity_problems(name, version)
+    problems += _deprecation_problems('the service', deprecated)
+    problems += _sunset_problems(deprecated, sunset)
+    # A service whose every resource was refused above is not also a service
+    # "with no resources": that would send the reader after a second problem
+    # that is only the first one again.
+    if resources or not refused:
+        problems += _service_resource_problems(tuple(resources), name)
+
+    if problems:
+        raise ContractError(f'@service {cls.__qualname__}', problems)
+
+    spec = ServiceSpec(name=name, version=version, resources=tuple(resources),
+                       deprecated=deprecated, sunset=sunset)
+    # Nothing is bound until everything has passed: a declaration that failed
+    # must not leave its resources claimed by a service that does not exist.
+    for resource_class in classes:
+        resource_class.__remote_service__ = cls
+    cls.__remote_contract__ = spec
+
+
+def contract_of(declaration):
+    """The contract a declaration produced.
+
+    A :class:`ServiceSpec` for a class decorated with :func:`service`, and a
+    :class:`ResourceSpec` for a :class:`Resource`. Read from the class itself:
+    subclassing a service does not make the subclass one.
+    """
+    spec = None
+    if isinstance(declaration, type):
+        spec = declaration.__dict__.get('__remote_contract__')
+    if spec is None:
+        raise TypeError(
+            f"{declaration!r} is not a contract. Decorate the class with "
+            f"@service(name=..., version=...), or pass a Resource")
+    return spec

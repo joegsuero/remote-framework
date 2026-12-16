@@ -1,15 +1,177 @@
-from django.db import models
+try:
+    from django.core import checks
+    from django.core.exceptions import ValidationError
+    from django.db import models
+    from django.db.models.base import ModelBase
+except ImportError as error:  # pragma: no cover - depends on the extras
+    raise ImportError(
+        "remote_framework.models is the Django adapter, and Django is not "
+        "installed. Install the django extra: "
+        "pip install 'remote-framework[django]'. The HTTP client, the "
+        "contract and the CLI work without it.") from error
 
 from .deadlines import DeadlineExceeded
-from .exceptions import RemoteAPIError, RemoteConnectionError
+from .exceptions import (
+    ConfigurationError,
+    InvalidFilter,
+    RemoteAPIError,
+    RemoteConnectionError,
+)
 from .manager import RemoteManager
 from .resilience import CircuitOpen
 
 #: Values Django uses for an unset field that must be read as "no primary key".
 _EMPTY_PK_VALUES = (None, '')
 
+#: What the contract decides for a RemoteModel(contract=...); set in the body
+#: of the class it could only contradict the contract (ADR-031).
+_DERIVED = {
+    'pk_field': 'the contract\'s key',
+    'remote_endpoint': 'the service\'s version and the resource\'s name',
+    'remote_service': 'the service\'s name, which picks its REMOTE_SERVICES section',
+}
 
-class RemoteModel(models.Model):
+
+class RemoteModelBase(ModelBase):
+    """The metaclass of :class:`RemoteModel`: ``contract=`` becomes fields.
+
+    ``class Existencia(RemoteModel, contract=Inventario.Existencia)`` adds a
+    Django field per field of the contract, and the key, the endpoint, the
+    service and a method per action, before ``ModelBase`` reads the class:
+    Django collects fields while it builds the class, so adding them after,
+    in ``__init_subclass__``, would leave them out of ``_meta`` (ADR-015 §5,
+    ADR-031). Without ``contract=`` it is ``ModelBase``.
+    """
+
+    def __new__(mcs, name, bases, attrs, contract=None, **kwargs):
+        if contract is not None:
+            attrs = _from_contract(name, attrs, contract)
+        return super().__new__(mcs, name, bases, attrs, **kwargs)
+
+
+def _from_contract(name, attrs, contract):
+    """``attrs`` with what the contract declares, or ConfigurationError naming
+    every problem at once."""
+    from .contract import Resource, contract_of
+    from .model_fields import django_field
+    from .openapi import collection_path
+
+    if not (isinstance(contract, type) and issubclass(contract, Resource)
+            and contract is not Resource):
+        raise TypeError(
+            f'{name}: contract= takes a Resource of a service, such as '
+            f'Inventario.Existencia, not {contract!r}')
+    service_class = contract.__dict__.get('__remote_service__')
+    if service_class is None:
+        raise TypeError(
+            f'{name}: {contract.__name__} is not declared inside a @service class. A '
+            f'remote model needs its service: the name picks the REMOTE_SERVICES '
+            f'section and the version is part of the URL')
+    service, resource = contract_of(service_class), contract_of(contract)
+
+    problems = []
+    for attr, value in attrs.items():
+        if isinstance(value, models.Field):
+            problems.append(
+                f'{attr}: a field declared in the class. The contract declares the '
+                f'fields of {resource.name}: change it there, or write the model by hand')
+        elif attr in _DERIVED:
+            problems.append(f'{attr}: comes from the contract ({_DERIVED[attr]}); '
+                            f'set here it could only contradict it')
+    meta = attrs.get('Meta')
+    if meta is not None and getattr(meta, 'managed', False):
+        problems.append('Meta.managed = True: a remote model has no table here, and '
+                        'Django would create one and migrate it')
+    taken = _reserved_names()
+    for spec in resource.fields:
+        if spec.name in taken:
+            problems.append(f'{resource.name}.{spec.name}: a RemoteModel already has '
+                            f'{spec.name!r}, and the field would hide it')
+    for action in resource.actions:
+        if action.name in taken or action.name in attrs:
+            problems.append(f'{resource.name}.{action.name}(): the action would hide '
+                            f'{action.name!r} of the model')
+    if problems:
+        raise ConfigurationError(
+            f'{name} cannot be the remote model of {service.name}.{resource.name}:\n'
+            + '\n'.join(f'  - {problem}' for problem in problems))
+
+    attrs = dict(attrs)
+    names = {spec.name for spec in resource.fields}
+    if 'id' not in names:
+        attrs['id'] = None          # RemoteModel's default key field: not this one's
+    # The mirror of the key, out of forms: the contract's key is the one shown.
+    attrs['remote_id'] = models.CharField(primary_key=True, max_length=255, blank=True,
+                                          default='', editable=False)
+    for spec in resource.fields:
+        attrs[spec.name] = django_field(spec)
+    for action in resource.actions:
+        attrs[action.name] = _action_method(action.name)
+    if meta is None:
+        meta = type('Meta', (), {})
+    if not hasattr(meta, 'managed'):
+        meta = type('Meta', (meta,), {'managed': False})
+    attrs['Meta'] = meta
+    # The @service class, not its spec: the protobuf lock is found next to the
+    # module that declares it, which a spec does not know.
+    attrs.update(resource=resource, remote_contract=service_class, pk_field=resource.pk.name,
+                 remote_service=service.name,
+                 remote_endpoint=collection_path(service, resource).lstrip('/'))
+    return attrs
+
+
+def _reserved_names():
+    # Every attribute a model has, from Django and from RemoteModel, but the
+    # default key field, which a contract's own `id` replaces.
+    return (set(dir(RemoteModel)) | {'resource', 'remote_contract', 'DoesNotExist',
+                                     'MultipleObjectsReturned'}) - {'id'}
+
+
+def _action_method(name):
+    def act(self, idempotency_key=None, **params):
+        return self._act(name, params, idempotency_key)
+    act.__name__ = name
+    act.__doc__ = (f'Run the contract\'s action {name!r} on this record; the '
+                   f'record after it (this instance, updated), its answer, or None.')
+    return act
+
+
+def _contract_values(resource, values):
+    """``values`` as the model holds them: a scalar as its contract type, a
+    list or a message in its wire form (what a ``JSONField`` holds).
+
+    They come from a backend in their wire form, or from code and forms as
+    Python values; both end the same. A value that cannot be read is left as
+    it is, for ``full_clean()`` or the service to name.
+    """
+    from .handler import from_json, to_wire
+    out = dict(values)
+    for spec in resource.fields:
+        if out.get(spec.name) is None:
+            continue
+        try:
+            value = from_json(spec, out[spec.name])
+            out[spec.name] = to_wire(spec, value) if spec.stored_as_json else value
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return out
+
+
+def _sent(resource, values):
+    """Field values as a backend sends them: Python values, a message as a dict."""
+    from .handler import from_json
+    out = {}
+    for name, value in values.items():
+        spec = resource.field(name)
+        try:
+            out[name] = from_json(spec, value) if spec.stored_as_json else value
+        except (TypeError, ValueError, AttributeError):
+            out[name] = value
+    return out
+
+
+
+class RemoteModel(models.Model, metaclass=RemoteModelBase):
     """Base class for remote models.
 
     Identity note: ``remote_id`` is Django's primary key and mirrors whatever
@@ -27,6 +189,8 @@ class RemoteModel(models.Model):
     # unsaved instance genuinely has no id yet.
     id = models.BigIntegerField(null=True, blank=True, default=None)
 
+    #: The ``REMOTE_SERVICES`` section this model's service is configured in.
+    remote_service = None
     remote_base_url = None
     remote_endpoint = None
     remote_backend = None
@@ -38,12 +202,19 @@ class RemoteModel(models.Model):
     # Override in the model definition when the remote PK is another field.
     pk_field = 'id'
 
+    #: The ``ResourceSpec`` of a model declared with ``contract=``, else None.
+    resource = None
+    #: Its ``@service`` class (``contract_of()`` gives the ``ServiceSpec``).
+    remote_contract = None
+
     class Meta:
         abstract = True
         managed = False
 
     def __init__(self, *args, **kwargs):
         self._raw_data = kwargs.copy()
+        if self.resource is not None:
+            kwargs = _contract_values(self.resource, kwargs)
         pk_value = kwargs.get(self.pk_field)
         if pk_value is not None:
             kwargs['remote_id'] = pk_value
@@ -72,8 +243,15 @@ class RemoteModel(models.Model):
         """Gets cached backend instance from manager."""
         return cls.objects.get_backend()
 
-    def _get_serializable_data(self, update_fields=None):
+    def _get_serializable_data(self, update_fields=None, creating=True):
         """Prepares the data dictionary to send to the API."""
+        if self.resource is not None:
+            # What the contract lets a write carry: never a read-only field,
+            # and the key only when it is given in the create.
+            names = [spec.name for spec in self.resource.fields
+                     if not spec.read_only and (creating or not spec.pk)
+                     and (not update_fields or spec.name in update_fields)]
+            return _sent(self.resource, {name: getattr(self, name) for name in names})
         all_field_names = [
             f.name for f in self._meta.fields if not f.primary_key]
 
@@ -124,12 +302,14 @@ class RemoteModel(models.Model):
     def _remote_create(self, backend):
         """Handles the CREATE operation."""
         data = self._get_serializable_data()
+        self._judge('create', data)
         created_instance = backend.create(self.__class__, data=data)
         self._update_self_from_instance(created_instance)
 
     def _remote_update(self, backend, pk_value, update_fields):
         """Handles the UPDATE operation (PATCH or PUT)."""
-        data = self._get_serializable_data(update_fields=update_fields)
+        data = self._get_serializable_data(update_fields=update_fields, creating=False)
+        self._judge('update', data)
 
         # Use PATCH if update_fields is present and backend supports it
         if update_fields and hasattr(backend, 'patch'):
@@ -138,7 +318,7 @@ class RemoteModel(models.Model):
         else:
             # For PUT/full update, ensure all fields are sent if update_fields was passed
             if update_fields:
-                data = self._get_serializable_data()  # Full data
+                data = self._get_serializable_data(creating=False)  # Full data
 
             updated_instance = backend.update(
                 self.__class__, pk_value, data=data)
@@ -167,7 +347,7 @@ class RemoteModel(models.Model):
                     "Cannot update an object without a primary key.")
 
         except (RemoteAPIError, RemoteConnectionError, CircuitOpen,
-                DeadlineExceeded):
+                DeadlineExceeded, InvalidFilter):
             # Already carries status_code and body; flattening it here would
             # report a 400 validation error as a connection failure.
             raise
@@ -183,6 +363,9 @@ class RemoteModel(models.Model):
                 f"its primary key attribute is set to None."
             )
 
+        if self.resource is not None:
+            from .client import require
+            require(self.resource, 'delete')
         backend = self._get_backend()
 
         try:
@@ -205,3 +388,67 @@ class RemoteModel(models.Model):
             raise
         except Exception as e:
             raise RemoteConnectionError(f"Failed to delete object: {e}") from e
+
+    # --- the contract (ADR-031) --------------------------------------------
+
+    def _judge(self, operation, data):
+        """Refuse, before the request, a write the contract does not allow."""
+        if self.resource is None:
+            return
+        from .client import refuse_unwritable, require
+        require(self.resource, operation)
+        refuse_unwritable(self.resource, data)
+
+    def clean(self):
+        """The contract's judgement of every writable field, as a form shows it."""
+        super().clean()
+        if self.resource is None:
+            return
+        from .client import _out_of_bounds
+        values = _sent(self.resource, {spec.name: getattr(self, spec.name)
+                                       for spec in self.resource.fields})
+        errors = {}
+        for spec in self.resource.fields:
+            problem = None if spec.read_only else _out_of_bounds(spec, values[spec.name])
+            if problem:
+                errors[spec.name] = [problem]
+        if errors:
+            raise ValidationError(errors)
+
+    def validate_unique(self, exclude=None):
+        # Uniqueness is the service's to judge, on its own data: Django's check
+        # would ask the service for remote_id, a filter no contract declares.
+        if self.resource is None:
+            super().validate_unique(exclude=exclude)
+
+    def _act(self, name, params, idempotency_key):
+        from .client import _keyed, acted, checked_action
+        pk = self._get_pk_value()
+        if pk is None:
+            raise ValueError(f'{self._meta.object_name}.{name}() runs on a saved record, '
+                             f'and this one has no key yet: save() it first')
+        spec = checked_action(self.resource, name, params)
+        answer = acted(type(self), spec, self._get_backend().act(
+            type(self), pk, spec, params, **_keyed(idempotency_key)))
+        if spec.returns != 'record' or answer is None:
+            return answer
+        self._update_self_from_instance(answer)
+        return self
+
+    @classmethod
+    def check(cls, **kwargs):
+        errors = super().check(**kwargs)
+        declared = [field.name for field in cls._meta.local_fields
+                    if field.primary_key and field.name != 'remote_id']
+        if not declared:
+            return errors
+        # Django's E026 says there are two keys; the reason, and the fix, are
+        # that a RemoteModel's Django key is remote_id (H-04).
+        return [error for error in errors if error.id != 'models.E026'] + [checks.Error(
+            f"{declared[0]} is declared with primary_key=True, and a RemoteModel's "
+            f"Django key is remote_id, which mirrors the remote one",
+            hint=f"Drop primary_key=True and set pk_field = {declared[0]!r}; or "
+                 f"declare the model with contract=, which takes the key from the "
+                 f"contract.",
+            obj=cls, id='remote_framework.E001')]
+

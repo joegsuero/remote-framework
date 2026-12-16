@@ -5,7 +5,10 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] — Unreleased
+## [0.5.0] — Unreleased
+
+**The first release published to PyPI**, as a beta. `0.4.0` was prepared and
+never published: everything below it ships here.
 
 **Version deliberately moved down from `1.0.0`.** The previous number promised a
 stability the library did not have: the main code path did not work, the
@@ -15,6 +18,108 @@ what they are.
 
 ### Fixed
 
+- **Calling an action on a record of the generated client no longer loses
+  the write in silence.** A record is an instance of the declared resource,
+  so `record.cancel()` ran the declaration's `...` body: it returned `None`
+  and sent nothing. It now raises a `TypeError` that says to call
+  `client.Order.cancel(<pk>, ...)`, or the action of a
+  `RemoteModel(contract=...)` instance, which does send it.
+- **A configured nonce store protects every door, not only Django's
+  middleware.** `REMOTE_MODEL_SIGNATURE_NONCE_STORE` was read by
+  `RemoteSignatureMiddleware` alone: `signed()` for the WSGI, ASGI, FastAPI and
+  gRPC doors kept a per-process store whatever the setting said, so behind
+  several workers a replay to any of them was accepted. Likewise a door's
+  `idempotency=True` was always per process; it now uses
+  `REMOTE_MODEL_IDEMPOTENCY_STORE` when set. A path in either setting that
+  does not import refuses to start.
+- **`python docs/build.py` is current after one run.** A settings change
+  rewrote the reference page after the page's digest had been taken from the
+  old one, so the site needed a second build to pass `tests/test_docs.py`.
+- **gRPC fails over between the addresses a name resolves to, as HTTP
+  does.** The channel dialled only the first approved address, so a name with
+  several records -- a headless service with one pod gone, or `localhost`
+  resolving to `::1` for a server on `127.0.0.1` -- failed where the HTTP
+  transport tried the next. The next address is dialled only when no
+  connection was made, which proves nothing was sent; the one that answered is
+  dialled first from then on. Found by the CI matrix, where `localhost` is
+  `::1` first.
+- **A `RemoteModel(contract=...)` over gRPC finds its committed protobuf
+  lock.** It handed the backend the contract's spec, which does not know the
+  module the lock sits next to, so every such model without `protobuf_lock`
+  in its settings refused to build. It now keeps the `@service` class in
+  `remote_contract`. Found by the microservices demo.
+- **An action no longer loses a concurrent write.** `ResourceHandler.act`
+  read the record, ran the implementation and wrote what it returned, with
+  nothing tying the three together: two reservations at once read the same
+  value and the second write erased the first. A four-service shop sold its
+  last ten units thirty times over, without an error. The write is now
+  conditional on the record being what the implementation saw
+  (`Store.update(pk, values, expected=...)`, one statement in SQL), and the
+  cycle runs again on a conflict, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES`
+  times, before a 409. An implementation may therefore run more than once;
+  what it does besides returning the changes has to be safe to repeat
+  (ADR-024).
+- **A signing service can run under the `internal` profile.** The backend
+  demanded an auth method or a client certificate and ignored request
+  signing, though a signature names its key and proves possession of it on
+  each request, and `serving.signed()` already took it as the caller's
+  identity. A signed service had to add a bearer token, the weaker
+  credential, just to start. Signing now satisfies the requirement, in the
+  backend and in `remote doctor` (`identity.missing`).
+- **An async client no longer blocks the event loop on writes and actions.**
+  `AsyncHttpBackend` inherited `HttpBackend`'s synchronous methods, and the
+  generated client used them for `update()`, `delete()` and every action: a
+  blocking `requests` call inside the loop, outside the async transport, and
+  from a fake's async client a request to the real network. The async backend
+  now refuses synchronous calls with `AsyncOnly`, naming the method to await.
+- **A GET that fails with retries turned off no longer blames the method.**
+  With `REMOTE_MODEL_MAX_RETRIES = 0` the error said "GET is not idempotent"
+  and suggested an `Idempotency-Key`. It now says retries are off.
+- **Chained `.exclude()` and repeated `.filter()` no longer lose a
+  condition.** `.exclude(a=...).exclude(b=...)` against `RemoteFrameworkMixin`
+  left out neither: the mixin applied every `exclude__` parameter in one
+  `exclude(**all)`, which leaves out only the records matching all of them at
+  once. It now applies each on its own, which is what chained calls mean. And
+  `.filter(x__gt=5).filter(x__gt=1)` kept only the last value, since the
+  queryset stored conditions in a dict. The wire cannot carry either of the
+  two remaining cases, so both are now refused with `InvalidFilter`: a second
+  value for a filter already on the queryset, and `.exclude(a=..., b=...)` in
+  one call, which in the ORM means "not both at once".
+- **`count()` no longer downloads the table to count it.** It sends `limit=0`,
+  which DRF's `LimitOffsetPagination` reads as no limit at all, so
+  `RemoteFrameworkMixin` answered every row and the client counted them: the
+  right number, at the cost of the whole table. The mixin now paginates with
+  `RemoteLimitOffsetPagination`, where `limit=0` answers the count alone with
+  no rows and no `next` link (DRF's would point back at the same request).
+  Without a `limit` the answer is still every row: the client does not follow
+  `next` yet, so paging by default would truncate silently.
+- **A `Decimal` reaches the server exactly.** The request encoder turned it
+  into a float, which holds about 17 significant digits:
+  `Decimal('1234567890.1234567891')` was stored by a DRF `DecimalField` as
+  `1234567890.1234567000`, with no error. It now travels as a string, which is
+  how DRF sends one back and what its `DecimalField` reads exactly.
+- **Four filters no longer return the wrong rows against the library's own
+  server.** The client and `RemoteFrameworkMixin` with `dj-url-filter` read the
+  query string differently, and where they disagreed the answer was quietly
+  wrong rather than an error:
+  `.filter(id__in=[1, 2])` went out as `id__in=1&id__in=2`, and the server kept
+  the last value, returning only the rows matching 2 (the README's own
+  `sku__in=[...]` example did this); `.filter(id__in=[])` went out as no
+  parameter at all and returned every row; `.filter(last_login=None)` went out
+  as `last_login=null`, compared with the text `null` or dropped as invalid,
+  where the ORM means `IS NULL`; and on the server, `.exclude(id__in=[...])`
+  handed the ORM the comma-joined string, which it iterated character by
+  character, excluding nothing. The encoding now lives in
+  `remote_framework.querystring`: sequences travel comma-separated, equality
+  with `None` travels as `__isnull=true`, an empty `in` is answered empty
+  without a request, and the server's exclusion path splits `in` and `range`
+  as the inclusion path does. What cannot be encoded is refused with the new
+  `InvalidFilter` (a `ValueError`, like the ORM's own refusal): `None` with
+  any lookup but `exact`/`iexact`, and a value containing a comma inside a
+  sequence, which the server would split. `InvalidFilter` passes through every
+  layer as itself instead of being reported as a `RemoteConnectionError`.
+  A new end-to-end test runs `Model.objects` against the real mixin over a
+  real table, and compares each answer with the local ORM's.
 - **A refreshed credential is now the one that gets retried.** Authentication
   was applied once, before the retry loop. A request-level header wins over a
   session one, so after a 401 the backend refreshed the credential and then
@@ -63,6 +168,56 @@ what they are.
 
 ### Security
 
+- **Auth-method credentials rotate without a restart.** `token`, `basic`,
+  `jwt` and `oauth2` read their secrets once, when the backend was built, so
+  a rotated token or password reached a running service only with a
+  restart -- and a team that has to restart to rotate rotates less. They now
+  keep the reference and resolve it on each request, through its cache, as
+  request signing always did; they are still read once at build time, so a
+  missing secret fails at startup naming it. A reference in a model's
+  `remote_auth_config` no longer reaches the header as its `repr`.
+- **Credentials in URLs are redacted from every log record and exception
+  the library writes.** A token in a query string, or the signature of a
+  presigned URL followed through a redirect, was logged at debug on every
+  request, at warning on every retry and inside every connection error --
+  the texts that get pasted into issues. The password in `user:password@` and
+  every query parameter named like a credential (`token`, `api_key`,
+  `X-Amz-Signature`, `sig`, `code` ...) now read `***`;
+  `REMOTE_MODEL_REDACTED_QUERY_PARAMS` adds names, and
+  `remote_framework.logging.RedactingFilter` applies the rule to an
+  application's own handlers. Prose is never touched: only what follows `?`,
+  `&` or `;`. A deprecated service is named by host and port, never by a
+  netloc that could carry userinfo.
+- **Each remote model now has its own backend cache.** Django gives every
+  model that inherits `objects` from the abstract `RemoteModel` a shallow
+  copy of the manager, and the copy shared the dictionary of cached
+  backends. Every remote model in the process therefore shared one cache
+  under one key: the first model to build a backend lent it to all the
+  others, with its `remote_auth_config` -- its token -- and its timeouts. A
+  model whose token was meant for one service sent it to every other.
+  `RemoteManager.__copy__` now gives each copy its own cache and lock.
+- **Under the `internal` profile, traffic no longer leaves through the
+  environment's proxy.** A proxied connection never reaches the pinned
+  connection class: the proxy resolves the name and connects wherever it
+  likes, so with `HTTPS_PROXY` set -- often an accident of the base image --
+  the address pin and the rebinding protection silently stopped applying.
+  `internal` now sets `trust_env = False` on its session, and refuses a proxy
+  passed explicitly with a `ConfigurationError` instead of ignoring it.
+  `REMOTE_MODEL_TRUST_ENV_PROXIES = True` turns proxies back on;
+  `public` and `dev` behave as before. `remote doctor`'s `transport.proxy`
+  is now a note when the proxy is ignored and a warning naming the setting
+  when it is turned back on under `internal`. **Behaviour change:** a
+  deployment that relied on a proxy under `internal` has to set the setting.
+  `trust_env = False` also stops `requests` reading `.netrc`.
+- **A CA bundle in the environment no longer replaces the configured one.**
+  `requests` reads `REQUESTS_CA_BUNDLE` (and `CURL_CA_BUNDLE`) on every call
+  and lets it override `session.verify`, so wherever the variable was set --
+  corporate images, CI containers -- a private CA configured with
+  `REMOTE_MODEL_TLS_CA_BUNDLE` was ignored. Servers the private CA never
+  vouched for were accepted on the word of whatever the environment bundle
+  trusts, and servers it did vouch for were refused. The backend now passes
+  the trust store on every request. With no bundle configured, the
+  environment bundle still counts, as the stand-in for the system store.
 - **Short-lived service tokens, with the audience checked before they are
   sent.** `REMOTE_MODEL_AUTH_METHOD = 'service_token'` reads a token from a
   file the platform rotates, or from a callable. A token minted for the
@@ -168,6 +323,125 @@ what they are.
 
 ### Changed
 
+- **The documentation, README and package description say what the library
+  is: framework-agnostic.** They led with Django (first in every list, a
+  "Django model" beside the servers in the hero) as if it were the framework
+  the library was for. The core depends on no web framework; FastAPI, Flask,
+  Django, any ASGI or WSGI app and gRPC are served by one handler, and the
+  Django model and FastAPI dependencies are adapters for those frameworks'
+  idioms. The introduction now says so in a section of its own.
+- **The README is the package's page, and short.** It opened with a
+  hand-written `RemoteModel` and `mock_remote_model`, repeated a settings
+  table that had fallen behind `config.py`, and ran to 1,246 lines. It now
+  opens with a contract, serves, calls and tests it in a minute, lists what
+  production needs, and links the documentation for the rest. Its examples
+  run in `tests/test_docs.py`, and its links are absolute, since PyPI shows
+  it away from the repository.
+- **`mock_remote_model()` warns that it is leaving** (`DeprecationWarning`,
+  pointing at the test that called it), as the testing guide already said:
+  it interprets filters itself, so a test can pass against behaviour the
+  service does not have. `fake()` replaces it; it is removed in 0.6.0.
+- **The distribution is `remote-framework`**, and the repository
+  `joegsuero/remote-framework`. `django-remote-framework` no longer described
+  a library that serves FastAPI, Flask and gRPC as much as Django; it was
+  never published under either name, so nothing installed breaks. The import
+  name is `remote_framework`, as before, and every `pip install` hint in an
+  error message names the new distribution.
+- **A hand-written `RemoteModel` whose `REMOTE_SERVICES` section is gRPC**
+  is refused with the reason (it speaks HTTP; declare it with `contract=`),
+  instead of failing on the first request.
+- **`fake().attach()`** serves a model declared with `contract=` at the
+  versioned path its endpoint carries, and one written by hand as before.
+- **The generated client's `objects.create()`** checks the operation and
+  judges the values before the request, as `.create()` on the resource did;
+  `objects.get(pk=...)` alone fetches the record by its key.
+- **An action's implementation gets a deep copy of the record**, and
+  `MemoryStore` hands out and keeps deep copies. A nested value edited in
+  place inside a shallow copy reached the answer without being stored.
+- **A `Resource` used as a field's type** is refused with
+  `Field(ref='Categoria')` as the advice, now that a nested structure has its
+  own name (`Message`).
+
+- **Plaintext gRPC under a profile that requires TLS is refused when the
+  backend is built**, naming `grpcs://`. It used to be refused at the first
+  call, in words about an `http` URL nobody wrote.
+- **DRF scopes an `Idempotency-Key` by the key id that signed the request**
+  (`request.signed_by`), then by the authenticated user. Behind
+  `RemoteSignatureMiddleware` DRF has no user, so every caller shared one
+  scope (ADR-028).
+
+- **`idempotency_key` is a reserved field and parameter name**: the generated
+  client takes it as the write's key.
+
+- **`contract diff` judges a tighter `max_length` by the field, not the
+  resource.** A shorter `max_length` on a read-only field of a writable
+  resource was reported breaking, though no client writes it. It is now
+  compatible there, as the new constraints are (ADR-027).
+
+- `MemoryStore`'s `generate=` fills only what a create does not bring, so a
+  create hook can compute a read-only field. Whether such a field is filled at
+  all is checked by `ResourceHandler` when it is built (a create hook counts),
+  no longer by the store's constructor.
+- **`RemoteSettings` refuses a name the library does not read**, naming the
+  closest one. It used to drop it: `REMOTE_MODEL_SIGNNG_KEY` left requests
+  unsigned without a word. Nine settings read with a default at their call
+  site (the auth methods' credentials and options) are now declared as real
+  names in `config.READ_WITH_A_DEFAULT`.
+- `contract_router` puts its `dependencies` on each contract route instead
+  of the router, so the health route stays reachable by a probe.
+- The `User-Agent` is `remote-framework/<version>`; it read a setting,
+  `REMOTE_MODEL_VERSION`, that never existed.
+- A store whose `update()` takes no `expected` can no longer serve a resource
+  with actions: `ResourceHandler` refuses to build, rather than serve them
+  without the guarantee. On `DjangoStore`, an action's write is a
+  `QuerySet.update()` and no longer runs `save()` or its signals; `auto_now`
+  columns are still set.
+- **The generated server runs on a framework-free core (ADR-013).**
+  `remote_framework.handler.ResourceHandler` decides everything that is not
+  HTTP and not storage -- page sizes, what a write carries, wire forms, output
+  validation -- over a five-method `Store`; `MemoryStore` is the in-memory one
+  the fakes will use, and `remote_framework.server.DjangoStore` the queryset
+  one. The query string is read by `binding.rest.parse_list`, the inverse of
+  the client's encoder, with a property test sending random filters through
+  both. `serve()` is now a DRF `ViewSet` over the handler with the same
+  routes, statuses and errors; its existing tests pass unchanged. Dates in
+  filters are parsed with the standard library instead of `django.utils`.
+
+- **Django is now an extra: `pip install "remote-framework[django]"`.**
+  The contract, the HTTP client, the security and resilience layers and the
+  CLI work without it, and a service in another framework should not have to
+  install Django to call a Django one. **If you installed the package with no
+  extras and use `RemoteModel`, add `[django]`.** `[server]` pulls Django in
+  itself. Importing `remote_framework.models`, `.manager`, `.mixins` or
+  `.server` without what they need raises an `ImportError` naming the extra
+  to install. A CI step installs the bare wheel and checks the core works
+  there.
+
+- **The HTTP backend is three pieces now (ADR-010), with no change in
+  behaviour.** The REST binding -- URLs, list parameters, the page envelope --
+  is pure functions in `remote_framework.binding.rest`. The request policy --
+  retries, backoff, the circuit breaker, the deadline, the auth refresh,
+  redirect revalidation, spans and metrics -- is `remote_framework.pipeline`,
+  written once as a generator that asks for `Send` and `Sleep` effects
+  instead of performing them, so an asynchronous client can drive the same
+  policy. `requests` and `urllib3` are confined to
+  `backends.http_transport.RequestsTransport`, which translates network
+  failures into `TransportError` / `TransportTimeout`; `RemoteConnectionError`
+  is still chained to the library's original exception, and the retry
+  metric's `error.type` is still the library's type. The policy imports
+  without `requests`. `HttpBackend`'s constructor, methods and `session` are
+  unchanged.
+
+- **The HTTP client no longer needs Django to import.** The request body
+  encoder, `remote_framework.codec`, replaces the `DjangoJSONEncoder`
+  subclass in `utils/serializers.py`, whose single import made the whole
+  client -- `backends`, `query`, `testing` -- unimportable outside Django.
+  Every value keeps its wire form (tested against the old encoder); `Enum`
+  now travels as its value, and a value with no JSON form raises a
+  `TypeError` that says what to convert it to. Model instances and lazy
+  translation strings are still understood, without importing Django.
+  `remote_framework.utils.serializers` remains, as aliases.
+
 - **BREAKING: retries are limited to idempotent methods.** Every method was
   retried, `POST` included. A timeout after the server processed a write
   created a second resource — one order became two. `GET`, `HEAD`, `OPTIONS`,
@@ -217,6 +491,445 @@ what they are.
 
 ### Added
 
+- **A load benchmark**, `benchmarks/load.py`: the handler alone, then HTTP
+  and gRPC over loopback, from one and eight threads, signed and not, with
+  p50/p95/p99. Its numbers and how to read them are in the production guide;
+  `tests/test_benchmarks.py` keeps the script running.
+- **Project policy for a published package**: `SECURITY.md` (private
+  reporting through GitHub, supported versions, response time), Dependabot
+  for the dependencies and the actions, issue and pull-request templates,
+  and a versions-and-deprecations policy in the release guide.
+- **Authorization by caller, in the contract.** `class X(Resource,
+  callers=[...])` names the identities that may call every operation and
+  action of a resource; a mapping names them per operation (and must name
+  every one, with `'actions'` as the default for actions); `@action(callers=
+  [...])` narrows one action. Every door -- `serve()`, `contract_router`,
+  `wsgi_app`, `asgi_app`, `grpc_server` and `fake()` -- answers `401` to a
+  request it did not authenticate and `403` to a caller the contract does
+  not name, in the handler, before the record or the body is looked at. The
+  caller is the identity the door verified (the key id that signed, the user
+  DRF authenticated, `request.state.remote_caller` in FastAPI), kept in its
+  own context variable that never travels to the next service and is never
+  read from a header. Exported as `x-remote-callers` on each OpenAPI
+  operation, with its 401 and 403, and read back; `remote contract diff`
+  calls removing a caller or restricting an open operation breaking.
+  `fake(..., caller=...)` and `served.calling_as(...)` test it.
+- **Nonces and idempotency keys shared in Redis** (`redis` extra,
+  `remote_framework.redis`). `RedisNonceStore` and `RedisIdempotencyStore`
+  are the Django-cache stores over a four-call adapter: `SET NX EX` for an
+  atomic claim, JSON rather than pickle, two-second socket timeouts. Three
+  settings turn them on for every door: `REMOTE_MODEL_REDIS_URL` (a secret
+  reference is accepted), `REMOTE_MODEL_SIGNATURE_NONCE_STORE` and the new
+  `REMOTE_MODEL_IDEMPOTENCY_STORE`. A Redis that does not answer refuses the
+  request with `503` (`UNAVAILABLE` over gRPC) through
+  `SharedStoreUnavailable`: a signed request is never served without its
+  replay check, a keyed write never runs unprotected, and the URL never
+  appears in the error. `remote doctor` reports a Redis store without a URL or
+  without the package (critical), a password written into the URL (literal
+  secret) and a `redis://` URL to another host (traffic in clear). Tested
+  against fakeredis and, in CI, against a real Redis 7.
+- **A documentation site**, from `docs/guide/*.md`: a quickstart that runs as
+  written, contracts, serving, calling, testing, evolving contracts, a
+  production checklist, the release plan, a reference with every setting
+  (generated from `config.py`) and a page for AI agents. `python
+  docs/build.py` writes one self-contained `docs/site/index.html`, plus
+  `llms.txt`, `llms-full.txt` and each page as Markdown; `tests/test_docs.py`
+  fails when any of it is out of date, runs every runnable example in a fresh
+  interpreter, and checks every link between pages.
+- **Release automation**: a `v*` tag verifies the version, the suite and the
+  files, publishes to TestPyPI, installs from there, publishes to PyPI after a
+  reviewer approves (trusted publishing, no stored token), and creates the
+  GitHub release. `docs.yml` publishes the site to `gh-pages`.
+- **`fake()` checks its seed when it is built**: a record missing a field the
+  contract says is never null, or holding a value it rules out, is named by
+  resource, position and field. It used to be a 500 on the first read and a
+  line in a log.
+- **`MemoryStore` and `DjangoStore` take the `Resource` class**, as
+  `SQLAlchemyStore` already did, or its spec.
+- **`RemoteModel(contract=...)`: the Django model of another service's
+  resource, from its contract** (ADR-031). `class Existencia(RemoteModel,
+  contract=Inventario.Existencia)` gets a Django field per field of the
+  contract (`model_fields.django_field`: kind, null/blank, default, choices,
+  `editable`, a `Decimal` without invented precision, lists and messages as
+  `JSONField`), and its key, endpoint and service from it. It uses its
+  service's transport, gRPC included; its queryset is the generated client's,
+  so an undeclared filter or ordering is refused before the request; `save()`,
+  `objects.create()` and `delete()` check the operation and judge the
+  writable values before sending, and send only writable fields; `clean()`
+  gives a form the same problems field by field; each action is a method
+  (`existencia.reservar(cantidad=2)`); `objects.get(pk=...)` fetches by key
+  and a 404 is `Model.DoesNotExist`. A field, `pk_field`, `remote_endpoint`
+  or `remote_service` declared in the class body, or `managed = True`, is
+  refused when the module is imported.
+- **`remote_framework.E001`**: a hand-written `RemoteModel` with a
+  `primary_key=True` field is told to use `pk_field`, instead of Django's
+  `models.E026`.
+- **Messages: structures without identity in the contract** (ADR-030).
+  `class Linea(Message)` declares fields as a resource does, without a key or
+  operations. A message can be a field (`lineas: list[Linea]`, `envio:
+  Optional[Direccion]`), an action parameter, or what an action answers
+  (`-> Cotizacion`; the implementation returns it, or `(changes, message)`).
+  It is written whole, stored in a JSON column in its wire form, and judged
+  field by field everywhere a field is: the handler names the element and the
+  field (`element 1: cantidad: ...`), every answer is checked, and the
+  generated client judges before sending and answers instances of the
+  declared class. Exported to OpenAPI as a `components` schema with
+  `x-remote-message` and read back; a nested protobuf message, in the lock;
+  `contract diff` compares it field by field where it is used.
+- **A reference to another service** (ADR-029): `Field(ref='catalogo.Producto')`.
+  Checked for its spelling only (the other contract is not here), exported as
+  `x-remote-ref` and read back. This service's own name with a dot is refused;
+  `serve()` refuses a ForeignKey for one.
+- **Django 6.0 and 6.1** in the CI matrix (Python 3.12 and 3.13) and the
+  classifiers. The whole suite passed on 6.0.11 and 6.1.4 before the change.
+- **An `in` member with a comma** (H-17): a server generated from a contract
+  reads an `__in` parameter sent more than once as one member per occurrence,
+  unsplit, and the generated client (HTTP, async, gRPC) sends such a member
+  that way. A hand-written `RemoteModel` still refuses it: dj-url-filter
+  would keep the last parameter and answer with the wrong rows.
+- **Every server keeps the `Idempotency-Key` promise** (ADR-028, task 7.1).
+  A `create` or action sent again under the same key gets the first answer
+  without running again, on every door (DRF, ASGI, WSGI, FastAPI, gRPC by
+  metadata, `fake()`). Keys are scoped by resource, operation, record and
+  caller, tied to the body (another body is a 422), held while running (a
+  repeat is a 409) and released on failure. `remote_framework.idempotency`:
+  `MemoryIdempotencyStore` (per process, the default) and
+  `DjangoCacheIdempotencyStore`; each door takes `idempotency=True | False |
+  store`.
+- **The generated client takes the caller's key**: `create(...,
+  idempotency_key=...)` and any action, sync and async, over HTTP and gRPC.
+  With a key, the POST is retried after a network failure.
+- **Value constraints in the contract** (ADR-027): `Field(ge=, gt=, le=, lt=,
+  min_length=, pattern=)`, on fields and on action parameters
+  (`cantidad: Annotated[int, Field(ge=1)]`, or `cantidad: int = Field(ge=1,
+  default=1)`). One judge, `contract.constraint_problem`, used by the handler
+  on every write and action (400 by field), by the check of every answer, by
+  the generated client before sending (`RemoteValidationError` with no
+  request, `status_code=None`) and on a field's default and choices. Exported
+  to OpenAPI as `minimum`/`exclusiveMinimum`/`maximum`/`exclusiveMaximum`,
+  `minLength` and `pattern` (`x-remote-ge`... for a `Decimal`, which travels
+  as text), never on filter parameters, and read back. `contract diff` calls
+  a tighter constraint on a written field breaking. `Annotated[T, Field(...)]`
+  with any other metadata is refused: nothing would enforce it.
+- **`Field(read_only=True, initial=0)`** (ADR-027): what every create stores
+  in a field no client sends. The handler sets it before any hook;
+  `MemoryStore` needs no `generate=` for it and `serve()` no column default.
+  Exported as `x-remote-initial`.
+- **Write hooks** (ADR-026): `hooks={'Pedido': {'create': fn, 'update': fn,
+  'delete': fn}}` on every door and on `fake()`, run after the contract's
+  checks and before the store. A generator hook compensates: what follows its
+  `yield` runs after the write, or receives the exception if it failed.
+  `update`/`delete` hooks run in the same conditional cycle as actions.
+- **Another service's failure is answered, not a 500.** A generated-client
+  error escaping a hook or an action becomes this request's 400 (with the
+  other service's errors by field), 409, 503, 504 or 502.
+  `fastapi.install_error_handlers(app)` does the same for an app's own routes.
+- **gRPC, from the contract** (`[grpc]` extra, ADR-025). `grpc_server(...)` /
+  `grpc_handlers(...)` serve a contract over gRPC from the same stores and
+  handlers as the HTTP doors; `GrpcBackend` is the generated client's backend,
+  chosen by a `grpcs://`/`grpc://` url or `transport='grpc'` in
+  `REMOTE_SERVICES`. Messages are built in memory: no `protoc`. Datetimes
+  travel as `google.protobuf.Timestamp`; writes carry a field mask. The
+  backend is the HTTP backend with another transport, so retries, the
+  breaker, deadlines, auth, signing, traces and metrics are shared; the
+  destination is validated and the channel dials the approved address.
+  `grpc.health.v1` is answered without authentication.
+- `remote contract lock TARGET [--check]` writes the committed protobuf lock
+  (field numbers never change; a removed field's is reserved), and
+  `remote export --proto` the `.proto` for other languages.
+- `client(..., asynchronous=True)`, `client.backend_for()` and
+  `transport_of()`; `transport` and `protobuf_lock` in `REMOTE_SERVICES`.
+- `remote_framework.configure(**settings)` and `configure(from_env=True)`:
+  configure the library in a process without Django (FastAPI, Flask, a
+  worker), refusing unknown names and bad `REMOTE_SERVICES` sections at
+  startup. `config.settings_from_env()` reads each setting by its name, typed
+  by its declaration; JSON for `REMOTE_SERVICES`.
+- `remote_framework.fastapi.signed()`: the framework's HMAC signature as a
+  FastAPI dependency; the caller lands in `request.state.remote_caller`.
+- `objects.search(...)` on the generated client, for `searchable` fields.
+- `GET <mount>/_health` on every door (DRF, ASGI, WSGI, FastAPI), answered
+  without authentication for liveness probes; `ping()`/`aping()` on the
+  generated client.
+- `Conflict` (409) in `remote_framework.handler`, and `expected=` on
+  `Store.update` of `MemoryStore`, `SQLAlchemyStore` and `DjangoStore`.
+  `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3).
+- `aupdate()`, `adelete()`, `aact()` and `a<action>()` on the generated
+  client (`await pedidos.Pedido.acancelar(7)`).
+- `backend.act(model, pk, action, params)` and `aact(...)`: how an action
+  travels belongs to the backend, so one on another transport implements
+  that method instead of URLs.
+- `AsyncOnly` (a `TypeError`), raised by a synchronous call on an async-only
+  backend and passed through the queryset untouched.
+- **FastAPI support (ADR-023).** `remote_framework.fastapi.contract_router(service,
+  stores, dependencies=[...])` serves a contract as an `APIRouter` whose routes
+  are FastAPI's own -- its `Depends` authenticate them and `/docs` describes
+  each one as `remote export --openapi` does, schemas inlined -- while the
+  work is `ContractApp`'s, as in the ASGI and WSGI doors: Pydantic validates
+  nothing, so a FastAPI server cannot accept what a Django one refuses. With
+  no `dependencies`, `anonymous=True` has to be said or the router is not
+  built. Links carry whatever the router is mounted under, counted from the
+  end of the URL, so a prefix that itself holds `/v1/` works.
+  `remote_client(service)` is a dependency giving the service's async client;
+  `close_clients()` closes them from the lifespan. `fastapi` extra. Two more
+  rows in the conformance suite: FastAPI over memory and over SQLAlchemy.
+- **A store over SQLAlchemy (ADR-022).**
+  `remote_framework.sqlalchemy_store.SQLAlchemyStore(resource, table, engine)`
+  serves a contract from a SQLAlchemy Core table, for FastAPI or Flask without
+  Django (`sqlalchemy` extra). Its answers are the Django ORM's -- `exclude`
+  keeps NULLs, text lookups escape their wildcards -- date-times in a column
+  without time zone are stored and read as UTC, lists live in a JSON column,
+  and a duplicate in a unique column is a 400. What the table cannot honour
+  is refused when the store is built. Two more rows in the conformance suite:
+  ASGI and WSGI over SQLAlchemy.
+
+- **Concurrent calls, and the context carried into threads and queues
+  (ADR-021).** `remote_framework.concurrency.fan_out(*calls)` runs callables
+  in threads, each under a copy of the caller's context -- deadline, tenant,
+  correlation id, trace -- and raises the first error once all have
+  finished; `gather()` is the async counterpart. `capture()` turns the
+  context into a JSON-safe dict for a task queue, without the backend
+  overrides and extra headers that can hold credentials, and `restore()`
+  installs it in the worker, re-anchoring the deadline on the worker's clock.
+
+- **An asynchronous HTTP backend (ADR-020).**
+  `remote_framework.backends.async_http.AsyncHttpBackend` drives the same
+  request policy with `drive_async` over `httpcore` (the new `async` extra):
+  `alist`, `aget`, `acreate`, `aupdate`, `apatch`, `adelete`, `arequest`. A
+  network backend of its own dials the address the validator approved and a
+  stream of its own checks the peer's SPIFFE ID after the handshake, before
+  the request is written; tested against real sockets and TLS handshakes. It
+  never uses a proxy. `RemoteQuerySet` gains Django's async names -- `async
+  for`, `acount`, `aget`, `afirst`, `aexists`, `acreate` -- and the generated
+  client checks the contract before an awaited request too. `Fake` gains
+  `async_backend()` and `async_client()`.
+
+- **Deprecation (ADR-019).** `Field(deprecated='use x')` travels in OpenAPI
+  (`deprecated: true` plus the reason) and makes the generated client warn
+  once per process when the field is filtered, ordered or written.
+  `@service(..., deprecated=..., sunset='YYYY-MM-DD')` makes the doors and
+  `serve()` answer with `Deprecation: true` and an RFC 8594 `Sunset`, and the
+  HTTP backend logs and warns once per host when it sees them. **`remote
+  contract diff` now fails on removing a field that was never deprecated,
+  even across a major version**; deprecating it first is what makes the
+  removal pass.
+
+- **Actions: operations that are not CRUD (ADR-018).** `@action(idempotent=...)`
+  on a method of a resource declares `POST .../{pk}/<name>/`; its annotated
+  parameters are the body and it returns the record or nothing. A server
+  (`serve`, `asgi_app`, `wsgi_app`, `fake`) takes `actions={'Pedido':
+  {'cancelar': fn}}`, where `fn(record, **params)` returns the changes to
+  store, and refuses to start if one is missing. The generated client calls
+  `catalogo.Pedido.cancelar(pk, ...)` and sends an `Idempotency-Key` only for
+  idempotent actions, which is what makes them retryable. OpenAPI carries
+  them (`x-remote-idempotent`), and `contract diff` knows which changes to an
+  action break callers.
+
+- **References between resources (ADR-017).** `categoria: int =
+  Field(ref='Categoria')`: the service checks the target is one of its
+  resources and that its key has the field's type. It travels as the key,
+  never nested. `serve()` accepts a `ForeignKey` serving a reference --
+  read, written, filtered and ordered by its key column, not by the related
+  model's ordering -- and still refuses any other relation. OpenAPI carries
+  it as `x-remote-ref`; pointing a reference at another resource is a
+  breaking change.
+
+- **Enumerations and lists in the contract (ADR-016).** `Literal['a', 'b']`
+  or an `Enum` (reduced to its values, text or integers only) gives
+  `FieldSpec.choices`: filtered by equality only, a default among them, a
+  value outside them refused on write, on filter and on output. `list[int]`
+  gives `FieldSpec.many`: never filtered, searched or ordered, elements never
+  null, stored by `DjangoStore` in a `JSONField` in wire form so that lists of
+  decimals or dates survive JSON. OpenAPI writes `enum` (with `null` for a
+  nullable one) and `type: array`, and reads both back. `contract diff`: a
+  removed choice, choices imposed on a free field, and a value turned into a
+  list or back are breaking; an added choice is compatible.
+
+- **The client a contract generates: `remote_framework.client.client`
+  (ADR-015).** `client(Catalogo).Producto.objects.filter(...)` with the ORM's
+  query API, plus `get(pk)`, `create`, `update` and `delete`, configured from
+  `REMOTE_SERVICES[name]`, and without Django. Records are instances of the
+  resource class the contract declares, with values in their contract types
+  (`Decimal`, offset-aware `datetime`, `UUID`). A filter, ordering or
+  operation the contract does not allow raises `InvalidFilter` before any
+  request. `Resource` subclasses can now be instantiated, as records with
+  exactly their declared fields; their `repr` shows the key only.
+  `Fake.client()` returns one over the fake.
+
+- **Fakes generated from the contract: `remote_framework.testing.fake`.** The
+  `ResourceHandler` over a `MemoryStore`, reached through the client's real
+  `HttpBackend` with an in-process transport: it refuses what the server
+  refuses, receives filters exactly as the client encodes them, records every
+  call, and passes the conformance suite as one more row. As a context
+  manager it attaches to every `RemoteModel` declaring the service's
+  `remote_service`. `MockBackend` and `mock_remote_model` stay for one
+  version.
+
+- **ASGI and WSGI doors (ADR-014).** `remote_framework.asgi.asgi_app` and
+  `remote_framework.wsgi.wsgi_app` serve a contract over any `Store`, for
+  FastAPI, Starlette, Flask or a bare server, through a shared
+  `serving.ContractApp`: the binding's routes, a 405 with `Allow`, the same
+  400/404/500 answers as `serve()`, and an unexpected error as a generic 500
+  and a log line. A door refuses to start without `authenticate=` or an
+  explicit `anonymous=True`; `serving.signed()` verifies request signatures
+  over the full path, mount point included. Each request runs under the
+  caller's deadline (capped by `REMOTE_MODEL_DEADLINE`), correlation id
+  (echoed) and trace; identity headers count only when trusted. A
+  conformance suite (`tests/conformance/`) sends the real client to DRF,
+  ASGI and WSGI over Django and memory, and requires the same answers.
+
+- **Pagination is part of the contract, and the client follows the pages
+  (ADR-012).** `class X(Resource, page_size=50, max_page_size=500)`; 100 and
+  1000 by default. The generated server pages every answer: without a
+  `limit`, `page_size` records; a `limit` above `max_page_size` is cut down,
+  with `next` saying there is more. `HttpBackend.list` keeps asking until its
+  `limit`, until the server stops saying `next`, or until `count` rows have
+  been seen -- each page with its own parameters and a larger `offset`, never
+  by following the `next` URL, which a compromised service could point at an
+  internal host. The exported `limit` parameter carries `default` and
+  `maximum`; lowering `max_page_size` is a breaking change.
+
+- **The contract says what a write requires (ADR-011).** `Field(read_only=True)`
+  for what the server sets, `Field(default=...)` for what a create that omits
+  the field stores, validated strictly against the field's type. A field is
+  required on create when it is writable, never null and has no default
+  (`FieldSpec.required`). **The primary key is read-only by default**: the
+  server assigns it unless `Field(pk=True, read_only=False)`. The OpenAPI
+  export moves to binding 2: `X.Create`, `X.Write` (PUT) and `X.Patch` replace
+  the single `X.Write`, with `required`, `default` and `readOnly`; binding-1
+  documents still import. `remote contract diff` reports a newly required
+  field, a field turned read-only and a removed or changed default as
+  breaking. `serve()` builds its serializer from the contract instead of the
+  model, ignores read-only fields a client sends, never moves a record to
+  another key on update, and refuses to start where the model contradicts
+  the contract. A default on a resource without `create` or `update` is
+  refused.
+
+- **Per-service configuration: `REMOTE_SERVICES`.** One section per service
+  the process calls, keyed by the service's name; each key is an existing
+  setting, lower-case and without the prefix, plus `url` and `profile`. A
+  model picks its section with `remote_service = 'catalogo'`. Unset keys come
+  from the global settings, so nothing that exists changes. A misspelt key
+  raises `ConfigurationError` -- ignored, it would leave the global value in
+  force, and for a signing key that is another service's -- and a model whose
+  service has no section refuses to build. Auth methods now read their
+  credentials from the backend's settings (`BaseAuth(settings=...)`) instead
+  of always from the global ones. `remote doctor` audits each service
+  (`services.malformed`, findings prefixed `[service]`) and warns when one
+  credential is inherited by several destinations
+  (`services.shared-credential`). ADR-009.
+
+- **A DRF server generated from the contract** (`remote_framework.server`):
+  `urlpatterns = [path('api/', include(serve(Catalogo,
+  Producto=Producto.objects.all())))]`. Each resource is served where the
+  binding puts it, with the operations it declares and a 405 for the rest.
+  The query string of `list` is read exactly as the exported document
+  declares it -- both use `openapi.filter_parameters()` -- so the per-lookup
+  whitelist the contract promises is finally enforced; an undeclared,
+  repeated or ill-typed parameter is a 400 naming what can be used, where the
+  mixin ignores an unknown one and a filter nobody applied looks like an
+  empty result. `dj-url-filter` is not used. Every answer to `list` is a page;
+  without a `limit` it holds every row, since the client does not follow
+  `next` yet. **Output validation:** every record is checked against the
+  contract before it is sent (`remote_framework.wire`), and one that breaks
+  it is a 500 plus a log line naming the resource, the record and the field,
+  never the value. The wire form wins over the project's DRF settings: a
+  `Decimal` is a string and dates are ISO 8601 whatever
+  `COERCE_DECIMAL_TO_STRING` or `DATETIME_FORMAT` say. What a write requires,
+  and a `Decimal`'s precision, come from the model. `serve()` refuses to start
+  on anything it could not honour -- a missing queryset, a field that is not a
+  model column of a compatible type, a NULL column for a field that is never
+  null, a column longer than the contract's `max_length`, a key that is not
+  unique, date-times without `USE_TZ` -- all reported at once. Without Django
+  REST framework the import names the `server` extra. The library's own
+  client, pointed at a generated server, gets the local ORM's answer for
+  every query of the oracle test. Decisions in
+  `.context/decisions/ADR-008-servidor.md`.
+- **`remote contract diff OLD NEW`: failing CI on a breaking change**
+  (`remote_framework.contract_diff`). It compares two versions of a contract
+  -- each an exported `.json` or a `module:Class` -- and sorts every difference
+  into breaking or compatible for a client built against the old one. Removing
+  a resource, an operation, a field, a lookup, a search or an ordering breaks
+  it, and so does changing a type, letting a field become null or identifying
+  records by another field; a shorter `max_length` and a field that no longer
+  takes null break only a resource that accepts writes. Adding or loosening
+  anything is compatible. A breaking change within one version exits 1 and
+  says what to do (undo it, or publish the next version and keep serving this
+  one); in a new major version the same changes are expected and exit 0.
+  Anything that prevents comparing -- an invalid contract, an unreadable
+  document, two different services, versions the wrong way round -- exits 2,
+  so that 1 only ever means a breaking change. `--json` for tooling. The rules
+  and why are in `.context/decisions/ADR-007-cambios-incompatibles.md`.
+- **Reading an exported document back into its contract**
+  (`remote_framework.openapi.from_openapi`, `loads`). Exact:
+  `from_openapi(to_openapi(spec)) == spec` for every valid contract, which the
+  tests check on 300 contracts drawn at random over every type, lookup,
+  capability and subset of operations. Prose (descriptions, summaries,
+  operation ids, tags) is not read, so it can be edited by hand; everything
+  that is contract has to follow the binding, and every place that does not is
+  reported at once, as a `ContractError` naming where in the document. Only
+  documents written under the binding (`x-remote-binding: 1`) are read: a
+  foreign document with other paths or pagination would become a contract
+  describing a service the client cannot talk to, and the contract cannot yet
+  express those differences. This is what `remote contract diff` will compare
+  a committed export with. Decisions in
+  `.context/decisions/ADR-006-importar-openapi.md`.
+  Two changes make the import exact. The exported resource schema names its
+  primary key (`x-remote-primary-key`), which was only implied by the item
+  path, and a resource with neither `get`, `update` nor `delete` has none.
+  And **a contract now refuses a filterable, searchable or orderable field on
+  a resource without `list`**: those only ever apply to `list`, so they were
+  promises nothing could keep, and ones an export could not carry.
+- **`remote export --openapi`: the contract as an OpenAPI 3.1 document**
+  (`remote_framework.openapi`). It writes down the REST binding -- how a
+  contract travels over HTTP -- in the form code generators, gateways and API
+  catalogues read, and it is the specification the server generated from a
+  contract will have to meet. Paths are `/v1/productos/` and
+  `/v1/productos/{id}/`, the rule `RemoteModel` already uses for an endpoint;
+  `list` answers a page; each allowed lookup is a query parameter, with an
+  `exclude__` twin, and `in` is one comma-separated parameter; a `Decimal` is a
+  string, a `datetime` is RFC 3339 with its offset, a nullable field is
+  `[type, "null"]`. Answers require every declared field and stay open to
+  fields added later; writes require nothing the contract does not say. The
+  same contract gives the same bytes, so the file can be committed and diffed.
+  The command imports `module:Class` from the working directory (which the
+  console script, unlike `python -m`, does not put on the path) and exits 1
+  for an invalid contract and 2 for a usage error. Tests check the document
+  with the reference validator (`openapi-spec-validator`, a new test
+  dependency), against every parameter the client's encoder can send, and
+  against a record serialised by DRF. The rules and why are in
+  `.context/decisions/ADR-005-openapi.md`.
+- **The contract, in memory** (`remote_framework.contract`) — the first step of
+  Phase 3. A service is declared once, with `@service(name=..., version=...)`
+  around `Resource` classes whose annotated attributes are fields and whose
+  `Field(...)` gives them options: `pk`, `filterable`, `searchable`,
+  `orderable`, `max_length`. `contract_of()` returns the contract as frozen,
+  comparable, hashable specs (`ServiceSpec`, `ResourceSpec`, `FieldSpec`)
+  that validate themselves, so a contract built with no class behind it --
+  from an OpenAPI document, for a diff -- obeys the same rules. Nothing is
+  derived from it yet: no server, client, schema or fakes.
+  It is a whitelist in every direction. `filterable=True` allows `exact` and
+  `in` only; range and text lookups must be named, and are checked against the
+  field's type (`isnull` only on an `Optional` field). A resource is read-only
+  unless its class header says otherwise
+  (`class Producto(Resource, operations=['list', 'get', 'create'])`). Types
+  come from a closed vocabulary -- `bool`, `int`, `float`, `Decimal`, `str`,
+  `date`, `datetime`, `UUID`, alone or `Optional` -- because each has one JSON
+  form, an OpenAPI type and a protobuf equivalent; relations, lists, enums and
+  dicts are refused for now.
+  A declaration is checked when it is imported, and every problem in it is
+  reported at once as a `ContractError`. It refuses field names containing
+  `__` or ending in `_` (they would split wrongly at the lookup separator),
+  non-ASCII names, and names that share the query string with the filters
+  (`limit`, `offset`, `ordering`, `search`, `format`, `exclude`) or are taken
+  (`pk`, `objects`); a primary key that is missing, doubled, nullable or not
+  `int`/`str`/`UUID`; a `Field` with no annotation, a plain default, a stray
+  constant or a Django-style `class Meta`, rather than ignoring them; resource
+  inheritance, a service that inherits from another class (it would silently
+  drop the parent's resources), a resource under an alias, and a resource
+  claimed by two services. Rejected values are named by type, never echoed.
+  The module imports nothing from Django: a test proves it declares a service
+  with `django` made unimportable. The decisions are recorded in
+  `.context/decisions/ADR-004-contrato.md`.
 - **Secret providers** (`remote_framework.secret`). A setting that holds key
   material can now hold a reference to it -- `EnvSecret`, `FileSecret`,
   `VaultSecret` (KV v1/v2 over Vault's HTTP API, no client library) or
@@ -383,7 +1096,31 @@ what they are.
   installs the built wheel into a clean environment.
 - `CHANGELOG.md` and `CONTRIBUTING.md`.
 
+### Tests
+
+- **The suite no longer depends on the machine's proxy.** With `HTTPS_PROXY`
+  set, `requests` sent the requests to the local TLS test servers through the
+  proxy and fourteen mTLS tests failed. An autouse fixture clears the proxy
+  and CA variables `requests` reads from the environment before every test.
+- **The framework-free core is checked, not assumed.**
+  `tests/test_core_boundary.py` classifies every module of the package as
+  core, not-yet-core or Django, and imports each one in an interpreter where
+  Django, DRF and `dj-url-filter` cannot be imported. A core module that
+  starts needing a framework fails the suite; a not-yet-core module that
+  stops needing one has to move to core. Today: 24 core, 16 not yet, 5 Django.
+
 ### Removed
+
+- `ProtobufBackend` and the `'protobuf'` backend name: a stub that could not
+  work under a REST-shaped `RemoteModel`. gRPC is `GrpcBackend` (ADR-025).
+- **`auth_method='session'`.** It never worked: it built a Django
+  `SessionStore` and asked it for HTTP headers, raising `AttributeError`
+  before the first request. Asking for it now raises `RetiredAuthMethod` (an
+  `AuthError` and a `ConfigurationError`), whose message names the
+  replacements: `service_token`, request signing or a client certificate.
+  `remote doctor` reports it as critical under the same code as before,
+  `auth.session-unusable`, and no longer also as an unknown method. Removing
+  it also takes `django.contrib.sessions` out of `backends.auth`.
 
 - **The phantom GraphQL backend.** It was registered in the factory as an
   available backend, but the module never existed, so `get_backend('graphql')`

@@ -1,19 +1,17 @@
 """Authentication method registry.
 
 Concrete auth classes are imported on demand, not at package import time.
-That keeps optional dependencies optional: ``jwt`` auth needs PyJWT and
-``session`` auth needs ``django.contrib.sessions``, and neither should be
-required by an install that only ever uses token auth.
+That keeps optional dependencies optional: ``jwt`` auth needs PyJWT, which an
+install that only ever uses token auth should not require.
 """
 
 import importlib
 
 from ...config import SETTINGS
 from .base import BaseAuth
-from .exceptions import AuthError
+from .exceptions import AuthError, RetiredAuthMethod
 
 _AUTH_METHODS = {
-    'session': '.session.SessionAuth',
     'token': '.token.TokenAuth',
     'basic': '.basic.BasicAuth',
     'jwt': '.jwt.JWTAuth',
@@ -25,13 +23,26 @@ _AUTH_METHODS = {
 #: Lazily re-exported names, so ``from ...auth import TokenAuth`` keeps working
 #: without importing every auth module up front.
 _LAZY_EXPORTS = {
-    'SessionAuth': '.session',
     'TokenAuth': '.token',
     'BasicAuth': '.basic',
     'JWTAuth': '.jwt',
     'ServiceTokenAuth': '.service_token',
     'OAuth2Auth': '.oauth',
     'NoAuth': '.base',
+}
+
+
+#: Methods that were removed, and what to use instead. Kept apart from "not
+#: registered" so the error says it was a decision, not a misspelling.
+RETIRED_AUTH_METHODS = {
+    'session': (
+        "auth_method 'session' was removed in 0.4.0. It never worked: it "
+        "built a Django SessionStore and asked it for HTTP headers, and a "
+        "browser session cookie is not an identity one service should present "
+        "to another anyway. Use 'service_token' with an audience, request "
+        "signing (REMOTE_MODEL_SIGNING_KEY), or a client certificate "
+        "(REMOTE_MODEL_TLS_CLIENT_CERT)."
+    ),
 }
 
 
@@ -51,6 +62,8 @@ def get_auth_class(method_name=None):
     if method_name is None:
         method_name = SETTINGS.get_value('REMOTE_MODEL_AUTH_METHOD', 'none')
 
+    if method_name in RETIRED_AUTH_METHODS and method_name not in _AUTH_METHODS:
+        raise RetiredAuthMethod(RETIRED_AUTH_METHODS[method_name])
     if method_name not in _AUTH_METHODS:
         raise AuthError(
             f"Authentication method '{method_name}' is not available. "
@@ -68,7 +81,11 @@ def get_auth_method(method_name=None, **kwargs):
     """Return a configured auth *instance* for ``method_name``."""
     auth_class = get_auth_class(method_name)
     try:
-        return auth_class(**kwargs)
+        auth = auth_class(**kwargs)
+        checking = getattr(auth, 'check_credentials', None)
+        if checking is not None:
+            checking()
+        return auth
     except AuthError:
         raise
     except Exception as e:
@@ -97,7 +114,7 @@ def __getattr__(name):
 
 
 __all__ = [
-    'AuthError', 'BaseAuth',
+    'AuthError', 'BaseAuth', 'RetiredAuthMethod', 'RETIRED_AUTH_METHODS',
     'get_auth_class', 'get_auth_method',
     'register_auth_method', 'get_available_auth_methods',
     *_LAZY_EXPORTS,

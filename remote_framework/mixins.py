@@ -7,10 +7,18 @@ vector (ordering by an unindexed column). ``User.password`` was exposed as a
 filterable, orderable field.
 """
 
-from django.core.exceptions import ImproperlyConfigured
-from django.utils.functional import cached_property
-from rest_framework import filters
-from rest_framework.pagination import LimitOffsetPagination
+try:
+    from django.core.exceptions import ImproperlyConfigured
+    from django.utils.functional import cached_property
+    from rest_framework import filters
+    from rest_framework.pagination import LimitOffsetPagination
+except ImportError as error:  # pragma: no cover - depends on the extras
+    raise ImportError(
+        "remote_framework.mixins exposes a model with Django REST framework, "
+        "which needs Django and DRF. Install the server extra: "
+        "pip install 'remote-framework[server]'") from error
+
+from .querystring import SEQUENCE_LOOKUPS, SEQUENCE_SEPARATOR
 
 try:
     from url_filter.integrations.drf import DjangoFilterBackend
@@ -29,6 +37,44 @@ SENSITIVE_FIELD_FRAGMENTS = (
 
 #: Never exposed: identity plumbing the client addresses by URL, not by filter.
 ALWAYS_EXCLUDED_FIELDS = ('id', 'pk')
+
+
+class RemoteLimitOffsetPagination(LimitOffsetPagination):
+    """``LimitOffsetPagination`` in which ``limit=0`` asks for the count alone.
+
+    ``RemoteQuerySet.count()`` sends ``limit=0``. DRF reads a limit that is not
+    positive as no limit at all and answers every row, unpaginated, so counting
+    a table meant downloading it. The count came out right, which is why
+    nobody noticed.
+
+    Without a ``limit`` the answer is still every row, unpaginated: the
+    client follows ``next`` now (ADR-012), but paging by default would change
+    what an existing mixin server answers. The generated server pages always.
+    """
+
+    def get_limit(self, request):
+        if self._asks_for_the_count(request):
+            return 0
+        return super().get_limit(request)
+
+    def get_next_link(self):
+        # An empty page has nothing after it. The parent's link would point
+        # back at this very request, and a client following it would loop.
+        if self.limit == 0:
+            return None
+        return super().get_next_link()
+
+    def get_previous_link(self):
+        if self.limit == 0:
+            return None
+        return super().get_previous_link()
+
+    def _asks_for_the_count(self, request):
+        value = request.query_params.get(self.limit_query_param)
+        try:
+            return value is not None and int(value) == 0
+        except ValueError:
+            return False
 
 
 def _is_sensitive(field_name):
@@ -53,10 +99,10 @@ class RemoteFrameworkMixin:
     Features:
     - Explicit whitelist for filtering, searching and ordering.
     - Exclusion filters via the ``exclude__`` prefix in query parameters.
-    - Standardised LimitOffset pagination.
+    - LimitOffset pagination, where ``limit=0`` answers the count alone.
     """
 
-    pagination_class = LimitOffsetPagination
+    pagination_class = RemoteLimitOffsetPagination
 
     #: The whitelist. Every capability below falls back to it.
     remote_fields = None
@@ -187,12 +233,30 @@ class RemoteFrameworkMixin:
                 # an unrecognised query parameter.
                 continue
 
-            exclude_params[lookup] = self._normalize_value(value)
+            exclude_params[lookup] = self._exclusion_value(lookup, value)
 
-        if exclude_params:
-            queryset = queryset.exclude(**exclude_params)
+        # One exclude() per parameter: each leaves out the records matching it,
+        # which is what chained .exclude() calls mean on the client. A single
+        # exclude(**all) would leave out only the records matching all of them
+        # at once, and `.exclude(a).exclude(b)` came back with neither removed.
+        for lookup, value in exclude_params.items():
+            queryset = queryset.exclude(**{lookup: value})
 
         return queryset
+
+    @classmethod
+    def _exclusion_value(cls, lookup, value):
+        """The value of one ``exclude__`` parameter, read as the ORM needs it.
+
+        dj-url-filter splits ``in`` and ``range`` on commas on the inclusion
+        path, and this path has to do the same. Handed ``'1,2'`` as it came,
+        ``exclude(id__in='1,2')`` iterates the string character by character
+        and excludes nothing.
+        """
+        if lookup.rsplit('__', 1)[-1] in SEQUENCE_LOOKUPS:
+            return [cls._normalize_value(part)
+                    for part in value.split(SEQUENCE_SEPARATOR)]
+        return cls._normalize_value(value)
 
     @staticmethod
     def _normalize_value(value):

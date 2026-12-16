@@ -1,0 +1,234 @@
+# Contracts
+
+A contract is a class decorated with `@service`, holding one `Resource`
+subclass per resource. It is validated when the module is imported: a
+contract that contradicts itself raises `ContractError` naming every problem,
+so a mistake never reaches a request.
+
+```python run
+import datetime
+import enum
+from decimal import Decimal
+from typing import Annotated, Literal, Optional
+
+from remote_framework import Field, Message, Resource, action, contract_of, service
+
+
+class Address(Message):
+    street: str = Field(min_length=1)
+    postcode: Optional[str] = Field(default=None, pattern=r"^[0-9]{5}$")
+
+
+class Line(Message):
+    product: int = Field(ref="catalog.Product")      # a key of another service
+    quantity: int = Field(ge=1)
+
+
+class Quote(Message):
+    total: Decimal
+    lines: list[Line]
+
+
+class Channel(enum.Enum):
+    WEB = "web"
+    STORE = "store"
+
+
+@service(name="orders", version="v1")
+class Orders:
+    class Customer(Resource, operations=["list", "get", "create"]):
+        id: int = Field(pk=True)
+        email: str = Field(max_length=200, filterable=True)
+
+    class Order(Resource, operations=["list", "get", "create"],
+                page_size=50, max_page_size=200):
+        id: int = Field(pk=True)
+        customer: int = Field(ref="Customer", filterable=True)    # same service
+        channel: Channel = Field(filterable=True)
+        lines: list[Line]
+        shipping: Optional[Address] = Field(default=None)
+        tags: list[str] = Field(default=[])
+        total: Decimal = Field(read_only=True, orderable=True)
+        status: Literal["confirmed", "cancelled"] = Field(read_only=True,
+                                                          initial="confirmed",
+                                                          filterable=True)
+        placed: datetime.datetime = Field(read_only=True, orderable=True,
+                                          filterable=["gte", "lt"])
+
+        @action(idempotent=True)
+        def cancel(self, reason: Annotated[str, Field(max_length=200)] = "") -> "Order": ...
+
+        @action()
+        def quote(self) -> Quote: ...
+
+
+spec = contract_of(Orders)             # the frozen description every tool reads
+assert spec.resource("Order").field("total").read_only
+assert [m.name for m in spec.messages] == ["Line", "Address", "Quote"]
+```
+
+## Services and resources
+
+`@service(name=..., version=...)` names the service and its major version.
+The name picks the caller's `REMOTE_SERVICES` section; the version is part of
+every URL and of the protobuf package. Add `deprecated="use v2"` and
+`sunset="2027-06-30"` to announce a version's retirement: every answer then
+carries `Deprecation` and `Sunset` headers, and clients log a warning once
+per host.
+
+A `Resource` declares:
+
+| Option | Default | Meaning |
+|:--|:--|:--|
+| `operations=[...]` | `["list", "get"]` | Any of `list`, `get`, `create`, `update`, `delete`. Everything else is a 405 |
+| `page_size=` | `100` | Records per `list` page |
+| `max_page_size=` | `1000` | The most a client may ask for in one page |
+
+A resource is served at `/<version>/<name lower-cased>s/`, so `Order` is at
+`/v1/orders/` and one record at `/v1/orders/{id}/`. The path is derived,
+not English: `Category` is at `/v1/categorys/`.
+
+## Fields
+
+A field is an annotation, with a `Field(...)` for anything beyond its type.
+
+| Type | Lookups it can allow | In Django |
+|:--|:--|:--|
+| `bool` | `exact`, `in` | `BooleanField` |
+| `int`, `float`, `Decimal` | `exact`, `in`, `gt`, `gte`, `lt`, `lte` | `BigIntegerField`, `FloatField`, `DecimalField` |
+| `str` | `exact`, `in`, `contains`, `icontains`, `startswith`, `endswith` | `CharField` / `TextField` |
+| `datetime.date`, `datetime.datetime` | `exact`, `in`, `gt`, `gte`, `lt`, `lte` | `DateField`, `DateTimeField` |
+| `uuid.UUID` | `exact`, `in` | `UUIDField` |
+| `Literal[...]`, an `Enum` | `exact`, `in` | a field with `choices` |
+| `list[T]` | none | `JSONField` |
+| a `Message` | none | `JSONField` |
+
+`Optional[T]` makes a field nullable and adds `isnull` to what it may allow.
+
+| `Field(...)` option | Meaning |
+|:--|:--|
+| `pk=True` | The key. Read-only (the server assigns it) unless `read_only=False` |
+| `filterable=True` | Equality only: `exact` and `in` |
+| `filterable=["lt", "gte"]` | Exactly these lookups. Ranges and text lookups are never implied: `startswith` on a secret is an oracle for it |
+| `searchable=True` | Included in `.search("...")`. Text only |
+| `orderable=True` | May order a `list` |
+| `max_length=` | For text; the server refuses a longer value |
+| `ge=`, `gt=`, `le=`, `lt=` | Bounds, checked on every write, every answer, and by the client |
+| `min_length=`, `pattern=` | For text, the same way |
+| `default=` | Used when a create leaves the field out. Makes it optional on create |
+| `read_only=True` | The server's to set; ignored in a write |
+| `initial=` | Where a read-only field starts on create |
+| `ref="Customer"` / `ref="catalog.Product"` | Holds the key of another resource, of this service or another. It travels as the key, never as a nested record |
+| `deprecated="use price_net"` | The client warns once when it is used; `contract diff` refuses removing a field never deprecated |
+
+A field is **required on create** unless it is `Optional`, has a `default`,
+or is `read_only`. A plain class attribute is refused -- write
+`notes: Optional[str] = Field(default=None)`, not `= None` -- so a stray
+attribute is never taken for a default.
+
+## Messages
+
+A `Message` is a structure without identity: fields and their rules, no key,
+no URL. It can be a field (`lines: list[Line]`, `shipping:
+Optional[Address]`), an action parameter, or what an action answers. A
+message is written whole: it has no read-only sub-fields, and a resource
+field holding one is writable or read-only as a whole. To return values the
+server computes, use a separate read-only field (`total` above, or a
+read-only `list[ChargedLine]`).
+
+It is stored as JSON in its wire form, so it cannot be filtered by what is
+inside. Every server judges it field by field and names the element that
+fails:
+
+```text
+lines: element 1: quantity: less than its minimum of 1 (ge)
+```
+
+The generated client returns instances of the declared class
+(`Line(product=7, quantity=2)`) and accepts instances or plain dicts. In a
+Django `RemoteModel`, a message is a `dict` in a `JSONField`.
+
+## Actions
+
+Business verbs that are not CRUD are methods of the resource, with an
+ellipsis body: the contract declares, the server implements.
+
+- Parameters are annotated like fields. Constraints go in
+  `Annotated[int, Field(ge=1)]`; a default makes a parameter optional.
+- The return annotation says what the action answers: the resource
+  (`-> "Order"`), a `Message` (`-> Quote`), or nothing (`-> None`).
+- `@action(idempotent=True)` makes the client send an `Idempotency-Key`, so
+  a retry after a timeout runs the action once.
+
+An action is served at `POST /<version>/<resource>s/{pk}/<action>/`, and the
+client calls it as `orders.Order.cancel(7, reason="...")`
+([Calling](calling.md#actions)). How the server implements it is in
+[Serving](serving.md#actions).
+
+## Who may call
+
+Authentication says who a request is from; `callers=` says who may make it.
+Without it, a resource serves anyone its door admits. With it, every door
+answers `401` to a request it did not authenticate and `403` to a caller the
+contract does not name -- before looking at the record or the body, so a
+refused caller learns nothing else.
+
+```python run
+@service(name="shipping", version="v1")
+class Shipping:
+    # A list: every operation and action of the resource.
+    class Label(Resource, operations=["list", "get"], callers=["orders", "backoffice"]):
+        id: int = Field(pk=True)
+
+    # A mapping: per operation, and every one has to be named; "actions" is
+    # the default for the actions that do not say.
+    class Shipment(Resource, operations=["list", "get", "create"],
+                   callers={"list": ["orders", "backoffice"], "get": ["orders", "backoffice"],
+                            "create": ["orders"], "actions": ["backoffice"]}):
+        id: int = Field(pk=True)
+        address: str = Field(max_length=200)
+
+        @action(callers=["orders"])           # its own list wins over the resource's
+        def cancel(self) -> "Shipment": ...
+
+        @action()                             # "actions": backoffice only
+        def reroute(self, address: str) -> "Shipment": ...
+
+
+shipment = contract_of(Shipping).resource("Shipment")
+assert shipment.callers_for("create") == {"orders"}
+assert shipment.callers_for(shipment.action("reroute")) == {"backoffice"}
+```
+
+A caller is the identity the door verified: the key id that signed the
+request, the SPIFFE ID of its certificate, the subject of its token
+([Serving](serving.md#authentication)). Never a header a client wrote, and
+never passed on to the next service: each hop checks its own. A mapping that
+leaves an operation or an action out is refused, because what it leaves out
+would be open and nothing would say so. The export carries the list as
+`x-remote-callers` on each operation, and narrowing it is a breaking change
+([Evolving contracts](evolving-contracts.md#the-rule)).
+
+## What the contract refuses
+
+```python run
+from remote_framework.exceptions import ContractError
+
+try:
+    @service(name="broken", version="v1")
+    class Broken:
+        class Item(Resource):
+            id: int = Field(pk=True)
+            price: Decimal = Field(filterable=["startswith"])
+            secret: str = Field(searchable=True, filterable=["gt"])
+except ContractError as error:
+    print(error)
+```
+
+```text
+Broken.Item is not a valid contract:
+  - price: 'startswith' does not apply to Decimal, which admits exact, in, gt, gte, lt, lte
+  - secret: 'gt' does not apply to str, which admits exact, in, contains, icontains, startswith, endswith
+```
+
+Each line names the field, what is wrong and what it can be instead.

@@ -1,0 +1,88 @@
+# Evolving contracts
+
+A contract with clients is a promise. The library makes a broken promise a
+CI failure instead of an incident.
+
+## The rule
+
+Within one version (`v1`), only **compatible** changes. A breaking change
+means a new version (`v2`), served alongside `v1` until its clients move.
+
+| Compatible | Breaking |
+|:--|:--|
+| Adding a resource, an operation, an action, a field a write does not require | Removing any of them |
+| Adding a lookup, an ordering, a search | Removing one |
+| Loosening a bound, a longer `max_length` | Tightening what a written field accepts |
+| Making a read-only field writable | Making a writable field read-only, or newly required |
+| Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
+| Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
+
+Removing a field that was never deprecated fails **even across a major
+version**: deprecate first (`Field(deprecated="use price_net")`), so clients
+of the old version are warned before it goes.
+
+## In CI
+
+Commit what the contract exported last time, and compare against it on every
+change:
+
+```bash
+remote export --openapi contracts.catalog:Catalog -o contracts/catalog.v1.json   # commit this
+remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog          # exits 1 on breaking
+remote contract lock --check contracts.catalog:Catalog                             # gRPC field numbers
+```
+
+A breaking change within `v1` prints what breaks and why:
+
+```text
+catalog v1 -> v1: 1 breaking change, 1 compatible
+
+  BREAKING    Product.name
+              accepts at most 60 characters instead of at most 100 characters:
+              a longer value that was valid is refused
+  compatible  Product.brand
+              was added
+
+Breaking changes within v1: every client built against v1 breaks when this is
+deployed. Undo them, or publish the contract as v2 and keep serving v1 until
+its clients have moved.
+```
+
+`--json` gives the same for a machine. The comparison also works between two
+declarations (`module:OldClass module:NewClass`) or two exported files.
+
+## A new major version
+
+Declare `v2` as a new `@service` class (it may reuse `Message` classes), and
+serve both: two routers, two WSGI mounts, two `serve()` includes. Announce the
+end of the old one:
+
+```python
+@service(name="catalog", version="v1", deprecated="use v2", sunset="2027-06-30")
+class CatalogV1:
+    ...
+```
+
+Every answer from `v1` then carries `Deprecation` and `Sunset` headers, and
+every client logs a warning once per host, so you can see who still calls it.
+
+## gRPC field numbers
+
+A protobuf field is identified on the wire by its number, not its name. The
+lock file (`<name>.<version>.lock.json`, next to the contract's module) fixes
+every number: a number never changes, a new field gets the next free one, and
+a removed field's number is reserved for good, so an old client can never read
+a new field's data as an old one's. Run `remote contract lock` after changing
+the contract and commit the result; `--check` in CI fails when someone forgot.
+
+## Other languages, and contracts you receive
+
+```bash
+remote export --openapi contracts.catalog:Catalog   # OpenAPI 3.1, byte-stable, for any HTTP client
+remote export --proto contracts.catalog:Catalog     # a .proto, for gRPC clients in other languages
+```
+
+`remote_framework.openapi.from_openapi(document)` reads an exported document
+back into the same contract, so a service can depend on another's published
+`openapi.json` instead of its Python package. It reads documents this library
+exported (they carry `x-remote-*` extensions), not arbitrary OpenAPI.

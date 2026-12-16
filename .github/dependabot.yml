@@ -1,0 +1,23 @@
+# The dependencies that run in production are the extras' (requests, grpcio,
+# protobuf, redis, PyJWT, ...); the actions pin what builds and publishes the
+# package. Both drift into known vulnerabilities if nobody looks.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One pull request for the test and lint tools, so they do not bury
+      # the ones that change what users install.
+      development:
+        dependency-type: development
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

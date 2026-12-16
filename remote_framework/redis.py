@@ -1,0 +1,118 @@
+"""Nonces and idempotency keys shared across processes, in Redis (``redis`` extra).
+
+Behind several workers or replicas, the per-process stores stop working
+quietly: a replayed request that lands on another process has never been seen
+there, and a retried write that lands on another process runs again. These
+stores keep both in Redis, so every process sees the same nonces and the same
+answers::
+
+    REMOTE_MODEL_REDIS_URL = EnvSecret("REDIS_URL")       # redis:// or rediss://
+    REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.redis.RedisNonceStore"
+    REMOTE_MODEL_IDEMPOTENCY_STORE = "remote_framework.redis.RedisIdempotencyStore"
+
+With those three settings every door -- ``serve()``, ``contract_router``,
+``wsgi_app``, ``asgi_app``, ``grpc_server`` -- and ``RemoteSignatureMiddleware``
+use them, with no code change. Each store also takes ``url=`` or an existing
+``client=``.
+
+Both are the Django-cache stores over a four-call adapter, so the semantics
+are the ones already tested there: ``SET NX EX`` claims a nonce or a key in
+one atomic step. Values are JSON, never pickle: whoever can write to Redis
+must not be able to make this process run code.
+
+A store that cannot reach Redis **fails closed**: the request is refused with
+:class:`SharedStoreUnavailable`, never served without replay protection or run
+twice. The URL, which usually carries a password, never appears in an error.
+"""
+import json
+
+from .exceptions import ConfigurationError
+from .handler import HandlerError
+from .idempotency import DjangoCacheIdempotencyStore
+from .signing import DjangoCacheNonceStore
+
+#: Seconds to connect to Redis, and to wait for one answer. A nonce check sits
+#: in front of every signed request: a Redis that hangs must not hang them all.
+DEFAULT_TIMEOUT = 2.0
+
+
+class SharedStoreUnavailable(HandlerError):
+    """A 503: Redis did not answer, so the request is refused rather than served
+    unprotected. Every door answers it as one, signature check included."""
+
+    status = 503
+
+
+def redis_client(url=None, timeout=DEFAULT_TIMEOUT):
+    """A ``redis.Redis`` for ``url``, or for ``REMOTE_MODEL_REDIS_URL``."""
+    try:
+        import redis
+    except ImportError as error:
+        raise ConfigurationError(
+            "The Redis stores need the redis package, which is not installed. Install "
+            "the extra: pip install 'remote-framework[redis]'.") from error
+    if url is None:
+        from .config import SETTINGS
+        url = SETTINGS.get_value('REMOTE_MODEL_REDIS_URL')
+    if not url:
+        raise ConfigurationError(
+            'A Redis store has no URL: set REMOTE_MODEL_REDIS_URL (a secret reference '
+            'such as EnvSecret("REDIS_URL") keeps the password out of settings), or pass '
+            'url= or client=. Without it, replay protection and idempotency would have '
+            'nowhere shared to live.')
+    if not str(url).startswith(('redis://', 'rediss://', 'unix://')):
+        # Say what the scheme should be without echoing the URL, which may hold
+        # a password.
+        raise ConfigurationError(
+            'REMOTE_MODEL_REDIS_URL must start with redis://, rediss:// (TLS) or unix://.')
+    return redis.Redis.from_url(str(url), socket_timeout=timeout,
+                                socket_connect_timeout=timeout)
+
+
+class RedisCache:
+    """The four calls the shared stores make (``add``, ``get``, ``set``,
+    ``delete``), over a ``redis.Redis``."""
+
+    def __init__(self, client):
+        self.redis = client
+
+    def _call(self, operation, *args, **kwargs):
+        import redis
+        try:
+            return getattr(self.redis, operation)(*args, **kwargs)
+        except redis.RedisError as error:
+            # The class of the error, never its text: a connection error can
+            # repeat the URL it failed to reach.
+            raise SharedStoreUnavailable(
+                f'Redis did not answer ({type(error).__name__}), so the request is refused: '
+                f'without the shared store a replay could be accepted or a write run '
+                f'twice.') from None
+
+    def add(self, key, value, timeout):
+        # SET NX EX: claims the key in one atomic step, or fails if it exists.
+        return bool(self._call('set', key, json.dumps(value), nx=True,
+                               ex=max(1, int(timeout))))
+
+    def get(self, key):
+        raw = self._call('get', key)
+        return None if raw is None else json.loads(raw)
+
+    def set(self, key, value, timeout):
+        self._call('set', key, json.dumps(value), ex=max(1, int(timeout)))
+
+    def delete(self, key):
+        self._call('delete', key)
+
+
+class RedisNonceStore(DjangoCacheNonceStore):
+    """Replay protection every process shares."""
+
+    def __init__(self, url=None, client=None, prefix='remote_framework:nonce:'):
+        super().__init__(prefix=prefix, cache=RedisCache(client or redis_client(url)))
+
+
+class RedisIdempotencyStore(DjangoCacheIdempotencyStore):
+    """Answers to keyed writes, which every process shares."""
+
+    def __init__(self, url=None, client=None, prefix='remote_framework:idempotency:', **kwargs):
+        super().__init__(prefix=prefix, cache=RedisCache(client or redis_client(url)), **kwargs)

@@ -122,7 +122,7 @@ class TestTheAdapter:
         assert isinstance(session.get_adapter('https://x/'), PinnedHTTPAdapter)
 
     def test_something_that_is_not_a_session_is_left_alone(self):
-        # `SessionAuth.get_session()` returns a Django session store, not a
-        # `requests` one. Hardening must not be what makes a backend refuse to
-        # build.
+        # A custom auth method's `get_session()` may hand back something that
+        # is not a `requests` session. Hardening must not be what makes a
+        # backend refuse to build.
         assert install(object()) is False

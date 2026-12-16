@@ -3,18 +3,18 @@ requires = ["setuptools>=68", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "django-remote-framework"
-version = "0.4.0"
-description = "Consume other services' REST APIs through the Django ORM you already know."
+name = "remote-framework"
+version = "0.5.0"
+description = "Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, ASGI, WSGI or gRPC. A typed client, test fakes, OpenAPI."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 authors = [
     { name = "José Daniel García Suero" },
 ]
-keywords = ["django", "rest", "api", "orm", "microservices", "client"]
+keywords = ["microservices", "contract", "framework-agnostic", "fastapi", "flask", "django", "asgi", "wsgi", "grpc", "openapi"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
@@ -29,11 +29,20 @@ classifiers = [
     "Framework :: Django :: 5.0",
     "Framework :: Django :: 5.1",
     "Framework :: Django :: 5.2",
+    "Framework :: Django :: 6.0",
+    "Framework :: Django :: 6.1",
+    "Framework :: FastAPI",
+    "Framework :: Flask",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: System :: Distributed Computing",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
+# Django is an extra since task 1.4 of the plan: the contract, the HTTP
+# client, the security and resilience layers and the CLI work without it, and
+# a FastAPI or Flask service should not have to install it to call a Django
+# one. `tests/test_core_boundary.py` holds that line in place.
 dependencies = [
     "requests>=2.25.1",
-    "Django>=4.2",
 ]
 
 [project.scripts]
@@ -42,14 +51,20 @@ dependencies = [
 remote = "remote_framework.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/joegsuero/django-remote-framework"
-Source = "https://github.com/joegsuero/django-remote-framework"
-Changelog = "https://github.com/joegsuero/django-remote-framework/blob/master/CHANGELOG.md"
-Issues = "https://github.com/joegsuero/django-remote-framework/issues"
+Homepage = "https://github.com/joegsuero/remote-framework"
+Documentation = "https://joegsuero.github.io/remote-framework/"
+Source = "https://github.com/joegsuero/remote-framework"
+Changelog = "https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md"
+Issues = "https://github.com/joegsuero/remote-framework/issues"
 
 [project.optional-dependencies]
+# The Django adapter: RemoteModel, its manager and the Django middlewares.
+django = [
+    "Django>=4.2",
+]
 # Producing side: the DRF mixin that exposes a model as a remote endpoint.
 server = [
+    "Django>=4.2",
     "djangorestframework>=3.12.0",
     "dj-url-filter>=0.4.4",
     # dj-url-filter 0.4.4 imports `six` but does not declare it, so a clean
@@ -58,12 +73,23 @@ server = [
 ]
 # JWT authentication.
 jwt = ["PyJWT>=2.0"]
+# The asynchronous HTTP backend (remote_framework.backends.async_http).
+async = ["httpcore[asyncio]>=1.0"]
+# Serve a contract from a SQLAlchemy table (remote_framework.sqlalchemy_store).
+sqlalchemy = ["SQLAlchemy>=2.0"]
+# Serve and call contracts from a FastAPI app (remote_framework.fastapi).
+fastapi = ["fastapi>=0.100", "httpcore[asyncio]>=1.0"]
+# Serve and call contracts over gRPC (remote_framework.grpc_server and the gRPC
+# backend), with messages built from the contract in memory: no protoc.
+grpc = ["grpcio>=1.60", "protobuf>=5.26"]
 # Send spans and metrics to an OpenTelemetry collector. Only the API is needed
 # at runtime; the SDK belongs to the application that configures the exporter.
 otel = ["opentelemetry-api>=1.20"]
 # Read secrets from AWS Secrets Manager (remote_framework.secret.AWSSecret).
 # Imported only when such a secret is first read.
 aws = ["boto3>=1.26"]
+# Nonces and idempotency keys shared by every worker (remote_framework.redis).
+redis = ["redis>=5.0"]
 test = [
     "pytest>=7.0",
     "pytest-django>=4.5.2",
@@ -79,12 +105,37 @@ test = [
     # handshake. Not a runtime dependency: reading a SPIFFE ID out of a peer
     # certificate needs nothing beyond the standard library's `ssl`.
     "cryptography>=42",
+    # The reference validator decides whether an exported contract is valid
+    # OpenAPI 3.1. A hand-written check would only confirm what it assumed.
+    "openapi-spec-validator>=0.7",
+    # The asynchronous backend, tested against real sockets.
+    "httpcore[asyncio]>=1.0",
+    # The SQLAlchemy store, in the conformance suite.
+    "SQLAlchemy>=2.0",
+    # The FastAPI adapter; httpx is what its TestClient runs on.
+    "fastapi>=0.100",
+    "httpx>=0.24",
+    # gRPC: the door, the backend, and protoc (in grpcio-tools) to check that
+    # an exported .proto compiles, as openapi-spec-validator checks OpenAPI.
+    "grpcio>=1.60",
+    "protobuf>=5.26",
+    "grpcio-tools>=1.60",
+    # The Redis stores: fakeredis in tests/core, a real server in
+    # tests/integration when REMOTE_TEST_REDIS_URL names one.
+    "redis>=5.0",
+    "fakeredis>=2.20",
 ]
 lint = [
     "ruff>=0.6",
 ]
+# Builds the documentation site (python docs/build.py). Not needed to check it:
+# tests/test_docs.py compares a digest of the sources, not rendered HTML.
+docs = [
+    "markdown>=3.5",
+    "pygments>=2.17",
+]
 dev = [
-    "django-remote-framework[server,jwt,test,lint]",
+    "remote-framework[django,server,jwt,test,lint]",
     "build",
     "twine",
 ]

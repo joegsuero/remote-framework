@@ -2,6 +2,8 @@ from remote_framework.backends.auth.exceptions import AuthError
 
 from .deadlines import DeadlineExceeded
 from .exceptions import (
+    AsyncOnly,
+    InvalidFilter,
     MultipleObjectsReturned,
     ObjectDoesNotExist,
     RemoteAPIError,
@@ -10,8 +12,27 @@ from .exceptions import (
 from .resilience import CircuitOpen
 
 REPR_OUTPUT_SIZE = 20
+# InvalidFilter is here so that it is re-raised as it is: a mistake in the
+# query must not be reported as a connection failure.
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError,
-                     CircuitOpen, DeadlineExceeded)
+                     CircuitOpen, DeadlineExceeded, InvalidFilter, AsyncOnly)
+
+
+def _add_conditions(conditions, new, method):
+    """Add ``new`` to ``conditions``, refusing to replace one that is there.
+
+    The ORM keeps both of ``.filter(x__gt=1).filter(x__gt=5)``. The wire
+    carries one value per parameter, so the second used to replace the first
+    in this dict, and the answer ignored a condition the caller had asked for.
+    """
+    for key, value in new.items():
+        if key in conditions and conditions[key] != value:
+            raise InvalidFilter(
+                f"{method}({key}=...) is already on this queryset with another "
+                f"value. The ORM would apply both; the wire carries one value "
+                f"per filter, so the second would silently replace the first. "
+                f"Combine them into one condition")
+        conditions[key] = value
 
 
 class RemoteQuerySet:
@@ -65,17 +86,30 @@ class RemoteQuerySet:
     def filter(self, **kwargs):
         """Return new QuerySet with matching objects."""
         clone = self._clone()
-        clone._filters.update(kwargs)
+        _add_conditions(clone._filters, kwargs, 'filter')
         return clone
 
     def exclude(self, **kwargs):
         """Return new QuerySet with non-matching objects.
 
-        Exclusion filters are sent to the backend prefixed with 'exclude__'
-        so the API can handle negation.
+        Exclusion filters are sent to the backend prefixed with 'exclude__',
+        one parameter per condition, and each leaves out the records matching
+        it: chained ``.exclude(a=...).exclude(b=...)``, as in the ORM.
+
+        ``exclude(a=..., b=...)`` in one call means something else in the ORM
+        -- leave out the records matching both at once -- and the wire has no
+        way to say "not all of these", so it is refused rather than sent with
+        the other meaning.
         """
+        if len(kwargs) > 1:
+            raise InvalidFilter(
+                f"exclude({', '.join(f'{key}=...' for key in kwargs)}) leaves "
+                f"out only the records matching all of them at once, and the "
+                f"wire cannot say that: each exclude__ parameter is excluded "
+                f"on its own. To leave out records matching any of them, chain "
+                f"the calls: exclude({next(iter(kwargs))}=...).exclude(...)")
         clone = self._clone()
-        clone._excludes.update(kwargs)
+        _add_conditions(clone._excludes, kwargs, 'exclude')
         return clone
 
     def order_by(self, *fields):
@@ -332,6 +366,13 @@ class RemoteQuerySet:
         """Fetch and cache raw results from backend."""
         if self._cached_raw is not None:
             return self._cached_raw
+        if getattr(self._backend, 'async_only', False):
+            # Said here, before the catch-all below would report a programming
+            # error as a connection failure.
+            raise AsyncOnly(
+                f'{type(self._backend).__name__} is asynchronous: iterate this '
+                f'queryset with `async for`, or await acount()/aget()/aexists(); '
+                f'or use an HttpBackend')
 
         try:
             # Merge filters and exclusion filters
@@ -395,34 +436,85 @@ class RemoteQuerySet:
             raise IndexError("Index out of range")
         return self.model(**raw[0])
 
+    def _materialise(self, item):
+        """One raw record as this queryset answers it: raw, values, values_list or model."""
+        if self._raw_mode:
+            return item
+        if self._values_fields is not None:
+            return ({k: item.get(k) for k in self._values_fields}
+                    if self._values_fields else item)
+        if self._values_list_fields is not None:
+            if self._values_list_flat:
+                return item.get(self._values_list_fields[0])
+            return tuple(item.get(f) for f in self._values_list_fields)
+        return self.model(**item)
+
     def __iter__(self):
         """Make QuerySet iterable. Supports values() and values_list() modes."""
         try:
             for item in self._fetch_raw():
-                # Handle raw mode
-                if self._raw_mode:
-                    yield item
-                    continue
-
-                if self._values_fields is not None:
-                    # values() mode: return dicts with selected fields
-                    if self._values_fields:
-                        yield {k: item.get(k) for k in self._values_fields}
-                    else:
-                        yield item  # All fields
-                elif self._values_list_fields is not None:
-                    # values_list() mode: return tuples
-                    if self._values_list_flat:
-                        yield item.get(self._values_list_fields[0])
-                    else:
-                        yield tuple(item.get(f) for f in self._values_list_fields)
-                else:
-                    yield self.model(**item)
+                yield self._materialise(item)
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
             raise RemoteConnectionError(
                 f"Failed to iterate over queryset: {e}")
+
+    # === ASYNC: THE NAMES OF DJANGO'S ASYNC ORM ===
+    #
+    # Over a backend with an awaitable ``alist`` (AsyncHttpBackend). The query
+    # is built the same way; only the fetch is awaited.
+
+    async def _afetch_raw(self):
+        if self._cached_raw is not None:
+            return self._cached_raw
+        alist = getattr(self._backend, 'alist', None)
+        if alist is None:
+            raise TypeError(
+                f'{type(self._backend).__name__} is synchronous: iterate this '
+                f'queryset without async, or use AsyncHttpBackend')
+        merged = self._filters.copy()
+        for key, value in self._excludes.items():
+            merged[f'exclude__{key}'] = value
+        data = await alist(self.model, filters=merged, limit=self._limit,
+                           offset=self._offset, ordering=self._ordering)
+        self._cached_raw = data.get('results', [])
+        self._cached_count = data.get('count', len(self._cached_raw))
+        return self._cached_raw
+
+    async def __aiter__(self):
+        for item in await self._afetch_raw():
+            yield self._materialise(item)
+
+    async def acount(self):
+        if self._cached_count is not None:
+            return self._cached_count
+        clone = self._clone()
+        clone._limit = 0
+        await clone._afetch_raw()
+        self._cached_count = clone._cached_count
+        return self._cached_count
+
+    async def aget(self, **kwargs):
+        queryset = self.filter(**kwargs) if kwargs else self
+        results = [item async for item in queryset[:2]]
+        if not results:
+            raise ObjectDoesNotExist(
+                f"{self.model._meta.object_name} matching query does not exist.")
+        if len(results) > 1:
+            raise MultipleObjectsReturned(
+                f"get() returned more than one {self.model._meta.object_name}")
+        return results[0]
+
+    async def afirst(self):
+        raw = await self.limit(1)._afetch_raw()
+        return self._materialise(raw[0]) if raw else None
+
+    async def aexists(self):
+        return bool(await self.limit(1)._afetch_raw())
+
+    async def acreate(self, **kwargs):
+        return await self._backend.acreate(self.model, data=kwargs)
 
     def __getitem__(self, key):
         """Support slicing and index access."""

@@ -247,13 +247,17 @@ class TestIdentity:
         assert find('auth.unknown-method',
                     REMOTE_MODEL_AUTH_METHOD='magic').level == doctor.CRITICAL
 
-    def test_session_auth_is_reported_as_broken(self):
-        # Not a configuration mistake: the method itself does not work, and
-        # the doctor is where somebody will find that out before deploying.
+    def test_session_auth_is_reported_as_removed_and_not_as_unknown(self):
+        # Same identifier it had while it was broken, so a saved report still
+        # matches. And only that finding: "not a registered method" would send
+        # the reader looking for a typo.
         finding = find('auth.session-unusable',
                        REMOTE_MODEL_AUTH_METHOD='session')
 
         assert finding.level == doctor.CRITICAL
+        assert 'removed' in finding.summary
+        assert 'auth.unknown-method' not in codes(
+            REMOTE_MODEL_AUTH_METHOD='session')
 
     def test_internal_without_an_identity_is_critical(self):
         finding = find('identity.missing',
@@ -268,6 +272,13 @@ class TestIdentity:
         assert 'identity.missing' not in codes(
             REMOTE_MODEL_SECURITY_PROFILE='internal',
             REMOTE_MODEL_TLS_CLIENT_CERT=str(cert),
+            REMOTE_MODEL_BASE_URL='http://catalog.internal/api')
+
+    def test_a_signing_key_is_an_identity(self):
+        assert 'identity.missing' not in codes(
+            REMOTE_MODEL_SECURITY_PROFILE='internal',
+            REMOTE_MODEL_SIGNING_KEY='k' * 32,
+            REMOTE_MODEL_SIGNING_KEY_ID='orders',
             REMOTE_MODEL_BASE_URL='http://catalog.internal/api')
 
     def test_an_auth_method_is_an_identity(self):
@@ -601,6 +612,79 @@ class TestSigning:
             REMOTE_MODEL_SIGNING_KEYS={'orders': STRONG_KEY})
 
 
+# --- SHARED STORES ----------------------------------------------------------
+
+REDIS_NONCES = 'remote_framework.redis.RedisNonceStore'
+REDIS_ANSWERS = 'remote_framework.redis.RedisIdempotencyStore'
+
+
+class TestSharedStores:
+    def test_the_warning_points_at_the_redis_store(self):
+        finding = find('signing.nonce-store-local',
+                       django(MIDDLEWARE=[SIGNATURE_MIDDLEWARE]),
+                       REMOTE_MODEL_SIGNING_KEYS={'orders': STRONG_KEY})
+
+        assert REDIS_NONCES in finding.fix
+
+    def test_a_redis_store_clears_the_per_process_warning(self):
+        assert 'signing.nonce-store-local' not in codes(
+            django(MIDDLEWARE=[SIGNATURE_MIDDLEWARE]),
+            REMOTE_MODEL_SIGNING_KEYS={'orders': STRONG_KEY},
+            REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES,
+            REMOTE_MODEL_REDIS_URL='rediss://cache:6380/0')
+
+    @pytest.mark.parametrize('setting', ['REMOTE_MODEL_SIGNATURE_NONCE_STORE',
+                                         'REMOTE_MODEL_IDEMPOTENCY_STORE'])
+    def test_a_redis_store_without_a_url_is_critical(self, setting):
+        store = REDIS_NONCES if 'NONCE' in setting else REDIS_ANSWERS
+        finding = find('redis.no-url', **{setting: store})
+
+        assert finding.level == doctor.CRITICAL and setting in finding.summary
+
+    def test_a_redis_store_without_the_package_is_critical(self, monkeypatch):
+        import sys
+        monkeypatch.setitem(sys.modules, 'redis', None)
+        finding = find('redis.not-installed', REMOTE_MODEL_IDEMPOTENCY_STORE=REDIS_ANSWERS,
+                       REMOTE_MODEL_REDIS_URL='rediss://cache:6380/0')
+
+        assert finding.level == doctor.CRITICAL and 'remote-framework[redis]' in finding.fix
+
+    def test_an_idempotency_store_that_does_not_import_is_critical(self):
+        finding = find('idempotency.store-unimportable',
+                       REMOTE_MODEL_IDEMPOTENCY_STORE='nowhere.Store')
+
+        assert finding.level == doctor.CRITICAL
+
+    def test_a_remote_redis_in_clear_is_a_warning(self):
+        finding = find('redis.plaintext', REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES,
+                       REMOTE_MODEL_REDIS_URL='redis://cache.internal:6379/0')
+
+        assert finding.level == doctor.WARNING
+
+    @pytest.mark.parametrize('url', ['rediss://cache.internal:6380/0',
+                                     'redis://localhost:6379/0'])
+    def test_tls_or_a_local_redis_says_nothing(self, url):
+        assert 'redis.plaintext' not in codes(
+            REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES, REMOTE_MODEL_REDIS_URL=url)
+
+    def test_a_password_written_into_the_url_is_a_literal_secret(self):
+        finding = find('secret.literal',
+                       REMOTE_MODEL_REDIS_URL='rediss://:pw-in-settings@cache:6380/0')
+
+        assert 'REMOTE_MODEL_REDIS_URL' in finding.summary
+
+    def test_a_url_without_a_password_is_not_a_secret(self):
+        finding = find('secret.literal', REMOTE_MODEL_REDIS_URL='rediss://cache:6380/0')
+
+        assert finding is None or 'REMOTE_MODEL_REDIS_URL' not in finding.summary
+
+    def test_the_password_in_the_url_never_reaches_the_report(self):
+        text = render(report(REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES,
+                             REMOTE_MODEL_REDIS_URL='redis://:pw-never-shown@cache:6379/0'))
+
+        assert 'pw-never-shown' not in text
+
+
 # --- SECRETS ----------------------------------------------------------------
 
 class TestSecrets:
@@ -793,6 +877,29 @@ class TestTransport:
         assert finding.level == doctor.WARNING
         assert 'HTTPS_PROXY' in finding.summary
 
+    def test_a_proxy_is_only_a_note_where_the_profile_ignores_it(
+            self, monkeypatch):
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.internal:3128')
+
+        finding = find('transport.proxy',
+                       REMOTE_MODEL_SECURITY_PROFILE='internal',
+                       REMOTE_MODEL_AUTH_METHOD='token')
+
+        assert finding.level == doctor.NOTE
+        assert 'ignored' in finding.summary
+
+    def test_turning_it_back_on_under_internal_is_a_warning_naming_the_setting(
+            self, monkeypatch):
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.internal:3128')
+
+        finding = find('transport.proxy',
+                       REMOTE_MODEL_SECURITY_PROFILE='internal',
+                       REMOTE_MODEL_AUTH_METHOD='token',
+                       REMOTE_MODEL_TRUST_ENV_PROXIES=True)
+
+        assert finding.level == doctor.WARNING
+        assert 'REMOTE_MODEL_TRUST_ENV_PROXIES' in finding.summary
+
     def test_no_proxy_says_nothing(self, monkeypatch):
         for name in ('HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'):
             monkeypatch.delenv(name, raising=False)
@@ -892,3 +999,55 @@ class TestTheRunItself:
         assert json.dumps(payload)
         assert payload['counts']['critical'] == 1
         assert payload['checks'] == len(doctor.CHECKS)
+
+
+# --- SERVICES ---------------------------------------------------------------
+
+class TestServices:
+    def test_an_unknown_key_in_a_section_is_critical(self):
+        finding = find('services.malformed', REMOTE_SERVICES={
+            'catalogo': {'url': 'https://catalogo.test/api', 'signing_kye': 'x'}})
+
+        assert finding.level == doctor.CRITICAL
+        assert 'signing_kye' in finding.summary
+
+    def test_a_section_that_is_not_a_dict_is_critical(self):
+        assert find('services.malformed', REMOTE_SERVICES={
+            'catalogo': 'https://catalogo.test/api'}).level == doctor.CRITICAL
+
+    def test_each_service_is_audited_on_its_own_settings(self):
+        # The global posture is fine; catalogo turns TLS verification off,
+        # and the finding says which service did.
+        result = report(REMOTE_SERVICES={
+            'catalogo': {'url': 'https://catalogo.test/api', 'tls_verify': False}})
+        summaries = [f.summary for f in result.findings if f.code == 'tls.verify-off']
+
+        assert summaries and all(s.startswith('[catalogo] ') for s in summaries)
+
+    def test_what_a_service_shares_with_the_globals_is_reported_once(self, monkeypatch):
+        monkeypatch.setenv('HTTPS_PROXY', 'http://proxy.internal:3128')
+        result = report(REMOTE_SERVICES={
+            'catalogo': {'url': 'https://catalogo.test/api'},
+            'facturacion': {'url': 'https://facturacion.test/api'}})
+
+        assert result.codes().count('transport.proxy') == 1
+
+    def test_a_signing_key_inherited_by_two_destinations_is_a_warning(self):
+        finding = find('services.shared-credential',
+                       REMOTE_MODEL_SIGNING_KEY='one-key-for-everyone',
+                       REMOTE_SERVICES={
+                           'catalogo': {'url': 'https://catalogo.test/api'},
+                           'facturacion': {'url': 'https://facturacion.test/api',
+                                           'signing_key': 'its-own'}})
+
+        assert finding.level == doctor.WARNING
+        # catalogo and the global base URL; facturacion has its own.
+        assert 'catalogo' in finding.summary
+        assert 'facturacion' not in finding.summary
+        assert 'one-key-for-everyone' not in finding.summary + finding.detail
+
+    def test_one_service_per_credential_says_nothing(self):
+        assert 'services.shared-credential' not in codes(
+            REMOTE_MODEL_BASE_URL='',
+            REMOTE_MODEL_SIGNING_KEY='k',
+            REMOTE_SERVICES={'catalogo': {'url': 'https://catalogo.test/api'}})

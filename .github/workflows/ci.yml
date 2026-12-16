@@ -16,7 +16,10 @@ env:
 jobs:
   test:
     name: py${{ matrix.python-version }} / Django ${{ matrix.django-version }}
-    runs-on: ubuntu-latest
+    # ubuntu-latest no longer carries Python 3.9 (end of life since October
+    # 2025), and requires-python still promises it: that job runs on the last
+    # image that has it. Dropping 3.9 is a support decision, not a CI fix.
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-22.04' || 'ubuntu-latest' }}
     permissions:
       contents: read
       # So a failing job can say what failed in a place that can be read
@@ -26,9 +29,10 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
-        django-version: ["4.2", "5.0", "5.1", "5.2"]
+        django-version: ["4.2", "5.0", "5.1", "5.2", "6.0", "6.1"]
         exclude:
-          # Django 5.x dropped Python 3.9; Django 4.2 predates Python 3.13.
+          # Django 5.x dropped Python 3.9; Django 4.2 predates Python 3.13;
+          # Django 6.x needs Python 3.12.
           - python-version: "3.9"
             django-version: "5.0"
           - python-version: "3.9"
@@ -39,6 +43,30 @@ jobs:
             django-version: "4.2"
           - python-version: "3.13"
             django-version: "5.0"
+          - python-version: "3.9"
+            django-version: "6.0"
+          - python-version: "3.10"
+            django-version: "6.0"
+          - python-version: "3.11"
+            django-version: "6.0"
+          - python-version: "3.9"
+            django-version: "6.1"
+          - python-version: "3.10"
+            django-version: "6.1"
+          - python-version: "3.11"
+            django-version: "6.1"
+
+    # A real Redis, so tests/core/test_redis.py checks against the server the
+    # stores will meet in production, not only against fakeredis.
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 2s --health-retries 15
+    env:
+      REMOTE_TEST_REDIS_URL: redis://localhost:6379/0
 
     steps:
       - uses: actions/checkout@v4
@@ -156,7 +184,9 @@ jobs:
         run: |
           python -m venv /tmp/clean
           /tmp/clean/bin/python -m pip install --upgrade pip
-          /tmp/clean/bin/python -m pip install dist/*.whl
+          # The django extra: the steps below check the Django adapter too.
+          # The step "Without Django at all" installs the bare wheel.
+          /tmp/clean/bin/python -m pip install "$(ls dist/*.whl)[django]"
           /tmp/clean/bin/python - <<'PY'
           import importlib
           import remote_framework
@@ -177,11 +207,76 @@ jobs:
               "remote_framework.secret",
               "remote_framework.doctor",
               "remote_framework.cli",
+              "remote_framework.contract",
+              "remote_framework.querystring",
+              "remote_framework.openapi",
+              "remote_framework.contract_diff",
+              "remote_framework.wire",
           ]:
               importlib.import_module(name)
 
           print("version:", remote_framework.__version__)
           print("all subpackages import from a clean install")
+          PY
+
+      - name: A Django model is declared from a contract, from the installed wheel
+        # ADR-031: the metaclass and model_fields must ship, and a form must
+        # show what the contract rules out without a request.
+        run: |
+          cd /tmp && /tmp/clean/bin/python - <<'PY'
+          import django
+          from django.conf import settings
+
+          settings.configure(INSTALLED_APPS=["django.contrib.contenttypes"],
+                             DATABASES={}, USE_TZ=True)
+          django.setup()
+
+          from decimal import Decimal
+
+          from django import forms
+
+          from remote_framework import Field, Resource, service
+          from remote_framework.exceptions import ConfigurationError
+          from remote_framework.models import RemoteModel
+
+
+          @service(name="inventario", version="v1")
+          class Inventario:
+              class Existencia(Resource, operations=["list", "get", "update"]):
+                  sku: str = Field(pk=True, read_only=False, max_length=12)
+                  cantidad: int = Field(ge=0)
+                  precio: Decimal
+
+
+          class Existencia(RemoteModel, contract=Inventario.Existencia):
+              class Meta:
+                  app_label = "inventario"
+
+
+          assert Existencia.remote_endpoint == "v1/existencias/", Existencia.remote_endpoint
+          assert Existencia.pk_field == "sku" and Existencia.check() == []
+
+
+          class Formulario(forms.ModelForm):
+              class Meta:
+                  model = Existencia
+                  fields = "__all__"
+
+
+          form = Formulario(data={"sku": "A-1", "cantidad": "-1", "precio": "2.5"})
+          assert not form.is_valid() and list(form.errors) == ["cantidad"], form.errors
+
+          try:
+              class Otra(RemoteModel, contract=Inventario.Existencia):
+                  pk_field = "sku"
+
+                  class Meta:
+                      app_label = "inventario"
+          except ConfigurationError as exc:
+              assert "pk_field: comes from the contract" in str(exc), exc
+          else:
+              raise SystemExit("a body that contradicts the contract was accepted")
+          print("a Django model is declared from a contract, and a form judges it")
           PY
 
       - name: The core must import without Django configured
@@ -198,6 +293,176 @@ jobs:
           assert len(TraceContext.start().to_header()) == 55
           print("core imports with Django installed but unconfigured")
           PY
+
+      - name: A contract must be declared without Django, and refuse what it cannot honour
+        # The contract is the first piece of the framework-free core. Django
+        # is installed here as a dependency, so the only proof that the
+        # contract does not use it is to make it unimportable.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import sys
+          sys.modules["django"] = None
+
+          from decimal import Decimal
+          from typing import Optional
+
+          from remote_framework import (
+              ContractError, Field, Resource, contract_of, service)
+
+          @service(name="catalogo", version="v1")
+          class Catalogo:
+              class Producto(Resource):
+                  id: int = Field(pk=True)
+                  nombre: str = Field(filterable=True)
+                  precio: Optional[Decimal] = Field(filterable=["lt", "gt"])
+
+          producto = contract_of(Catalogo).resource("Producto")
+          # Read-only unless asked, and True is equality only: the defaults
+          # are the whitelist.
+          assert producto.operations == ("list", "get"), producto.operations
+          assert producto.field("nombre").lookups == ("exact", "in")
+
+          try:
+              class Broken(Resource):
+                  id: int = Field(pk=True)
+                  precio__lt: int
+                  limit: int
+          except ContractError as exc:
+              assert len(exc.problems) == 2, exc.problems
+          else:
+              raise SystemExit("a field that cannot be filtered on was accepted")
+
+          print("a contract declares without Django, and refuses what it cannot serve")
+          PY
+
+      - name: The HTTP client must import and encode without Django
+        # Task 1.1: one DjangoJSONEncoder subclass used to make the whole
+        # client unimportable outside Django. FastAPI and Flask need this.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          import sys
+          sys.modules["django"] = None
+
+          from decimal import Decimal
+
+          from remote_framework.backends.http import HttpBackend
+          from remote_framework.codec import to_json
+          from remote_framework.query import RemoteQuerySet
+          from remote_framework.testing import MockBackend
+
+          assert to_json({"p": Decimal("1234567890.1234567891")}) == {
+              "p": "1234567890.1234567891"}
+          backend = HttpBackend(base_url="https://catalog.example/api")
+          assert backend.session is not None
+          print("the HTTP client imports, builds and encodes without Django")
+          PY
+
+      - name: Without Django at all, the core works and the adapter says what to install
+        # Task 1.4: Django is an extra. A FastAPI or Flask service installs the
+        # bare wheel, and everything but the Django adapter has to work there.
+        run: |
+          python -m venv /tmp/core
+          /tmp/core/bin/python -m pip install --upgrade pip
+          /tmp/core/bin/python -m pip install dist/*.whl
+          /tmp/core/bin/python - <<'PY'
+          import importlib
+          try:
+              importlib.import_module("django")
+          except ImportError:
+              pass
+          else:
+              raise SystemExit("Django was installed by the bare wheel")
+
+          for name in [
+              "remote_framework", "remote_framework.backends.http",
+              "remote_framework.query", "remote_framework.testing",
+              "remote_framework.contract", "remote_framework.openapi",
+              "remote_framework.pipeline", "remote_framework.binding.rest",
+              "remote_framework.config", "remote_framework.doctor",
+              "remote_framework.cli", "remote_framework.middleware",
+          ]:
+              importlib.import_module(name)
+
+          from remote_framework.backends.http import HttpBackend
+          from remote_framework.config import SETTINGS
+          assert SETTINGS.get_value("REMOTE_MODEL_TIMEOUT") == 30
+          HttpBackend(base_url="https://catalog.example/api")
+
+          for name, extra in [("remote_framework.models", "[django]"),
+                              ("remote_framework.model_fields", "[django]"),
+                              ("remote_framework.manager", "[django]"),
+                              ("remote_framework.server", "[server]"),
+                              ("remote_framework.mixins", "[server]")]:
+              try:
+                  importlib.import_module(name)
+              except ImportError as exc:
+                  assert "remote-framework" + extra in str(exc), (name, exc)
+              else:
+                  raise SystemExit(name + " imported without Django")
+          print("the core works without Django, and the adapter names its extra")
+          PY
+          set +e
+          /tmp/core/bin/remote doctor --json > /tmp/core-doctor.json
+          code=$?
+          set -e
+          test "$code" = "1"   # no base URL configured: critical, as above
+
+      - name: The installed command exports a contract, reads it back, and gates a breaking change
+        # The console script, unlike `python -m`, does not put the working
+        # directory on the path, and that is where a project's contracts are.
+        run: |
+          mkdir -p /tmp/project
+          cat > /tmp/project/shop_contracts.py <<'PY'
+          from decimal import Decimal
+          from typing import Optional
+
+          from remote_framework import Field, Message, Resource, service
+
+
+          class Direccion(Message):
+              calle: str = Field(min_length=1)
+
+
+          @service(name="catalogo", version="v1")
+          class Catalogo:
+              class Producto(Resource):
+                  id: int = Field(pk=True, filterable=["in"])
+                  precio: Decimal = Field(filterable=["lt"])
+                  envio: Optional[Direccion]
+          PY
+          cd /tmp/project
+          /tmp/clean/bin/remote export --openapi shop_contracts:Catalogo -o openapi.json
+          /tmp/clean/bin/python - <<'PY'
+          import json
+
+          document = json.load(open("openapi.json", encoding="utf-8"))
+          assert document["openapi"] == "3.1.0", document["openapi"]
+          producto = document["components"]["schemas"]["Producto"]
+          assert producto["properties"]["precio"]["type"] == "string"
+          names = [p["name"] for p in
+                   document["paths"]["/v1/productos/"]["get"]["parameters"]]
+          assert "id__in" in names and "exclude__precio__lt" in names, names
+          assert document["components"]["schemas"]["Direccion"]["x-remote-message"]
+
+          # And the document reads back as the very contract it came from.
+          import shop_contracts
+          from remote_framework import contract_of
+          from remote_framework.openapi import loads
+
+          with open("openapi.json", encoding="utf-8") as exported:
+              assert loads(exported.read()) == contract_of(shop_contracts.Catalogo)
+          print("remote export wrote the contract as OpenAPI 3.1, and it reads back")
+          PY
+
+          # The gate itself: nothing changed exits 0, a removed field exits 1.
+          /tmp/clean/bin/remote contract diff openapi.json shop_contracts:Catalogo
+          sed '/precio: Decimal/d' shop_contracts.py > shop_contracts_next.py
+          set +e
+          /tmp/clean/bin/remote contract diff openapi.json shop_contracts_next:Catalogo
+          code=$?
+          set -e
+          test "$code" = "1"
+          echo "remote contract diff exited 1 on a removed field"
 
       - name: A pinned connection must dial the pinned address
         # The pin is the difference between checking a name and connecting to
@@ -361,7 +626,7 @@ jobs:
           try:
               AWSSecret("prod/orders").resolve()
           except ConfigurationError as exc:
-              assert "django-remote-framework[aws]" in str(exc), exc
+              assert "remote-framework[aws]" in str(exc), exc
           else:
               raise SystemExit("an AWS secret resolved without boto3")
 
@@ -382,6 +647,94 @@ jobs:
           report = json.load(open("/tmp/doctor.json"))
           assert "base-url.missing" in [f["code"] for f in report["findings"]]
           print("remote doctor ran from the console script and exited 1")
+          PY
+
+      - name: The contract server says which extra it needs
+        # Django REST framework is the `server` extra, and it is not installed
+        # here. The import has to say how to get it, not just what is missing.
+        run: |
+          /tmp/clean/bin/python - <<'PY'
+          try:
+              import remote_framework.server  # noqa: F401
+          except ImportError as exc:
+              assert "remote-framework[server]" in str(exc), exc
+              print("the server is absent, and it says how to install it")
+          else:
+              raise SystemExit("remote_framework.server imported without DRF")
+          PY
+
+      - name: The async backend says which extra it needs
+        # httpcore is the async extra; the bare wheel does not install it.
+        run: |
+          /tmp/core/bin/python - <<'PY'
+          try:
+              import remote_framework.backends.async_http  # noqa: F401
+          except ImportError as exc:
+              assert "remote-framework[async]" in str(exc), exc
+              print("the async backend is absent, and it says how to install it")
+          else:
+              raise SystemExit("async_http imported without httpcore")
+          PY
+
+      - name: The FastAPI adapter says which extra it needs
+        run: |
+          /tmp/core/bin/python - <<'PY'
+          try:
+              import remote_framework.fastapi  # noqa: F401
+          except ImportError as exc:
+              assert "remote-framework[fastapi]" in str(exc), exc
+              print("the FastAPI adapter is absent, and it says how to install it")
+          else:
+              raise SystemExit("remote_framework.fastapi imported without FastAPI")
+          PY
+
+      - name: The gRPC door and backend say which extra they need
+        run: |
+          /tmp/core/bin/python - <<'PY'
+          for name in ("remote_framework.grpc_server",
+                       "remote_framework.backends.grpc_backend",
+                       "remote_framework.binding.protobuf"):
+              try:
+                  __import__(name)
+              except ImportError as exc:
+                  assert "remote-framework[grpc]" in str(exc), exc
+              else:
+                  raise SystemExit(f"{name} imported without grpcio/protobuf")
+          # Choosing HTTP for an https:// service must not need the extra.
+          from remote_framework.backends.grpc_url import is_grpc_url
+          assert not is_grpc_url("https://catalogo/api") and is_grpc_url("grpcs://c:1")
+          print("gRPC is absent, says how to install it, and HTTP does not need it")
+          PY
+
+      - name: The Redis stores say which extra they need, and work with it
+        # remote_framework.redis imports without redis, so a settings module
+        # naming it loads; building a store is what needs the extra. Then the
+        # extra itself, in its own environment: the store is built and checked
+        # against a fake server, so no Redis is needed here.
+        run: |
+          /tmp/core/bin/python - <<'PY'
+          from remote_framework.exceptions import ConfigurationError
+          from remote_framework.redis import RedisNonceStore
+          try:
+              RedisNonceStore(url="redis://cache:6379/0")
+          except ConfigurationError as exc:
+              assert "remote-framework[redis]" in str(exc), exc
+              print("the Redis stores are absent, and say how to install them")
+          else:
+              raise SystemExit("a Redis store was built without redis")
+          PY
+          python -m venv /tmp/withredis
+          /tmp/withredis/bin/python -m pip install --quiet --upgrade pip
+          /tmp/withredis/bin/python -m pip install --quiet "$(ls dist/*.whl)[redis]" fakeredis
+          /tmp/withredis/bin/python - <<'PY'
+          import fakeredis
+          from remote_framework.redis import RedisIdempotencyStore, RedisNonceStore
+          server = fakeredis.FakeServer()
+          nonces = RedisNonceStore(client=fakeredis.FakeRedis(server=server))
+          assert nonces.add_if_new("n", 60) and not nonces.add_if_new("n", 60)
+          kept = RedisIdempotencyStore(client=fakeredis.FakeRedis(server=server))
+          assert kept.begin("k", "f") == ("new", None)
+          print("the redis extra installs, and its stores share what they keep")
           PY
 
       - name: PyJWT must stay optional
@@ -422,7 +775,7 @@ jobs:
           try:
               OpenTelemetryInstrumentation()
           except ImportError as exc:
-              assert "django-remote-framework[otel]" in str(exc), exc
+              assert "remote-framework[otel]" in str(exc), exc
               print("the adapter is absent, and it says how to install it")
           else:
               raise SystemExit("OpenTelemetryInstrumentation built without OTel")

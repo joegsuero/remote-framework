@@ -1,7 +1,6 @@
 import time
 
-from ...config import SETTINGS
-from .base import BaseAuth
+from .base import BaseAuth, Credential, raw_setting
 from .exceptions import AuthError
 
 
@@ -10,14 +9,14 @@ def _require_jwt():
 
     PyJWT is an optional dependency: importing it at module level would make
     every install of the library carry it, even the ones that never touch JWT
-    auth. Install it with ``pip install django-remote-framework[jwt]``.
+    auth. Install it with ``pip install remote-framework[jwt]``.
     """
     try:
         import jwt
     except ImportError as e:  # pragma: no cover - depends on the environment
         raise AuthError(
             "JWT authentication requires PyJWT. "
-            "Install it with: pip install django-remote-framework[jwt]"
+            "Install it with: pip install remote-framework[jwt]"
         ) from e
     return jwt
 
@@ -26,6 +25,12 @@ class JWTAuth(BaseAuth):
     """
     Autenticación JWT (JSON Web Token)
     """
+
+    #: Resolved on each use, so a rotated secret needs no restart. ``token``
+    #: is replaced by a refresh, and holds the configured one until then.
+    token = Credential()
+    secret_key = Credential()
+    password = Credential()
 
     def __init__(self, token=None, secret_key=None, algorithm='HS256',
                  refresh_url=None, login_url=None, username=None,
@@ -42,9 +47,9 @@ class JWTAuth(BaseAuth):
 
         # Configuración por defecto desde settings
         if not self.secret_key:
-            self.secret_key = SETTINGS.get_value('REMOTE_MODEL_JWT_SECRET_KEY', None)
+            self.secret_key = raw_setting(self.settings, 'REMOTE_MODEL_JWT_SECRET_KEY')
         if not self.refresh_url:
-            self.refresh_url = SETTINGS.get_value('REMOTE_MODEL_JWT_REFRESH_URL', None)
+            self.refresh_url = self.settings.get_value('REMOTE_MODEL_JWT_REFRESH_URL', None)
 
     def get_headers(self):
         token = self._get_valid_token()

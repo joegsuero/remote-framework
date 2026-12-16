@@ -1,0 +1,199 @@
+name: Release
+
+# A tag v<version> publishes that version: verified, then TestPyPI, then an
+# install from TestPyPI, then PyPI after the `pypi` environment's reviewer
+# approves, then the GitHub release. Publishing uses PyPI trusted publishing:
+# no token is stored anywhere. One-time setup: docs/guide/releasing.md.
+#
+# The account's artifact storage is full, so no job hands files to another.
+# Each rebuilds from the tag with the same SOURCE_DATE_EPOCH and checks that
+# its files are the ones `verify` checked (.github/scripts/dist_digest.py).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  verify:
+    name: verify the tag, the suite and the files
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      digest: ${{ steps.digest.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: The tag is the version, everywhere it is written
+        id: version
+        run: |
+          declared=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          module=$(python -c "import re; print(re.search(r\"^__version__ = '([^']+)'\", open('remote_framework/__init__.py').read(), re.M).group(1))")
+          if [ "v$declared" != "$GITHUB_REF_NAME" ] || [ "$module" != "$declared" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, pyproject.toml $declared, __version__ $module: they must agree"
+            exit 1
+          fi
+          python .github/scripts/release_notes.py "$declared" > /dev/null
+          echo "version=$declared" >> "$GITHUB_OUTPUT"
+
+      - name: The suite passes and the tree is clean
+        run: |
+          python -m pip install -e ".[server,jwt,test,lint]"
+          ruff check .
+          pytest -q -p no:cacheprovider
+
+      - name: Build, check the metadata, and install the wheel into a clean virtualenv
+        run: |
+          python -m pip install build twine
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          python -m build
+          python -m twine check --strict dist/*
+          python -m venv /tmp/clean
+          /tmp/clean/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/clean/bin/python -c "import remote_framework as r; assert r.__version__ == '${{ steps.version.outputs.version }}', r.__version__"
+          /tmp/clean/bin/remote --help > /dev/null
+
+      - name: Record what was verified
+        id: digest
+        run: |
+          python .github/scripts/dist_digest.py dist | tee /tmp/digest
+          echo "digest=$(base64 -w0 /tmp/digest)" >> "$GITHUB_OUTPUT"
+
+  testpypi:
+    name: publish to TestPyPI
+    needs: verify
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/remote-framework
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rebuild the verified files
+        run: |
+          python -m pip install build
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          python -m build
+          echo "${{ needs.verify.outputs.digest }}" | base64 -d > /tmp/expected
+          python .github/scripts/dist_digest.py dist > /tmp/actual
+          diff /tmp/expected /tmp/actual || { echo "::error::the rebuild differs from what verify checked"; exit 1; }
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  from-testpypi:
+    name: install from TestPyPI and run a contract
+    needs: [verify, testpypi]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the published version, as a user would
+        run: |
+          python -m venv /tmp/user
+          # The index takes a moment to list a new upload.
+          for attempt in 1 2 3 4 5 6; do
+            /tmp/user/bin/pip install --index-url https://test.pypi.org/simple/ \
+              --extra-index-url https://pypi.org/simple/ \
+              "remote-framework==${{ needs.verify.outputs.version }}" && break
+            sleep 20
+          done
+          cd /tmp && /tmp/user/bin/python - <<'PY'
+          from decimal import Decimal
+
+          import remote_framework
+          from remote_framework import Field, Resource, service
+          from remote_framework.testing import fake
+
+
+          @service(name="catalog", version="v1")
+          class Catalog:
+              class Product(Resource, operations=["list", "get", "create"]):
+                  id: int = Field(pk=True)
+                  price: Decimal = Field(gt=Decimal("0"), filterable=["lt"])
+
+
+          with fake(Catalog) as served:
+              catalog = served.client()
+              catalog.Product.create(price=Decimal("2.50"))
+              assert [p.price for p in catalog.Product.objects.filter(price__lt=Decimal("5"))] == [Decimal("2.50")]
+          print("installed", remote_framework.__version__, "from TestPyPI, and a contract runs")
+          PY
+
+  pypi:
+    name: publish to PyPI
+    needs: [verify, from-testpypi]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/remote-framework
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rebuild the verified files
+        run: |
+          python -m pip install build
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          python -m build
+          echo "${{ needs.verify.outputs.digest }}" | base64 -d > /tmp/expected
+          python .github/scripts/dist_digest.py dist > /tmp/actual
+          diff /tmp/expected /tmp/actual || { echo "::error::the rebuild differs from what verify checked"; exit 1; }
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    name: create the GitHub release
+    needs: [verify, pypi]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Rebuild the verified files
+        run: |
+          python -m pip install build
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          python -m build
+          echo "${{ needs.verify.outputs.digest }}" | base64 -d > /tmp/expected
+          python .github/scripts/dist_digest.py dist > /tmp/actual
+          diff /tmp/expected /tmp/actual || { echo "::error::the rebuild differs from what verify checked"; exit 1; }
+      - name: Release, with the CHANGELOG section as notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python .github/scripts/release_notes.py "${{ needs.verify.outputs.version }}" > /tmp/notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "${{ needs.verify.outputs.version }}" --notes-file /tmp/notes.md

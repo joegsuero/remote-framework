@@ -215,6 +215,26 @@ class TestTheMiddleware:
         assert response.status_code == 401
         assert 'already been seen' in json.loads(response.content)['detail']
 
+    @responses.activate
+    def test_a_nonce_store_that_cannot_answer_is_a_503_not_a_pass(self, signing_backend):
+        # A shared store that is down must not turn into "no replay check":
+        # the request is refused, and the answer says why.
+        from remote_framework.redis import SharedStoreUnavailable
+
+        class Down:
+            def add_if_new(self, nonce, ttl):
+                raise SharedStoreUnavailable('Redis did not answer (ConnectionError)')
+        responses.add(responses.GET, LIST_URL, json=EMPTY_PAGE)
+        signing_backend.list(FakeProduct)
+        reached = []
+        middleware = self.middleware(lambda request: reached.append(request))
+        middleware.verifier.nonce_store = Down()
+
+        response = middleware(self.django_request(responses.calls[0]))
+
+        assert response.status_code == 503 and not reached
+        assert 'Redis' in json.loads(response.content)['detail']
+
     def test_an_unsigned_request_is_refused(self):
         response = self.middleware()(
             RequestFactory().get('/api/v1/products/'))

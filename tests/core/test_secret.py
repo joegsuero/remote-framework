@@ -438,7 +438,7 @@ class TestAWSSecret:
         monkeypatch.setitem(sys.modules, 'boto3', None)
 
         with pytest.raises(ConfigurationError,
-                           match=r'django-remote-framework\[aws\]'):
+                           match=r'remote-framework\[aws\]'):
             AWSSecret('prod/orders').resolve()
 
 

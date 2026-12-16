@@ -1,8 +1,9 @@
 """``remote`` -- the command line side of the library.
 
-Today it has one subcommand, ``doctor``. The roadmap adds ``inspect``,
-``export`` and ``contract diff`` once the contract layer lands, which is why
-this is a dispatcher and not a single script.
+Three subcommands today: ``doctor`` audits a configuration, ``export`` writes
+a contract's schema, and ``contract diff`` fails on a breaking change. The
+roadmap adds ``inspect``, which is why this is a dispatcher and not a single
+script.
 
 ``doctor`` reads a Django settings module, so it needs one: ``--settings``, or
 ``DJANGO_SETTINGS_MODULE`` in the environment. With neither it still runs,
@@ -12,6 +13,7 @@ your project, so the header always names which one it read.
 """
 
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -46,7 +48,7 @@ def main(argv=None):
 def _build_parser():
     parser = argparse.ArgumentParser(
         prog='remote',
-        description='Tools for django-remote-framework.')
+        description='Tools for remote-framework.')
     subcommands = parser.add_subparsers(dest='command')
 
     audit = subcommands.add_parser(
@@ -77,6 +79,74 @@ def _build_parser():
         help='never emit ANSI colour')
     audit.set_defaults(handler=_doctor_command)
 
+    export = subcommands.add_parser(
+        'export',
+        help="write a contract's schema",
+        description=(
+            'Write the schema of a service declared with @service. TARGET is '
+            'the decorated class as module:Class, imported from the working '
+            'directory. The output is the same, byte for byte, for the same '
+            'contract, so it can be committed and its diff reviewed.'))
+    export.add_argument(
+        'target', metavar='TARGET',
+        help='the service class, such as contracts.catalogo:Catalogo')
+    formats = export.add_mutually_exclusive_group(required=True)
+    formats.add_argument(
+        '--openapi', action='store_const', const='openapi', dest='format',
+        help='OpenAPI 3.1, as JSON')
+    formats.add_argument(
+        '--proto', action='store_const', const='proto', dest='format',
+        help='a .proto file for gRPC consumers in other languages; needs the '
+             "contract's protobuf lock (remote contract lock)")
+    export.add_argument(
+        '-o', '--output', metavar='FILE',
+        help='write to FILE instead of standard output')
+    export.set_defaults(handler=_export_command)
+
+    contract = subcommands.add_parser(
+        'contract', help='work with contracts declared with @service',
+        description='Work with contracts declared with @service.')
+    contract.set_defaults(handler=lambda args: _usage(contract))
+    contract_commands = contract.add_subparsers(dest='contract_command')
+    compare = contract_commands.add_parser(
+        'diff',
+        help='compare two versions of a contract, failing on a breaking change',
+        description=(
+            'Compare two versions of a contract and sort every difference into '
+            'breaking or compatible, for a client built against OLD. Exits 1 '
+            'on a breaking change within one version, which is what a CI step '
+            'wants; across a new major version breaking changes are expected '
+            'and reported without failing. Exits 2 when the two cannot be '
+            'compared.'))
+    compare.add_argument(
+        'old', metavar='OLD',
+        help='the contract as it was: an exported .json, or module:Class')
+    compare.add_argument(
+        'new', metavar='NEW',
+        help='the contract as it is: module:Class, or an exported .json')
+    compare.add_argument(
+        '--json', action='store_true', dest='as_json',
+        help='machine-readable output')
+    compare.set_defaults(handler=_contract_diff_command)
+    lock = contract_commands.add_parser(
+        'lock',
+        help="write or check the contract's protobuf field numbers",
+        description=(
+            'Write <name>.<version>.lock.json next to the module that declares '
+            'the service: the number of every protobuf field, which is its '
+            'identity on the wire. Numbers already in the lock never change; '
+            "a new field gets the next free one; a removed field's number is "
+            'reserved for good. Commit the file. With --check, change nothing '
+            'and exit 1 if the lock is missing or behind the contract, for CI.'))
+    lock.add_argument(
+        'target', metavar='TARGET',
+        help='the service class, such as contracts.catalogo:Catalogo')
+    lock.add_argument('--check', action='store_true',
+                      help='exit 1 if the lock is missing or out of date; write nothing')
+    lock.add_argument('-o', '--output', metavar='FILE',
+                      help='the lock file, if not next to the module')
+    lock.set_defaults(handler=_contract_lock_command)
+
     return parser
 
 
@@ -95,6 +165,226 @@ def _doctor_command(args):
         _write(render(report, color=color))
 
     return 1 if report.failed(strict=args.strict) else 0
+
+
+def _usage(parser):
+    parser.print_help()
+    return 2
+
+
+def _export_command(args):
+    from . import openapi
+    from .exceptions import ContractError
+
+    try:
+        spec = _service_from_target(args.target)
+    except ContractError as error:
+        # The contract was imported and refused itself: the declaration is
+        # wrong, not the command line.
+        print(error, file=sys.stderr)
+        return 1
+    except LookupError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+    if args.format == 'proto':
+        from .binding import protobuf
+        from .exceptions import ConfigurationError
+        try:
+            text = protobuf.to_proto(_import_target(args.target))
+        except ConfigurationError as error:
+            print(error, file=sys.stderr)
+            return 1
+    else:
+        text = openapi.dumps(spec)
+    if args.output:
+        # Written as UTF-8 with \n line endings everywhere, so the file a
+        # Windows machine commits is the file a Linux CI compares it with.
+        with open(args.output, 'w', encoding='utf-8', newline='\n') as out:
+            out.write(text)
+    else:
+        _write(text.rstrip('\n'))
+    return 0
+
+
+def _contract_diff_command(args):
+    from .contract_diff import diff
+    from .exceptions import ContractError
+
+    try:
+        old = _contract_from(args.old)
+        new = _contract_from(args.new)
+        result = diff(old, new)
+    except (ContractError, LookupError, ValueError) as error:
+        # 2, not 1, even for a contract that refuses itself: in CI, 1 has to
+        # mean "a breaking change", and nothing was compared here.
+        print(error, file=sys.stderr)
+        return 2
+
+    if args.as_json:
+        _write(json.dumps(result.as_dict(), indent=2))
+    else:
+        _write(render_diff(result))
+    return 1 if result.fails else 0
+
+
+def _contract_lock_command(args):
+    from .binding import protobuf
+    from .exceptions import ContractError
+
+    try:
+        declared = _import_target(args.target)
+        spec = _service_from_target(args.target)
+    except ContractError as error:
+        print(error, file=sys.stderr)
+        return 1
+    except LookupError as error:
+        print(error, file=sys.stderr)
+        return 2
+    where = args.output or protobuf.lock_path(declared)
+    previous = None
+    if where and os.path.exists(where):
+        with open(where, encoding='utf-8') as handle:
+            previous = json.load(handle)
+    if args.check:
+        if previous is None:
+            print(f'{spec.name} {spec.version}: no lock at {where}. Run `remote contract '
+                  f'lock {args.target}` and commit it.', file=sys.stderr)
+            return 1
+        problems = protobuf.lock_problems(spec, previous)
+        if problems:
+            print(f'{spec.name} {spec.version}: the lock is behind the contract: '
+                  + '; '.join(problems), file=sys.stderr)
+            return 1
+        _write(f'{spec.name} {spec.version}: the lock covers the contract')
+        return 0
+    text = protobuf.dump_lock(protobuf.make_lock(spec, previous))
+    with open(where, 'w', encoding='utf-8', newline='\n') as out:
+        out.write(text)
+    _write(f'{spec.name} {spec.version}: wrote {where}')
+    return 0
+
+
+def render_diff(result):
+    """The diff as text for a terminal or a CI log."""
+    old, new = result.old, result.new
+    lines = [f'{new.name} {old.version} -> {new.version}: '
+             f'{_count(len(result.breaking), "breaking change")}, '
+             f'{len(result.compatible)} compatible', '']
+    for change in result.changes:
+        label = 'BREAKING' if change.breaking else 'compatible'
+        lines.append(f'  {label:<11} {change.where}')
+        lines += _wrap(change.what, first=' ' * 14, rest=' ' * 14)
+    if result.changes:
+        lines.append('')
+
+    if result.fails:
+        following = f'v{int(old.version[1:]) + 1}'
+        lines += _wrap(
+            f'Breaking changes within {old.version}: every client built '
+            f'against {old.version} breaks when this is deployed. Undo them, '
+            f'or publish the contract as {following} and keep serving '
+            f'{old.version} until its clients have moved.', first='', rest='')
+    elif result.breaking:
+        lines += _wrap(
+            f'{new.version} is a new version, so its breaking changes are '
+            f'expected. Clients of {old.version} need it served until they '
+            f'move.', first='', rest='')
+    elif result.new_version:
+        lines += _wrap(
+            f'{new.version} breaks nothing in {old.version}. A compatible '
+            f'change can keep the version, and clients only move when they '
+            f'have to.', first='', rest='')
+    elif not result.changes:
+        lines.append('No changes.')
+    else:
+        lines.append('Nothing breaks.')
+    return '\n'.join(lines)
+
+
+def _count(number, noun):
+    return f'{number} {noun}' + ('' if number == 1 else 's')
+
+
+def _contract_from(target):
+    """A ServiceSpec from an exported .json file or from module:Class."""
+    from . import openapi
+
+    if target.endswith('.json') or os.path.isfile(target):
+        try:
+            with open(target, encoding='utf-8') as source:
+                text = source.read()
+        except OSError as error:
+            raise LookupError(f'Cannot read {target}: {error.strerror}') from None
+        try:
+            return openapi.loads(text)
+        except json.JSONDecodeError as error:
+            raise LookupError(f'{target} is not JSON: {error}') from None
+    return _service_from_target(target)
+
+
+def _service_from_target(target):
+    """Import module:Class and return its ServiceSpec.
+
+    ``LookupError`` for a target that does not name a service; a contract that
+    refuses itself raises its own ``ContractError``.
+    """
+    from .contract import ServiceSpec, contract_of
+
+    try:
+        spec = contract_of(_import_target(target))
+    except TypeError as error:
+        raise LookupError(str(error)) from None
+    if not isinstance(spec, ServiceSpec):
+        raise LookupError(f'{target} is a resource. Name the service that '
+                          f'holds it, the class decorated with @service.')
+    return spec
+
+
+def _import_target(target):
+    """Import ``module:Attribute`` and return the attribute.
+
+    Raises ``LookupError`` with a message for whoever typed it when the
+    module or the attribute is not there.
+    """
+    module_name, colon, attribute = target.partition(':')
+    if not colon or not module_name or not attribute:
+        raise LookupError(
+            f"{target!r} is not a target. Name the class as module:Class, "
+            f"such as contracts.catalogo:Catalogo")
+
+    _make_working_directory_importable()
+    try:
+        module = importlib.import_module(module_name)
+    except ModuleNotFoundError as error:
+        # Only when it is the target itself that is missing. A module the
+        # target imports being missing is a bug in the target, and its
+        # traceback says more than this message could.
+        missing = error.name or ''
+        if not (module_name == missing
+                or module_name.startswith(missing + '.')):
+            raise
+        raise LookupError(
+            f"Cannot import {module_name!r} from {os.getcwd()}: {error}. "
+            f"Run the command from the directory the module is importable "
+            f"from") from None
+
+    value = module
+    for part in attribute.split('.'):
+        try:
+            value = getattr(value, part)
+        except AttributeError:
+            raise LookupError(
+                f'{module_name} has no {attribute}') from None
+    return value
+
+
+def _make_working_directory_importable():
+    # The `remote` console script runs with its own directory first on the
+    # path, not the working directory, which is where a project's modules
+    # live. `python -m` would put it there; the script has to do it itself.
+    if '' not in sys.path and os.getcwd() not in sys.path:
+        sys.path.insert(0, os.getcwd())
 
 
 def _write(text):
@@ -125,8 +415,7 @@ def _setup_django(settings_module=None):
     module = os.environ['DJANGO_SETTINGS_MODULE']
     # The settings module usually lives in the project directory, which is the
     # working directory but not necessarily on the path.
-    if '' not in sys.path and os.getcwd() not in sys.path:
-        sys.path.insert(0, os.getcwd())
+    _make_working_directory_importable()
 
     # Two separate try blocks on purpose: `django.setup()` raises
     # ModuleNotFoundError -- an ImportError -- when the *settings* module is
@@ -189,7 +478,7 @@ def render(report, color=False):
     """The whole report as text."""
     paint = _painter(color)
     lines = [
-        paint(f"remote doctor  |  django-remote-framework "
+        paint(f"remote doctor  |  remote-framework "
               f"{report.summary['version']}", _BOLD),
         '',
     ]

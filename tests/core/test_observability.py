@@ -375,7 +375,7 @@ class TestTheOtelAdapterIsOptional:
         monkeypatch.setattr(builtins, '__import__', blocked)
 
         with pytest.raises(ImportError,
-                           match=r'django-remote-framework\[otel\]'):
+                           match=r'remote-framework\[otel\]'):
             OpenTelemetryInstrumentation()
 
     def test_the_library_still_works_without_it(self):

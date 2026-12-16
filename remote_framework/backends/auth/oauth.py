@@ -1,7 +1,6 @@
 import time
 
-from ...config import SETTINGS
-from .base import BaseAuth
+from .base import BaseAuth, Credential, raw_setting
 from .exceptions import AuthError
 
 
@@ -9,6 +8,12 @@ class OAuth2Auth(BaseAuth):
     """
     Autenticación OAuth2 con soporte para diferentes flujos
     """
+
+    #: Resolved on each use, so a rotated client secret needs no restart. The
+    #: tokens are replaced by each grant, and hold the configured ones until.
+    client_secret = Credential()
+    access_token = Credential()
+    refresh_token = Credential()
 
     def __init__(self, client_id=None, client_secret=None, token_url=None,
                  access_token=None, refresh_token=None, token_type='Bearer', **kwargs):
@@ -23,11 +28,11 @@ class OAuth2Auth(BaseAuth):
 
         # Configuración desde settings
         if not self.client_id:
-            self.client_id = SETTINGS.get_value('REMOTE_MODEL_OAUTH_CLIENT_ID', None)
+            self.client_id = self.settings.get_value('REMOTE_MODEL_OAUTH_CLIENT_ID', None)
         if not self.client_secret:
-            self.client_secret = SETTINGS.get_value('REMOTE_MODEL_OAUTH_CLIENT_SECRET', None)
+            self.client_secret = raw_setting(self.settings, 'REMOTE_MODEL_OAUTH_CLIENT_SECRET')
         if not self.token_url:
-            self.token_url = SETTINGS.get_value('REMOTE_MODEL_OAUTH_TOKEN_URL', None)
+            self.token_url = self.settings.get_value('REMOTE_MODEL_OAUTH_TOKEN_URL', None)
 
     def get_headers(self):
         token = self._get_valid_access_token()

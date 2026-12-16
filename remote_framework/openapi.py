@@ -1,0 +1,1222 @@
+"""A contract as an OpenAPI 3.1 document: the REST binding, written down.
+
+A contract says what a service offers. This module says how that travels over
+HTTP, and writes it in the form other tools read: code generators, gateways,
+API catalogues, a reviewer looking at a diff. It is also the specification a
+server generated from the contract will have to meet, so each rule here is one
+the server, the client and the fakes share. The reasons behind them are in
+``.context/decisions/ADR-005-openapi.md``.
+
+- Paths are ``/v1/productos/`` and ``/v1/productos/{id}/``: the major version,
+  then the resource name lower-cased with an ``s``, as ``RemoteModel`` already
+  derives an endpoint.
+- ``list`` is a GET on the collection and always answers a page:
+  ``{count, next, previous, results}``. ``create`` is a POST there; ``get``,
+  ``update`` (PUT and PATCH) and ``delete`` act on the item.
+- Each allowed lookup is one query parameter: the bare field name for
+  ``exact``, ``precio__lt`` for the rest, and the same with ``exclude__`` in
+  front to negate it. A sequence travels comma-separated, as
+  :mod:`remote_framework.querystring` sends it.
+- A ``Decimal`` is a string, a ``datetime`` is RFC 3339 with its offset, and a
+  nullable field is ``[type, "null"]``.
+- A Message is a component schema of its own name, marked
+  ``x-remote-message``, which the fields that hold it refer to with ``$ref``
+  (ADR-030).
+
+The same contract always produces the same document, byte for byte, so the
+exported file can be committed and its diff read.
+
+:func:`from_openapi` reads such a document back into the contract it
+describes, exactly: ``from_openapi(to_openapi(spec)) == spec``. It reads only
+documents written under this binding. One that follows other rules would
+become a contract the client could not talk to, so it is refused, saying
+which rule it breaks.
+"""
+
+import datetime
+import decimal
+import json
+import uuid
+
+from .codec import default as wire_form
+from .contract import (
+    DEFAULT_MAX_PAGE_SIZE,
+    DEFAULT_PAGE_SIZE,
+    LOOKUPS,
+    NO_DEFAULT,
+    ActionSpec,
+    FieldSpec,
+    MessageSpec,
+    ResourceSpec,
+    ServiceSpec,
+    _service_identity_problems,
+)
+from .exceptions import ContractError
+from .querystring import EXCLUDE_PREFIX
+
+OPENAPI_VERSION = '3.1.0'
+
+#: Which set of the rules above a document follows. Importing a document
+#: needs to know, the day a rule changes, which one it was written under.
+#: Binding 2 (ADR-011) says what a write requires: ``X.Create``, ``X.Write``
+#: and ``X.Patch`` instead of one ``X.Write`` that required nothing.
+BINDING_VERSION = 2
+
+#: The bindings a document may have been written under and still be read.
+READABLE_BINDINGS = (1, 2)
+
+#: How each contract type is written. A Decimal is a string: as a JSON number
+#: it becomes a float in most parsers and loses digits past the 17th, which is
+#: exactly what the client's own encoder used to do.
+TYPE_SCHEMAS = {
+    bool: {'type': 'boolean'},
+    int: {'type': 'integer', 'format': 'int64'},
+    float: {'type': 'number', 'format': 'double'},
+    decimal.Decimal: {'type': 'string', 'format': 'decimal'},
+    str: {'type': 'string'},
+    datetime.date: {'type': 'string', 'format': 'date'},
+    datetime.datetime: {'type': 'string', 'format': 'date-time'},
+    uuid.UUID: {'type': 'string', 'format': 'uuid'},
+}
+
+# Component names are built with a dot, which a resource name cannot contain,
+# so no resource can collide with them -- not even one called `Error`.
+ERROR_SCHEMA = 'remote.Error'
+VALIDATION_ERROR_SCHEMA = 'remote.ValidationError'
+
+_LOOKUP_DESCRIPTIONS = {
+    'exact': 'is equal to this',
+    'in': 'is one of these, comma-separated',
+    'gt': 'is greater than this',
+    'gte': 'is greater than or equal to this',
+    'lt': 'is less than this',
+    'lte': 'is less than or equal to this',
+    'contains': 'contains this, case-sensitively',
+    'icontains': 'contains this, case-insensitively',
+    'startswith': 'starts with this',
+    'endswith': 'ends with this',
+    'isnull': 'is null (true) or is not (false)',
+}
+
+_WRITE_OPERATIONS = ('create', 'update')
+
+
+def collection_path(service, resource):
+    """Where a resource's collection is served."""
+    return _collection_path(service.version, resource.name)
+
+
+def item_path(service, resource):
+    """Where one record of a resource is served."""
+    return _item_path(service.version, resource.name, resource.pk.name)
+
+
+def _collection_path(version, resource_name):
+    return f'/{version}/{resource_name.lower()}s/'
+
+
+def _item_path(version, resource_name, pk_name):
+    return f'{_collection_path(version, resource_name)}{{{pk_name}}}/'
+
+
+def filter_parameters(resource):
+    """Every filter parameter of ``list``: name -> ``(field, lookup, negated)``.
+
+    The one list both ends use: the export declares exactly these, and the
+    generated server accepts exactly these. ``exact`` is the bare field name;
+    each lookup has an ``exclude__`` twin, since the whitelist governs both.
+    """
+    parameters = {}
+    for field in resource.fields:
+        for negated in (False, True):
+            for lookup in field.lookups:
+                name = field.name if lookup == 'exact' else f'{field.name}__{lookup}'
+                if negated:
+                    name = EXCLUDE_PREFIX + name
+                parameters[name] = (field, lookup, negated)
+    return parameters
+
+
+def to_openapi(service):
+    """The OpenAPI 3.1 document for a :class:`~remote_framework.contract.ServiceSpec`.
+
+    A plain dict of JSON-compatible values, in a fixed order.
+    """
+    paths = {}
+    schemas = {}
+    for resource in service.resources:
+        schemas.update(_resource_schemas(resource))
+        paths.update(_resource_paths(service, resource))
+    for message in service.messages:
+        schemas[message.name] = _message_schema(message)
+
+    schemas[ERROR_SCHEMA] = {
+        'type': 'object',
+        'properties': {'detail': {'type': 'string'}},
+        'description': 'Why the request was refused.',
+    }
+    schemas[VALIDATION_ERROR_SCHEMA] = {
+        'type': 'object',
+        'additionalProperties': {'type': 'array', 'items': {'type': 'string'}},
+        'description': 'The messages for each field that was refused.',
+    }
+
+    return {
+        'openapi': OPENAPI_VERSION,
+        'info': _info(service),
+        'x-remote-binding': BINDING_VERSION,
+        'tags': [{'name': resource.name} for resource in service.resources],
+        'paths': paths,
+        'components': {'schemas': schemas},
+    }
+
+
+def _info(service):
+    info = {'title': service.name, 'version': service.version}
+    if service.deprecated is not None:
+        info['x-remote-deprecated'] = service.deprecated
+    if service.sunset is not None:
+        info['x-remote-sunset'] = service.sunset
+    return info
+
+
+def dumps(service):
+    """:func:`to_openapi` as JSON text, ending in a newline, stable to the byte."""
+    return json.dumps(to_openapi(service), indent=2, ensure_ascii=False) + '\n'
+
+
+# --- SCHEMAS ----------------------------------------------------------------
+
+
+def _value_schema(field, nullable=None):
+    """The schema of a field's value; ``nullable`` overrides the field's own."""
+    if nullable is None:
+        nullable = field.nullable
+    schema = _item_schema(field)
+    deprecation = {} if field.deprecated is None else {
+        # `deprecated` is what OpenAPI tools show; the reason, which they
+        # have nowhere to put, travels beside it.
+        'deprecated': True, 'x-remote-deprecated': field.deprecated}
+    if field.message is not None:
+        # A reference has no `type` to add "null" to: a nullable one is
+        # either the message or null.
+        if field.many:
+            schema = {'type': ['array', 'null'] if nullable else 'array', 'items': schema}
+        elif nullable:
+            schema = {'anyOf': [schema, {'type': 'null'}]}
+        return {**schema, **deprecation}
+    if field.many:
+        schema = {'type': 'array', 'items': schema}
+    elif nullable and field.choices:
+        # JSON Schema checks enum against the value itself: null has to be
+        # listed, or a nullable enumeration could never be null.
+        schema['enum'] = schema['enum'] + [None]
+    if nullable:
+        schema['type'] = [schema['type'], 'null']
+    schema.update(deprecation)
+    return schema
+
+
+#: A bound as JSON Schema says it, for a number that travels as a number.
+_BOUND_KEYWORDS = {'ge': 'minimum', 'gt': 'exclusiveMinimum',
+                   'le': 'maximum', 'lt': 'exclusiveMaximum'}
+
+
+def _item_schema(field, constraints=True):
+    """The schema of one value: the field's, or one element of a list.
+
+    ``constraints=False`` for a filter's value: ``cantidad__lt=0`` is a fair
+    question about a field that is never below 1, with an empty answer.
+    """
+    if field.message is not None:
+        return _ref(field.message.name)
+    schema = dict(TYPE_SCHEMAS[field.type])
+    if field.max_length is not None:
+        schema['maxLength'] = field.max_length
+    if constraints:
+        if field.min_length is not None:
+            schema['minLength'] = field.min_length
+        if field.pattern is not None:
+            schema['pattern'] = field.pattern
+        for option, keyword in _BOUND_KEYWORDS.items():
+            bound = getattr(field, option)
+            if bound is None:
+                continue
+            if field.type is decimal.Decimal:
+                # A Decimal travels as a string, which JSON Schema's
+                # minimum does not apply to; its own words keep it exact.
+                schema[f'x-remote-{option}'] = str(bound)
+            else:
+                schema[keyword] = bound
+    if field.choices:
+        schema['enum'] = list(field.choices)
+    if field.ref is not None:
+        # OpenAPI has no notion of "the key of that other schema"; the
+        # extension keeps it, and the fourth of them (ADR-005 §9).
+        schema['x-remote-ref'] = field.ref
+    return schema
+
+
+def _ref(name):
+    return {'$ref': f'#/components/schemas/{name}'}
+
+
+def _resource_schemas(resource):
+    properties = {field.name: _value_schema(field) for field in resource.fields}
+    for field in resource.fields:
+        if field.read_only:
+            # The server sets it. Here and not only by its absence from the
+            # write schemas, so it survives an export and import even for a
+            # resource that accepts no writes.
+            properties[field.name] = {**properties[field.name], 'readOnly': True}
+        if field.has_initial:
+            # Not `default`: to every OpenAPI tool that is what a client may
+            # leave out, and no client sends this field at all.
+            properties[field.name]['x-remote-initial'] = (
+                None if field.initial is None
+                else [_json_value(v) for v in field.initial] if field.many
+                else _json_value(field.initial))
+    schemas = {
+        resource.name: {
+            'type': 'object',
+            'properties': properties,
+            # Every declared field is in every answer; a nullable one may be
+            # null, not absent. Extra properties are allowed on purpose: a
+            # field added to the contract is a compatible change only if an
+            # old client does not reject the answer that carries it.
+            'required': [field.name for field in resource.fields],
+            # Also implied by the item path, but a resource offering neither
+            # get, update nor delete has no item path, and its identity would
+            # otherwise not survive an export and import.
+            'x-remote-primary-key': resource.pk.name,
+        },
+        f'{resource.name}.Page': {
+            'type': 'object',
+            'properties': {
+                'count': {'type': 'integer', 'minimum': 0},
+                'next': {'type': ['string', 'null'], 'format': 'uri'},
+                'previous': {'type': ['string', 'null'], 'format': 'uri'},
+                'results': {'type': 'array', 'items': _ref(resource.name)},
+            },
+            'required': ['count', 'results'],
+        },
+    }
+    for act in resource.actions:
+        if act.params:
+            schemas[f'{resource.name}.{act.name}'] = _params_schema(resource, act)
+    if 'create' in resource.operations:
+        schemas[f'{resource.name}.Create'] = _write_schema(
+            resource, with_pk=True, with_required=True,
+            description=f'What creating a {resource.name} takes.')
+    if 'update' in resource.operations:
+        # The primary key travels in the URL; a body cannot move a record.
+        schemas[f'{resource.name}.Write'] = _write_schema(
+            resource, with_pk=False, with_required=True,
+            description=f'What replacing a {resource.name} takes.')
+        schemas[f'{resource.name}.Patch'] = _write_schema(
+            resource, with_pk=False, with_required=False,
+            description=f'The fields changing a {resource.name} may carry; '
+                        f'none is required.')
+    return schemas
+
+
+def _message_schema(message):
+    """A message as a component: its fields, their defaults, what is required.
+
+    One schema for both directions, since nothing in a message is read-only:
+    ``required`` is what a write has to send, and an answer carries every
+    field anyway.
+    """
+    properties = {}
+    for field in message.fields:
+        schema = _value_schema(field)
+        if field.has_default:
+            schema['default'] = _json_default(field)
+        properties[field.name] = schema
+    schema = {'type': 'object', 'x-remote-message': True, 'properties': properties,
+              'description': f'A {message.name}: a structure without identity.'}
+    required = [field.name for field in message.fields if field.required]
+    if required:
+        schema['required'] = required
+    return schema
+
+
+def _json_default(field):
+    if field.default is None:
+        return None
+    if field.many:
+        return [_json_value(item) for item in field.default]
+    return _json_value(field.default)
+
+
+def _params_schema(resource, act):
+    """The body of an action: its parameters, their defaults, what is required."""
+    properties = {}
+    for param in act.params:
+        schema = _value_schema(param)
+        if param.has_default:
+            schema['default'] = (None if param.default is None
+                                 else [_json_value(v) for v in param.default] if param.many
+                                 else _json_value(param.default))
+        properties[param.name] = schema
+    schema = {'type': 'object', 'properties': properties,
+              'description': f'What the {act.name} action on a {resource.name} takes.'}
+    required = [param.name for param in act.params if param.required]
+    if required:
+        schema['required'] = required
+    return schema
+
+
+def _write_schema(resource, with_pk, with_required, description):
+    """The body of a write: the writable fields, their defaults, what is required."""
+    fields = [field for field in resource.fields
+              if not field.read_only and (with_pk or not field.pk)]
+    properties = {}
+    for field in fields:
+        schema = _value_schema(field)
+        if with_required and field.has_default:
+            if field.default is None:
+                schema['default'] = None
+            elif field.many:
+                schema['default'] = [_json_value(item) for item in field.default]
+            else:
+                schema['default'] = _json_value(field.default)
+        properties[field.name] = schema
+    schema = {'type': 'object', 'properties': properties,
+              'description': description}
+    required = [field.name for field in fields if field.required]
+    if with_required and required:
+        schema['required'] = required
+    return schema
+
+
+def _json_value(value):
+    """A default as JSON: itself, or its wire form for Decimal, dates, UUID."""
+    if isinstance(value, (bool, int, float, str)):
+        return value
+    return wire_form(value)
+
+
+# --- PATHS ------------------------------------------------------------------
+
+
+def _resource_paths(service, resource):
+    ops = resource.operations
+    collection = {}
+    if 'list' in ops:
+        collection['get'] = _list_operation(resource)
+    if 'create' in ops:
+        collection['post'] = _write_operation(
+            resource, 'create', f'Create a {resource.name}.', 'Create',
+            status='201')
+
+    item = {}
+    if 'get' in ops:
+        item['get'] = _operation(
+            resource, 'get', f'Fetch one {resource.name}.',
+            {'200': _json_response(f'The {resource.name}.', _ref(resource.name)),
+             '404': _not_found(resource)})
+    if 'update' in ops:
+        item['put'] = _write_operation(
+            resource, 'update', f'Replace a {resource.name}.', 'Write',
+            missing=True)
+        item['patch'] = _write_operation(
+            resource, 'partial_update', f'Change some fields of a {resource.name}.',
+            'Patch', missing=True)
+    if 'delete' in ops:
+        item['delete'] = _operation(
+            resource, 'delete', f'Delete a {resource.name}.',
+            {'204': {'description': 'Deleted.'}, '404': _not_found(resource)})
+
+    for method, operation in (('get', 'list'), ('post', 'create')):
+        if method in collection:
+            _restricted(collection[method], resource.callers_for(operation))
+    for method, operation in (('get', 'get'), ('put', 'update'), ('patch', 'update'),
+                              ('delete', 'delete')):
+        if method in item:
+            _restricted(item[method], resource.callers_for(operation))
+
+    paths = {}
+    if collection:
+        paths[collection_path(service, resource)] = collection
+    pk_parameter = {'name': resource.pk.name, 'in': 'path', 'required': True,
+                    'schema': _value_schema(resource.pk, nullable=False)}
+    for act in resource.actions:
+        paths[f'{item_path(service, resource)}{act.name}/'] = {
+            'parameters': [dict(pk_parameter)],
+            'post': _action_operation(resource, act),
+        }
+    if item:
+        paths[item_path(service, resource)] = {
+            'parameters': [{
+                'name': resource.pk.name,
+                'in': 'path',
+                'required': True,
+                'schema': _value_schema(resource.pk, nullable=False),
+            }],
+            **item,
+        }
+    return paths
+
+
+def _restricted(operation, callers):
+    """Say who may call ``operation``, and what anyone else gets.
+
+    ``x-remote-callers`` is the contract's own list, read back by
+    ``from_openapi``; 401 and 403 are what the server answers outside it.
+    """
+    if callers is None:
+        return
+    operation['x-remote-callers'] = sorted(callers)
+    operation['responses']['401'] = {'description': 'Not authenticated as any caller.'}
+    operation['responses']['403'] = {'description': 'Not one of x-remote-callers.'}
+
+
+def _action_operation(resource, act):
+    if act.message is not None:
+        responses = {'200': _json_response(f'What {act.name} answers.',
+                                           _ref(act.message.name))}
+    elif act.returns == 'record':
+        responses = {'200': _json_response(f'The {resource.name}, after {act.name}.',
+                                           _ref(resource.name))}
+    else:
+        responses = {'204': {'description': 'Done.'}}
+    responses['400'] = _json_response('The parameters were refused.',
+                                      _ref(VALIDATION_ERROR_SCHEMA))
+    responses['404'] = _not_found(resource)
+    extra = {'x-remote-idempotent': act.idempotent}
+    if act.params:
+        extra['requestBody'] = {'required': True, 'content': {'application/json': {
+            'schema': _ref(f'{resource.name}.{act.name}')}}}
+    operation = _operation(resource, act.name, f'{act.name} a {resource.name}.',
+                           responses, **extra)
+    _restricted(operation, resource.callers_for(act))
+    return operation
+
+
+def _operation(resource, action, summary, responses, **extra):
+    return {
+        'operationId': f'{resource.name}_{action}',
+        'summary': summary,
+        'tags': [resource.name],
+        **extra,
+        'responses': responses,
+    }
+
+
+def _json_response(description, schema):
+    return {'description': description,
+            'content': {'application/json': {'schema': schema}}}
+
+
+def _not_found(resource):
+    return _json_response(f'No {resource.name} has that {resource.pk.name}.',
+                          _ref(ERROR_SCHEMA))
+
+
+def _write_operation(resource, action, summary, body, status='200',
+                     missing=False):
+    responses = {
+        status: _json_response(f'The {resource.name}, as stored.',
+                               _ref(resource.name)),
+        '400': _json_response('The payload was refused.',
+                              _ref(VALIDATION_ERROR_SCHEMA)),
+    }
+    if missing:
+        responses['404'] = _not_found(resource)
+    return _operation(resource, action, summary, responses, requestBody={
+        'required': True,
+        'content': {'application/json': {
+            'schema': _ref(f'{resource.name}.{body}')}},
+    })
+
+
+def _list_operation(resource):
+    return _operation(
+        resource, 'list', f'List {resource.name} records.',
+        {'200': _json_response(f'A page of {resource.name} records.',
+                               _ref(f'{resource.name}.Page'))},
+        parameters=_list_parameters(resource))
+
+
+def _list_parameters(resource):
+    parameters = [
+        _query('limit', {'type': 'integer', 'minimum': 0,
+                         'maximum': resource.max_page_size,
+                         'default': resource.page_size},
+               f'How many records to return; {resource.page_size} if not '
+               f'given, at most {resource.max_page_size} in one page, and '
+               f'next says where the rest is. 0 returns the count alone.'),
+        _query('offset', {'type': 'integer', 'minimum': 0},
+               'How many records to skip.'),
+    ]
+
+    orderable = [field.name for field in resource.fields if field.orderable]
+    if orderable:
+        choices = [name for field in orderable for name in (field, f'-{field}')]
+        parameters.append(_query(
+            'ordering', {'type': 'array', 'items': {'type': 'string',
+                                                    'enum': choices}},
+            'Fields to order by, comma-separated. A leading - reverses one.',
+            style='form', explode=False))
+
+    searchable = [field.name for field in resource.fields if field.searchable]
+    if searchable:
+        parameter = _query(
+            'search', {'type': 'string'},
+            f"Case-insensitive text search over {', '.join(searchable)}.")
+        # Which fields a search covers is part of the contract, and the
+        # parameter alone cannot say it.
+        parameter['x-remote-search-fields'] = searchable
+        parameters.append(parameter)
+
+    for name, (field, lookup, negated) in filter_parameters(resource).items():
+        parameters.append(_filter_parameter(name, field, lookup, negated))
+    return parameters
+
+
+def _filter_parameter(name, field, lookup, negated):
+    verb = 'Leaves out records' if negated else 'Records'
+    description = f'{verb} whose {field.name} {_LOOKUP_DESCRIPTIONS[lookup]}.'
+    if lookup == 'isnull':
+        return _query(name, {'type': 'boolean'}, description)
+    if lookup == 'in':
+        # Comma-separated, never a repeated key: the server keeps only the
+        # last of those.
+        return _query(name,
+                      {'type': 'array', 'minItems': 1,
+                       'items': _item_schema(field, constraints=False)},
+                      description, style='form', explode=False)
+    return _query(name, _item_schema(field, constraints=False), description)
+
+
+def _query(name, schema, description, **serialization):
+    return {'name': name, 'in': 'query', 'required': False,
+            'description': description, 'schema': schema, **serialization}
+
+
+# --- IMPORT -------------------------------------------------------------------
+
+#: The HTTP methods of each path, and the operation each one is.
+_COLLECTION_METHODS = {'get': 'list', 'post': 'create'}
+_ITEM_METHODS = {'get': 'get', 'put': 'update', 'patch': 'update',
+                 'delete': 'delete'}
+_HTTP_METHODS = frozenset({'get', 'put', 'post', 'delete', 'options', 'head',
+                           'patch', 'trace'})
+
+#: A schema's (type, format) back to the contract type it was written for.
+_SCALAR_BY_SCHEMA = {(schema['type'], schema.get('format')): scalar
+                     for scalar, schema in TYPE_SCHEMAS.items()}
+
+
+def from_openapi(document):
+    """The :class:`~remote_framework.contract.ServiceSpec` a document describes.
+
+    Exact for anything :func:`to_openapi` writes. Prose -- descriptions,
+    summaries, operation ids, tags -- is not contract and is not read, so it
+    can be edited by hand. Everything else has to follow the binding, and
+    every place it does not is reported at once, as a
+    :class:`~remote_framework.exceptions.ContractError`.
+    """
+    return _Reader(document).service()
+
+
+def loads(text):
+    """:func:`from_openapi` for JSON text."""
+    return from_openapi(json.loads(text))
+
+
+_INVALID = object()
+_UNSET_DEFAULT = object()
+
+
+def _from_wire(field_type, value):
+    """A default read back from its JSON form, or ``_INVALID``."""
+    if value is None or field_type in (bool, int, float, str):
+        return value     # FieldSpec checks the type, with the same message
+    try:
+        if field_type is decimal.Decimal and isinstance(value, str):
+            return decimal.Decimal(value)
+        if field_type is datetime.datetime:
+            return datetime.datetime.fromisoformat(value)
+        if field_type is datetime.date:
+            return datetime.date.fromisoformat(value)
+        if field_type is uuid.UUID:
+            return uuid.UUID(value)
+    except (TypeError, ValueError, decimal.InvalidOperation):
+        pass
+    return _INVALID
+
+
+class _Reader:
+    """One pass over a document, collecting every problem before giving up."""
+
+    def __init__(self, document):
+        self.document = document if isinstance(document, dict) else {}
+        self.problems = []
+        info = self.document.get('info')
+        info = info if isinstance(info, dict) else {}
+        self.name = info.get('title')
+        self.version = info.get('version')
+        self.deprecated = info.get('x-remote-deprecated')
+        self.sunset = info.get('x-remote-sunset')
+
+    def service(self):
+        self._refuse_other_rules()
+        schemas = self._mapping(self.document.get('components', {}),
+                                'components').get('schemas', {})
+        schemas = self._mapping(schemas, 'components.schemas')
+        paths = self._mapping(self.document.get('paths', {}), 'paths')
+
+        self._message_schemas = {name: schema for name, schema in schemas.items()
+                                 if isinstance(schema, dict)
+                                 and schema.get('x-remote-message') is True}
+        self._messages, self._reading = {}, []
+        for name in self._message_schemas:
+            self._message(name, f'schema {name}')
+        declared = self._declared_resources(schemas)
+        served = self._served_paths(declared, paths)
+        resources = [self._resource(name, declared[name], served.get(name, {}),
+                                    schemas)
+                     for name in declared]
+
+        if not self.problems:
+            try:
+                return ServiceSpec(name=self.name, version=self.version,
+                                   resources=[r for r in resources if r],
+                                   deprecated=self.deprecated, sunset=self.sunset)
+            except ContractError as error:
+                self.problems += error.problems
+        raise ContractError(f'OpenAPI document {self.name!r}', self.problems)
+
+    # --- the document as a whole ---
+
+    def _refuse_other_rules(self):
+        subject = f'OpenAPI document {self.name!r}'
+        version = self.document.get('openapi')
+        if not (isinstance(version, str) and version.startswith('3.1.')):
+            raise ContractError(subject, [
+                f"it declares OpenAPI {version!r}; this reads 3.1, the version "
+                f"`remote export` writes"])
+
+        binding = self.document.get('x-remote-binding')
+        if binding is None:
+            raise ContractError(subject, [
+                "it has no x-remote-binding, so it was not written under the "
+                "rules `remote export` follows: resources at /<version>/"
+                "<name>s/, one query parameter per lookup, a page for list. A "
+                "contract read from it would describe a service the client "
+                "cannot talk to. Only documents written under the binding can "
+                "be imported for now"])
+        if binding not in READABLE_BINDINGS:
+            raise ContractError(subject, [
+                f"it was written under binding {binding!r}, and this version "
+                f"of the library reads bindings "
+                f"{', '.join(map(str, READABLE_BINDINGS))}"])
+        self.binding = binding
+
+        # Every path is checked against the version. Without a usable one,
+        # each path would be reported as misplaced, and the real problem
+        # would be the last line of a long list.
+        identity = _service_identity_problems(self.name, self.version)
+        if identity:
+            raise ContractError(subject, [f'info: {p}' for p in identity])
+
+    def _mapping(self, value, where):
+        if isinstance(value, dict):
+            return value
+        self.problems.append(f'{where}: expected an object')
+        return {}
+
+    def _declared_resources(self, schemas):
+        """Resource name -> its schema. Generated schemas carry a dot."""
+        return {name: schema for name, schema in schemas.items()
+                if '.' not in name and name not in self._message_schemas}
+
+    # --- messages (ADR-030) ---
+
+    def _message(self, name, where):
+        """The :class:`MessageSpec` of the schema ``name``, or ``None`` after a problem."""
+        if name in self._messages:
+            return self._messages[name]
+        if name in self._reading:
+            self.problems.append(f"{where}: {' -> '.join(self._reading + [name])} holds "
+                                 f"itself; a message cannot, since it travels whole")
+            return None
+        schema = self._message_schemas.get(name)
+        if schema is None:
+            self.problems.append(f"{where}: refers to {name!r}, which is not a schema "
+                                 f"marked x-remote-message in this document")
+            return None
+        self._reading.append(name)
+        try:
+            spec = self._read_message(name, schema)
+        finally:
+            self._reading.pop()
+        self._messages[name] = spec
+        return spec
+
+    def _read_message(self, name, schema):
+        where = f'schema {name}'
+        properties = self._mapping(schema.get('properties', {}), f'{where}.properties')
+        defaults = {key: value['default'] for key, value in properties.items()
+                    if isinstance(value, dict) and 'default' in value}
+        fields = [self._field(where, key, value, None, {}, set(), set(), defaults)
+                  for key, value in properties.items()]
+        if None in fields:
+            return None
+        try:
+            spec = MessageSpec(name=name, fields=fields)
+        except ContractError as error:
+            self.problems += [f'{where}: {problem}' for problem in error.problems]
+            return None
+        if sorted(schema.get('required', [])) != sorted(f.name for f in fields if f.required):
+            self.problems.append(f"{where}: its required fields are not the ones their "
+                                 f"defaults and nullability imply")
+        return spec
+
+    def _held_message(self, where, schema):
+        """``(message, nullable, many)`` when ``schema`` holds a message;
+        ``None`` when it holds something else; ``_INVALID`` after a problem."""
+        nullable = many = False
+        options = schema.get('anyOf')
+        if isinstance(options, list):
+            refs = [o for o in options if isinstance(o, dict) and '$ref' in o]
+            if len(options) == 2 and len(refs) == 1 and {'type': 'null'} in options:
+                schema, nullable = refs[0], True
+            else:
+                return None
+        if schema.get('type') in ('array', ['array', 'null']):
+            items = schema.get('items')
+            if not (isinstance(items, dict) and '$ref' in items):
+                return None
+            many, nullable = True, schema.get('type') == ['array', 'null']
+            schema = items
+        ref = schema.get('$ref')
+        if not isinstance(ref, str):
+            return None
+        prefix = '#/components/schemas/'
+        if not ref.startswith(prefix):
+            self.problems.append(f"{where}: refers to {ref}; this reads references to "
+                                 f"its own components only")
+            return _INVALID
+        message = self._message(ref[len(prefix):], where)
+        return _INVALID if message is None else (message, nullable, many)
+
+    def _served_paths(self, declared, paths):
+        """Resource name -> {operation: (method, path, operation object)}."""
+        expected = {}
+        for name, schema in declared.items():
+            pk = schema.get('x-remote-primary-key') if isinstance(schema, dict) else None
+            expected[_collection_path(self.version, name)] = (name, _COLLECTION_METHODS)
+            if isinstance(pk, str):
+                expected[_item_path(self.version, name, pk)] = (name, _ITEM_METHODS)
+
+        served = {}
+        self.actions = {}
+        for path, item in paths.items():
+            owner = self._action_path(declared, path)
+            if owner is not None:
+                name, action_name = owner
+                operation = self._mapping(item, f'path {path}').get('post')
+                if not isinstance(operation, dict):
+                    self.problems.append(f'path {path}: an action is a POST')
+                    continue
+                self.actions.setdefault(name, []).append((action_name, path, operation))
+                continue
+            if path not in expected:
+                self.problems.append(
+                    f"path {path}: not where binding {self.binding} serves "
+                    f"any resource of this document. A resource is served at "
+                    f"/<version>/<name, lower-cased>s/ and at /{{primary key}}/ "
+                    f"under it")
+                continue
+            name, methods = expected[path]
+            for method, operation in self._mapping(item, f'path {path}').items():
+                if method not in _HTTP_METHODS:
+                    continue       # summary, description, parameters, servers
+                if method not in methods:
+                    self.problems.append(
+                        f"{method.upper()} {path}: binding {self.binding} "
+                        f"serves no operation there")
+                    continue
+                served.setdefault(name, {}).setdefault(
+                    methods[method], []).append((method, path, operation))
+        return served
+
+    def _action_path(self, declared, path):
+        """``(resource, action)`` when ``path`` is an action's, else ``None``."""
+        for name, schema in declared.items():
+            pk = schema.get('x-remote-primary-key') if isinstance(schema, dict) else None
+            if not isinstance(pk, str):
+                continue
+            base = _item_path(self.version, name, pk)
+            rest = path[len(base):] if path.startswith(base) else ''
+            if rest.endswith('/') and rest.count('/') == 1 and rest != '/':
+                return name, rest[:-1]
+        return None
+
+    def _read_actions(self, name, schemas):
+        actions = []
+        for action_name, path, operation in self.actions.get(name, []):
+            where = f'POST {path}'
+            responses = self._mapping(operation.get('responses', {}), where)
+            returns = 'record' if '200' in responses else 'nothing'
+            answer = (((responses.get('200') or {}).get('content') or {})
+                      .get('application/json') or {}).get('schema') or {}
+            if isinstance(answer, dict) and answer.get('$ref', '').rsplit('/', 1)[-1] \
+                    in self._message_schemas:
+                returns = self._message(answer['$ref'].rsplit('/', 1)[-1], where)
+                if returns is None:
+                    continue
+            body = (operation.get('requestBody') or {}).get('content', {}) \
+                .get('application/json', {}).get('schema', {})
+            params = []
+            if body:
+                schema = self._mapping(schemas.get(f'{name}.{action_name}', {}), where)
+                required = schema.get('required', [])
+                for param_name, value in self._mapping(
+                        schema.get('properties', {}), where).items():
+                    default = value.get('default', _UNSET_DEFAULT) if isinstance(
+                        value, dict) else _UNSET_DEFAULT
+                    field = self._field(where, param_name, value, None, {}, set(), set(),
+                                        {} if default is _UNSET_DEFAULT
+                                        else {param_name: default})
+                    if field is not None:
+                        params.append(field)
+                if sorted(required) != sorted(p.name for p in params if p.required):
+                    self.problems.append(f'{where}: its required parameters are not '
+                                         f'the ones their defaults and nullability imply')
+            try:
+                actions.append(ActionSpec(
+                    name=action_name, params=params, returns=returns,
+                    idempotent=operation.get('x-remote-idempotent') is True,
+                    callers=operation.get('x-remote-callers')))
+            except ContractError as error:
+                self.problems += [f'{where}: {p}' for p in error.problems]
+        return actions
+
+    # --- one resource ---
+
+    def _resource(self, name, schema, operations, schemas):
+        where = f'schema {name}'
+        schema = self._mapping(schema, where)
+        properties = self._mapping(schema.get('properties', {}),
+                                   f'{where}.properties')
+        pk = schema.get('x-remote-primary-key')
+        if not (isinstance(pk, str) and pk in properties):
+            self.problems.append(
+                f"{where}: x-remote-primary-key has to name one of its "
+                f"properties, and names {pk!r}")
+        required = schema.get('required', [])
+        if not isinstance(required, list) or set(required) != set(properties):
+            self.problems.append(
+                f"{where}: every property has to be required, since every "
+                f"declared field is in every answer")
+
+        update = operations.get('update', [])
+        if len(update) == 1:
+            method, path, _ = update[0]
+            self.problems.append(
+                f"{method.upper()} {path}: update is both PUT and PATCH, and "
+                f"this has only one of them")
+        if not operations:
+            self.problems.append(
+                f"{where}: no path serves it, and a resource has at least one "
+                f"operation")
+
+        lookups, searchable, orderable = self._capabilities(
+            name, properties, operations.get('list', []))
+
+        defaults = self._defaults(name, schemas)
+        fields = []
+        for field_name, value_schema in properties.items():
+            field = self._field(where, field_name, value_schema, pk, lookups,
+                                searchable, orderable, defaults)
+            if field is not None:
+                fields.append(field)
+
+        if len(fields) != len(properties) or not operations:
+            return None
+        page_size, max_page_size = self._page_sizes(operations.get('list', []))
+        try:
+            resource = ResourceSpec(name=name, fields=fields,
+                                    operations=list(operations),
+                                    page_size=page_size,
+                                    max_page_size=max_page_size,
+                                    actions=self._read_actions(name, schemas),
+                                    callers=self._callers(where, operations))
+        except ContractError as error:
+            self.problems += [f'{where}: {problem}' for problem in error.problems]
+            return None
+        if self.binding >= 2:
+            self._check_write_schemas(resource, schemas)
+        return resource
+
+    def _callers(self, where, operations):
+        """Operation -> its ``x-remote-callers``, for the operations that have it.
+
+        PUT and PATCH are one operation, update: they have to agree, or one of
+        them would be open to callers the other refuses.
+        """
+        callers = {}
+        for operation, served in operations.items():
+            lists = {tuple(sorted(o.get('x-remote-callers')))
+                     if isinstance(o.get('x-remote-callers'), list) else None
+                     for _method, _path, o in served if isinstance(o, dict)}
+            if len(lists) > 1:
+                self.problems.append(f'{where}: the methods of {operation} name different '
+                                     f'x-remote-callers')
+                continue
+            names = lists.pop() if lists else None
+            if names is not None:
+                callers[operation] = list(names)
+        return callers or None
+
+    def _page_sizes(self, listings):
+        """``(page_size, max_page_size)`` from the ``limit`` parameter of list.
+
+        Binding 1 wrote neither, and meant "every row" without a limit; read
+        back, such a resource gets the contract's defaults.
+        """
+        for _method, _path, operation in listings:
+            for parameter in (operation.get('parameters', [])
+                              if isinstance(operation, dict) else []):
+                if isinstance(parameter, dict) and parameter.get('name') == 'limit':
+                    schema = parameter.get('schema', {})
+                    if isinstance(schema, dict):
+                        return (schema.get('default', DEFAULT_PAGE_SIZE),
+                                schema.get('maximum', DEFAULT_MAX_PAGE_SIZE))
+        return DEFAULT_PAGE_SIZE, DEFAULT_MAX_PAGE_SIZE
+
+    def _defaults(self, name, schemas):
+        """Field name -> its ``default`` as written, from the create or put body."""
+        defaults = {}
+        if self.binding < 2:
+            return defaults    # binding 1 had no defaults
+        for body in ('Write', 'Create'):    # Create wins: it is the one that applies
+            schema = schemas.get(f'{name}.{body}')
+            properties = schema.get('properties', {}) if isinstance(schema, dict) else {}
+            for field_name, value in properties.items():
+                if isinstance(value, dict) and 'default' in value:
+                    defaults[field_name] = value['default']
+        return defaults
+
+    def _check_write_schemas(self, resource, schemas):
+        """The write bodies have to be the ones this resource implies.
+
+        They are derived from the fields, so a document whose ``required``
+        list disagrees with them was edited by hand, or written under other
+        rules. Reading it anyway would produce a contract that requires
+        something other than what the document told its other readers.
+        """
+        expected = {key: value for key, value in _resource_schemas(resource).items()
+                    if key.rsplit('.', 1)[-1] in ('Create', 'Write', 'Patch')}
+        for key, schema in expected.items():
+            written = schemas.get(key)
+            if not isinstance(written, dict):
+                self.problems.append(
+                    f"schema {key}: missing, and binding {self.binding} writes "
+                    f"it for every resource that allows that write")
+                continue
+            for part in ('properties', 'required'):
+                if written.get(part, [] if part == 'required' else {}) != \
+                        schema.get(part, [] if part == 'required' else {}):
+                    self.problems.append(
+                        f"schema {key}: its {part} are not the ones the fields "
+                        f"imply (read_only, default, nullability). Export the "
+                        f"contract again instead of editing the document")
+
+    def _field(self, where, name, schema, pk, lookups, searchable, orderable,
+               defaults):
+        schema = self._mapping(schema, f'{where}.{name}')
+        held = self._held_message(f'{where}.{name}', schema)
+        if held is _INVALID:
+            return None
+        if held is not None:
+            message, nullable, many = held
+            default = NO_DEFAULT
+            if name in defaults:
+                default = () if defaults[name] == [] else defaults[name]
+            try:
+                return FieldSpec(
+                    name=name, type=message, nullable=nullable, many=many,
+                    read_only=(schema.get('readOnly') is True if self.binding >= 2 else None),
+                    default=default, deprecated=schema.get('x-remote-deprecated'))
+            except ContractError as error:
+                self.problems += [f'{where}: {problem}' for problem in error.problems]
+                return None
+        written = schema.get('type')
+        nullable = isinstance(written, list) and 'null' in written
+        if nullable:
+            others = [t for t in written if t != 'null']
+            written = others[0] if len(others) == 1 else None
+        many = written == 'array'
+        item = self._mapping(schema.get('items', {}), f'{where}.{name}.items') \
+            if many else schema
+        if many:
+            written = item.get('type')
+        choices = tuple(value for value in item.get('enum', ()) if value is not None)
+        field_type = _SCALAR_BY_SCHEMA.get((written, item.get('format')))
+        if field_type is None:
+            self.problems.append(
+                f"{where}.{name}: type {schema.get('type')!r} with format "
+                f"{schema.get('format')!r} is not one a contract carries")
+            return None
+        # Binding 1 had no readOnly: what it meant is what the contract's
+        # default now says, read-only for the primary key and nothing else.
+        read_only = (schema.get('readOnly') is True if self.binding >= 2
+                     else None)
+        default = NO_DEFAULT
+        if name in defaults:
+            written_default = defaults[name]
+            if many and isinstance(written_default, list):
+                default = tuple(_from_wire(field_type, value) for value in written_default)
+                if _INVALID in default:
+                    default = _INVALID
+            else:
+                default = _from_wire(field_type, written_default)
+            if default is _INVALID:
+                self.problems.append(
+                    f"{where}.{name}: its default {defaults[name]!r} is not a "
+                    f"{field_type.__name__} in the field's wire form")
+                return None
+        bounds = self._bounds(f'{where}.{name}', field_type, item)
+        initial = NO_DEFAULT
+        if 'x-remote-initial' in schema:
+            written = schema['x-remote-initial']
+            if many and isinstance(written, list):
+                initial = tuple(_from_wire(field_type, value) for value in written)
+                if _INVALID in initial:
+                    initial = _INVALID
+            else:
+                initial = _from_wire(field_type, written)
+            if initial is _INVALID:
+                self.problems.append(
+                    f"{where}.{name}: its x-remote-initial {written!r} is not a "
+                    f"{field_type.__name__} in the field's wire form")
+                return None
+        if bounds is None:
+            return None
+        try:
+            return FieldSpec(
+                name=name, type=field_type, nullable=nullable, pk=name == pk,
+                lookups=sorted(lookups.get(name, ())),
+                searchable=name in searchable, orderable=name in orderable,
+                max_length=item.get('maxLength'), read_only=read_only,
+                default=default, choices=choices, many=many,
+                ref=item.get('x-remote-ref'), deprecated=schema.get('x-remote-deprecated'),
+                min_length=item.get('minLength'), pattern=item.get('pattern'),
+                initial=initial, **bounds)
+        except ContractError as error:
+            self.problems += [f'{where}: {problem}' for problem in error.problems]
+            return None
+
+    def _bounds(self, where, field_type, item):
+        """``ge``/``gt``/``le``/``lt`` from a value's schema, or ``None`` after a problem.
+
+        A bound written in the other form -- ``minimum`` on a Decimal, which
+        travels as a string, or ``x-remote-ge`` on an integer -- is refused,
+        not dropped: dropping it would loosen the contract without a word.
+        """
+        exact = field_type is decimal.Decimal
+        bounds = {}
+        for option, keyword in _BOUND_KEYWORDS.items():
+            mine, other = ((f'x-remote-{option}', keyword) if exact
+                           else (keyword, f'x-remote-{option}'))
+            if other in item:
+                self.problems.append(
+                    f"{where}: {other} does not apply to {field_type.__name__}; "
+                    f"its bound is written {mine}")
+                return None
+            if mine not in item:
+                continue
+            bound = item[mine]
+            if exact:
+                bound = _from_wire(decimal.Decimal, bound) if isinstance(bound, str) else _INVALID
+                if bound is _INVALID:
+                    self.problems.append(f"{where}: {mine} is a decimal number, as text")
+                    return None
+            bounds[option] = bound
+        return bounds
+
+    def _capabilities(self, resource, properties, listings):
+        """Lookups, searchable and orderable fields, read from list's parameters."""
+        included, excluded = {}, {}
+        searchable, orderable = set(), set()
+        for _method, path, operation in listings:
+            operation = self._mapping(operation, f'GET {path}')
+            for parameter in operation.get('parameters', []):
+                where = f"GET {path} parameter {parameter.get('name')!r}"
+                if not isinstance(parameter, dict) or parameter.get('in') != 'query':
+                    continue
+                name = parameter.get('name')
+                if name in ('limit', 'offset'):
+                    continue
+                if name == 'ordering':
+                    orderable |= self._ordering(where, parameter, properties)
+                elif name == 'search':
+                    searchable |= self._search(where, parameter, properties)
+                else:
+                    self._filter(where, name, parameter, properties,
+                                 excluded if name.startswith(EXCLUDE_PREFIX)
+                                 else included)
+
+        for field in sorted(set(included) | set(excluded)):
+            if included.get(field, set()) != excluded.get(field, set()):
+                self.problems.append(
+                    f"{resource}.{field}: its filters and their exclude__ twins "
+                    f"differ; the whitelist governs both, so each lookup has "
+                    f"both or neither")
+        return included, searchable, orderable
+
+    def _filter(self, where, name, parameter, properties, into):
+        path = name[len(EXCLUDE_PREFIX):] if name.startswith(EXCLUDE_PREFIX) else name
+        if path in properties:
+            field, lookup = path, 'exact'
+        else:
+            field, _, lookup = path.rpartition('__')
+            # `exact` travels as the bare field name, never as `x__exact`.
+            if lookup == 'exact':
+                field = None
+        if field not in properties or lookup not in LOOKUPS:
+            self.problems.append(
+                f"{where}: names no field and lookup of this resource")
+            return
+        if lookup == 'in' and not (parameter.get('style') == 'form'
+                                   and parameter.get('explode') is False):
+            self.problems.append(
+                f"{where}: 'in' has to be one comma-separated parameter "
+                f"(style: form, explode: false). The server reads repeated "
+                f"keys as the last value alone")
+            return
+        into.setdefault(field, set()).add(lookup)
+
+    def _ordering(self, where, parameter, properties):
+        items = self._mapping(parameter.get('schema', {}), where).get('items', {})
+        choices = self._mapping(items, where).get('enum', [])
+        fields = {choice.lstrip('-') for choice in choices}
+        unknown = sorted(fields - set(properties))
+        if unknown:
+            self.problems.append(f"{where}: orders by {', '.join(unknown)}, "
+                                 f"which this resource does not have")
+        one_way = sorted(f for f in fields
+                         if f not in choices or f'-{f}' not in choices)
+        if one_way:
+            self.problems.append(
+                f"{where}: {', '.join(one_way)} can be ordered one way only; "
+                f"a field is orderable both ways or not at all")
+        return fields & set(properties)
+
+    def _search(self, where, parameter, properties):
+        fields = parameter.get('x-remote-search-fields')
+        if not isinstance(fields, list):
+            self.problems.append(
+                f"{where}: x-remote-search-fields has to list the fields the "
+                f"search covers; the parameter alone does not say")
+            return set()
+        unknown = sorted(set(fields) - set(properties))
+        if unknown:
+            self.problems.append(f"{where}: searches {', '.join(unknown)}, "
+                                 f"which this resource does not have")
+        return set(fields) & set(properties)

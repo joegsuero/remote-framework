@@ -31,7 +31,14 @@ import importlib
 import os
 from urllib.parse import urlparse
 
-from .config import SETTINGS, _get_django_settings
+from .config import (
+    CREDENTIAL_KEYS,
+    SETTINGS,
+    ServiceSettings,
+    _get_django_settings,
+    service_section_problems,
+    setting_name,
+)
 from .exceptions import ConfigurationError
 from .secret import AWSSecret, VaultSecret, is_ref
 from .security import (
@@ -254,6 +261,11 @@ class Audit:
         if isinstance(config, dict):
             found.extend((f"REMOTE_MODEL_AUTH_CONFIG['{key}']", config[key])
                          for key in SECRET_AUTH_KEYS if config.get(key))
+        # A Redis URL is a secret when it carries a password, and only then:
+        # redis://cache:6379/0 written into settings is no leak.
+        url = self.value('REMOTE_MODEL_REDIS_URL')
+        if is_ref(url) or (isinstance(url, str) and _password_in(url)):
+            found.append(('REMOTE_MODEL_REDIS_URL', url))
         return found
 
     def local_secret(self, value):
@@ -477,9 +489,10 @@ def allowed_hosts_is_open(audit):
 
 @check
 def auth_method_exists(audit):
-    from .backends.auth import get_available_auth_methods
+    from .backends.auth import RETIRED_AUTH_METHODS, get_available_auth_methods
     available = get_available_auth_methods()
-    if audit.auth_method in available:
+    # A retired method has its own finding, which says what to use instead.
+    if audit.auth_method in available or audit.auth_method in RETIRED_AUTH_METHODS:
         return
     yield Finding(
         CRITICAL, 'auth.unknown-method',
@@ -490,16 +503,19 @@ def auth_method_exists(audit):
 
 
 @check
-def session_auth_is_broken(audit):
+def session_auth_was_removed(audit):
+    # Same identifier as when the method was merely broken, so a saved report
+    # or a CI filter keyed on it still points at the same finding.
     if audit.auth_method != 'session':
         return
     yield Finding(
         CRITICAL, 'auth.session-unusable',
-        "auth_method 'session' does not work.",
-        'It builds a Django SessionStore and then asks it for `.headers`, '
-        'which raises AttributeError on the first request. A known defect, '
-        'recorded in STATE.md -- not something in this configuration.',
-        'Use token, jwt, service_token, or a client certificate.')
+        "auth_method 'session' was removed.",
+        'Building a backend raises RetiredAuthMethod. The method never worked '
+        '-- it asked a Django SessionStore for HTTP headers -- and a browser '
+        'session cookie is not a service identity.',
+        'Use service_token with an audience, request signing, or a client '
+        'certificate.')
 
 
 @check
@@ -509,6 +525,8 @@ def profile_requires_an_identity(audit):
         return
     if audit.auth_method != 'none' or audit.client_cert:
         return
+    if audit.value('REMOTE_MODEL_SIGNING_KEY'):
+        return
     yield Finding(
         CRITICAL, 'identity.missing',
         f"The '{profile.name}' profile requires an identity and none is "
@@ -517,8 +535,8 @@ def profile_requires_an_identity(audit):
         "caller's identity is the only thing separating a legitimate request "
         'from anything else that reached the pod network. HttpBackend refuses '
         'to build.',
-        'Set REMOTE_MODEL_AUTH_METHOD, or REMOTE_MODEL_TLS_CLIENT_CERT for '
-        'mTLS.')
+        'Set REMOTE_MODEL_AUTH_METHOD, REMOTE_MODEL_SIGNING_KEY to sign '
+        'requests, or REMOTE_MODEL_TLS_CLIENT_CERT for mTLS.')
 
 
 @check
@@ -1004,8 +1022,10 @@ def nonce_store_is_per_process(audit):
         'different process has never been seen there, and is accepted. The '
         'protection only holds for a single-process deployment.',
         "Set REMOTE_MODEL_SIGNATURE_NONCE_STORE to "
-        "'remote_framework.signing.DjangoCacheNonceStore' with a shared cache. "
-        'Redis or memcached -- LocMemCache is per-process too.')
+        "'remote_framework.redis.RedisNonceStore' with REMOTE_MODEL_REDIS_URL "
+        "(pip install 'remote-framework[redis]'), or to "
+        "'remote_framework.signing.DjangoCacheNonceStore' over a shared cache "
+        '-- LocMemCache is per-process too.')
 
 
 @check
@@ -1020,6 +1040,75 @@ def nonce_store_imports(audit):
             f"REMOTE_MODEL_SIGNATURE_NONCE_STORE '{path}' cannot be imported.",
             error + ' The middleware refuses to start rather than fall back '
             'to weaker protection than was configured.')
+
+
+@check
+def idempotency_store_imports(audit):
+    path = audit.value('REMOTE_MODEL_IDEMPOTENCY_STORE')
+    if not path or not isinstance(path, str):
+        return
+    error = _import_error(path)
+    if error:
+        yield Finding(
+            CRITICAL, 'idempotency.store-unimportable',
+            f"REMOTE_MODEL_IDEMPOTENCY_STORE '{path}' cannot be imported.",
+            error + ' Every door built with idempotency=True refuses to start '
+            'rather than keep answers per process, which would run a retried '
+            'write twice behind several workers.')
+
+
+#: The stores that need REMOTE_MODEL_REDIS_URL and the redis package.
+REDIS_STORES = ('remote_framework.redis.RedisNonceStore',
+                'remote_framework.redis.RedisIdempotencyStore')
+
+
+def _redis_stores(audit):
+    return [name for name in ('REMOTE_MODEL_SIGNATURE_NONCE_STORE',
+                              'REMOTE_MODEL_IDEMPOTENCY_STORE')
+            if audit.value(name) in REDIS_STORES]
+
+
+@check
+def redis_stores_are_usable(audit):
+    using = _redis_stores(audit)
+    if not using:
+        return
+    named = ' and '.join(using)
+    if not audit.value('REMOTE_MODEL_REDIS_URL'):
+        yield Finding(
+            CRITICAL, 'redis.no-url',
+            f'{named} {_plural(len(using), "names a Redis store", "name Redis stores")}, '
+            f'but REMOTE_MODEL_REDIS_URL is not set.',
+            'The store cannot be built, so what uses it refuses to start.',
+            'Set REMOTE_MODEL_REDIS_URL, e.g. EnvSecret("REDIS_URL"), to a '
+            'redis:// or rediss:// URL.')
+    try:
+        importlib.import_module('redis')
+    except ImportError:
+        yield Finding(
+            CRITICAL, 'redis.not-installed',
+            f'{named} {_plural(len(using), "names a Redis store", "name Redis stores")}, '
+            f'but the redis package is not installed.',
+            'The store cannot be built, so what uses it refuses to start.',
+            "pip install 'remote-framework[redis]'")
+
+
+@check
+def redis_traffic_is_encrypted(audit):
+    if not _redis_stores(audit) or audit.profile_name == 'dev':
+        return
+    url = audit.value('REMOTE_MODEL_REDIS_URL')
+    if not isinstance(url, str) or is_ref(url):
+        return          # behind a reference: not read just to look at the scheme
+    host = urlparse(url).hostname or ''
+    if url.startswith('redis://') and host not in ('localhost', '127.0.0.1', '::1'):
+        yield Finding(
+            WARNING, 'redis.plaintext',
+            f'REMOTE_MODEL_REDIS_URL reaches {host} without TLS.',
+            'Its password and every nonce and kept answer cross the network in '
+            'clear. Whoever can rewrite that traffic can mark a fresh nonce as '
+            'seen, or answer a write with something it never returned.',
+            'Use rediss:// if the Redis offers TLS.')
 
 
 @check
@@ -1139,7 +1228,7 @@ def aws_references_have_boto3(audit):
             f'Secrets Manager, and boto3 is not installed.',
             'The first read raises, so nothing that needs these secrets '
             'builds.',
-            'pip install django-remote-framework[aws]')
+            'pip install remote-framework[aws]')
 
 
 # --- DEADLINES, RETRIES, BREAKER --------------------------------------------
@@ -1276,6 +1365,34 @@ def a_proxy_is_configured(audit):
                      if os.environ.get(name))
     if not proxies:
         return
+    profile = audit.profile
+    explicit = audit.value('REMOTE_MODEL_TRUST_ENV_PROXIES')
+    trusted = (explicit if explicit is not None
+               else (profile.trust_env_proxies if profile else True))
+    if not trusted:
+        yield Finding(
+            NOTE, 'transport.proxy',
+            f"A proxy is set in the environment ({', '.join(proxies)}), and "
+            f"is ignored.",
+            f"Security profile '{audit.profile_name}' does not send traffic "
+            f"through proxies, so every request is still dialled at the "
+            f"address that was checked.",
+            'Nothing to do, unless these calls genuinely have to go through '
+            'the proxy: then set REMOTE_MODEL_TRUST_ENV_PROXIES = True and '
+            'accept that the proxy decides where they land.')
+        return
+    if explicit and profile is not None and not profile.trust_env_proxies:
+        yield Finding(
+            WARNING, 'transport.proxy',
+            f"REMOTE_MODEL_TRUST_ENV_PROXIES sends traffic through the "
+            f"environment's proxy ({', '.join(proxies)}) under profile "
+            f"'{audit.profile_name}', which would otherwise ignore it.",
+            'The proxy resolves the name itself and connects wherever it '
+            'likes, so the address pin does not apply to these requests: SSRF '
+            'and DNS rebinding protection are then only as good as the proxy.',
+            'Unset it unless the proxy is required, and add the services to '
+            'NO_PROXY if only some calls need it.')
+        return
     yield Finding(
         WARNING, 'transport.proxy',
         f"A proxy is set in the environment ({', '.join(proxies)}).",
@@ -1309,7 +1426,7 @@ def instrumentation_imports(audit):
             CRITICAL, 'observability.otel-missing',
             'The OpenTelemetry adapter is configured but the package is not '
             'installed.',
-            'Install the extra: pip install django-remote-framework[otel]')
+            'Install the extra: pip install remote-framework[otel]')
 
 
 @check
@@ -1324,6 +1441,13 @@ def trace_propagation_is_off(audit):
 
 
 # --- HELPERS ----------------------------------------------------------------
+
+def _password_in(url):
+    try:
+        return bool(urlparse(url).password)
+    except ValueError:
+        return False
+
 
 def _import_error(dotted_path):
     """Return why ``dotted_path`` cannot be imported, or ``''``."""
@@ -1361,6 +1485,102 @@ def _duration(seconds):
     if hours < 48:
         return f'{hours:.0f}h'
     return f'{hours / 24:.0f}d'
+
+
+# --- SERVICES ---------------------------------------------------------------
+
+#: Checks about REMOTE_SERVICES as a whole. They run once, on the global
+#: settings, and not again inside each service's audit.
+SERVICE_CHECKS = []
+
+
+def _services(audit):
+    services = audit.value('REMOTE_SERVICES') or {}
+    return services if isinstance(services, dict) else None
+
+
+@check
+def services_are_well_formed(audit):
+    services = audit.value('REMOTE_SERVICES')
+    if services is None:
+        return
+    if not isinstance(services, dict):
+        yield Finding(
+            CRITICAL, 'services.malformed',
+            'REMOTE_SERVICES is not a dict of {service name: settings}.',
+            'No model with remote_service can build a backend.',
+            "REMOTE_SERVICES = {'catalogo': {'url': 'https://...'}}")
+        return
+    for name, section in services.items():
+        for problem in service_section_problems(name, section):
+            yield Finding(
+                CRITICAL, 'services.malformed', problem,
+                'Building a backend for this service raises '
+                'ConfigurationError, so every call to it fails.',
+                'Fix the key, or remove it.')
+
+
+SERVICE_CHECKS.append(services_are_well_formed)
+
+
+@check
+def a_credential_is_shared_between_services(audit):
+    services = _services(audit)
+    if not services:
+        return
+    sections = {name: section for name, section in services.items()
+                if not service_section_problems(name, section)}
+    for key in CREDENTIAL_KEYS:
+        name = setting_name(key)
+        if not audit.value(name):
+            continue
+        inheriting = sorted(service for service, section in sections.items()
+                            if key not in section)
+        # The global settings are a destination too when a base URL is set.
+        destinations = len(inheriting) + (1 if audit.base_url else 0)
+        if destinations < 2:
+            continue
+        yield Finding(
+            WARNING, 'services.shared-credential',
+            f"{name} is inherited by {destinations} destinations "
+            f"({', '.join(inheriting + (['the global base URL'] if audit.base_url else []))}).",
+            'Each of them receives the same credential and can present it to '
+            'the others: a signing key or token belongs to exactly one pair '
+            'of services.',
+            f"Give each service its own '{key}' in REMOTE_SERVICES.")
+
+
+SERVICE_CHECKS.append(a_credential_is_shared_between_services)
+
+
+def _service_findings(audit, global_findings, online, checks, django,
+                      read_secrets):
+    """Run the audit again for each service, on its effective settings.
+
+    Only what differs from the global audit is kept, under the service's
+    name: a finding that every service shares with the globals is already in
+    the report once, and printing it once per service would bury the rest.
+    """
+    services = _services(audit)
+    if not services:
+        return []
+    seen = {(finding.code, finding.summary) for finding in global_findings}
+    selected = [func for func in (CHECKS if checks is None else checks)
+                if func not in SERVICE_CHECKS]
+    findings = []
+    for name, section in services.items():
+        if service_section_problems(name, section):
+            continue  # already reported by services_are_well_formed
+        view = ServiceSettings(name, section, base=audit.settings)
+        service_audit = Audit(settings=view, online=online, django=django,
+                              read_secrets=read_secrets)
+        for finding in _run_checks(service_audit, selected):
+            if (finding.code, finding.summary) in seen:
+                continue
+            findings.append(Finding(finding.level, finding.code,
+                                    f'[{name}] {finding.summary}',
+                                    finding.detail, finding.fix))
+    return findings
 
 
 # --- RUNNING ----------------------------------------------------------------
@@ -1412,6 +1632,21 @@ class Report:
                        NOTE: self.notes},
             'findings': [finding.as_dict() for finding in self.findings],
         }
+
+
+def _run_checks(audit, selected):
+    findings = []
+    for func in selected:
+        try:
+            findings.extend(func(audit) or ())
+        except Exception as e:  # reported as a finding, not raised
+            findings.append(Finding(
+                WARNING, 'doctor.check-failed',
+                f"The check '{func.__name__}' could not run.",
+                f'{type(e).__name__}: {e}',
+                'This is a bug in the doctor, not necessarily in the '
+                'configuration.'))
+    return findings
 
 
 def describe(audit):
@@ -1478,16 +1713,8 @@ def run(settings=None, online=False, checks=None, django=_UNSET,
     audit = Audit(settings=settings, online=online, django=django,
                   read_secrets=read_secrets)
     selected = CHECKS if checks is None else list(checks)
-    findings = []
-    for func in selected:
-        try:
-            findings.extend(func(audit) or ())
-        except Exception as e:  # reported as a finding, not raised
-            findings.append(Finding(
-                WARNING, 'doctor.check-failed',
-                f"The check '{func.__name__}' could not run.",
-                f'{type(e).__name__}: {e}',
-                'This is a bug in the doctor, not necessarily in the '
-                'configuration.'))
+    findings = _run_checks(audit, selected)
+    findings += _service_findings(audit, findings, online, checks, django,
+                                  read_secrets)
     findings.sort(key=lambda finding: (LEVEL_ORDER[finding.level], finding.code))
     return Report(findings, len(selected), describe(audit))

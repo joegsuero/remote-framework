@@ -91,6 +91,19 @@ class TestRetryBehaviour:
             build_backend().create(FakeProduct, data={'name': 'Widget'})
 
     @responses.activate
+    def test_a_get_with_retries_off_does_not_blame_the_method(self):
+        # One attempt because REMOTE_MODEL_MAX_RETRIES is 0, not because GET
+        # cannot be repeated. The old message said "GET is not idempotent"
+        # and pointed at a problem that did not exist.
+        responses.add(responses.GET, LIST_URL, body=RequestsConnectionError())
+
+        with pytest.raises(RemoteConnectionError) as excinfo:
+            build_backend(max_retries=0).list(FakeProduct)
+
+        assert 'not idempotent' not in str(excinfo.value)
+        assert 'MAX_RETRIES is 0' in str(excinfo.value)
+
+    @responses.activate
     def test_a_failing_patch_is_sent_exactly_once(self):
         responses.add(responses.PATCH, DETAIL_URL,
                       body=RequestsConnectionError())

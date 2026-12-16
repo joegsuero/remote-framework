@@ -1,85 +1,100 @@
+"""The HTTP backend: the REST binding, the request policy, and ``requests``.
+
+What used to be one class doing three jobs is now three pieces (ADR-010):
+where an operation goes and how its query travels is
+:mod:`remote_framework.binding.rest`; when to retry, back off, cut the circuit
+or give up is :mod:`remote_framework.pipeline`; this module builds the backend
+from its configuration, maps the CRUD operations onto the binding, and sends
+the requests the policy asks for through a ``requests`` session with the
+address pinned and the peer verified.
+"""
+
 import logging
-import random
-import time
-from urllib.parse import urljoin, urlparse
+import threading
+import warnings
+from urllib.parse import urljoin, urlsplit
 
 import requests
-from requests.exceptions import ConnectionError, JSONDecodeError, RequestException, Timeout
 
 from remote_framework.backends.exceptions import ConfigurationError
 from remote_framework.config import RemoteSettings
 
-from ..context import context_headers
-from ..deadlines import (
-    DEADLINE_HEADER,
-    DeadlineExceeded,
-    clamp_timeout,
-    current_deadline,
-    remaining_time,
-)
+from .. import __version__
+from ..binding import rest
+from ..binding.rest import HEALTH_PATH
+from ..codec import to_json as json_serializer
+from ..deadlines import DEADLINE_HEADER
 from ..exceptions import (
     RemoteAPIError,
     RemoteConnectionError,
     RemoteRateLimited,
-    RemoteTimeout,
     SecurityError,
     exception_for_status,
 )
-from ..observability import (
-    DURATION_METRIC,
-    RETRY_METRIC,
-    Span,
-    get_instrumentation,
+from ..pipeline import (  # noqa: F401 -- re-exported: imported from here before the split
+    IDEMPOTENCY_KEY_HEADER,
+    IDEMPOTENT_METHODS,
+    NON_RETRYABLE_EXCEPTIONS,
+    REMOTE_EXCEPTIONS,
+    SERVER_ERROR_STATUS,
+    RequestPolicy,
+    drive,
+    idempotency_headers,
+    perform_blocking,
 )
-from ..resilience import (
-    CircuitOpen,
-    NullCircuitBreaker,
-    get_shared_breaker,
-    service_key,
-)
+from ..querystring import MatchesNothing
+from ..resilience import NullCircuitBreaker, get_shared_breaker
 from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_structure
 from ..signing import RequestSigner
 from ..tls import RotationWatcher, TLSConfig
 from ..transport import install as install_pinning
-from ..transport import peer_must_be, pinned_to
-from ..utils.serializers import json_serializer
+from .auth.base import raw_setting
 from .base import BaseBackend
+from .http_transport import REQUESTS_CONNECTION_EXCEPTIONS, RequestsTransport  # noqa: F401
 
 logger = logging.getLogger('remote_framework.http')
-
-REQUESTS_CONNECTION_EXCEPTIONS = (Timeout, ConnectionError, RequestException)
-REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, SecurityError,
-                     CircuitOpen, DeadlineExceeded)
-
-#: Failures that retrying cannot fix, and that must reach the caller intact.
-NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen,
-                            DeadlineExceeded)
-
-#: A response at or above this status counts as the service failing, not as the
-#: service correctly refusing. A 404 must never open a circuit.
-SERVER_ERROR_STATUS = 500
 
 #: Longest error-response excerpt copied into an exception message. Bodies end
 #: up in logs and in Sentry, and can carry PII or secrets.
 MAX_ERROR_BODY_CHARS = 500
 
-#: Redirect statuses where the follow-up request must become a GET without a
-#: body, matching what browsers and `requests` do.
-_REDIRECT_TO_GET_STATUSES = (301, 302, 303)
 
-#: Methods whose repetition is safe by definition. A network failure tells you
-#: nothing about whether the server processed the request, so retrying anything
-#: else risks acting twice -- a timeout after a POST was handled creates a
-#: second resource.
-IDEMPOTENT_METHODS = frozenset(
-    {'GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE'})
-
-#: A caller who sets this header asserts the server deduplicates by it, which
-#: makes a non-idempotent method safe to retry.
-IDEMPOTENCY_KEY_HEADER = 'idempotency-key'
+_DEPRECATIONS_SEEN = set()
+_DEPRECATIONS_LOCK = threading.Lock()
 
 
-class HttpBackend(BaseBackend):
+def _warn_if_deprecated(response):
+    """Say once per process and host that a service answers as deprecated.
+
+    The server's ``Deprecation`` header is the one way a client in production
+    learns that the version it calls is going away; read and dropped, it
+    would first be noticed the day ``Sunset`` arrives.
+    """
+    headers = getattr(response, 'headers', None) or {}
+    if not headers.get('deprecation'):
+        return
+    # Host and port, never the netloc: a URL's userinfo would be logged.
+    parts = urlsplit(str(getattr(response, 'url', '')))
+    host = (parts.hostname or '') + (f':{parts.port}' if parts.port else '')
+    with _DEPRECATIONS_LOCK:
+        if host in _DEPRECATIONS_SEEN:
+            return
+        _DEPRECATIONS_SEEN.add(host)
+    sunset = headers.get('sunset')
+    message = (f'{host} answers as a deprecated version of its contract'
+               + (f', and may stop answering after {sunset}' if sunset else '')
+               + '. Move to its successor; the exported contract says which.')
+    logger.warning(message)
+    warnings.warn(message, DeprecationWarning, stacklevel=3)
+
+
+
+def _keyed(idempotency_key):
+    """``headers=`` for a write the caller keyed, or nothing: a request
+    without the header is the same request it always was."""
+    return {} if idempotency_key is None else {'headers': idempotency_headers(idempotency_key)}
+
+class HttpBackend(RequestPolicy, BaseBackend):
 
     def __init__(self, base_url=None, auth_method=None, auth_config=None,
                  timeout=None, max_retries=None, config: RemoteSettings = None,
@@ -96,8 +111,10 @@ class HttpBackend(BaseBackend):
             'REMOTE_MODEL_BASE_URL', base_url, default='')
         self.auth_method = self._get_config_value(
             'REMOTE_MODEL_AUTH_METHOD', auth_method, default='none')
-        self.auth_config = self._get_config_value(
-            'REMOTE_MODEL_AUTH_CONFIG', auth_config, default={})
+        # As written: a secret reference in it stays one, so the auth method
+        # resolves it per request and a rotated credential needs no restart.
+        self.auth_config = (auth_config if auth_config is not None
+                            else raw_setting(self.config, 'REMOTE_MODEL_AUTH_CONFIG', {}))
 
         # Security posture. `require_https` stays honoured when set explicitly;
         # left unset, the profile decides.
@@ -117,6 +134,9 @@ class HttpBackend(BaseBackend):
             'REMOTE_MODEL_PROPAGATE_TRACE', default=True)
         self.pin_address = self._get_config_value(
             'REMOTE_MODEL_PIN_ADDRESS', default=True)
+        explicit = self._get_config_value('REMOTE_MODEL_TRUST_ENV_PROXIES')
+        self.trust_env_proxies = (self.security_profile.trust_env_proxies
+                                  if explicit is None else bool(explicit))
         self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
         self.tls = tls if tls is not None else self._build_tls_config()
         self.signer = signer if signer is not None else self._build_signer()
@@ -208,6 +228,12 @@ class HttpBackend(BaseBackend):
         A client certificate satisfies this, and does it better than a header:
         it proves possession of a private key that never leaves the process,
         where a bearer token only proves that someone once obtained it.
+
+        So does request signing, for the same reason: the signature names its
+        key and proves possession of it on this request, with this method,
+        path and body, once (the nonce). It is what `serving.signed()` accepts
+        on the other side, so refusing it here forced a signed service to add
+        a bearer token -- the weaker credential -- just to start.
         """
         if not self.security_profile.require_identity:
             return
@@ -215,14 +241,18 @@ class HttpBackend(BaseBackend):
             return
         if self.tls.presents_identity:
             return
+        if self.signer is not None:
+            return
 
         raise SecurityError(
             f"Security profile '{self.security_profile.name}' requires an "
-            f"authenticated identity, but REMOTE_MODEL_AUTH_METHOD is 'none' "
-            f"and no client certificate is configured. Private-network "
+            f"authenticated identity, but REMOTE_MODEL_AUTH_METHOD is 'none', "
+            f"no client certificate is configured and requests are not "
+            f"signed. Private-network "
             f"traffic carries no transport identity, so the request must "
             f"carry one. Configure an auth method, set "
-            f"REMOTE_MODEL_TLS_CLIENT_CERT for mTLS, or use the 'dev' profile "
+            f"REMOTE_MODEL_TLS_CLIENT_CERT for mTLS, set "
+            f"REMOTE_MODEL_SIGNING_KEY to sign requests, or use the 'dev' profile "
             f"for local development."
         )
 
@@ -230,8 +260,14 @@ class HttpBackend(BaseBackend):
         """Método para aplicar la autenticación basada en self.auth_method."""
 
         from .auth import get_auth_method
-        self.auth = get_auth_method(self.auth_method, **self.auth_config)
+        self.auth = get_auth_method(self.auth_method, settings=self.config,
+                                    **self.auth_config)
         self.session = self.auth.get_session() or requests.Session()
+        if not self.trust_env_proxies and hasattr(self.session, 'trust_env'):
+            # Also stops `requests` reading .netrc and the CA variables. The
+            # CA is handled by `_trust_store`, which reads the environment
+            # itself; .netrc is no way to authenticate one service to another.
+            self.session.trust_env = False
         if self.pin_address:
             # Connections made through this session dial the address the
             # validator approved, instead of resolving the name a second time
@@ -244,6 +280,11 @@ class HttpBackend(BaseBackend):
             # until `requests` has prepared the request.
             self.session.auth = self.signer
         self._setup_session_headers()
+        self.transport = RequestsTransport(
+            self.session, self.tls,
+            trust_env_proxies=self.trust_env_proxies,
+            profile_name=self.security_profile.name,
+            rotation=self.__dict__.pop('_rotation_before_transport', None))
 
     def _apply_tls(self, session):
         """Put the client certificate and the trust store on the session."""
@@ -257,7 +298,7 @@ class HttpBackend(BaseBackend):
         """Configure default session headers"""
         default_headers = {
             'Content-Type': 'application/json',
-            'User-Agent': f'Django-RemoteModel/{self.config.get_value("REMOTE_MODEL_VERSION", "1.0")}'
+            'User-Agent': f'remote-framework/{__version__}'
         }
 
         # Merge authentication headers
@@ -267,21 +308,67 @@ class HttpBackend(BaseBackend):
     # --- CORE CRUD OPERATIONS ---
 
     def list(self, model, filters=None, limit=None, offset=None, ordering=None):
-        """List resources with filtering, pagination and ordering support."""
+        """List resources, following the server's pages until the answer is whole.
+
+        A server that pages (the generated one always does) answers at most a
+        page per request and says there is more with ``next``. Taking the
+        first page for the whole answer would truncate silently, so pages are
+        fetched until ``limit`` is reached, the server says there is no more,
+        or ``count`` rows have been seen.
+
+        ``next`` is read as a signal, never followed as a URL: the next page is
+        asked for with this request's own parameters and a larger offset. A
+        URL the server chose could point anywhere -- at an internal host the
+        validator would only see after the fact -- and following it would
+        hand a compromised service a way to make this one fetch for it.
+        """
+        # A model generated from a contract talks to a server that reads a
+        # repeated `in`; a hand-written one may not (H-17).
+        repeat = getattr(model, 'resource', None) is not None
+        try:
+            self._build_query_params(filters, limit, offset, ordering, repeat)
+        except MatchesNothing:
+            return {'results': [], 'count': 0}
+
         try:
             url = self._build_url(model)
-            params = self._build_query_params(filters, limit, offset, ordering)
-            response = self._request_with_retry('GET', url, params=params)
-            data = self._handle_response(response, f"LIST {model.__name__}")
-
-            items, total_count = self._extract_list_data(data)
-
-            return {'results': items, 'count': total_count}
+            items, total = [], None
+            position = offset
+            while True:
+                wanted = None if limit is None else limit - len(items)
+                params = self._build_query_params(filters, wanted, position,
+                                                  ordering, repeat)
+                response = self._request_with_retry('GET', url, params=params)
+                data = self._handle_response(response, f"LIST {model.__name__}")
+                page, total = self._extract_list_data(data)
+                items += page
+                if not self._more_after(data, page, limit, items,
+                                        (position or 0) + len(page), total):
+                    break
+                position = (position or 0) + len(page)
+            if limit is not None and limit > 0:
+                items = items[:limit]
+            return {'results': items, 'count': total}
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
             raise RemoteConnectionError(
                 f"Unexpected error during list operation: {e}")
+
+    @staticmethod
+    def _more_after(data, page, limit, items, seen, total):
+        """Whether another page is worth asking for."""
+        if limit == 0:
+            return False          # the count alone was asked for
+        if not (isinstance(data, dict) and data.get('next')):
+            return False
+        if not page:
+            return False          # a server that says "more" and sends none
+        if limit is not None and len(items) >= limit:
+            return False
+        # A server that ignored the offset would answer the same page forever
+        # with a next link; the count is what ends that.
+        return total is None or seen < total
 
     def request(self, method, url, **kwargs):
         """Execute a raw request to a specific URL."""
@@ -294,6 +381,25 @@ class HttpBackend(BaseBackend):
 
         response = self._request_with_retry(method, url, **kwargs)
         return self._handle_response(response, f"RAW {method} {url}")
+
+    def act(self, model, remote_id, action, params, idempotency_key=None):
+        """Run ``action`` (an ``ActionSpec``) on record ``remote_id``: its JSON answer.
+
+        The binding of an action lives here and not in the generated client,
+        so a backend on another transport implements this one method instead
+        of pretending to have URLs. An idempotent action carries an
+        ``Idempotency-Key``, one per call and the same across its retries:
+        it is what lets the policy retry a POST (ADR-018). Any action takes
+        the caller's own ``idempotency_key``, and is then retried as safely:
+        the server answers a repeat without running it again (ADR-028).
+        """
+        url = f'{self._build_url(model, remote_id)}{action.name}/'
+        headers = idempotency_headers(idempotency_key, action.idempotent)
+        return self.request('POST', url, json=json_serializer(params), headers=headers)
+
+    def health(self):
+        """The service's ``GET /_health`` answer, under the base URL."""
+        return self.request('GET', HEALTH_PATH.lstrip('/'))
 
     def get(self, model, remote_id):
         """Retrieve specific resource by ID."""
@@ -309,13 +415,13 @@ class HttpBackend(BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during get operation: {e}")
 
-    def create(self, model, data):
-        """Create new resource (POST)."""
+    def create(self, model, data, idempotency_key=None):
+        """Create new resource (POST); with ``idempotency_key``, retried safely (ADR-028)."""
         try:
             url = self._build_url(model)
             serialized_data = json_serializer(data)
             response = self._request_with_retry(
-                'POST', url, json=serialized_data)
+                'POST', url, json=serialized_data, **_keyed(idempotency_key))
             result = self._handle_response(
                 response, f"CREATE {model.__name__}")
             return model(**result)
@@ -383,15 +489,9 @@ class HttpBackend(BaseBackend):
         self._validate_model_config(model)
 
         endpoint = model.get_remote_endpoint()
-        model_base_url = model.get_remote_base_url()
-        base_url = model_base_url or self.base_url
-
-        # Ensure base URL ends with a slash for safe urljoin operations
-        url = urljoin(f"{base_url.rstrip('/')}/", endpoint.lstrip('/'))
-
-        if resource_id is not None:
-            # Append ID to URL, ensuring a trailing slash
-            url = urljoin(f"{url.rstrip('/')}/", f"{resource_id}/")
+        base_url = model.get_remote_base_url() or self.base_url
+        url = (rest.collection_url(base_url, endpoint) if resource_id is None
+               else rest.item_url(base_url, endpoint, resource_id))
 
         # Validate URL against security policies
         self._url_validator.validate(url)
@@ -399,48 +499,13 @@ class HttpBackend(BaseBackend):
         return url
 
     def _extract_list_data(self, data):
-        """Extract list data from common API response formats."""
-        if isinstance(data, dict):
-            # Check for common API list formats (DRF, JSON API, generic)
-            if 'results' in data:
-                return data['results'], data.get('count', len(data['results']))
-            elif 'data' in data:
-                return data['data'], data.get('count', len(data['data']))
-            elif 'items' in data:
-                return data['items'], data.get('count', len(data['items']))
+        """``(items, total)`` from a list response. See :func:`rest.page`."""
+        return rest.page(data)
 
-        elif isinstance(data, list):
-            # Direct array response
-            return data, len(data)
-
-        return [], 0  # Fallback
-
-    def _build_query_params(self, filters=None, limit=None, offset=None, ordering=None):
-        """Build query parameters for request."""
-        params = {}
-        if filters:
-            params.update(self._normalize_filters(filters))
-        if limit is not None:
-            params['limit'] = limit
-        if offset is not None:
-            params['offset'] = offset
-        if ordering:
-            params['ordering'] = ','.join(ordering)
-        return params
-
-    def _normalize_filters(self, filters):
-        """Normalize filters for query parameters format (e.g., bool/None to string)."""
-        normalized = {}
-        for key, value in filters.items():
-            if value is True:
-                value = 'true'
-            elif value is False:
-                value = 'false'
-            elif value is None:
-                value = 'null'
-            # Keep original key (DRF-style lookups like field__gt)
-            normalized[key] = value
-        return normalized
+    def _build_query_params(self, filters=None, limit=None, offset=None, ordering=None,
+                            repeat=False):
+        """The query string of a list. See :func:`rest.list_params`."""
+        return rest.list_params(filters, limit, offset, ordering, repeat=repeat)
 
     def _validate_model_config(self, model):
         """Ensure the model has a remote endpoint configured."""
@@ -511,20 +576,23 @@ class HttpBackend(BaseBackend):
 
     def _handle_response(self, response, operation):
         """Handle HTTP response with proper error handling."""
+        _warn_if_deprecated(response)
 
         if response.status_code == 204:
             return True  # No Content, success
 
-        # Use requests' built-in check for HTTP errors (4xx, 5xx)
-        try:
-            response.raise_for_status()
-        except requests.exceptions.HTTPError as e:
-            raise self._api_error(response, operation) from e
+        # Compared directly rather than with requests' raise_for_status(),
+        # which is the only part of this method another transport's response
+        # would lack.
+        if 400 <= response.status_code < 600:
+            raise self._api_error(response, operation)
 
         try:
             return response.json()
-        except JSONDecodeError as e:
-            # Handle JSON parsing errors specifically
+        except ValueError as e:
+            # A body that is not JSON. ValueError rather than requests'
+            # JSONDecodeError, which is one: so is the json module's, which
+            # another transport raises.
             raise RemoteAPIError(
                 message=f"JSON parsing error in {operation}: {e}",
                 status_code=response.status_code,
@@ -538,348 +606,25 @@ class HttpBackend(BaseBackend):
                 response_data=self._error_excerpt(response)
             ) from e
 
-    # --- REDIRECTS ---
-
-    def _ambient_headers(self, headers):
-        """Add what the current request context contributes to ``headers``.
-
-        Recomputed for every hop and every retry: the deadline value is what is
-        left *now*, and a redirect chain can spend a meaningful part of it.
-        Headers the caller passed explicitly win, since they were asked for.
-        """
-        ambient = context_headers(self.config)
-
-        if self.propagate_trace:
-            # Delegated to the sink: whoever mints span ids owns the header,
-            # or the callee joins a trace tree the collector never saw.
-            get_instrumentation().inject(ambient)
-
-        active = current_deadline()
-        if active is not None and self.propagate_deadline:
-            ambient[self.deadline_header] = str(active.remaining_ms())
-
-        if not ambient:
-            return headers
-        return {**ambient, **(headers or {})}
-
-    def _send(self, method, url, **kwargs):
-        """Send one request, following redirects only to validated destinations.
-
-        `requests` follows redirects itself by default, and nothing revalidated
-        where they led: a 302 to `http://169.254.169.254/` passed through every
-        check the original URL had to clear. Redirects are disabled on the
-        session and walked here instead, validating each hop.
-
-        The socket timeout is the smaller of `self.timeout` and what is left of
-        the deadline. Without that clamp the deadline would be advisory: a
-        30-second timeout under a 2-second budget still holds the thread for 30.
-
-        Each hop resolves its destination exactly once, and the connection is
-        pinned to what that resolution returned. Validating a name and then
-        letting the socket layer look it up again is a race an attacker who
-        controls the name gets to win.
-        """
-        kwargs['allow_redirects'] = False
-        kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
-        self._drop_pool_if_rotated()
-        response = self._send_pinned(
-            method, url, self._url_validator.approve(url), **kwargs)
-
-        for hop in range(self.max_redirects):
-            location = response.headers.get('location')
-            if not response.is_redirect or not location:
-                return response
-
-            target = urljoin(response.url, location)
-            approved = self._url_validator.approve_redirect(
-                target, from_url=response.url)
-            logger.debug("Redirect %d: %s %s -> %s",
-                         hop + 1, method, response.url, target)
-
-            method, kwargs = self._redirect_request(response, method, kwargs)
-            kwargs['headers'] = self._ambient_headers(kwargs.get('headers'))
-            response = self._send_pinned(method, target, approved, **kwargs)
-
-        if response.is_redirect:
-            raise RemoteConnectionError(
-                f"Exceeded {self.max_redirects} redirects starting at "
-                f"{method} {url}."
-            )
-        return response
-
-    def _send_pinned(self, method, url, approved, **kwargs):
-        """One request, dialled at the addresses ``approved`` for its host."""
-        with pinned_to(urlparse(url).hostname, approved),                 peer_must_be(self.tls.spiffe_verifier):
-            return self.session.request(
-                method, url,
-                timeout=clamp_timeout(self.timeout, f"{method} {url}"),
-                **kwargs)
-
-    def _drop_pool_if_rotated(self):
-        """Reopen connections when the certificate on disk has been replaced.
-
-        A short-lived workload certificate is the point of SPIFFE, and the
-        failure it causes without this is quiet: `requests` reads
-        ``session.cert`` on every request, but the handshake happened once, so
-        a pooled connection goes on presenting the certificate it was opened
-        with until that one expires and every call starts failing -- with the
-        files on disk perfectly fresh and nothing in the configuration
-        changed.
-        """
-        if self._rotation is None or not self._rotation.rotated():
-            return
-        logger.info(
-            "TLS material rotated; dropping pooled connections so the new "
-            "certificate is presented.")
-        self.session.close()
-
-    @staticmethod
-    def _redirect_request(response, method, kwargs):
-        """Adjust method and body for the next hop of a redirect."""
-        if response.status_code in _REDIRECT_TO_GET_STATUSES and method != 'HEAD':
-            # 303 mandates it; 301 and 302 do it by convention, and `requests`
-            # behaves the same way.
-            kwargs = {k: v for k, v in kwargs.items()
-                      if k not in ('json', 'data', 'files')}
-            return 'GET', kwargs
-        return method, kwargs
-
-    # --- RETRIES ---
-
-    @staticmethod
-    def is_retryable(method, headers=None):
-        """Whether repeating ``method`` after a network failure is safe.
-
-        A timeout says nothing about whether the server processed the request.
-        Repeating a ``POST`` on that basis is how one order becomes two, so
-        writes are not retried unless the caller supplies an
-        ``Idempotency-Key``, which asserts the server deduplicates by it.
-        """
-        if method.upper() in IDEMPOTENT_METHODS:
-            return True
-        return any(key.lower() == IDEMPOTENCY_KEY_HEADER
-                   for key in (headers or {}))
-
-    def _retry_delay(self, attempt):
-        """Full-jitter exponential backoff, in seconds.
-
-        The delay is drawn uniformly from ``[0, base]`` rather than being the
-        base itself: fixed backoff re-synchronises every client that failed
-        together, which is a retry storm with extra steps.
-        """
-        base = min(self.retry_backoff * (2 ** attempt), self.retry_backoff_max)
-        return random.uniform(0, base)
+    # --- SENDING ---
 
     def _request_with_retry(self, method, url, **kwargs):
-        """Send a request through the circuit breaker, retrying if allowed.
+        """One logical request: the policy, driven over this backend's transport."""
+        return drive(self._policy(method, url, **kwargs),
+                     perform_blocking(self.transport.send))
 
-        The gate is checked once per logical request, not once per attempt: the
-        retry budget and the breaker measure different things, and letting
-        retries multiply the failure count would trip the circuit N times
-        faster than the configured threshold says.
-        """
-        service = service_key(url)
-        instrumentation = get_instrumentation()
+    @property
+    def _rotation(self):
+        """The certificate watcher, which the transport owns once it exists."""
+        transport = self.__dict__.get('transport')
+        if transport is not None:
+            return transport.rotation
+        return self.__dict__.get('_rotation_before_transport')
 
-        # The span wraps the whole logical request, retries included: "how long
-        # did this take to answer" is the question a caller has, and three
-        # attempts of one request are one answer.
-        with instrumentation.start_span(
-                f'{method} {service}',
-                {'http.request.method': method,
-                 'server.address': service,
-                 # Path only, never the query string: an API that takes a token
-                 # as a query parameter would put it in the trace otherwise.
-                 'url.path': urlparse(url).path},
-        ) as span:
-            started = time.monotonic()
-            error_type = None
-            try:
-                return self._guarded_request(method, url, service, span,
-                                             **kwargs)
-            except BaseException as e:
-                # The span learns this from `__exit__`, which runs *after* this
-                # `finally`. Reading it off the span here would label every
-                # failed request as a successful one.
-                error_type = type(e).__name__
-                raise
-            finally:
-                # `url.path` is deliberately dropped: a metric label is a time
-                # series, and one per URL is how a metrics backend falls over.
-                attributes = {k: v for k, v in span.attributes.items()
-                              if k != 'url.path'}
-                if error_type is not None:
-                    attributes['error.type'] = error_type
-                instrumentation.histogram(
-                    DURATION_METRIC, time.monotonic() - started, attributes)
-
-    def _guarded_request(self, method, url, service, span, **kwargs):
-        """The breaker gate and the retry budget, with the span kept honest."""
-        # The deadline is checked before the gate, not after: a request that is
-        # already too late must not consume the breaker's single half-open
-        # trial, which is the one chance a recovering service gets.
-        active = current_deadline()
-        if active is not None:
-            active.check(f"{method} {url}")
-
-        self.circuit_breaker.before_request(service)
-
-        try:
-            response = self._attempt_with_retries(method, url, span=span,
-                                                  **kwargs)
-        except RemoteConnectionError as e:
-            # The transport failed. That is the service being unreachable,
-            # which is exactly what the breaker exists to notice.
-            self.circuit_breaker.record_failure(service, e)
-            raise
-        except BaseException:
-            # Ran out of budget, refused a redirect, or hit a bug here. None of
-            # that is evidence about the remote host, so it must not count as a
-            # failure -- but the half-open trial still has to be given back, or
-            # the circuit stays half-open forever with a trial that never lands.
-            self.circuit_breaker.release(service)
-            raise
-
-        span.set_attribute('http.response.status_code', response.status_code)
-
-        if response.status_code >= SERVER_ERROR_STATUS:
-            # A 5xx is the service failing. A 4xx is the service working and
-            # saying no, and must not count -- otherwise one client sending bad
-            # input takes a healthy service offline for everybody.
-            self.circuit_breaker.record_failure(
-                service, f"HTTP {response.status_code}")
+    @_rotation.setter
+    def _rotation(self, watcher):
+        transport = self.__dict__.get('transport')
+        if transport is not None:
+            transport.rotation = watcher
         else:
-            self.circuit_breaker.record_success(service)
-
-        return response
-
-    def _attempt_with_retries(self, method, url, span=None, **kwargs):
-        """Execute request with retries and authentication handling."""
-        span = span if span is not None else Span('unrecorded')
-        # Whether this request may be repeated is decided from the headers the
-        # caller supplied, before auth adds any of its own: an `Idempotency-Key`
-        # is the caller's assertion, and nothing here should be able to create
-        # one by accident.
-        # A network failure may or may not have reached the server, so only
-        # safely repeatable requests get more than one attempt. A 401 is
-        # different -- the server answered, and answered "no" -- so an auth
-        # refresh is always worth one more try, whatever the method.
-        network_attempts = (self.max_retries + 1
-                            if self.is_retryable(method, kwargs.get('headers'))
-                            else 1)
-        auth_retries_left = self.max_retries
-
-        attempt = 0
-        while True:
-            try:
-                # 1. Pre-check auth expiry and refresh if needed
-                if self.auth.is_expired():
-                    logger.debug("Auth expired, refreshing before request.")
-                    self.auth.refresh_auth()
-                    self._setup_session_headers()  # Update headers in session
-
-                # Applied on every attempt, not once before the loop. A
-                # request-level header wins over a session one, so applying it
-                # once meant that after a 401 the credential was refreshed and
-                # then the *old* one was sent again -- making the whole
-                # refresh-and-retry path do nothing but spend an attempt.
-                self.auth.authenticate_request(kwargs)
-
-                logger.debug("%s %s (attempt %d/%d)",
-                             method, url, attempt + 1, network_attempts)
-
-                response = self._send(method, url, **kwargs)
-
-                logger.debug("%s %s -> %d", method, url, response.status_code)
-
-                # 2. Post-check auth expiry (e.g., 401 response)
-                if response.status_code == 401 and auth_retries_left > 0:
-                    auth_retries_left -= 1
-                    logger.warning(
-                        "Received 401 on %s %s, refreshing auth.", method, url)
-                    self.auth.refresh_auth()  # Attempt refresh
-                    self._setup_session_headers()
-                    continue  # Retry request, without consuming a network try
-
-                return response
-
-            except NON_RETRYABLE_EXCEPTIONS:
-                # A refused destination stays refused. Retrying a security
-                # decision only turns one blocked request into N, and wrapping
-                # it in RemoteConnectionError hides why it was refused.
-                raise
-
-            except REQUESTS_CONNECTION_EXCEPTIONS as e:
-                attempt += 1
-                span.set_attribute('http.request.resend_count', attempt)
-                get_instrumentation().counter(RETRY_METRIC, 1, {
-                    'http.request.method': method,
-                    'server.address': service_key(url),
-                    'error.type': type(e).__name__,
-                })
-                logger.warning(
-                    "Network error on %s %s (attempt %d/%d): %s",
-                    method, url, attempt, network_attempts, e
-                )
-                # A timeout gets its own type: unlike a refused connection, it
-                # leaves open the possibility that the server did the work and
-                # only lost the race to answer.
-                error_class = (RemoteTimeout if isinstance(e, Timeout)
-                               else RemoteConnectionError)
-                if attempt >= network_attempts:
-                    raise error_class(
-                        self._exhausted_message(method, url, network_attempts, e)
-                    ) from e
-                if not self._sleep_before_retry(attempt):
-                    raise error_class(
-                        self._out_of_budget_message(method, url, attempt, e)
-                    ) from e
-
-            except Exception as e:
-                attempt += 1
-                if attempt >= network_attempts:
-                    raise RemoteConnectionError(
-                        f"Unexpected error during request to {method} {url}: {e}"
-                    ) from e
-                if not self._sleep_before_retry(attempt):
-                    raise RemoteConnectionError(
-                        self._out_of_budget_message(method, url, attempt, e)
-                    ) from e
-
-    def _sleep_before_retry(self, attempt):
-        """Back off before the next attempt.
-
-        Returns ``False`` when the deadline leaves no room for one -- sleeping
-        out the remainder of a budget only to fail is worse than failing now,
-        because the caller could have been doing something else.
-        """
-        delay = self._retry_delay(attempt)
-        remaining = remaining_time()
-        if remaining is not None and remaining <= delay:
-            return False
-        logger.debug("Backing off %.3fs before retry %d", delay, attempt + 1)
-        time.sleep(delay)
-        return True
-
-    @staticmethod
-    def _out_of_budget_message(method, url, attempts, error):
-        """Why the retries stopped early. The transport error is still the type.
-
-        Not a `DeadlineExceeded`: something *was* sent, so whether the server
-        acted on it is unknown, and that ambiguity is what the connection-error
-        family means. `DeadlineExceeded` promises the opposite.
-        """
-        return (f"Network error on {method} {url} after {attempts} "
-                f"attempt(s): {error}. Not retried again: the deadline leaves "
-                f"less time than the backoff would take.")
-
-    def _exhausted_message(self, method, url, attempts, error):
-        if attempts == 1:
-            return (
-                f"Network error on {method} {url}: {error}. Not retried: "
-                f"{method} is not idempotent, and a network failure does not "
-                f"say whether the server processed it. Send an "
-                f"'Idempotency-Key' header to make this request retryable."
-            )
-        return (f"Network error after {attempts} attempts for "
-                f"{method} {url}: {error}")
+            self.__dict__['_rotation_before_transport'] = watcher

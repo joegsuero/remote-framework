@@ -1,18 +1,27 @@
-"""django-remote-framework — consume remote services through the Django ORM.
+"""remote-framework — serve and call Python services from one declared contract.
 
 The public surface is deliberately small. Everything else is an implementation
 detail that may move as the contract layer lands.
 """
 
-__version__ = '0.4.0'
+__version__ = '0.5.0'
 
 __all__ = [
     '__version__',
+    'configure',
     'RemoteModel',
     'RemoteManager',
     'RemoteQuerySet',
     'MockBackend',
     'mock_remote_model',
+    # The contract
+    'service',
+    'Resource',
+    'Message',
+    'Field',
+    'contract_of',
+    'action',
+    'ContractError',
     # Deadlines
     'deadline',
     'Deadline',
@@ -41,6 +50,7 @@ __all__ = [
     'ObjectDoesNotExist',
     'MultipleObjectsReturned',
     'SecurityError',
+    'InvalidFilter',
     # The service answered with an error
     'RemoteAPIError',
     'RemoteValidationError',
@@ -60,7 +70,7 @@ _EXCEPTION_NAMES = frozenset(
     name for name in __all__
     if name.startswith('Remote') or name in (
         'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError',
-        'ConfigurationError')
+        'ConfigurationError', 'ContractError', 'InvalidFilter')
 ) - {'RemoteModel', 'RemoteManager', 'RemoteQuerySet'}
 
 
@@ -70,6 +80,9 @@ def __getattr__(name):
     Keeps ``import remote_framework`` free of side effects: importing the
     package must not require Django to be configured yet.
     """
+    if name == 'configure':
+        from .config import configure
+        return configure
     if name in ('RemoteModel',):
         from .models import RemoteModel
         return RemoteModel
@@ -82,6 +95,9 @@ def __getattr__(name):
     if name in ('MockBackend', 'mock_remote_model'):
         from . import testing
         return getattr(testing, name)
+    if name in ('service', 'Resource', 'Message', 'Field', 'contract_of', 'action'):
+        from . import contract
+        return getattr(contract, name)
     if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded'):
         from . import deadlines
         return getattr(deadlines, name)

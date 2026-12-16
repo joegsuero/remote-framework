@@ -1,0 +1,123 @@
+"""Doing several remote calls at once, and carrying the request's context along.
+
+The deadline, the request context (tenant, user, correlation id), the trace
+and the address pin all live in ``contextvar``\\ s. That is right within one
+request and silently wrong the moment work leaves it: a
+``ThreadPoolExecutor`` runs its tasks in a fresh context, so a call made there
+has no deadline, no tenant and no trace -- it waits the full timeout, goes out
+as nobody, and starts a new trace. Celery and RQ are worse, since the work
+crosses a process.
+
+- :func:`fan_out` runs callables concurrently in threads, each in a copy of
+  the caller's context: the same deadline (one budget for all of them), the
+  same tenant and correlation id, children of the same trace.
+- :func:`gather` is the same for coroutines, where ``asyncio`` already copies
+  the context; it exists so the two read alike.
+- :func:`capture` and :func:`restore` carry the context across a task queue:
+  capture it where the task is enqueued, restore it in the worker.
+
+ADR-021 has the reasoning.
+"""
+
+import asyncio
+import contextlib
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+
+from .context import current_context, reset_context, set_context
+from .deadlines import Deadline, current_deadline, reset_deadline, set_deadline
+from .observability import TraceContext, current_trace, reset_trace, set_trace
+
+#: Threads :func:`fan_out` uses when not told otherwise. Remote calls wait on
+#: the network, not the CPU, so more threads than cores is the point; the cap
+#: is what keeps one request from opening a hundred connections.
+DEFAULT_WORKERS = 8
+
+
+def fan_out(*calls, max_workers=None):
+    """Run ``calls`` (callables taking no arguments) concurrently; their results, in order.
+
+    Each runs in a copy of the caller's context, so every one of them is under
+    the caller's deadline, tenant and trace. If any raises, the first
+    exception (in argument order) is raised once all have finished: none is
+    left running behind the caller's back.
+    """
+    if not calls:
+        return []
+    workers = min(max_workers or DEFAULT_WORKERS, len(calls))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, call) for call in calls]
+        outcomes = []
+        for future in futures:
+            try:
+                outcomes.append((True, future.result()))
+            except BaseException as error:
+                outcomes.append((False, error))
+    for ok, value in outcomes:
+        if not ok:
+            raise value
+    return [value for _, value in outcomes]
+
+
+async def gather(*awaitables):
+    """``asyncio.gather``, under the caller's context; the first error is raised."""
+    return list(await asyncio.gather(*awaitables))
+
+
+def capture():
+    """The current context as a plain dict, to send with a task to a queue.
+
+    What travels: the time left on the deadline (in milliseconds, since a
+    monotonic clock means nothing in another process), the tenant, the user
+    and the correlation id, and the trace. What does not: the context's
+    backend overrides and extra headers, which can hold credentials and would
+    then sit in the queue's storage. A worker that needs per-tenant backends
+    rebuilds them from the tenant.
+
+    Whatever can write to the queue can set these values: restore them only
+    from a queue that only your services write to.
+    """
+    context = current_context()
+    budget = current_deadline()
+    trace = current_trace()
+    captured = {
+        'tenant': context.tenant,
+        'user_id': context.user_id,
+        'correlation_id': context.correlation_id,
+        'deadline_ms': None if budget is None else budget.remaining_ms(),
+        'traceparent': None if trace is None else trace.to_header(),
+        'tracestate': None if trace is None else (trace.state or None),
+    }
+    return {key: value for key, value in captured.items() if value is not None}
+
+
+@contextlib.contextmanager
+def restore(captured):
+    """Run the block under a context :func:`capture` produced. A worker's entry point.
+
+    The deadline is re-anchored on this process's clock from the time that was
+    left when the task was enqueued: the time spent in the queue is not
+    counted, which is the only reading that cannot make a task fail for a
+    clock it never saw. ``None`` or ``{}`` restores nothing.
+    """
+    captured = captured or {}
+    context_token = set_context(current_context().merge(
+        tenant=captured.get('tenant'), user_id=captured.get('user_id'),
+        correlation_id=captured.get('correlation_id')))
+    trace = TraceContext.from_header(captured.get('traceparent'),
+                                     state=captured.get('tracestate') or '')
+    trace_token = set_trace(trace) if trace is not None else None
+    deadline_ms = captured.get('deadline_ms')
+    deadline_token = (set_deadline(Deadline.after(max(deadline_ms, 0) / 1000))
+                      if deadline_ms is not None else None)
+    try:
+        yield
+    finally:
+        if deadline_token is not None:
+            reset_deadline(deadline_token)
+        if trace_token is not None:
+            reset_trace(trace_token)
+        reset_context(context_token)
+
+
+__all__ = ['DEFAULT_WORKERS', 'capture', 'fan_out', 'gather', 'restore']

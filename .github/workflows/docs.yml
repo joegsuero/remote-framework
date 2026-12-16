@@ -1,0 +1,41 @@
+name: Docs
+
+# Publishes docs/site/ to the gh-pages branch, which GitHub Pages serves
+# (Settings -> Pages -> Deploy from a branch -> gh-pages, /). A branch rather
+# than a Pages artifact: the account's artifact storage is full. The site is
+# built and committed by `python docs/build.py`; tests/test_docs.py fails CI
+# when it is out of date, so this only copies it.
+
+on:
+  push:
+    branches: [master, main]
+    paths: ["docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: docs
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Push docs/site to gh-pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          site=$(mktemp -d)
+          cp -R docs/site/. "$site/"
+          touch "$site/.nojekyll"        # serve llms.txt and md/ as they are
+          cd "$site"
+          git init -q -b gh-pages
+          git add -A
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Docs from ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages

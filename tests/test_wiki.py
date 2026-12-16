@@ -35,9 +35,7 @@ INDEX = CONTEXT / 'INDEX.md'
 #: for it would be a paraphrase of the code, which is the kind of prose that
 #: rots. This list is short on purpose.
 NOT_A_FLOW = {
-    'remote_framework/logging.py',        # a getLogger() wrapper, and says so
-    'remote_framework/utils/serializers.py',
-    'remote_framework/backends/protobuf.py',   # a stub; see STATE.md
+    'remote_framework/utils/serializers.py',   # aliases of codec.py, kept for imports
 }
 
 #: Modules that predate the rule that a module explains itself. The list may
@@ -49,16 +47,12 @@ UNDOCUMENTED = {
     'remote_framework/backends/auth/exceptions.py',
     'remote_framework/backends/auth/jwt.py',
     'remote_framework/backends/auth/oauth.py',
-    'remote_framework/backends/auth/session.py',
     'remote_framework/backends/auth/token.py',
     'remote_framework/backends/base.py',
-    'remote_framework/backends/http.py',
-    'remote_framework/backends/protobuf.py',
     'remote_framework/manager.py',
     'remote_framework/models.py',
     'remote_framework/query.py',
     'remote_framework/utils/__init__.py',
-    'remote_framework/utils/serializers.py',
 }
 
 
@@ -186,10 +180,22 @@ class TestTheStateIsNotOlderThanTheCode:
         return datetime.date.fromisoformat(match.group(1))
 
     def test_it_declares_when_it_was_last_true(self):
-        assert self.declared_date() <= datetime.date.today()
+        # Not `date.today()`: inside the suite that is TIME_ZONE's date, since
+        # django.setup() sets TZ (America/Chicago by default), and for five
+        # hours after midnight UTC it is yesterday there. The state file and
+        # the commit are dated where their author was. No time zone is more
+        # than a day ahead of UTC.
+        latest_possible = (datetime.datetime.now(datetime.timezone.utc)
+                           + datetime.timedelta(days=1)).date()
+
+        assert self.declared_date() <= latest_possible
 
     def test_the_library_has_not_changed_since(self):
-        last_touched = git('log', '-1', '--format=%cs', '--', 'remote_framework')
+        # --no-merges: on a pull request CI checks out the merge GitHub made,
+        # dated the day the build runs, which says nothing about when the
+        # library was last changed.
+        last_touched = git('log', '-1', '--no-merges', '--format=%cs', '--',
+                           'remote_framework')
         if last_touched is None:
             pytest.skip('no git history for remote_framework/ here '
                         '(a shallow clone, or not a repository)')

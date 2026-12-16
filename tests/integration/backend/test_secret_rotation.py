@@ -93,6 +93,92 @@ class TestTheCallingSide:
         assert FIRST not in repr(RequestSigner(FIRST))
 
 
+class TestAuthMethodCredentials:
+    """Token, Basic, JWT and OAuth2 credentials rotate as the signing key does."""
+
+    @staticmethod
+    def sent(call):
+        return call.request.headers.get('Authorization')
+
+    @pytest.mark.parametrize('method, settings, header', [
+        ('token', {'REMOTE_MODEL_API_TOKEN': EnvSecret('CATALOG_CREDENTIAL')},
+         lambda value: f'Token {value}'),
+        ('token', {'REMOTE_MODEL_AUTH_CONFIG': {'token': EnvSecret('CATALOG_CREDENTIAL')}},
+         lambda value: f'Token {value}'),
+        ('basic', {'REMOTE_MODEL_BASIC_USERNAME': 'pedidos',
+                   'REMOTE_MODEL_BASIC_PASSWORD': EnvSecret('CATALOG_CREDENTIAL')},
+         lambda value: 'Basic ' + __import__('base64').b64encode(
+             f'pedidos:{value}'.encode()).decode()),
+        ('oauth2', {'REMOTE_MODEL_AUTH_CONFIG': {
+            'access_token': EnvSecret('CATALOG_CREDENTIAL')}},
+         lambda value: f'Bearer {value}'),
+    ])
+    @responses.activate
+    def test_a_rotated_credential_is_sent_on_the_next_request(
+            self, monkeypatch, method, settings, header):
+        monkeypatch.setenv('CATALOG_CREDENTIAL', 'first-credential')
+        responses.add(responses.GET, LIST_URL, json=EMPTY_PAGE)
+        responses.add(responses.GET, LIST_URL, json=EMPTY_PAGE)
+
+        with override_settings(REMOTE_MODEL_AUTH_METHOD=method, **settings):
+            backend = build_backend()
+            backend.list(FakeProduct)
+            monkeypatch.setenv('CATALOG_CREDENTIAL', 'second-credential')
+            backend.list(FakeProduct)
+
+        assert self.sent(responses.calls[0]) == header('first-credential')
+        assert self.sent(responses.calls[1]) == header('second-credential')
+
+    def test_a_jwt_signing_secret_is_read_when_it_is_used(self, monkeypatch):
+        pytest.importorskip('jwt')
+        from remote_framework.backends.auth import get_auth_method
+        monkeypatch.setenv('JWT_SECRET', 'first-secret-' + 'x' * 32)
+        auth = get_auth_method('jwt', secret_key=EnvSecret('JWT_SECRET'))
+        first = auth.create_token({'sub': 'pedidos'})
+        monkeypatch.setenv('JWT_SECRET', 'second-secret-' + 'y' * 32)
+
+        assert auth.secret_key.startswith('second-secret-')
+        assert auth.create_token({'sub': 'pedidos'}) != first
+
+    @pytest.mark.parametrize('method, settings', [
+        ('token', {'REMOTE_MODEL_API_TOKEN': EnvSecret('CATALOG_CREDENTIAL')}),
+        # The client secret is only used when the access token runs out: an
+        # hour into production, unless it is read once at build time.
+        ('oauth2', {'REMOTE_MODEL_AUTH_CONFIG': {
+            'access_token': 'still-valid', 'client_id': 'pedidos',
+            'client_secret': EnvSecret('CATALOG_CREDENTIAL')}}),
+        # The login password, only used once the token has expired; nothing
+        # else reads it while the backend is built.
+        ('jwt', {'REMOTE_MODEL_AUTH_CONFIG': {
+            'token': 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJwZWRpZG9zIn0.',
+            'login_url': 'http://testserver/login', 'username': 'pedidos',
+            'password': EnvSecret('CATALOG_CREDENTIAL')}}),
+    ])
+    def test_an_unreadable_credential_still_stops_the_backend_being_built(
+            self, monkeypatch, method, settings):
+        # Read per request now, and still read once at build time: a missing
+        # variable is a startup error naming it, not a 401 an hour later.
+        monkeypatch.delenv('CATALOG_CREDENTIAL', raising=False)
+
+        with override_settings(REMOTE_MODEL_AUTH_METHOD=method, **settings):
+            with pytest.raises(Exception, match='CATALOG_CREDENTIAL'):
+                build_backend()
+
+    @responses.activate
+    def test_a_credential_given_to_a_remote_model_as_a_reference_is_sent_resolved(
+            self, monkeypatch):
+        # A reference in a model's remote_auth_config went straight to the
+        # auth method, which put its repr in the header.
+        from remote_framework.backends.http import HttpBackend
+        monkeypatch.setenv('CATALOG_CREDENTIAL', 'model-credential')
+        responses.add(responses.GET, LIST_URL, json=EMPTY_PAGE)
+
+        HttpBackend(base_url=BASE_URL, max_retries=0, auth_method='token',
+                    auth_config={'token': EnvSecret('CATALOG_CREDENTIAL')}).list(FakeProduct)
+
+        assert self.sent(responses.calls[0]) == 'Token model-credential'
+
+
 class TestTheAnsweringSide:
     @staticmethod
     def signed_request(secret, body=b'{"a": 1}'):

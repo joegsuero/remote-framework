@@ -25,6 +25,62 @@ from tests.models import SAMPLE_PRODUCTS, FakeProduct
 
 # --- Fixtures ---
 
+#: Environment variables that `requests` reads on every call when a session
+#: trusts its environment. Left in place, they make the suite a function of the
+#: machine it runs on: with HTTPS_PROXY set, the requests to the local TLS
+#: servers in tests/integration go to the proxy instead, and fourteen mTLS
+#: tests fail for a reason that has nothing to do with the code. A test that
+#: is about proxies sets the variable itself.
+_AMBIENT_NETWORK_VARIABLES = (
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+    'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+    'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+)
+
+
+@pytest.fixture(autouse=True)
+def hermetic_network_environment(monkeypatch):
+    """Run every test as if the machine had no proxy and no custom CA."""
+    for name in _AMBIENT_NETWORK_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _invented(host):
+    """A name no test means to resolve: one label (``testserver``, ``catalogo``)
+    other than localhost, or under a domain reserved for tests and examples."""
+    name = host.decode() if isinstance(host, bytes) else str(host)
+    name = name.lower().rstrip('.')
+    if not name or name == 'localhost' or name.replace('.', '').isdigit() or ':' in name:
+        return False
+    return '.' not in name or name.rsplit('.', 1)[-1] in _RESERVED_DOMAINS
+
+
+#: RFC 2606 and RFC 6761 names, and the ones these tests invent.
+_RESERVED_DOMAINS = frozenset({'test', 'example', 'invalid', 'fake', 'internal', 'local',
+                               'testserver'})
+
+
+@pytest.fixture(autouse=True)
+def invented_names_do_not_reach_dns(monkeypatch):
+    """An invented name fails to resolve at once, as it would, without asking DNS.
+
+    The URL validator resolves every destination, and the DNS cache is
+    cleared around each test, so the suite asked the machine's resolver about
+    `testserver` hundreds of times. On a CI runner whose resolver stalled,
+    one of those lookups hung for the whole test timeout (py3.9 job on
+    7ce6d02). Real names -- localhost, the addresses of the servers the
+    integration tests start -- still resolve as they always did, and a test
+    about resolution patches getaddrinfo itself, over this.
+    """
+    import socket
+    real = socket.getaddrinfo
+
+    def getaddrinfo(host, *args, **kwargs):
+        if host is not None and _invented(host):
+            raise socket.gaierror(socket.EAI_NONAME, 'Name or service not known')
+        return real(host, *args, **kwargs)
+    monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
+
 
 @pytest.fixture(autouse=True)
 def isolated_process_state():
