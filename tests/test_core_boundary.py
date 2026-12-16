@@ -61,6 +61,7 @@ CORE = {
     'remote_framework.doctor',
     'remote_framework.exceptions',
     'remote_framework.fastapi',
+    'remote_framework.flask',
     'remote_framework.grpc_server',
     'remote_framework.handler',
     'remote_framework.idempotency',

@@ -90,10 +90,14 @@ def correlation_id_for(headers):
     """Tie this request's logs to the caller's. Generated when absent.
 
     Adopted without question: it is a log tag, and a caller who forges one
-    only confuses their own traces.
+    only confuses their own traces. With no header, the id already in force
+    is kept: a context middleware in front of a contract door generated one
+    for this same request, and echoes it back. A second one generated here
+    would tag the handler's logs with an id the caller is never told.
     """
     name = correlation_header()
-    return (headers.get(name) if name else None) or uuid.uuid4().hex
+    return ((headers.get(name) if name else None) or current_context().correlation_id
+            or uuid.uuid4().hex)
 
 
 def trusted_header(headers, setting, default):
@@ -203,3 +207,62 @@ __all__ = [
     'trusted_tenant',
     'trusted_user',
 ]
+
+
+# --- ANSWERING FOR ANOTHER SERVICE ----------------------------------------------
+
+_UNAVAILABLE = 'A service this one depends on is unavailable.'
+
+
+def _remote_error_table():
+    # Most specific first: answered by the first kind the error is an
+    # instance of, so RemoteUnavailable is a 503 before RemoteAPIError
+    # could make it a 502.
+    from .deadlines import DeadlineExceeded
+    from .exceptions import (
+        RemoteAPIError,
+        RemoteConflict,
+        RemoteConnectionError,
+        RemoteNotFound,
+        RemoteServerError,
+        RemoteTimeout,
+        RemoteValidationError,
+    )
+    from .resilience import CircuitOpen
+
+    def by_field(error):
+        errors = error.error_dict
+        return {'detail': errors if isinstance(errors, dict) and errors else str(error)}
+
+    return (
+        (RemoteValidationError, 400, by_field),
+        (RemoteNotFound, 404, 'Not found.'),
+        (RemoteConflict, 409, lambda error: {'detail': str(error)}),
+        (RemoteTimeout, 504, 'A service this one depends on did not answer in time.'),
+        (DeadlineExceeded, 504, 'The request ran out of time.'),
+        (RemoteConnectionError, 503, _UNAVAILABLE),
+        (RemoteServerError, 503, _UNAVAILABLE),
+        (CircuitOpen, 503, _UNAVAILABLE),
+        (RemoteAPIError, 502, 'A service this one depends on refused the request.'),
+    )
+
+
+def remote_error_kinds():
+    """The generated client's errors an app answers for, when one escapes its own route."""
+    return tuple(kind for kind, _, _ in _remote_error_table())
+
+
+def remote_error_answer(error):
+    """``(status, body)`` for another service's error escaping a route, or ``None``.
+
+    Whose fault it is decides the status: the other service's 400 is a 400
+    with its errors by field, its 404 a 404, its 409 a 409; down, out of time
+    or cut by the breaker, a 503 or 504; anything else -- it refused this
+    service's credentials -- a 502, because the caller of this service did
+    nothing wrong. Every framework's ``install_error_handlers`` answers from
+    here, so FastAPI and Flask cannot disagree on it.
+    """
+    for kind, status, detail in _remote_error_table():
+        if isinstance(error, kind):
+            return status, (detail(error) if callable(detail) else {'detail': detail})
+    return None

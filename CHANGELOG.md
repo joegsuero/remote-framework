@@ -506,7 +506,27 @@ what they are.
   request, `request.state.remote_caller` in Starlette and FastAPI and
   `environ['remote.signed_by']` in WSGI. A door or a `contract_router`
   behind it takes that caller instead of verifying again, which would have
-  found the nonce spent and refused the request as a replay.
+  found the nonce spent and refused the request as a replay. A request that
+  arrives with no correlation id keeps the one the context middleware made
+  for it: the door used to make a second one, so the handler's logs carried
+  an id the caller never received.
+- **A Flask adapter, `remote_framework.flask`** (the `flask` extra), with the
+  same pieces FastAPI has. `contract_blueprint(...)` serves a contract as a
+  `Blueprint` over the shared `ContractApp`, so it answers exactly as the
+  other doors do, under any prefix and behind `DispatcherMiddleware`; who
+  calls is decided by `authenticate=`, by Flask `before_request` functions
+  that leave the caller in `g.remote_caller`, or by `anonymous=True` in so
+  many words. `RemoteFramework(app)`, or `init_app` in a factory, reads the
+  `REMOTE_MODEL_*` and `REMOTE_SERVICES` keys of `app.config`, wraps the app
+  in the WSGI context and deadline middlewares (and the signature one with
+  `signatures=True`), and answers the generated client's errors that escape
+  the app's own routes with 400, 404, 409, 503, 504 or 502. Settings stay
+  process-wide, so two apps in one process that give the same setting
+  different values are refused rather than one silently winning.
+  `remote_client(Service)` gives one client per app and service, which
+  `remote.override(...)` replaces with a fake in tests. The error table is
+  now shared with FastAPI's `install_error_handlers` in
+  `remote_framework.inbound`.
 - **A load benchmark**, `benchmarks/load.py`: the handler alone, then HTTP
   and gRPC over loopback, from one and eight threads, signed and not, with
   p50/p95/p99. Its numbers and how to read them are in the production guide;

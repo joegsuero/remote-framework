@@ -10,7 +10,8 @@ Three ways to call a service, all from the same contract:
 
 The client is the way to call a service; the Django model is an adapter on
 top of it for Django's own idioms. In FastAPI, `Depends(remote_client(Catalog))`
-hands a route its client.
+hands a route its client; in Flask, `remote_client(Catalog)` from
+`remote_framework.flask` gives a view the app's client.
 
 All three check a query, a write and an action's parameters against the
 contract **before** sending, and go through the same policy: retries,
@@ -194,7 +195,11 @@ except CircuitOpen as error:
 
 Inside a door's hook or action you do not need to catch these: another
 service's error escaping it becomes the right status for your caller. In
-your own FastAPI routes, `install_error_handlers(app)` does the same.
+your own FastAPI routes, `install_error_handlers(app)` does the same, and in
+Flask views so does `RemoteFramework(app)` (or `install_error_handlers(app)`
+from `remote_framework.flask`), with the same statuses: the other service's
+400, 404 and 409 as they were, 503 or 504 when it is down or out of time,
+502 for anything else.
 
 ## Deadlines
 
