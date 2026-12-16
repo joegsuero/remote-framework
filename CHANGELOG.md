@@ -507,7 +507,7 @@ what they are.
 ### Added
 
 - **A public conformance suite, `remote_framework.conformance`** (ADR-036,
-  proposed). The exam every built-in store, door and fake passes now ships in
+  accepted). The exam every built-in store, door and fake passes now ships in
   the wheel, so a store written over another database or an adapter for
   another framework can sit it: inherit `StoreConformance` and write
   `make_store(resource, rows)`, or inherit `AdapterConformance` and write
