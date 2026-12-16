@@ -115,6 +115,8 @@ test = [
     # The FastAPI adapter; httpx is what its TestClient runs on.
     "fastapi>=0.100",
     "httpx>=0.24",
+    # The WSGI middlewares, in a real Flask app.
+    "flask>=2.2",
     # gRPC: the door, the backend, and protoc (in grpcio-tools) to check that
     # an exported .proto compiles, as openapi-spec-validator checks OpenAPI.
     "grpcio>=1.60",

@@ -64,6 +64,7 @@ CORE = {
     'remote_framework.grpc_server',
     'remote_framework.handler',
     'remote_framework.idempotency',
+    'remote_framework.inbound',
     'remote_framework.logging',
     'remote_framework.observability',
     'remote_framework.openapi',

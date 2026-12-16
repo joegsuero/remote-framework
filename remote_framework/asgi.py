@@ -9,6 +9,11 @@
     catalogo = asgi_app(Catalogo, {'Producto': store}, authenticate=signed())
     app.mount('/api', catalogo)          # FastAPI or Starlette
 
+The same module has the three middlewares the Django adapter has, as plain
+ASGI, for an app's *own* routes: :class:`RemoteSignatureMiddleware`,
+:class:`RemoteContextMiddleware` and :class:`RemoteDeadlineMiddleware`. Their
+rules are :mod:`remote_framework.inbound`'s, shared with every other framework.
+
 Everything but the protocol is :class:`~remote_framework.serving.ContractApp`.
 Stores are synchronous, so each request's handler call runs in a thread
 (``asyncio.to_thread``, which carries the request's context with it: the
@@ -18,8 +23,19 @@ deadline, the correlation id and the trace survive the hop). Pass
 """
 
 import asyncio
+import json
 
+from . import inbound
+from .context import calling_as, current_context
+from .deadlines import deadline
 from .serving import ContractApp, Headers, Request, reason  # noqa: F401
+
+#: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified, in
+#: ``scope['state']``. ``remote_caller`` is also what
+#: :func:`remote_framework.fastapi.signed` writes and ``contract_router`` reads,
+#: so a FastAPI app behind the middleware needs nothing more.
+SIGNED_BY_STATE = 'remote_signed_by'
+CALLER_STATE = 'remote_caller'
 
 
 def asgi_app(service, stores, authenticate=None, anonymous=False, run_sync=None,
@@ -48,8 +64,7 @@ def asgi_app(service, stores, authenticate=None, anonymous=False, run_sync=None,
             if not message.get('more_body', False):
                 break
 
-        headers = Headers((name.decode('latin-1'), value.decode('latin-1'))
-                          for name, value in scope.get('headers', ()))
+        headers = headers_of(scope)
         root = scope.get('root_path', '') or ''
         path = scope['path']
         # Servers and frameworks disagree on whether `path` includes the mount
@@ -62,7 +77,8 @@ def asgi_app(service, stores, authenticate=None, anonymous=False, run_sync=None,
         request = Request(method=scope['method'], path=path, root=root,
                           query_string=scope.get('query_string', b'').decode('latin-1'),
                           headers=headers, body=body,
-                          scheme=scope.get('scheme', 'http'), host=host)
+                          scheme=scope.get('scheme', 'http'), host=host,
+                          signed_by=(scope.get('state') or {}).get(SIGNED_BY_STATE))
 
         response = await run(app.handle, request)
         await send({'type': 'http.response.start', 'status': response.status,
@@ -82,3 +98,189 @@ async def _lifespan(receive, send):
         elif message['type'] == 'lifespan.shutdown':
             await send({'type': 'lifespan.shutdown.complete'})
             return
+
+
+# --- THE MIDDLEWARES -----------------------------------------------------------
+#
+# Each one is plain ASGI, so it wraps FastAPI, Starlette, Litestar, Quart or a
+# bare ASGI callable alike. Only HTTP requests are touched; lifespan and
+# websocket connections pass straight through.
+
+def headers_of(scope):
+    """An ASGI scope's headers, looked up without regard to case."""
+    return Headers((name.decode('latin-1'), value.decode('latin-1'))
+                   for name, value in scope.get('headers', ()))
+
+
+def _paths(scope):
+    """``(path, path with query string)``, as the caller requested and signed them.
+
+    The mount point is part of what the caller signed. Servers disagree on
+    whether ``path`` already includes ``root_path``; add it when it does not.
+    """
+    root = scope.get('root_path', '') or ''
+    path = scope['path']
+    if root and not path.startswith(root):
+        path = root + path
+    query = scope.get('query_string', b'').decode('latin-1')
+    return path, (f'{path}?{query}' if query else path)
+
+
+async def _answer(send, status, data):
+    body = json.dumps(data).encode('utf-8')
+    await send({'type': 'http.response.start', 'status': status,
+                'headers': [(b'content-type', b'application/json'),
+                            (b'content-length', str(len(body)).encode('latin-1'))]})
+    await send({'type': 'http.response.body', 'body': body})
+
+
+class _HTTPMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            await self.app(scope, receive, send)
+            return
+        await self.handle(scope, receive, send)
+
+
+class RemoteDeadlineMiddleware(_HTTPMiddleware):
+    """Run each request under the tighter of the caller's budget and ``REMOTE_MODEL_DEADLINE``.
+
+    Every call this service makes while serving the request inherits what is
+    left, instead of starting a fresh budget. With no header and no
+    ``REMOTE_MODEL_DEADLINE``, it does nothing. The budget bounds the calls
+    the request makes; it does not cancel the request itself.
+    """
+
+    async def handle(self, scope, receive, send):
+        budget = inbound.deadline_for(headers_of(scope))
+        if budget is None:
+            await self.app(scope, receive, send)
+            return
+        with deadline(budget):
+            await self.app(scope, receive, send)
+
+
+class RemoteContextMiddleware(_HTTPMiddleware):
+    """Populate the request context from the inbound request, and echo the correlation id.
+
+    What it adopts, by :mod:`remote_framework.inbound`'s rules: the
+    correlation id (generated when absent); the caller's trace; and user and
+    tenant -- the user is the key id :class:`RemoteSignatureMiddleware`
+    verified, when it runs in front of this one, and each comes from its
+    header only when ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` says a gateway
+    vouches for it.
+
+    Subclass and override :meth:`get_user_id`, :meth:`get_tenant` or
+    :meth:`get_backend_overrides` to read them from wherever the app keeps
+    them -- ``scope['user']`` under Starlette's ``AuthenticationMiddleware``,
+    say.
+    """
+
+    def get_user_id(self, scope):
+        """The authenticated user, as a string, or ``None``."""
+        signed_by = (scope.get('state') or {}).get(SIGNED_BY_STATE)
+        if isinstance(signed_by, str) and signed_by:
+            return signed_by
+        return inbound.trusted_user(headers_of(scope))
+
+    def get_tenant(self, scope):
+        """The tenant being served, or ``None``: its header, when trusted."""
+        return inbound.trusted_tenant(headers_of(scope))
+
+    def get_backend_overrides(self, scope):
+        """Backend arguments this request needs, e.g. a per-tenant base URL.
+
+        Empty by default. Whatever this returns keys the backend cache, so
+        anything unbounded here -- a per-user URL, say -- will churn
+        connection pools.
+        """
+        return {}
+
+    async def handle(self, scope, receive, send):
+        headers = headers_of(scope)
+        context = current_context().merge(
+            tenant=self.get_tenant(scope),
+            user_id=self.get_user_id(scope),
+            correlation_id=inbound.correlation_id_for(headers),
+            backend=self.get_backend_overrides(scope) or None,
+        )
+        header = inbound.correlation_header()
+        name = header.lower().encode('latin-1') if header else None
+
+        async def send_with_correlation_id(message):
+            if name and message['type'] == 'http.response.start':
+                # Echoed back so the caller can quote it in a bug report;
+                # replacing, not adding, as Django's response[header] = does.
+                kept = [(key, value) for key, value in message.get('headers', ())
+                        if key.lower() != name]
+                kept.append((name, context.correlation_id.encode('latin-1')))
+                message = {**message, 'headers': kept}
+            await send(message)
+
+        with inbound.serving(context, headers):
+            await self.app(scope, receive, send_with_correlation_id)
+
+
+class RemoteSignatureMiddleware(_HTTPMiddleware):
+    """Refuse requests that are not signed, stale, or already seen.
+
+    For the paths ``REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES`` names (every
+    path when unset), with the keys of ``REMOTE_MODEL_SIGNING_KEYS``. Built
+    with no keys, it refuses to start: a signature check that silently does
+    not run is worse than none.
+
+    Put it **outermost**: it reads the whole body to check it, then hands the
+    same bytes to the app. The key id that signed the request is the current
+    caller (:func:`~remote_framework.context.current_caller`) while the app
+    serves it, and is left in ``scope['state']`` -- FastAPI's and Starlette's
+    ``request.state.remote_caller`` -- so a contract door or a
+    ``contract_router`` behind it takes that caller rather than checking the
+    signature a second time.
+    """
+
+    def __init__(self, app):
+        super().__init__(app)
+        self.gate = inbound.SignatureGate('RemoteSignatureMiddleware')
+
+    async def handle(self, scope, receive, send):
+        path, full_path = _paths(scope)
+        if not self.gate.applies_to(path):
+            await self.app(scope, receive, send)
+            return
+
+        body = b''
+        while True:
+            message = await receive()
+            if message['type'] == 'http.disconnect':
+                return                  # nobody left to answer
+            body += message.get('body', b'')
+            if not message.get('more_body', False):
+                break
+
+        # The nonce store may be Redis: its round trip must not block the loop.
+        signed_by, refusal = await asyncio.to_thread(
+            self.gate.check, scope['method'], path, full_path, headers_of(scope), body)
+        if refusal is not None:
+            await _answer(send, *refusal)
+            return
+
+        delivered = False
+
+        async def replay():
+            nonlocal delivered
+            if not delivered:
+                delivered = True
+                return {'type': 'http.request', 'body': body, 'more_body': False}
+            return await receive()
+
+        state = {**(scope.get('state') or {}),
+                 SIGNED_BY_STATE: signed_by, CALLER_STATE: signed_by}
+        with calling_as(signed_by):
+            await self.app({**scope, 'state': state}, replay, send)
+
+
+__all__ = ['RemoteContextMiddleware', 'RemoteDeadlineMiddleware', 'RemoteSignatureMiddleware',
+           'asgi_app', 'headers_of']

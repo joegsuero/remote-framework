@@ -212,8 +212,9 @@ The budget clamps every socket timeout, stops retries that no longer fit,
 refuses to send once spent (`DeadlineExceeded`), and travels to the callee as
 `X-Request-Deadline-Ms`. Nesting only ever shrinks it; `deadline(None)` opts
 out for work that outlives the request. A door adopts the caller's deadline;
-in Django add `RemoteDeadlineMiddleware` and set `REMOTE_MODEL_DEADLINE` as
-the local ceiling.
+for your own routes add `RemoteDeadlineMiddleware`, in any framework
+([Serving](serving.md#your-own-routes-the-middlewares)), and set
+`REMOTE_MODEL_DEADLINE` as the local ceiling.
 
 ## Several calls at once, and task queues
 
@@ -245,7 +246,8 @@ with request_context(tenant="acme", user_id=str(user.pk)):
     orders.Order.objects.filter(customer=7)     # sends X-Tenant-Id, X-User-Id, X-Correlation-Id
 ```
 
-In Django, `RemoteContextMiddleware` fills it from the request. An inbound
+For your own routes, `RemoteContextMiddleware` fills it from the request, in
+any framework ([Serving](serving.md#your-own-routes-the-middlewares)). An inbound
 identity header is never believed unless `REMOTE_MODEL_TRUST_IDENTITY_HEADERS
 = True`, which is right only behind a gateway that strips and re-sets those
 headers.

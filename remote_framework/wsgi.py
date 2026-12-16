@@ -11,10 +11,27 @@
     from werkzeug.middleware.dispatcher import DispatcherMiddleware
     app.wsgi_app = DispatcherMiddleware(app.wsgi_app, {'/api': application})
 
+The same module has the three middlewares the Django adapter has, as plain
+WSGI, for an app's *own* routes -- a Flask app's views, say:
+:class:`RemoteSignatureMiddleware`, :class:`RemoteContextMiddleware` and
+:class:`RemoteDeadlineMiddleware`. Their rules are
+:mod:`remote_framework.inbound`'s, shared with every other framework.
+
 Everything but the protocol is :class:`~remote_framework.serving.ContractApp`.
 """
 
+import io
+import json
+from http import HTTPStatus
+
+from . import inbound
+from .context import calling_as, current_context
+from .deadlines import deadline
 from .serving import ContractApp, Headers, Request, reason
+
+#: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified:
+#: ``request.environ['remote.signed_by']`` in Flask.
+SIGNED_BY_ENVIRON = 'remote.signed_by'
 
 
 def _header_pairs(environ):
@@ -58,7 +75,8 @@ def wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None,
                           root=_text(environ.get('SCRIPT_NAME', '')),
                           query_string=environ.get('QUERY_STRING', ''),
                           headers=Headers(_header_pairs(environ)), body=body,
-                          scheme=environ.get('wsgi.url_scheme', 'http'), host=host)
+                          scheme=environ.get('wsgi.url_scheme', 'http'), host=host,
+                          signed_by=environ.get(SIGNED_BY_ENVIRON))
         response = app.handle(request)
         start_response(f'{response.status} {reason(response.status)}',
                        response.all_headers())
@@ -66,3 +84,165 @@ def wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None,
 
     application.contract_app = app
     return application
+
+
+# --- THE MIDDLEWARES -----------------------------------------------------------
+#
+# Each one is plain WSGI: ``app.wsgi_app = RemoteContextMiddleware(app.wsgi_app)``
+# in Flask, or around any WSGI callable. What they install lasts while the
+# wrapped app is called: a response that streams after returning -- a
+# generator that does remote work as it is consumed -- runs outside it, as a
+# streaming response does under Django's middlewares.
+
+def headers_of(environ):
+    """A WSGI environ's headers, looked up without regard to case."""
+    return Headers(_header_pairs(environ))
+
+
+def _paths(environ):
+    """``(path, path with query string)``, mount point included: what the caller signed."""
+    path = _text(environ.get('SCRIPT_NAME', '')) + _text(environ.get('PATH_INFO') or '/')
+    query = environ.get('QUERY_STRING', '')
+    return path, (f'{path}?{query}' if query else path)
+
+
+def _read_body(environ):
+    stream = environ.get('wsgi.input')
+    if stream is None:
+        return b''
+    try:
+        length = int(environ.get('CONTENT_LENGTH') or 0)
+    except ValueError:
+        length = 0
+    if length > 0:
+        return stream.read(length)
+    # A chunked body has no length; the server says when reading to the end
+    # is safe (werkzeug, gunicorn and waitress set this).
+    return stream.read() if environ.get('wsgi.input_terminated') else b''
+
+
+class RemoteDeadlineMiddleware:
+    """Run each request under the tighter of the caller's budget and ``REMOTE_MODEL_DEADLINE``.
+
+    Every call this service makes while serving the request inherits what is
+    left, instead of starting a fresh budget. With no header and no
+    ``REMOTE_MODEL_DEADLINE``, it does nothing. The budget bounds the calls
+    the request makes; it does not cancel the request itself.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    def __call__(self, environ, start_response):
+        budget = inbound.deadline_for(headers_of(environ))
+        if budget is None:
+            return self.app(environ, start_response)
+        with deadline(budget):
+            return self.app(environ, start_response)
+
+
+class RemoteContextMiddleware:
+    """Populate the request context from the inbound request, and echo the correlation id.
+
+    What it adopts, by :mod:`remote_framework.inbound`'s rules: the
+    correlation id (generated when absent); the caller's trace; and user and
+    tenant -- the user is the key id :class:`RemoteSignatureMiddleware`
+    verified, when it runs in front of this one, and each comes from its
+    header only when ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` says a gateway
+    vouches for it.
+
+    Subclass and override :meth:`get_user_id`, :meth:`get_tenant` or
+    :meth:`get_backend_overrides` to read them from wherever the app keeps
+    them.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    def get_user_id(self, environ):
+        """The authenticated user, as a string, or ``None``."""
+        signed_by = environ.get(SIGNED_BY_ENVIRON)
+        if isinstance(signed_by, str) and signed_by:
+            return signed_by
+        return inbound.trusted_user(headers_of(environ))
+
+    def get_tenant(self, environ):
+        """The tenant being served, or ``None``: its header, when trusted."""
+        return inbound.trusted_tenant(headers_of(environ))
+
+    def get_backend_overrides(self, environ):
+        """Backend arguments this request needs, e.g. a per-tenant base URL.
+
+        Empty by default. Whatever this returns keys the backend cache, so
+        anything unbounded here -- a per-user URL, say -- will churn
+        connection pools.
+        """
+        return {}
+
+    def __call__(self, environ, start_response):
+        headers = headers_of(environ)
+        context = current_context().merge(
+            tenant=self.get_tenant(environ),
+            user_id=self.get_user_id(environ),
+            correlation_id=inbound.correlation_id_for(headers),
+            backend=self.get_backend_overrides(environ) or None,
+        )
+        header = inbound.correlation_header()
+
+        def start_with_correlation_id(status, response_headers, exc_info=None):
+            if header:
+                # Echoed back so the caller can quote it in a bug report;
+                # replacing, not adding, as Django's response[header] = does.
+                response_headers = [(key, value) for key, value in response_headers
+                                    if key.lower() != header.lower()]
+                response_headers.append((header, context.correlation_id))
+            return start_response(status, response_headers, exc_info)
+
+        with inbound.serving(context, headers):
+            return self.app(environ, start_with_correlation_id)
+
+
+class RemoteSignatureMiddleware:
+    """Refuse requests that are not signed, stale, or already seen.
+
+    For the paths ``REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES`` names (every
+    path when unset), with the keys of ``REMOTE_MODEL_SIGNING_KEYS``. Built
+    with no keys, it refuses to start: a signature check that silently does
+    not run is worse than none.
+
+    Put it **outermost**: it reads the whole body to check it, then hands the
+    same bytes to the app. The key id that signed the request is the current
+    caller (:func:`~remote_framework.context.current_caller`) while the app
+    serves it, and is left in ``environ['remote.signed_by']``, so a contract
+    door (:func:`wsgi_app`) behind it takes that caller rather than checking
+    the signature a second time.
+    """
+
+    def __init__(self, app):
+        self.app = app
+        self.gate = inbound.SignatureGate('RemoteSignatureMiddleware')
+
+    def __call__(self, environ, start_response):
+        path, full_path = _paths(environ)
+        if not self.gate.applies_to(path):
+            return self.app(environ, start_response)
+
+        body = _read_body(environ)
+        signed_by, refusal = self.gate.check(environ['REQUEST_METHOD'], path, full_path,
+                                             headers_of(environ), body)
+        if refusal is not None:
+            status, data = refusal
+            payload = json.dumps(data).encode('utf-8')
+            start_response(f'{status} {HTTPStatus(status).phrase}',
+                           [('Content-Type', 'application/json'),
+                            ('Content-Length', str(len(payload)))])
+            return [payload]
+
+        environ = {**environ, 'wsgi.input': io.BytesIO(body),
+                   'CONTENT_LENGTH': str(len(body)), SIGNED_BY_ENVIRON: signed_by}
+        with calling_as(signed_by):
+            return self.app(environ, start_response)
+
+
+__all__ = ['RemoteContextMiddleware', 'RemoteDeadlineMiddleware', 'RemoteSignatureMiddleware',
+           'headers_of', 'wsgi_app']
