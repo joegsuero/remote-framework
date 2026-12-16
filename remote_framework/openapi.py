@@ -1173,10 +1173,17 @@ class _Reader:
         for _method, path, operation in listings:
             operation = self._mapping(operation, f'GET {path}')
             for parameter in operation.get('parameters', []):
-                where = f"GET {path} parameter {parameter.get('name')!r}"
-                if not isinstance(parameter, dict) or parameter.get('in') != 'query':
-                    continue
+                parameter = self._mapping(parameter, f'GET {path} parameter')
                 name = parameter.get('name')
+                where = f"GET {path} parameter {name!r}"
+                if parameter.get('in') != 'query':
+                    continue
+                if not isinstance(name, str) or not name:
+                    # Read on, it would fail as an AttributeError on the name.
+                    self.problems.append(
+                        f"GET {path}: a query parameter has no name, and OpenAPI "
+                        f"requires one; nothing can be filtered by it")
+                    continue
                 if name in ('limit', 'offset'):
                     continue
                 if name == 'ordering':
@@ -1184,12 +1191,8 @@ class _Reader:
                 elif name == 'search':
                     searchable |= self._search(where, parameter, properties)
                 else:
-                    # A query parameter without a name reaches here as None,
-                    # and fails with AttributeError instead of being reported.
-                    self._filter(
-                        where, name, parameter, properties,  # type: ignore[arg-type]
-                        excluded if name.startswith(EXCLUDE_PREFIX)  # type: ignore[union-attr]
-                        else included)
+                    self._filter(where, name, parameter, properties,
+                                 excluded if name.startswith(EXCLUDE_PREFIX) else included)
 
         for field in sorted(set(included) | set(excluded)):
             if included.get(field, set()) != excluded.get(field, set()):

@@ -263,8 +263,8 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
     @classmethod
     def _get_backend(cls) -> Any:
         """Gets cached backend instance from manager."""
-        # Any: the model calls act() and delete(get_instance=), which every
-        # backend has and BaseBackend does not declare.
+        # Any: the model calls act(), which every backend has and BaseBackend
+        # does not declare.
         return cls.objects.get_backend()
 
     def _get_serializable_data(self, update_fields: Collection[str] | None = None,
@@ -396,8 +396,12 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
         backend = self._get_backend()
 
         try:
-            deleted_data = backend.delete(
-                self.__class__, pk_value, get_instance=get_instance)
+            # get_instance= only when asked for: a backend written against
+            # BaseBackend before it declared the argument still deletes.
+            if get_instance:
+                deleted_data = backend.delete(self.__class__, pk_value, get_instance=True)
+            else:
+                deleted_data = backend.delete(self.__class__, pk_value)
 
             if deleted_data:
                 self._update_self_from_instance(deleted_data)

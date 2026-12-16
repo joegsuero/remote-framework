@@ -756,6 +756,28 @@ class TestContractLock:
         written = json.loads((tmp_path / 'catalogo.v1.lock.json').read_text())
         assert written['messages']['Producto'] == {'id': 1, 'precio': 2, 'stock': 3}
 
+    @pytest.mark.parametrize('check', [False, True])
+    def test_a_class_with_no_source_file_asks_for_output(
+            self, contract, tmp_path, capsys, check):
+        # A module with no __file__ gives no "next to it": open(None) used to
+        # raise TypeError, and --check spoke of a lock "at None" (ADR-034).
+        name = contract(f"""
+            import sys, types
+            virtual = types.ModuleType('virtual_{tmp_path.name}')
+            sys.modules[virtual.__name__] = virtual
+            exec({CONTRACT!r}, virtual.__dict__)
+            Catalogo = virtual.Catalogo
+            """)
+        argv = ['contract', 'lock'] + (['--check'] if check else []) + [f'{name}:Catalogo']
+        assert main(argv) == 2
+        assert 'Pass --output' in capsys.readouterr().err
+        assert list(tmp_path.glob('*.lock.json')) == []
+
+        target = tmp_path / 'elsewhere.lock.json'
+        assert main(['contract', 'lock', '--output', str(target), f'{name}:Catalogo']) == 0
+        assert json.loads(target.read_text())['messages']['Producto'] == {'id': 1,
+                                                                          'precio': 2}
+
     def test_export_proto_needs_the_lock_and_then_writes_the_file(self, contract, capsys):
         name = contract(CONTRACT)
         assert main(['export', '--proto', f'{name}:Catalogo']) == 1

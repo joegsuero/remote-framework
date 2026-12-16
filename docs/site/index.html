@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="4f6bbbc8ed54a1c8f4cbcac4e625b4498063ec36340d045b5d89e7d9843c332a">
+<meta name="docs-source-digest" content="781edaf6b2fa92fb4282a0f285ee4cead03992732f533e3ad3668a7c1386bb74">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -3269,8 +3269,8 @@ service with no section refuses to build instead of falling back to
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote contract lock TARGET [--check] [-o FILE]</code></td>
-<td style="text-align: left;">Writes or checks <code>&lt;name&gt;.&lt;version&gt;.lock.json</code>, the protobuf field numbers</td>
-<td style="text-align: left;"><code>1</code> with <code>--check</code> when missing or behind</td>
+<td style="text-align: left;">Writes or checks <code>&lt;name&gt;.&lt;version&gt;.lock.json</code>, the protobuf field numbers, next to the contract&rsquo;s module</td>
+<td style="text-align: left;"><code>1</code> with <code>--check</code> when missing or behind, <code>2</code> when the class has no source file and no <code>-o</code> says where the lock goes</td>
 </tr>
 </tbody>
 </table></div>

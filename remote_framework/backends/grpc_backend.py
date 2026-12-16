@@ -330,9 +330,12 @@ class GrpcBackend(HttpBackend):
     committed next to the contract (ADR-025).
     """
 
-    def __init__(self, service: ServiceSpec | type[Any], *args: Any,
+    # ``base_url`` is the one positional after ``service``, as it is
+    # HttpBackend's first: the rest of HttpBackend's positionals would shift
+    # by one here, so they are keyword-only rather than silently misplaced.
+    def __init__(self, service: ServiceSpec | type[Any], base_url: str | None = None, *,
                  lock: Mapping[str, Any] | str | os.PathLike[str] | None = None,
-                 base_url: str | None = None, **kwargs: Any) -> None:
+                 **kwargs: Any) -> None:
         config = kwargs.get('config')
         url = base_url
         if url is None and config is not None:
@@ -341,10 +344,7 @@ class GrpcBackend(HttpBackend):
             raise ConfigurationError(
                 f'a gRPC backend needs a grpcs:// or grpc:// URL, not {url!r}')
         self.grpc_url = url.rstrip('/')
-        # Any positional argument after ``service`` lands on HttpBackend's
-        # ``base_url`` as well, and raises TypeError at runtime.
-        super().__init__(*args, base_url=http_equivalent(self.grpc_url),  # type: ignore[misc]
-                         **kwargs)
+        super().__init__(base_url=http_equivalent(self.grpc_url), **kwargs)
         if self.security_profile.require_https and not self.grpc_url.startswith('grpcs://'):
             # Said here, in gRPC's words: the check every request makes
             # would only speak of an 'http' URL nobody wrote.
