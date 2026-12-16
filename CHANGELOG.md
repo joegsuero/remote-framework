@@ -506,9 +506,9 @@ what they are.
 
 ### Added
 
-- **Configuration from sources, for services without Django** (ADR-033,
-  proposed). `configure(FileSource('remote.toml'), from_env=True, **settings)`
-  applies a TOML file (`[tool.remote_framework]` in `pyproject.toml`), the
+- **Configuration from sources, for services without Django** (ADR-033).
+  `configure(FileSource('remote.toml'), from_env=True, **settings)` applies
+  a TOML file (`[tool.remote_framework]` in `pyproject.toml`), the
   environment and keyword arguments in that order, the last one winning;
   everything is checked before anything is set, so a misspelt name in any
   source leaves nothing half applied. `EnvironmentSource`, `MappingSource`
@@ -516,7 +516,8 @@ what they are.
   reference, `{ env = "NAME" }` or `{ file = "/path" }`, converted only where
   a secret belongs. `settings.origin(name)` and `settings.sources()` say where
   each value came from. TOML needs `tomllib` (Python 3.11+) or the new `toml`
-  extra. Django's `settings.py` is read first, as before.
+  extra. Django's `settings.py` is read first, as before. Every source uses
+  the same `REMOTE_MODEL_*` names, a prefix the maintainer decided to keep.
 - **`remote doctor` without Django**: `--config FILE` (repeatable), `--env`
   and `--app MODULE[:FUNCTION]` configure the library as the service's
   startup would and audit that. They cannot be combined with `--settings`. A
