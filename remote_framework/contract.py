@@ -39,6 +39,8 @@ piece of the framework-free core described in ``docs/ANALISIS_PRODUCTO.md``
 section 9.
 """
 
+from __future__ import annotations
+
 import datetime
 import decimal
 import enum
@@ -50,9 +52,22 @@ import sys
 import types
 import typing
 import uuid
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar, cast, overload
 
 from .exceptions import ContractError
+
+if TYPE_CHECKING:
+    #: Who may call each operation, as a :class:`ResourceSpec` keeps it.
+    _CallerTable = tuple[tuple[str, tuple[str, ...]], ...]
+    #: A bound of a number field, as :class:`FieldSpec` keeps it.
+    _Bound = int | float | decimal.Decimal
+
+_F = TypeVar('_F', bound=Callable[..., Any])
+_T = TypeVar('_T', bound=type)
+_R = TypeVar('_R', bound='Resource')
+_M = TypeVar('_M', bound='Message')
 
 # --- THE VOCABULARY ---------------------------------------------------------
 
@@ -68,7 +83,7 @@ SCALAR_TYPES = (bool, int, float, decimal.Decimal, str,
 #: identity.
 PK_TYPES = (int, str, uuid.UUID)
 
-_TYPE_NAMES = {
+_TYPE_NAMES: dict[type, str] = {
     bool: 'bool', int: 'int', float: 'float', decimal.Decimal: 'Decimal',
     str: 'str', datetime.date: 'date', datetime.datetime: 'datetime',
     uuid.UUID: 'UUID',
@@ -93,7 +108,7 @@ _TEXT_LOOKUPS = ('contains', 'icontains', 'startswith', 'endswith')
 #: collation, which the database decides and a fake cannot reproduce. Ordering
 #: by text has the same problem and is allowed anyway, because refusing it
 #: would refuse the most common ordering there is.
-LOOKUPS_BY_TYPE = {
+LOOKUPS_BY_TYPE: dict[type, tuple[str, ...]] = {
     bool: EQUALITY_LOOKUPS,
     int: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
     float: EQUALITY_LOOKUPS + _RANGE_LOOKUPS,
@@ -166,17 +181,17 @@ class _NoDefault:
     for an ``Optional`` field.
     """
 
-    _instance = None
+    _instance: _NoDefault | None = None
 
-    def __new__(cls):
+    def __new__(cls) -> _NoDefault:
         if cls._instance is None:
             cls._instance = super().__new__(cls)
         return cls._instance
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return 'NO_DEFAULT'
 
-    def __reduce__(self):
+    def __reduce__(self) -> tuple[type[_NoDefault], tuple[()]]:
         return (_NoDefault, ())
 
 
@@ -184,7 +199,7 @@ class _NoDefault:
 NO_DEFAULT = _NoDefault()
 
 
-def _type_name(value):
+def _type_name(value: object) -> str:
     if isinstance(value, type) and value in _TYPE_NAMES:
         return _TYPE_NAMES[value]
     if isinstance(value, MessageSpec):
@@ -196,11 +211,11 @@ def _type_name(value):
     return repr(value)
 
 
-def _is_collection(value):
+def _is_collection(value: object) -> bool:
     return isinstance(value, (list, tuple, set, frozenset))
 
 
-def _canonical(values, order):
+def _canonical(values: Container[object], order: Iterable[str]) -> tuple[str, ...]:
     """``values`` as a tuple in ``order``, so equal sets make equal specs."""
     return tuple(item for item in order if item in values)
 
@@ -208,7 +223,7 @@ def _canonical(values, order):
 # --- VALIDATION SHARED BY THE SPECS AND THE CLASS SYNTAX ----------------------
 
 
-def _field_name_problems(name):
+def _field_name_problems(name: object) -> list[str]:
     if not isinstance(name, str) or not _IDENTIFIER.fullmatch(name):
         if isinstance(name, str) and name.startswith('_'):
             return [f"{name!r}: a name beginning with an underscore is "
@@ -217,7 +232,7 @@ def _field_name_problems(name):
                 f"generators and plenty of HTTP tooling require. "
                 f"Transliterate it (año -> anio)"]
 
-    problems = []
+    problems: list[str] = []
     if '__' in name:
         problems.append(
             f"{name}: '__' separates a field from its lookup (precio__lt), so "
@@ -232,14 +247,14 @@ def _field_name_problems(name):
     return problems
 
 
-def _resource_name_problems(name):
+def _resource_name_problems(name: object) -> list[str]:
     if isinstance(name, str) and _IDENTIFIER.fullmatch(name):
         return []
     return [f"resource name {name!r} is not an ASCII identifier starting with "
             f"a letter: it becomes a protobuf message and part of a URL"]
 
 
-def _operations(operations):
+def _operations(operations: Any) -> tuple[tuple[str, ...], list[str]]:
     """Return ``(canonical operations, problems)``."""
     if not _is_collection(operations):
         return (), [f"operations takes a list such as ['list', 'get'], not "
@@ -256,7 +271,7 @@ def _operations(operations):
     return _canonical(operations, OPERATIONS), problems
 
 
-def _names_problems(where, names):
+def _names_problems(where: str, names: Any) -> list[str]:
     """Problems with a list of caller identities, or ``[]``."""
     if not _is_collection(names) or isinstance(names, (str, bytes)):
         return [f"{where}: callers takes a list of identities, such as ['tienda'], "
@@ -269,7 +284,8 @@ def _names_problems(where, names):
             f"SPIFFE ID" for name in names if not (isinstance(name, str) and name.strip())]
 
 
-def _callers(callers, operations):
+def _callers(callers: Any,
+             operations: Sequence[str]) -> tuple[_CallerTable | None, list[str]]:
     """``(canonical callers, problems)`` for a resource.
 
     Canonical is ``None`` -- whoever the door admits -- or a tuple of
@@ -298,7 +314,7 @@ def _callers(callers, operations):
                  for operation in OPERATIONS if operation in callers), []
 
 
-def _pk_count_problems(count):
+def _pk_count_problems(count: int) -> list[str]:
     if count == 1:
         return []
     if count == 0:
@@ -309,7 +325,8 @@ def _pk_count_problems(count):
             f"exactly one"]
 
 
-def _unlisted_capability_problems(fields, operations):
+def _unlisted_capability_problems(fields: Iterable[FieldSpec],
+                                  operations: Container[str]) -> list[str]:
     """Filtering, searching and ordering on a resource that cannot be listed.
 
     They only ever apply to ``list``, so without it they are promises nothing
@@ -318,7 +335,7 @@ def _unlisted_capability_problems(fields, operations):
     """
     if 'list' in operations:
         return []
-    problems = []
+    problems: list[str] = []
     for field in fields:
         capabilities = [name for name, on in (('filterable', field.lookups),
                                               ('searchable', field.searchable),
@@ -342,7 +359,7 @@ CONSTRAINTS = BOUNDS + ('min_length', 'max_length', 'pattern')
 NUMBER_TYPES = (int, float, decimal.Decimal)
 
 
-def _is_bound_of(field_type, bound):
+def _is_bound_of(field_type: Any, bound: object) -> bool:
     """Whether ``bound`` can bound a ``field_type``, exactly."""
     if isinstance(bound, bool):
         return False
@@ -354,7 +371,7 @@ def _is_bound_of(field_type, bound):
             or isinstance(bound, decimal.Decimal) and bound.is_finite())
 
 
-def constraint_problem(field, value):
+def constraint_problem(field: FieldSpec, value: Any) -> str | None:
     """Why ``value`` -- one non-null value of the field's type -- breaks its
     constraints, or ``None``.
 
@@ -385,7 +402,7 @@ def constraint_problem(field, value):
     return None
 
 
-def _is_value_of(field_type, value):
+def _is_value_of(field_type: Any, value: object) -> bool:
     """Whether ``value`` is exactly a ``field_type``, as a default must be.
 
     Strict on purpose. ``True`` is an ``int`` to Python and a different JSON
@@ -403,7 +420,8 @@ def _is_value_of(field_type, value):
     return isinstance(value, field_type)
 
 
-def _unwritten_default_problems(fields, operations):
+def _unwritten_default_problems(fields: Iterable[FieldSpec],
+                                operations: Container[str]) -> list[str]:
     """A default on a resource that accepts no write.
 
     A default applies when a create or a replace omits the field. Without
@@ -418,8 +436,9 @@ def _unwritten_default_problems(fields, operations):
             for field in fields if field.has_default]
 
 
-def _page_problems(page_size, max_page_size, operations):
-    problems = []
+def _page_problems(page_size: Any, max_page_size: Any,
+                   operations: Container[str]) -> list[str]:
+    problems: list[str] = []
     for option, value in (('page_size', page_size),
                           ('max_page_size', max_page_size)):
         if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -440,7 +459,7 @@ def _page_problems(page_size, max_page_size, operations):
     return problems
 
 
-def _action_problems(actions, field_names):
+def _action_problems(actions: Iterable[ActionSpec], field_names: Iterable[str]) -> list[str]:
     names = [a.name for a in actions]
     problems = [f"action {n!r} is declared more than once"
                 for n in sorted({n for n in names if names.count(n) > 1})]
@@ -452,7 +471,7 @@ def _action_problems(actions, field_names):
     return problems
 
 
-def _deprecation_problems(name, message):
+def _deprecation_problems(name: str, message: object) -> list[str]:
     if message is None:
         return []
     if not (isinstance(message, str) and message.strip()):
@@ -461,7 +480,7 @@ def _deprecation_problems(name, message):
     return []
 
 
-def _flag_problems(name, **flags):
+def _flag_problems(name: str, **flags: object) -> list[str]:
     return [f"{name}: {option} must be True or False, not {value!r}"
             for option, value in flags.items() if not isinstance(value, bool)]
 
@@ -478,56 +497,61 @@ class FieldSpec:
     may be null. ``lookups`` is always a tuple in the order of :data:`LOOKUPS`,
     whatever order it was given in, so two specs allowing the same lookups
     compare and print the same.
+
+    The collections of every spec are annotated ``Sequence``: a spec is built
+    from lists as well as tuples, and keeps a tuple either way.
     """
 
     name: str
-    type: type
+    # A scalar type or a MessageSpec. Any rather than that union: readers tell
+    # the two apart through `message`, which a type checker cannot narrow by.
+    type: Any
     nullable: bool = False
     pk: bool = False
     #: The filter lookups a client may use. Exclusion is governed by the same
     #: list: otherwise ``exclude`` would reopen what the list closes.
-    lookups: tuple = ()
+    lookups: Sequence[str] = ()
     searchable: bool = False
     orderable: bool = False
-    max_length: typing.Optional[int] = None
+    max_length: int | None = None
     #: Set by the server: never in a write's body. ``None`` means "what the
     #: field's role implies" -- read-only for the primary key, whose identity
     #: the server assigns unless the contract says otherwise (ADR-011).
-    read_only: typing.Optional[bool] = None
+    read_only: bool | None = None
     #: What a create that omits the field stores, or :data:`NO_DEFAULT`.
-    default: object = NO_DEFAULT
+    default: Any = NO_DEFAULT
     #: The only values the field may hold, when it is an enumeration
     #: (``Literal['a', 'b']`` or an ``Enum``). Empty for any other field.
-    choices: tuple = ()
+    choices: Sequence[Any] = ()
     #: A list of values of ``type`` rather than one (``list[int]``).
     many: bool = False
     #: The resource whose key this field holds, or ``None``: ``'Categoria'``
     #: in this service, whose key type the service checks, or
     #: ``'catalogo.Producto'`` in another one, which nothing here can check
     #: and the schema documents (ADR-029).
-    ref: typing.Optional[str] = None
+    ref: str | None = None
     #: Why the field is on its way out, and what to use instead; ``None`` when
     #: it is not. Removing a field that was never deprecated fails
     #: ``contract diff`` even across a major version (ADR-019).
-    deprecated: typing.Optional[str] = None
+    deprecated: str | None = None
     #: Bounds of a number (int, float, Decimal): ``ge`` and ``le`` include the
     #: bound, ``gt`` and ``lt`` exclude it. ``None`` where there is none. A
     #: list's bounds bound each element (ADR-027).
-    ge: object = None
-    gt: object = None
-    le: object = None
-    lt: object = None
+    ge: _Bound | None = None
+    gt: _Bound | None = None
+    le: _Bound | None = None
+    lt: _Bound | None = None
     #: The fewest characters a text may hold.
-    min_length: typing.Optional[int] = None
+    min_length: int | None = None
     #: A regular expression the text has to contain a match of -- searched,
     #: as JSON Schema's ``pattern`` is: ``^...$`` to mean the whole text.
-    pattern: typing.Optional[str] = None
+    pattern: str | None = None
     #: What every create stores in a read-only field, or :data:`NO_DEFAULT`.
     #: A default is what a client may leave out; this is what no client
     #: sends, and the server starts the field at (ADR-027).
-    initial: object = NO_DEFAULT
+    initial: Any = NO_DEFAULT
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         if self.read_only is None:
             object.__setattr__(self, 'read_only', self.pk is True)
         # Tuples, so that two specs saying the same compare and hash the same.
@@ -543,38 +567,38 @@ class FieldSpec:
                            _canonical(self.lookups, LOOKUPS))
 
     @property
-    def has_default(self):
+    def has_default(self) -> bool:
         return self.default is not NO_DEFAULT
 
     @property
-    def message(self):
+    def message(self) -> MessageSpec | None:
         """The :class:`MessageSpec` the field holds, or ``None`` for a scalar."""
         return self.type if isinstance(self.type, MessageSpec) else None
 
     @property
-    def stored_as_json(self):
+    def stored_as_json(self) -> bool:
         """Whether a database keeps it in a JSON column, in its wire form:
         a list, or a message (ADR-016, ADR-030)."""
         return self.many is True or self.message is not None
 
     @property
-    def ref_service(self):
+    def ref_service(self) -> str | None:
         """The other service a reference points into, or ``None`` (ADR-029)."""
         if isinstance(self.ref, str) and '.' in self.ref:
             return self.ref.split('.', 1)[0]
         return None
 
     @property
-    def has_initial(self):
+    def has_initial(self) -> bool:
         return self.initial is not NO_DEFAULT
 
     @property
-    def constrained(self):
+    def constrained(self) -> bool:
         """Whether a value of the field can break a constraint besides its type."""
         return any(getattr(self, option) is not None for option in CONSTRAINTS)
 
     @property
-    def required(self):
+    def required(self) -> bool:
         """Whether a create has to carry this field.
 
         Writable, never null and without a default. Derived, not declared: a
@@ -583,7 +607,7 @@ class FieldSpec:
         """
         return not self.read_only and not self.nullable and not self.has_default
 
-    def _problems(self):
+    def _problems(self) -> list[str]:
         name = self.name
         problems = _field_name_problems(name)
         problems += _flag_problems(name, nullable=self.nullable, pk=self.pk,
@@ -636,10 +660,10 @@ class FieldSpec:
             problems += self._initial_problems(type_name)
         return problems
 
-    def _message_problems(self):
+    def _message_problems(self) -> list[str]:
         """What a field holding a message cannot be (ADR-030)."""
         name, message = self.name, self.type.name
-        problems = []
+        problems: list[str] = []
         if self.pk is True:
             problems.append(f"{name}: a primary key is one scalar value, not a {message}")
         if not _is_collection(self.lookups) or self.lookups or self.searchable is True \
@@ -664,7 +688,7 @@ class FieldSpec:
             problems.append(f"{name}: it is read-only, so no write carries it and a "
                             f"default would never apply")
         elif self.has_default:
-            empty = () if self.many is True else None
+            empty: tuple[()] | None = () if self.many is True else None
             if self.default != empty or (empty is None and self.nullable is not True):
                 problems.append(
                     f"{name}: the default of a {message} field is "
@@ -673,9 +697,9 @@ class FieldSpec:
                     + ": a structure's defaults live on its own fields")
         return problems
 
-    def _constraint_problems(self, type_name):
+    def _constraint_problems(self, type_name: str) -> list[str]:
         name = self.name
-        problems = []
+        problems: list[str] = []
         for option in ('max_length', 'min_length'):
             value = getattr(self, option)
             if value is None:
@@ -703,7 +727,7 @@ class FieldSpec:
                                     f"({error})")
         return problems + self._bound_problems(type_name)
 
-    def _bound_problems(self, type_name):
+    def _bound_problems(self, type_name: str) -> list[str]:
         name = self.name
         given = [option for option in BOUNDS if getattr(self, option) is not None]
         if not given:
@@ -711,7 +735,7 @@ class FieldSpec:
         if self.type not in NUMBER_TYPES:
             return [f"{name}: {', '.join(given)} bound a number (int, float, "
                     f"Decimal), not {type_name}"]
-        problems = []
+        problems: list[str] = []
         for option in given:
             bound = getattr(self, option)
             if not _is_bound_of(self.type, bound):
@@ -736,7 +760,7 @@ class FieldSpec:
                             f"could ever be stored")
         return problems
 
-    def _choice_constraint_problems(self):
+    def _choice_constraint_problems(self) -> list[str]:
         # Constraints on an enumeration are for the client that reads the
         # schema; a choice they rule out could be listed and never written.
         if not self.choices or not _is_collection(self.choices):
@@ -747,7 +771,7 @@ class FieldSpec:
                         f"{constraint_problem(self, choice)}, so it could never be stored"]
         return []
 
-    def _initial_problems(self, type_name):
+    def _initial_problems(self, type_name: str) -> list[str]:
         name = self.name
         if not self.has_initial:
             return []
@@ -772,13 +796,13 @@ class FieldSpec:
             return []
         return self._one_value_problems('initial value', value, type_name)
 
-    def _choice_problems(self, type_name):
+    def _choice_problems(self, type_name: str) -> list[str]:
         name, choices = self.name, self.choices
         if not _is_collection(choices):
             return [f"{name}: choices must be a list of values, not {choices!r}"]
         if not choices:
             return []
-        problems = []
+        problems: list[str] = []
         if self.type not in (str, int):
             problems.append(f"{name}: an enumeration holds text or integers, not "
                             f"{type_name}: those are the values every JSON "
@@ -794,7 +818,7 @@ class FieldSpec:
                             f"never searched")
         return problems
 
-    def _ref_problems(self, type_name):
+    def _ref_problems(self, type_name: str) -> list[str]:
         name, ref = self.name, self.ref
         if ref is None:
             return []
@@ -819,11 +843,11 @@ class FieldSpec:
                             f"not a fixed list of values")
         return problems
 
-    def _many_problems(self):
+    def _many_problems(self) -> list[str]:
         if self.many is not True:
             return []
         name = self.name
-        problems = []
+        problems: list[str] = []
         if self.pk is True:
             problems.append(f"{name}: a primary key is one value, not a list")
         if _is_collection(self.lookups) and self.lookups:
@@ -836,7 +860,7 @@ class FieldSpec:
                             f"ordered by")
         return problems
 
-    def _default_problems(self, type_name):
+    def _default_problems(self, type_name: str) -> list[str]:
         name = self.name
         if not self.has_default:
             return []
@@ -864,7 +888,7 @@ class FieldSpec:
             return []
         return self._one_value_problems('default', value, type_name)
 
-    def _one_value_problems(self, what, value, type_name):
+    def _one_value_problems(self, what: str, value: Any, type_name: str) -> list[str]:
         name = self.name
         if self.choices and value not in self.choices:
             return [f"{name}: the {what} {value!r} is not one of its choices"]
@@ -881,7 +905,7 @@ class FieldSpec:
             return [f"{name}: the {what} is {problem}, so it could never be stored"]
         return []
 
-    def _lookup_problems(self, type_name):
+    def _lookup_problems(self, type_name: str) -> list[str]:
         name = self.name
         if not _is_collection(self.lookups):
             return [f"{name}: lookups must be a list of lookup names, not "
@@ -893,7 +917,7 @@ class FieldSpec:
         if self.nullable is True:
             allowed += ('isnull',)
 
-        problems = []
+        problems: list[str] = []
         for lookup in self.lookups:
             if lookup not in LOOKUPS:
                 problems.append(
@@ -923,9 +947,9 @@ class MessageSpec:
     """
 
     name: str
-    fields: tuple
+    fields: Sequence[FieldSpec]
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         fields = tuple(self.fields) if _is_collection(self.fields) else None
         problems = list(_resource_name_problems(self.name))
         if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
@@ -938,16 +962,16 @@ class MessageSpec:
             raise ContractError(f'message {self.name!r}', problems)
         object.__setattr__(self, 'fields', fields)
 
-    def field(self, name):
+    def field(self, name: str) -> FieldSpec:
         for candidate in self.fields:
             if candidate.name == name:
                 return candidate
         raise KeyError(f"{self.name} has no field {name!r}; it has "
                        f"{', '.join(f.name for f in self.fields)}")
 
-    def messages(self):
+    def messages(self) -> list[MessageSpec]:
         """Every message this one holds, at any depth, itself last."""
-        found = {}
+        found: dict[str, MessageSpec] = {}
         for field in self.fields:
             if field.message is not None:
                 for inner in field.message.messages():
@@ -956,8 +980,8 @@ class MessageSpec:
         return list(found.values())
 
 
-def _message_field_problems(fields):
-    problems = []
+def _message_field_problems(fields: Sequence[FieldSpec]) -> list[str]:
+    problems: list[str] = []
     for field in fields:
         if field.pk:
             problems.append(f"{field.name}: a message has no identity, so no key; "
@@ -988,15 +1012,15 @@ class ActionSpec:
     """
 
     name: str
-    params: tuple = ()
-    returns: str = 'record'
+    params: Sequence[FieldSpec] = ()
+    returns: str | MessageSpec = 'record'
     idempotent: bool = False
     #: The identities that may call it, or ``None`` for whoever the door admits.
-    callers: tuple = None
+    callers: Sequence[str] | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         params = tuple(self.params) if _is_collection(self.params) else None
-        problems = []
+        problems: list[str] = []
         if self.callers is not None:
             caller_problems = _names_problems(self.name, self.callers)
             problems += caller_problems
@@ -1023,16 +1047,17 @@ class ActionSpec:
             raise ContractError(f'action {self.name!r}', problems)
         object.__setattr__(self, 'params', params)
 
-    def param(self, name):
+    def param(self, name: str) -> FieldSpec:
         return next(p for p in self.params if p.name == name)
 
     @property
-    def message(self):
+    def message(self) -> MessageSpec | None:
         """The :class:`MessageSpec` it answers with, or ``None``."""
         return self.returns if isinstance(self.returns, MessageSpec) else None
 
 
-def action(_function=None, *, idempotent=False, callers=None):
+def action(_function: object = None, *, idempotent: bool = False,
+           callers: Sequence[str] | None = None) -> Callable[[_F], _F]:
     """Mark a method of a resource as an action of the contract::
 
         class Pedido(Resource, operations=['list', 'get']):
@@ -1052,14 +1077,14 @@ def action(_function=None, *, idempotent=False, callers=None):
         raise TypeError('@action takes its options as keywords: @action() or '
                         '@action(idempotent=True)')
 
-    def mark(function):
+    def mark(function: _F) -> _F:
         # A record the generated client answers is an instance of the
         # resource, so it has this method. Kept as written, calling it on a
         # record ran the `...` body: it returned None and sent nothing, and a
         # write was lost without a word. Its signature stays the declared
         # one (functools.wraps), which is all the contract reads.
         @functools.wraps(function)
-        def declared_only(self, *args, **kwargs):
+        def declared_only(self: Any, *args: Any, **kwargs: Any) -> NoReturn:
             owner = type(self).__name__
             raise TypeError(
                 f'{owner}.{function.__name__}() is an action of the contract: it is '
@@ -1067,8 +1092,10 @@ def action(_function=None, *, idempotent=False, callers=None):
                 f'nothing. Call it through the client, '
                 f'client.{owner}.{function.__name__}(<pk>, ...), or on an instance of a '
                 f'RemoteModel(contract=...).')
-        declared_only.__remote_action__ = {'idempotent': idempotent, 'callers': callers}
-        return declared_only
+        # A function attribute, read back by _actions_from_class.
+        declared_only.__remote_action__ = {  # type: ignore[attr-defined]
+            'idempotent': idempotent, 'callers': callers}
+        return cast(_F, declared_only)
     return mark
 
 
@@ -1081,19 +1108,21 @@ class ResourceSpec:
     """
 
     name: str
-    fields: tuple
-    operations: tuple = DEFAULT_OPERATIONS
+    fields: Sequence[FieldSpec]
+    operations: Sequence[str] = DEFAULT_OPERATIONS
     #: Records in a page of ``list`` when no ``limit`` is asked for.
     page_size: int = DEFAULT_PAGE_SIZE
     #: The most records one page holds, whatever ``limit`` asks for.
     max_page_size: int = DEFAULT_MAX_PAGE_SIZE
     #: Operations on one record that are not CRUD (:class:`ActionSpec`).
-    actions: tuple = ()
+    actions: Sequence[ActionSpec] = ()
+    # Any: given as a mapping, a list of identities or a list of pairs, and
+    # kept as the pairs.
     #: Who may call each operation: ``None``, or ``(operation, identities)``
     #: pairs. An operation not named is open to whoever the door admits.
-    callers: tuple = None
+    callers: Any = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         actions = tuple(self.actions) if _is_collection(self.actions) else None
         if actions is None or not all(isinstance(a, ActionSpec) for a in actions):
             raise ContractError(f'resource {self.name!r}',
@@ -1124,7 +1153,7 @@ class ResourceSpec:
         object.__setattr__(self, 'operations', operations)
         object.__setattr__(self, 'callers', callers)
 
-    def callers_for(self, operation):
+    def callers_for(self, operation: str | ActionSpec) -> frozenset[str] | None:
         """The identities that may call ``operation`` -- a CRUD operation's name,
         or an :class:`ActionSpec` -- as a frozenset, or ``None`` for anyone the
         door admits."""
@@ -1136,17 +1165,17 @@ class ResourceSpec:
         return None
 
     @property
-    def pk(self):
+    def pk(self) -> FieldSpec:
         """The field that identifies a record."""
         return next(f for f in self.fields if f.pk)
 
-    def action(self, name):
+    def action(self, name: str) -> ActionSpec:
         for candidate in self.actions:
             if candidate.name == name:
                 return candidate
         raise KeyError(f'{self.name} has no action {name!r}')
 
-    def field(self, name):
+    def field(self, name: str) -> FieldSpec:
         for candidate in self.fields:
             if candidate.name == name:
                 return candidate
@@ -1161,15 +1190,15 @@ class ServiceSpec:
 
     name: str
     version: str
-    resources: tuple
+    resources: Sequence[ResourceSpec]
     #: Why this version is on its way out and what replaces it, or ``None``.
     #: Served, it answers with the ``Deprecation`` header (ADR-019).
-    deprecated: typing.Optional[str] = None
+    deprecated: str | None = None
     #: The date (``YYYY-MM-DD``) after which this version may stop answering,
     #: sent as the ``Sunset`` header (RFC 8594). Only with ``deprecated``.
-    sunset: typing.Optional[str] = None
+    sunset: str | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         resources = (tuple(self.resources) if _is_collection(self.resources)
                      else self.resources)
         problems = (_service_identity_problems(self.name, self.version)
@@ -1180,7 +1209,7 @@ class ServiceSpec:
             raise ContractError(f'service {self.name!r}', problems)
         object.__setattr__(self, 'resources', resources)
 
-    def resource(self, name):
+    def resource(self, name: str) -> ResourceSpec:
         for candidate in self.resources:
             if candidate.name == name:
                 return candidate
@@ -1189,7 +1218,7 @@ class ServiceSpec:
             f"has {', '.join(r.name for r in self.resources)}")
 
     @property
-    def messages(self):
+    def messages(self) -> tuple[MessageSpec, ...]:
         """Every message the service uses, by name, inner ones first (ADR-030).
 
         Derived from the resources, so it cannot list one nobody uses, nor
@@ -1197,14 +1226,14 @@ class ServiceSpec:
         """
         return _messages_of(self.resources)
 
-    def message(self, name):
+    def message(self, name: str) -> MessageSpec:
         for candidate in self.messages:
             if candidate.name == name:
                 return candidate
         raise KeyError(f"service {self.name} {self.version} uses no message {name!r}")
 
 
-def _holders(resources):
+def _holders(resources: Iterable[ResourceSpec]) -> Iterator[tuple[str, MessageSpec | None]]:
     """``(where, FieldSpec or MessageSpec)``: every field, parameter and answer
     of the resources that can hold a message."""
     for resource in resources:
@@ -1216,8 +1245,8 @@ def _holders(resources):
             yield f'{resource.name}.{act.name}()', act.message
 
 
-def _messages_of(resources):
-    found = {}
+def _messages_of(resources: Iterable[ResourceSpec]) -> tuple[MessageSpec, ...]:
+    found: dict[str, MessageSpec] = {}
     for _where, message in _holders(resources):
         if message is not None:
             for inner in message.messages():
@@ -1225,10 +1254,10 @@ def _messages_of(resources):
     return tuple(found.values())
 
 
-def _sunset_problems(deprecated, sunset):
+def _sunset_problems(deprecated: object, sunset: Any) -> list[str]:
     if sunset is None:
         return []
-    problems = []
+    problems: list[str] = []
     if deprecated is None:
         problems.append("sunset is the end of a deprecated version: give "
                         "deprecated= the reason and what replaces it too")
@@ -1239,8 +1268,8 @@ def _sunset_problems(deprecated, sunset):
     return problems
 
 
-def _service_identity_problems(name, version):
-    problems = []
+def _service_identity_problems(name: object, version: object) -> list[str]:
+    problems: list[str] = []
     if name is None:
         problems.append("the service has no name: "
                         "@service(name='catalogo', version='v1')")
@@ -1262,7 +1291,7 @@ def _service_identity_problems(name, version):
     return problems
 
 
-def _referring_fields(resources):
+def _referring_fields(resources: Sequence[ResourceSpec]) -> Iterator[tuple[str, FieldSpec]]:
     """``(where, field)`` for every field that may hold a reference: the
     resources' own, and those of every message they use, at any depth."""
     for resource in resources:
@@ -1273,10 +1302,11 @@ def _referring_fields(resources):
             yield f'{message.name}.{field.name}', field
 
 
-def _reference_problems(resources, service_name=None):
+def _reference_problems(resources: Sequence[ResourceSpec],
+                        service_name: str | None = None) -> list[str]:
     """Every ``ref`` names a resource of the service, by a key of its type."""
     by_name = {resource.name: resource for resource in resources}
-    problems = []
+    problems: list[str] = []
     for where, field in _referring_fields(resources):
         if field.ref is not None and field.ref_service == service_name:
             problems.append(
@@ -1301,7 +1331,7 @@ def _reference_problems(resources, service_name=None):
     return problems
 
 
-def _service_resource_problems(resources, service_name=None):
+def _service_resource_problems(resources: object, service_name: str | None = None) -> list[str]:
     if not (isinstance(resources, tuple)
             and all(isinstance(r, ResourceSpec) for r in resources)):
         return ['resources must be a list of ResourceSpec']
@@ -1310,7 +1340,7 @@ def _service_resource_problems(resources, service_name=None):
 
     problems = _reference_problems(resources, service_name)
     problems += _message_name_problems(resources)
-    seen = {}
+    seen: dict[str, str] = {}
     for resource in resources:
         key = resource.name.lower()
         if key not in seen:
@@ -1325,13 +1355,13 @@ def _service_resource_problems(resources, service_name=None):
     return problems
 
 
-def _message_name_problems(resources):
+def _message_name_problems(resources: Sequence[ResourceSpec]) -> list[str]:
     """One name, one structure: two messages called the same, or a message
     called as a resource, would be one schema and one protobuf message for
     two different things."""
-    problems = []
-    taken = {resource.name.lower(): ('resource', resource.name, None)
-             for resource in resources}
+    problems: list[str] = []
+    taken: dict[str, tuple[str, str, MessageSpec | None]] = {
+        resource.name.lower(): ('resource', resource.name, None) for resource in resources}
     for where, holder in _holders(resources):
         if holder is None:
             continue
@@ -1357,7 +1387,7 @@ def _message_name_problems(resources):
     return problems
 
 
-def _unsupported_type(name, value):
+def _unsupported_type(name: str, value: object) -> str:
     if isinstance(value, Field):
         return (f"{name}: the annotation resolved to the field itself, which "
                 f"happens when a field shares its name with its type "
@@ -1403,10 +1433,14 @@ class Field:
                  'ge': None, 'gt': None, 'le': None, 'lt': None,
                  'min_length': None, 'pattern': None, 'initial': NO_DEFAULT}
 
-    def __init__(self, *, pk=False, filterable=False, searchable=False,
-                 orderable=False, max_length=None, read_only=None,
-                 default=NO_DEFAULT, ref=None, deprecated=None, ge=None, gt=None,
-                 le=None, lt=None, min_length=None, pattern=None, initial=NO_DEFAULT):
+    def __init__(self, *, pk: bool = False, filterable: bool | Sequence[str] = False,
+                 searchable: bool = False, orderable: bool = False,
+                 max_length: int | None = None, read_only: bool | None = None,
+                 default: Any = NO_DEFAULT, ref: str | None = None,
+                 deprecated: str | None = None, ge: _Bound | None = None,
+                 gt: _Bound | None = None, le: _Bound | None = None,
+                 lt: _Bound | None = None, min_length: int | None = None,
+                 pattern: str | None = None, initial: Any = NO_DEFAULT) -> None:
         # Stored as written and validated with the type, which is not known
         # until the resource that holds this field is complete.
         self.pk = pk
@@ -1423,12 +1457,12 @@ class Field:
         self.pattern = pattern
         self.initial = initial
 
-    def _given(self):
+    def _given(self) -> set[str]:
         """The options this declaration sets, away from their defaults."""
         return {option for option, default in self._DEFAULTS.items()
                 if getattr(self, option) is not default and getattr(self, option) != default}
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         options = ', '.join(f'{option}={getattr(self, option)!r}'
                             for option, default in self._DEFAULTS.items()
                             if getattr(self, option) != default)
@@ -1450,9 +1484,17 @@ class Resource:
     A resource is a declaration, not a record, and it has no instances yet.
     """
 
-    def __init_subclass__(cls, *, operations=DEFAULT_OPERATIONS,
-                          page_size=DEFAULT_PAGE_SIZE,
-                          max_page_size=DEFAULT_MAX_PAGE_SIZE, callers=None):
+    # Declared for the type checker only: a class-level annotation here would
+    # reach every resource's own annotations through typing.get_type_hints.
+    if TYPE_CHECKING:
+        __remote_contract__: ClassVar[ResourceSpec]
+        __remote_service__: ClassVar[type]
+
+    def __init_subclass__(cls, *, operations: Sequence[str] = DEFAULT_OPERATIONS,
+                          page_size: int = DEFAULT_PAGE_SIZE,
+                          max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
+                          callers: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
+                          ) -> None:
         super().__init_subclass__()
         cls.__remote_contract__ = _resource_from_class(
             cls, operations, page_size, max_page_size, callers)
@@ -1463,13 +1505,13 @@ class Resource:
     # as every answer of the binding carries them all -- and takes its values
     # by name, already in their Python types.
 
-    def __new__(cls, *args, **values):
+    def __new__(cls: type[_R], *args: Any, **values: Any) -> _R:
         if cls is Resource:
             raise TypeError('Resource is the base of a declaration; declare a '
                             'subclass and build records of that')
         return super().__new__(cls)
 
-    def __init__(self, *args, **values):
+    def __init__(self, *args: Any, **values: Any) -> None:
         if args:
             raise TypeError(f'{type(self).__name__} takes its fields by name')
         names = [field.name for field in contract_of(type(self)).fields]
@@ -1484,17 +1526,17 @@ class Resource:
         for name in names:
             object.__setattr__(self, name, values[name])
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, Any]:
         """The record's values, by field name."""
         return {field.name: getattr(self, field.name)
                 for field in contract_of(type(self)).fields}
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         return type(other) is type(self) and other.as_dict() == self.as_dict()
 
-    __hash__ = None   # mutable, like a model instance
+    __hash__ = None   # type: ignore[assignment]  # mutable, like a model instance
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         # The key only: a record can hold anything, and reprs end up in logs.
         pk = contract_of(type(self)).pk.name
         return f'<{type(self).__name__} {pk}={getattr(self, pk, None)!r}>'
@@ -1525,18 +1567,21 @@ class Message:
     #: importing the contract.
     __remote_message__ = True
 
-    def __init_subclass__(cls, **kwargs):
+    if TYPE_CHECKING:
+        __remote_contract__: ClassVar[MessageSpec]
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         cls.__remote_contract__ = _message_from_class(cls)
         _MESSAGE_CLASSES.setdefault(cls.__remote_contract__, cls)
 
-    def __new__(cls, *args, **values):
+    def __new__(cls: type[_M], *args: Any, **values: Any) -> _M:
         if cls is Message:
             raise TypeError('Message is the base of a declaration; declare a '
                             'subclass and build values of that')
         return super().__new__(cls)
 
-    def __init__(self, *args, **values):
+    def __init__(self, *args: Any, **values: Any) -> None:
         if args:
             raise TypeError(f'{type(self).__name__} takes its fields by name')
         fields = contract_of(type(self)).fields
@@ -1556,17 +1601,17 @@ class Message:
                                list(value) if field.many and isinstance(value, tuple)
                                else value)
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, Any]:
         """Its values by field name; a message inside, as a dict too."""
         return {field.name: _plain(getattr(self, field.name))
                 for field in contract_of(type(self)).fields}
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         return type(other) is type(self) and other.as_dict() == self.as_dict()
 
-    __hash__ = None   # mutable, like a record
+    __hash__ = None   # type: ignore[assignment]  # mutable, like a record
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         # The name only: a value can hold anything, and reprs end up in logs.
         return f'<{type(self).__name__}>'
 
@@ -1574,16 +1619,16 @@ class Message:
 #: The class declared for each message, so that the client answers with
 #: instances of it. Keyed by the spec: two declarations saying the same are
 #: interchangeable, and the first one is used.
-_MESSAGE_CLASSES = {}
+_MESSAGE_CLASSES: dict[MessageSpec, type[Message]] = {}
 
 
-def message_class(spec):
+def message_class(spec: MessageSpec) -> type[Message] | None:
     """The :class:`Message` subclass declared for ``spec``, or ``None`` (a
     message read from an OpenAPI document has no class)."""
     return _MESSAGE_CLASSES.get(spec)
 
 
-def _plain(value):
+def _plain(value: Any) -> Any:
     if isinstance(value, Message):
         return value.as_dict()
     if isinstance(value, (list, tuple)):
@@ -1591,13 +1636,13 @@ def _plain(value):
     return value
 
 
-def _is_message_class(value):
+def _is_message_class(value: object) -> bool:
     return (isinstance(value, type) and issubclass(value, Message) and value is not Message
             and isinstance(value.__dict__.get('__remote_contract__'), MessageSpec))
 
 
-def _message_from_class(cls):
-    problems = []
+def _message_from_class(cls: type[Message]) -> MessageSpec:
+    problems: list[str] = []
     if cls.__bases__ != (Message,):
         bases = ', '.join(base.__qualname__ for base in cls.__bases__)
         problems.append(f"it inherits from {bases}; a message derives from Message alone, "
@@ -1615,7 +1660,7 @@ def _message_from_class(cls):
             if problem:
                 problems.append(problem.replace('A resource', 'A message')
                                 .replace('a resource', 'a message'))
-    fields = []
+    fields: list[FieldSpec] = []
     for name, annotation in annotations.items():
         declared = cls.__dict__.get(name, _UNSET)
         if declared is _UNSET:
@@ -1636,7 +1681,7 @@ def _message_from_class(cls):
         raise ContractError(cls.__qualname__, list(error.problems))
 
 
-def _own_annotations(cls):
+def _own_annotations(cls: type) -> dict[str, Any]:
     # From the class itself: on Python 3.9, `cls.__annotations__` falls
     # through to a base class's when the class declares none of its own.
     if hasattr(inspect, 'get_annotations'):
@@ -1644,7 +1689,7 @@ def _own_annotations(cls):
     return dict(cls.__dict__.get('__annotations__', {}))
 
 
-def _resolve(cls, name, annotation):
+def _resolve(cls: type, name: str, annotation: object) -> Any:
     """Evaluate one annotation the way ``typing.get_type_hints`` would.
 
     One at a time, through a class holding nothing else, so that one
@@ -1657,7 +1702,7 @@ def _resolve(cls, name, annotation):
     return typing.get_type_hints(probe, include_extras=True)[name]
 
 
-def _enumeration(name, annotation):
+def _enumeration(name: str, annotation: Any) -> tuple[Any, tuple[Any, ...], str | None]:
     """``(type, choices, problem)`` for ``Literal[...]`` or an ``Enum``;
     ``(annotation, (), None)`` for anything else.
 
@@ -1679,7 +1724,7 @@ def _enumeration(name, annotation):
                       f"integers, not {', '.join(sorted(k.__name__ for k in kinds))}")
 
 
-def _split_optional(annotation):
+def _split_optional(annotation: Any) -> tuple[Any, bool]:
     """Return ``(type, nullable)``; ``type`` is ``None`` for any other union."""
     if typing.get_origin(annotation) not in _UNION_TYPES:
         return annotation, False
@@ -1690,7 +1735,7 @@ def _split_optional(annotation):
     return None, False
 
 
-def _annotated(name, annotation, declared):
+def _annotated(name: str, annotation: Any, declared: Field) -> tuple[Any, Field, str | None]:
     """``(type, declaration, problem)`` once ``Annotated[T, Field(...)]`` is unwrapped.
 
     The two declarations are merged when they set different options. One
@@ -1721,8 +1766,10 @@ def _annotated(name, annotation, declared):
     return inner, merged, None
 
 
-def _field_from_declaration(cls, name, annotation, declared):
+def _field_from_declaration(cls: type, name: str, annotation: object,
+                            declared: Field) -> tuple[FieldSpec | None, list[str]]:
     """Return ``(FieldSpec or None, problems)`` for one annotated attribute."""
+    problem: str | None
     try:
         resolved = _resolve(cls, name, annotation)
     except Exception as error:
@@ -1748,7 +1795,7 @@ def _field_from_declaration(cls, name, annotation, declared):
             f"{name}: {_type_name(resolved)} has no single wire form. The "
             f"only union a contract takes is Optional[X]"]
 
-    problems = []
+    problems: list[str] = []
     many = typing.get_origin(field_type) is list
     if many:
         arguments = typing.get_args(field_type)
@@ -1763,6 +1810,7 @@ def _field_from_declaration(cls, name, annotation, declared):
         return None, _field_name_problems(name) + [problem]
 
     filterable = declared.filterable
+    lookups: tuple[str, ...]
     if filterable is True:
         lookups = EQUALITY_LOOKUPS
     elif filterable is False:
@@ -1792,13 +1840,13 @@ def _field_from_declaration(cls, name, annotation, declared):
                          lt=declared.lt, min_length=declared.min_length,
                          pattern=declared.pattern, initial=declared.initial)
     except ContractError as error:
-        return None, list(error.problems) + problems
+        return None, cast('list[str]', list(error.problems)) + problems
     if problems:
         return None, problems
     return spec, []
 
 
-def _stray_attribute_problem(attr, value):
+def _stray_attribute_problem(attr: str, value: object) -> str | None:
     """Why a non-field attribute has no place in a resource, or ``None``.
 
     Values are never echoed: a constant that does not belong in a contract
@@ -1823,9 +1871,11 @@ def _stray_attribute_problem(attr, value):
             f"move it out of the class")
 
 
-def _resource_from_class(cls, operations, page_size=DEFAULT_PAGE_SIZE,
-                         max_page_size=DEFAULT_MAX_PAGE_SIZE, callers=None):
-    problems = []
+def _resource_from_class(cls: type[Resource], operations: Sequence[str],
+                         page_size: int = DEFAULT_PAGE_SIZE,
+                         max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
+                         callers: Any = None) -> ResourceSpec:
+    problems: list[str] = []
     if cls.__bases__ != (Resource,):
         bases = ', '.join(base.__qualname__ for base in cls.__bases__)
         problems.append(
@@ -1843,7 +1893,7 @@ def _resource_from_class(cls, operations, page_size=DEFAULT_PAGE_SIZE,
         if problem:
             problems.append(problem)
 
-    fields = []
+    fields: list[FieldSpec] = []
     declared_pks = 0
     for name, annotation in annotations.items():
         declared = cls.__dict__.get(name, _UNSET)
@@ -1894,7 +1944,8 @@ def _resource_from_class(cls, operations, page_size=DEFAULT_PAGE_SIZE,
         raise ContractError(cls.__qualname__, list(error.problems))
 
 
-def _declared_callers(callers, operations, actions):
+def _declared_callers(callers: Any, operations: Sequence[str], actions: tuple[ActionSpec, ...],
+                      ) -> tuple[Any, tuple[ActionSpec, ...], list[str]]:
     """``(resource callers, actions, problems)`` as a resource class declares them.
 
     Stricter than :class:`ResourceSpec`, which also reads documents written
@@ -1927,16 +1978,17 @@ def _declared_callers(callers, operations, actions):
     return declared, actions, []
 
 
-def _actions_from_class(cls):
+def _actions_from_class(cls: type[Resource]) -> tuple[tuple[ActionSpec, ...], list[str]]:
     """``(actions, problems)``: every ``@action`` method of the resource."""
-    actions, problems = [], []
+    actions: list[ActionSpec] = []
+    problems: list[str] = []
     for attr, value in cls.__dict__.items():
         marked = getattr(value, '__remote_action__', None)
         if marked is None:
             continue
         signature = inspect.signature(value)
         parameters = list(signature.parameters.values())[1:]     # self
-        params = []
+        params: list[FieldSpec] = []
         for parameter in parameters:
             if parameter.kind not in (parameter.POSITIONAL_OR_KEYWORD,
                                       parameter.KEYWORD_ONLY):
@@ -1973,7 +2025,8 @@ def _actions_from_class(cls):
     return tuple(actions), problems
 
 
-def _action_returns(cls, attr, function, signature):
+def _action_returns(cls: type[Resource], attr: str, function: object,
+                    signature: inspect.Signature) -> str | MessageSpec | None:
     annotation = signature.return_annotation
     if annotation in (signature.empty, None, 'None', type(None)):
         return 'nothing'
@@ -1988,7 +2041,8 @@ def _action_returns(cls, attr, function, signature):
     return None
 
 
-def service(_cls=None, *, name=None, version=None, deprecated=None, sunset=None):
+def service(_cls: object = None, *, name: str | None = None, version: str | None = None,
+            deprecated: str | None = None, sunset: str | None = None) -> Callable[[_T], _T]:
     """Declare a service: a name, a major version and the resources it serves.
 
     ::
@@ -2007,14 +2061,15 @@ def service(_cls=None, *, name=None, version=None, deprecated=None, sunset=None)
             "@service takes its name and version as keywords: "
             "@service(name='catalogo', version='v1')")
 
-    def decorate(cls):
+    def decorate(cls: _T) -> _T:
         _declare_service(cls, name, version, deprecated, sunset)
         return cls
 
     return decorate
 
 
-def _declare_service(cls, name, version, deprecated=None, sunset=None):
+def _declare_service(cls: Any, name: Any, version: Any, deprecated: Any = None,
+                     sunset: Any = None) -> None:
     if not isinstance(cls, type):
         raise TypeError(f"@service decorates a class, not a "
                         f"{type(cls).__name__}")
@@ -2023,7 +2078,7 @@ def _declare_service(cls, name, version, deprecated=None, sunset=None):
             "a resource cannot also be a service: put the resource inside "
             "the class the decorator is on"])
 
-    problems = []
+    problems: list[str] = []
     if '__remote_contract__' in cls.__dict__:
         problems.append("it is already a service; decorate it once")
     if cls.__bases__ != (object,):
@@ -2033,8 +2088,8 @@ def _declare_service(cls, name, version, deprecated=None, sunset=None):
             f"every resource it inherited, so it declares its own in full; a "
             f"new version is a new declaration")
 
-    resources = []
-    classes = []
+    resources: list[ResourceSpec] = []
+    classes: list[type[Resource]] = []
     refused = 0
     for attr, value in cls.__dict__.items():
         if attr.startswith('_'):
@@ -2083,10 +2138,17 @@ def _declare_service(cls, name, version, deprecated=None, sunset=None):
     # must not leave its resources claimed by a service that does not exist.
     for resource_class in classes:
         resource_class.__remote_service__ = cls
-    cls.__remote_contract__ = spec
+    # Any plain class can be a service, so nothing declares the attribute.
+    cls.__remote_contract__ = spec  # type: ignore[attr-defined]
 
 
-def contract_of(declaration):
+@overload
+def contract_of(declaration: type[Resource]) -> ResourceSpec: ...
+@overload
+def contract_of(declaration: type[Message]) -> MessageSpec: ...
+@overload
+def contract_of(declaration: object) -> Any: ...
+def contract_of(declaration: object) -> ServiceSpec | ResourceSpec | MessageSpec:
     """The contract a declaration produced.
 
     A :class:`ServiceSpec` for a class decorated with :func:`service`, and a

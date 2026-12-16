@@ -19,10 +19,14 @@ crosses a process.
 ADR-021 has the reasoning.
 """
 
+from __future__ import annotations
+
 import asyncio
 import contextlib
 import contextvars
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any, TypeVar
 
 from .context import current_context, reset_context, set_context
 from .deadlines import Deadline, current_deadline, reset_deadline, set_deadline
@@ -33,8 +37,10 @@ from .observability import TraceContext, current_trace, reset_trace, set_trace
 #: is what keeps one request from opening a hundred connections.
 DEFAULT_WORKERS = 8
 
+_T = TypeVar('_T')
 
-def fan_out(*calls, max_workers=None):
+
+def fan_out(*calls: Callable[[], _T], max_workers: int | None = None) -> list[_T]:
     """Run ``calls`` (callables taking no arguments) concurrently; their results, in order.
 
     Each runs in a copy of the caller's context, so every one of them is under
@@ -47,7 +53,7 @@ def fan_out(*calls, max_workers=None):
     workers = min(max_workers or DEFAULT_WORKERS, len(calls))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(contextvars.copy_context().run, call) for call in calls]
-        outcomes = []
+        outcomes: list[tuple[bool, Any]] = []
         for future in futures:
             try:
                 outcomes.append((True, future.result()))
@@ -59,12 +65,12 @@ def fan_out(*calls, max_workers=None):
     return [value for _, value in outcomes]
 
 
-async def gather(*awaitables):
+async def gather(*awaitables: Awaitable[_T]) -> list[_T]:
     """``asyncio.gather``, under the caller's context; the first error is raised."""
     return list(await asyncio.gather(*awaitables))
 
 
-def capture():
+def capture() -> dict[str, Any]:
     """The current context as a plain dict, to send with a task to a queue.
 
     What travels: the time left on the deadline (in milliseconds, since a
@@ -92,7 +98,7 @@ def capture():
 
 
 @contextlib.contextmanager
-def restore(captured):
+def restore(captured: Mapping[str, Any] | None) -> Iterator[None]:
     """Run the block under a context :func:`capture` produced. A worker's entry point.
 
     The deadline is re-anchored on this process's clock from the time that was

@@ -24,15 +24,18 @@ are recognised only when Django is already loaded in the process, which is the
 only case in which such an object can exist.
 """
 
+from __future__ import annotations
+
 import datetime
 import decimal
 import enum
 import json
 import sys
 import uuid
+from typing import Any
 
 
-def duration_iso_string(duration):
+def duration_iso_string(duration: datetime.timedelta) -> str:
     """``timedelta`` as an ISO 8601 duration, in the shape Django writes it.
 
     Kept byte-compatible with ``django.utils.duration.duration_iso_string``,
@@ -49,7 +52,7 @@ def duration_iso_string(duration):
             f'{seconds:02d}{fraction}S')
 
 
-def _django_value(value):
+def _django_value(value: object) -> Any:
     """The wire form of a Django object, or ``_NOT_DJANGO``.
 
     Looked up in ``sys.modules`` instead of imported: if Django is not loaded,
@@ -68,7 +71,7 @@ def _django_value(value):
 _NOT_DJANGO = object()
 
 
-def default(value):
+def default(value: Any) -> Any:
     """``json.dumps(default=...)``: the wire form of one non-JSON value."""
     if isinstance(value, decimal.Decimal):
         return str(value)
@@ -97,16 +100,16 @@ def default(value):
 class JSONEncoder(json.JSONEncoder):
     """A ``json.JSONEncoder`` that uses :func:`default`."""
 
-    def default(self, o):
+    def default(self, o: Any) -> Any:
         return default(o)
 
 
-def dumps(data, **kwargs):
+def dumps(data: Any, **kwargs: Any) -> str:
     """``data`` as JSON text, with the wire forms above."""
     return json.dumps(data, default=default, **kwargs)
 
 
-def to_json(data):
+def to_json(data: Any) -> Any:
     """``data`` with every value replaced by its wire form.
 
     What ``requests`` wants for ``json=``: plain dicts, lists, strings and

@@ -10,10 +10,14 @@ Nothing here validates a destination. That is the transport's caller's job
 (``HttpBackend``), and it has to happen on the URL that is actually sent.
 """
 
+from __future__ import annotations
+
 import datetime
 import decimal
 import uuid
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin
 
 from ..contract import _TYPE_NAMES
@@ -25,6 +29,9 @@ from ..querystring import (
     encode_filters,
 )
 
+if TYPE_CHECKING:
+    from ..contract import FieldSpec, ResourceSpec
+
 __all__ = ['EXCLUDE_PREFIX', 'MatchesNothing', 'collection_url', 'item_url',
            'list_params', 'page', 'Condition', 'Query', 'QueryRefused',
            'parse_list', 'parse_value']
@@ -35,7 +42,7 @@ __all__ = ['EXCLUDE_PREFIX', 'MatchesNothing', 'collection_url', 'item_url',
 HEALTH_PATH = '/_health'
 
 
-def collection_url(base_url, endpoint):
+def collection_url(base_url: str, endpoint: str) -> str:
     """``base_url`` + ``endpoint``, joined without losing either's path.
 
     ``urljoin`` drops the last segment of a base without a trailing slash
@@ -44,19 +51,21 @@ def collection_url(base_url, endpoint):
     return urljoin(f"{base_url.rstrip('/')}/", endpoint.lstrip('/'))
 
 
-def item_url(base_url, endpoint, pk):
+def item_url(base_url: str, endpoint: str, pk: object) -> str:
     """The URL of one record, with the trailing slash DRF routes expect."""
     return urljoin(f"{collection_url(base_url, endpoint).rstrip('/')}/", f'{pk}/')
 
 
-def list_params(filters=None, limit=None, offset=None, ordering=None, repeat=False):
+def list_params(filters: Mapping[str, Any] | None = None, limit: int | None = None,
+                offset: int | None = None, ordering: Iterable[str] | None = None,
+                repeat: bool = False) -> dict[str, Any]:
     """The query string of a ``list``, as a dict; a list value is a repeated
     parameter (``repeat``: see :func:`~remote_framework.querystring.encode_filters`).
 
     Raises :class:`MatchesNothing` when the filters can match no row at all
     (an empty ``__in``), so the caller can answer without a request.
     """
-    params = {}
+    params: dict[str, Any] = {}
     if filters:
         params.update(encode_filters(filters, repeat=repeat))
     if limit is not None:
@@ -68,7 +77,7 @@ def list_params(filters=None, limit=None, offset=None, ordering=None, repeat=Fal
     return params
 
 
-def page(data):
+def page(data: Any) -> tuple[list[Any], int]:
     """``(items, total)`` from a list response, whatever envelope it came in.
 
     The binding answers ``{count, next, previous, results}``; ``data`` and
@@ -99,7 +108,7 @@ NOT_FILTERS = frozenset({'limit', 'offset', 'format'})
 class QueryRefused(ValueError):
     """A list request the contract does not allow; ``errors`` maps parameter -> messages."""
 
-    def __init__(self, errors):
+    def __init__(self, errors: dict[str, list[str]]) -> None:
         super().__init__('; '.join(f'{k}: {" ".join(v)}' for k, v in errors.items()))
         self.errors = errors
 
@@ -111,7 +120,7 @@ class Condition:
     field: str
     lookup: str
     negated: bool
-    value: object
+    value: Any
 
 
 @dataclass(frozen=True)
@@ -123,15 +132,16 @@ class Query:
     ends with the primary key, so that pages never shuffle rows between them.
     """
 
-    conditions: tuple = ()
-    search: tuple = ()
-    ordering: tuple = ()
-    limit: object = None
+    conditions: tuple[Condition, ...] = ()
+    search: tuple[str, ...] = ()
+    ordering: tuple[str, ...] = ()
+    limit: int | None = None
     offset: int = 0
-    searched_fields: tuple = field(default=())
+    searched_fields: tuple[str, ...] = field(default=())
 
 
-def parse_list(resource, parameters):
+def parse_list(resource: ResourceSpec,
+               parameters: Iterable[tuple[str, Sequence[str]]]) -> Query:
     """Read a list request: ``parameters`` is ``[(name, [values...]), ...]``.
 
     Anything the contract does not declare is refused, never ignored: a
@@ -141,9 +151,12 @@ def parse_list(resource, parameters):
     # The exporter's own list of parameters: the server accepts exactly what
     # the document declares.
     declared = filter_parameters(resource)
-    errors = {}
-    conditions, search, ordering = [], (), None
-    limit, offset = None, 0
+    errors: dict[str, list[str]] = {}
+    conditions: list[Condition] = []
+    search: tuple[str, ...] = ()
+    ordering: list[str] | None = None
+    limit: int | None = None
+    offset = 0
     for name, values in parameters:
         if len(values) > 1:
             if name in declared and declared[name][1] == 'in':
@@ -193,18 +206,18 @@ def parse_list(resource, parameters):
                                        if f.searchable))
 
 
-def parse_value(spec, text):
+def parse_value(spec: FieldSpec, text: str) -> Any:
     """A value of ``spec``'s type from its text in a URL, or ``ValueError``."""
     return _value(spec, text)
 
 
-def _whole_number(text):
+def _whole_number(text: str) -> int:
     if not text.isdigit():
         raise ValueError('has to be a whole number, 0 or more')
     return int(text)
 
 
-def _unknown(resource, parameters):
+def _unknown(resource: ResourceSpec, parameters: Iterable[str]) -> str:
     offered = sorted(parameters)
     if any(spec.orderable for spec in resource.fields):
         offered.append('ordering')
@@ -219,7 +232,7 @@ def _unknown(resource, parameters):
             f"a filter nobody applied is not mistaken for an empty result")
 
 
-def _ordering(resource, value):
+def _ordering(resource: ResourceSpec, value: str) -> list[str]:
     orderable = [spec.name for spec in resource.fields if spec.orderable]
     names = [part.strip() for part in value.split(',') if part.strip()]
     refused = [name for name in names if name.lstrip('-') not in orderable
@@ -232,14 +245,14 @@ def _ordering(resource, value):
     return names
 
 
-def _search_terms(resource, value):
+def _search_terms(resource: ResourceSpec, value: str) -> tuple[str, ...]:
     if not any(spec.searchable for spec in resource.fields):
         raise ValueError(f'{resource.name} is not searchable')
     # As DRF's SearchFilter: every word has to appear in some searched field.
     return tuple(value.split())
 
 
-def _parse(spec, lookup, text):
+def _parse(spec: FieldSpec, lookup: str, text: str) -> Any:
     if lookup == 'isnull':
         return _boolean(text)
     if lookup == 'in':
@@ -247,25 +260,25 @@ def _parse(spec, lookup, text):
     return _value(spec, text)
 
 
-def _boolean(text):
+def _boolean(text: str) -> bool:
     lowered = text.lower()
     if lowered not in ('true', 'false'):
         raise ValueError('not a boolean: send true or false')
     return lowered == 'true'
 
 
-def _datetime(text):
+def _datetime(text: str) -> datetime.datetime:
     # `fromisoformat` reads a trailing Z only from Python 3.11.
     if text.endswith(('Z', 'z')):
         text = text[:-1] + '+00:00'
     return datetime.datetime.fromisoformat(text)
 
 
-def _date(text):
+def _date(text: str) -> datetime.date:
     return datetime.date.fromisoformat(text)
 
 
-_PARSERS = {
+_PARSERS: dict[type, Callable[[str], Any]] = {
     bool: _boolean,
     int: int,
     float: float,
@@ -277,7 +290,7 @@ _PARSERS = {
 }
 
 
-def _value(spec, text):
+def _value(spec: FieldSpec, text: str) -> Any:
     try:
         parsed = _PARSERS[spec.type](text)
     except (ValueError, ArithmeticError, TypeError):

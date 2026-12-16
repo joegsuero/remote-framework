@@ -18,30 +18,43 @@ interpret filters themselves, accept forms the server reads differently, and
 are kept for one version for the tests that use them.
 """
 
+from __future__ import annotations
+
+import builtins
 import contextlib
 import json as _json
 import warnings
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlencode, urlsplit
 
 from .backends.base import BaseBackend
 from .exceptions import RemoteAPIError
 
+if TYPE_CHECKING:
+    from .backends.async_http import AsyncHttpBackend
+    from .backends.http import HttpBackend
+    from .client import ServiceClient
+    from .contract import ResourceSpec, ServiceSpec
+    from .handler import MemoryStore
+    from .serving import Response
+
 
 class MockResponse:
     """Simulates an HTTP response for unit testing."""
 
-    def __init__(self, json_data=None, status_code=200, text=''):
+    def __init__(self, json_data: Any = None, status_code: int = 200, text: str = '') -> None:
         self._json_data = json_data or {}
         self.status_code = status_code
         self.text = text or str(json_data)
 
-    def json(self):
+    def json(self) -> Any:
         return self._json_data
 
-    def raise_for_status(self):
+    def raise_for_status(self) -> None:
         if self.status_code >= 400:
             raise Exception(f"HTTP {self.status_code}")
 
@@ -63,38 +76,38 @@ class MockBackend(BaseBackend):
         # Now queries against Product model will use seeded data
     """
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         # Don't call super().__init__() to avoid config/Django dependencies
         self.timeout = kwargs.get('timeout', 30)
         self.max_retries = kwargs.get('max_retries', 0)
-        self._store = {}  # {model_name: [dict, ...]}
-        self._next_id = {}  # {model_name: int}
-        self._call_log = []  # Track all calls for assertions
+        self._store: dict[str, builtins.list[dict[str, Any]]] = {}
+        self._next_id: dict[str, int] = {}
+        self._call_log: builtins.list[dict[str, Any]] = []  # Track all calls for assertions
 
-    def seed(self, model_name, data):
+    def seed(self, model_name: str, data: builtins.list[dict[str, Any]]) -> None:
         """Pre-populate the store with test data."""
         self._store[model_name] = deepcopy(data)
         # Set next_id based on max existing id
         max_id = max((item.get('id', 0) for item in data), default=0)
         self._next_id[model_name] = max_id + 1
 
-    def get_call_log(self):
+    def get_call_log(self) -> builtins.list[dict[str, Any]]:
         """Return the list of all operations performed."""
         return self._call_log
 
-    def reset(self):
+    def reset(self) -> None:
         """Clear all stored data and call logs."""
         self._store.clear()
         self._next_id.clear()
         self._call_log.clear()
 
-    def _get_model_name(self, model):
+    def _get_model_name(self, model: Any) -> str:
         """Extract model name safely."""
         if hasattr(model, '__name__'):
             return model.__name__
         return str(model)
 
-    def _get_store(self, model):
+    def _get_store(self, model: Any) -> builtins.list[dict[str, Any]]:
         """Get or create store for a model."""
         name = self._get_model_name(model)
         if name not in self._store:
@@ -104,7 +117,9 @@ class MockBackend(BaseBackend):
 
     # --- CRUD Operations ---
 
-    def list(self, model, filters=None, limit=None, offset=None, ordering=None):
+    def list(self, model: Any, filters: Mapping[str, Any] | None = None,
+             limit: int | None = None, offset: int | None = None,
+             ordering: Sequence[str] | None = None) -> dict[str, Any]:
         """List resources with filtering, pagination, and ordering."""
         self._call_log.append({
             'operation': 'list',
@@ -135,7 +150,7 @@ class MockBackend(BaseBackend):
 
         return {'results': items, 'count': total_count}
 
-    def request(self, method, url, **kwargs):
+    def request(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
         """Simulates a raw request to a specific URL."""
         self._call_log.append({
             'operation': 'raw_request',
@@ -154,7 +169,7 @@ class MockBackend(BaseBackend):
 
         return {'results': [], 'count': 0}
 
-    def get(self, model, remote_id):
+    def get(self, model: Any, remote_id: Any) -> Any:
         """Retrieve a single resource by ID."""
         self._call_log.append({
             'operation': 'get',
@@ -173,7 +188,7 @@ class MockBackend(BaseBackend):
             status_code=404
         )
 
-    def create(self, model, data):
+    def create(self, model: Any, data: Mapping[str, Any]) -> Any:
         """Create a new resource."""
         self._call_log.append({
             'operation': 'create',
@@ -184,7 +199,8 @@ class MockBackend(BaseBackend):
         store = self._get_store(model)
         name = self._get_model_name(model)
 
-        new_item = deepcopy(data)
+        # A backend is handed a dict; the base class promises only a Mapping.
+        new_item = cast('dict[str, Any]', deepcopy(data))
         if 'id' not in new_item:
             new_item['id'] = self._next_id[name]
             self._next_id[name] += 1
@@ -192,7 +208,7 @@ class MockBackend(BaseBackend):
         store.append(new_item)
         return model(**new_item)
 
-    def update(self, model, remote_id, data):
+    def update(self, model: Any, remote_id: Any, data: Mapping[str, Any]) -> Any:
         """Full update (PUT)."""
         self._call_log.append({
             'operation': 'update',
@@ -213,7 +229,7 @@ class MockBackend(BaseBackend):
             status_code=404
         )
 
-    def patch(self, model, remote_id, data):
+    def patch(self, model: Any, remote_id: Any, data: Mapping[str, Any]) -> Any:
         """Partial update (PATCH)."""
         self._call_log.append({
             'operation': 'patch',
@@ -224,7 +240,7 @@ class MockBackend(BaseBackend):
         # patch behavior is same as update for the mock
         return self.update(model, remote_id, data)
 
-    def delete(self, model, remote_id, get_instance=False):
+    def delete(self, model: Any, remote_id: Any, get_instance: bool = False) -> Any:
         """Delete a resource."""
         self._call_log.append({
             'operation': 'delete',
@@ -248,7 +264,8 @@ class MockBackend(BaseBackend):
 
     # --- Internal helpers ---
 
-    def _apply_filters(self, items, filters):
+    def _apply_filters(self, items: builtins.list[dict[str, Any]],
+                       filters: Mapping[str, Any]) -> builtins.list[dict[str, Any]]:
         """Apply Django-style filters to a list of dicts."""
         result = items
         for key, value in filters.items():
@@ -266,7 +283,7 @@ class MockBackend(BaseBackend):
                 ]
         return result
 
-    def _match_filter(self, item, key, value):
+    def _match_filter(self, item: Mapping[str, Any], key: str, value: Any) -> bool:
         """Check if an item matches a single filter."""
         # Handle lookups like field__gt, field__contains, etc.
         parts = key.split('__')
@@ -301,7 +318,8 @@ class MockBackend(BaseBackend):
         # Unknown lookup: default to exact match
         return item_value == value
 
-    def _apply_ordering(self, items, ordering):
+    def _apply_ordering(self, items: builtins.list[dict[str, Any]],
+                        ordering: Sequence[str]) -> builtins.list[dict[str, Any]]:
         """Apply ordering to a list of dicts."""
         for field in reversed(ordering):
             reverse = False
@@ -316,7 +334,9 @@ class MockBackend(BaseBackend):
 
 
 @contextmanager
-def mock_remote_model(model_class, seed_data=None):
+def mock_remote_model(model_class: Any,
+                      seed_data: builtins.list[dict[str, Any]] | None = None,
+                      ) -> Iterator[MockBackend]:
     """
     Context manager to temporarily swap a model's backend to MockBackend.
 
@@ -359,13 +379,13 @@ class Call:
     path: str
     query: str
     body: object
-    headers: dict = None
+    headers: dict[str, str] | None = None
 
 
 class _FakeResponse:
     """The part of a ``requests`` response the backend reads."""
 
-    def __init__(self, response, url):
+    def __init__(self, response: Response, url: str) -> None:
         self.status_code = response.status
         self.headers = {name.lower(): value for name, value in response.all_headers()}
         self.content = response.body
@@ -373,18 +393,18 @@ class _FakeResponse:
         self.url = url
         self.is_redirect = False
 
-    def json(self):
+    def json(self) -> Any:
         return _json.loads(self.text)
 
 
 class _FakeTransport:
     """Performs each request against the fake's app, in process."""
 
-    def __init__(self, fake):
+    def __init__(self, fake: Fake) -> None:
         self.fake = fake
         self.rotation = None
 
-    def send(self, effect):
+    def send(self, effect: Any) -> _FakeResponse:
         from .codec import dumps
         from .serving import Headers, Request
         url = urlsplit(effect.url)
@@ -407,24 +427,24 @@ class _FakeTransport:
             scheme=url.scheme or 'http', host=url.netloc or 'fake'))
         return _FakeResponse(response, effect.url)
 
-    def close(self):
+    def close(self) -> None:
         pass
 
 
 class _ApproveEverything:
     """The fake opens no socket, so there is no destination to validate."""
 
-    def approve(self, url):
+    def approve(self, url: str) -> builtins.list[str]:
         return ['127.0.0.1']
 
-    def approve_redirect(self, url, from_url=None):
+    def approve_redirect(self, url: str, from_url: str | None = None) -> builtins.list[str]:
         return ['127.0.0.1']
 
-    def validate(self, url):
+    def validate(self, url: str) -> None:
         return None
 
 
-def _seed_problems(resource, records):
+def _seed_problems(resource: ResourceSpec, records: Iterable[object]) -> builtins.list[str]:
     """Why each seeded record could not be a stored record of ``resource``.
 
     A seed is what the store already holds, so nothing fills it in: a field
@@ -432,7 +452,7 @@ def _seed_problems(resource, records):
     """
     from .handler import to_wire
     from .wire import value_problem
-    problems = []
+    problems: builtins.list[str] = []
     for index, record in enumerate(records):
         where = f'{resource.name}[{index}]'
         if not isinstance(record, dict):
@@ -464,15 +484,15 @@ def _seed_problems(resource, records):
 class FakeResource:
     """One resource of a fake: its store, to seed and to inspect."""
 
-    def __init__(self, store):
+    def __init__(self, store: MemoryStore) -> None:
         self.store = store
 
-    def seed(self, records):
+    def seed(self, records: Iterable[Mapping[str, Any]]) -> None:
         """Add records, as Python values of the contract's types."""
         for record in records:
             self.store.create(dict(record))
 
-    def records(self):
+    def records(self) -> builtins.list[dict[str, Any]]:
         """Every record the fake holds now."""
         return self.store.records()
 
@@ -480,15 +500,20 @@ class FakeResource:
 class Fake:
     """A contract served from memory. Use :func:`fake`."""
 
-    def __init__(self, service, seed=None, generate=None, actions=None, hooks=None,
-                 idempotency=True, caller=None):
+    def __init__(self, service: type | ServiceSpec,
+                 seed: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
+                 generate: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
+                 actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+                 hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+                 idempotency: Any = True, caller: str | None = None) -> None:
         from .contract import ServiceSpec, contract_of
         from .handler import MemoryStore
         from .serving import ContractApp
-        spec = service if isinstance(service, ServiceSpec) else contract_of(service)
+        spec = (service if isinstance(service, ServiceSpec)
+            else cast('ServiceSpec', contract_of(service)))
         self.spec = spec
         self._declaration = None if isinstance(service, ServiceSpec) else service
-        self.calls = []
+        self.calls: builtins.list[Call] = []
         seed, generate = seed or {}, generate or {}
         unknown = sorted((set(seed) | set(generate)) - {r.name for r in spec.resources})
         if unknown:
@@ -501,7 +526,7 @@ class Fake:
             # on the first read and a line in a log nobody reads in a test.
             raise ValueError('The seed is not what the service would store:\n'
                              + '\n'.join(f'  - {problem}' for problem in problems))
-        self._resources = {}
+        self._resources: dict[str, FakeResource] = {}
         for resource in spec.resources:
             store = MemoryStore(resource, seed.get(resource.name, ()),
                                 generate=generate.get(resource.name))
@@ -513,10 +538,10 @@ class Fake:
         self.app = ContractApp(spec, {name: r.store for name, r in self._resources.items()},
                                authenticate=lambda request: self.caller,
                                actions=actions, hooks=hooks, idempotency=idempotency)
-        self._attached = []
+        self._attached: builtins.list[tuple[Any, Any]] = []
 
     @contextlib.contextmanager
-    def calling_as(self, caller):
+    def calling_as(self, caller: str | None) -> Iterator[Fake]:
         """Serve what runs inside as requests from ``caller`` (``None``: nobody)."""
         before, self.caller = self.caller, caller
         try:
@@ -524,13 +549,13 @@ class Fake:
         finally:
             self.caller = before
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> FakeResource:
         resources = self.__dict__.get('_resources', {})
         if name in resources:
             return resources[name]
         raise AttributeError(f'{self.spec.name} has no resource {name!r}')
 
-    def backend(self, versioned=True):
+    def backend(self, versioned: bool = True) -> HttpBackend:
         """An ``HttpBackend`` whose requests reach this fake instead of a network.
 
         ``versioned``: whether the base URL ends in the version, as a
@@ -544,10 +569,11 @@ class Fake:
                               auth_method='none', max_retries=0,
                               circuit_breaker=NullCircuitBreaker())
         backend._url_validator = _ApproveEverything()
-        backend.transport = _FakeTransport(self)
+        # Stand-ins with the transports' send() and close(), not subclasses.
+        backend.transport = cast(Any, _FakeTransport(self))
         return backend
 
-    def async_backend(self, versioned=True):
+    def async_backend(self, versioned: bool = True) -> AsyncHttpBackend:
         """An ``AsyncHttpBackend`` reaching this fake in process. Needs ``[async]``."""
         from .backends.async_http import AsyncHttpBackend
         from .resilience import NullCircuitBreaker
@@ -561,29 +587,29 @@ class Fake:
         class _InProcess:
             rotation = None
 
-            async def send(self, effect):
+            async def send(self, effect: Any) -> _FakeResponse:
                 return inner.send(effect)
 
-            async def aclose(self):
+            async def aclose(self) -> None:
                 pass
 
-        backend.async_transport = _InProcess()
+        backend.async_transport = cast(Any, _InProcess())
         return backend
 
-    def async_client(self):
+    def async_client(self) -> ServiceClient:
         """The generated client over :meth:`async_backend`."""
         from .client import client
         return client(self._declaration or self.spec,
                       backend=self.async_backend(versioned=False))
 
-    def client(self):
+    def client(self) -> ServiceClient:
         """The contract's generated client, talking to this fake."""
         from .client import client
         return client(self._declaration or self.spec, backend=self.backend(versioned=False))
 
-    def attach(self, *models):
+    def attach(self, *models: Any) -> Fake:
         """Point these models at the fake until :meth:`detach`."""
-        backends = {}
+        backends: dict[bool, HttpBackend] = {}
         for model in models:
             # A model declared with contract= has the version in its endpoint,
             # as the generated client does (ADR-031); one written by hand
@@ -596,20 +622,20 @@ class Fake:
             manager.set_backend(backends[versioned])
         return self
 
-    def detach(self):
+    def detach(self) -> None:
         while self._attached:
             manager, previous = self._attached.pop()
             manager.set_backend(previous)
 
-    def __enter__(self):
+    def __enter__(self) -> Fake:
         self.attach(*_models_of(self.spec.name))
         return self
 
-    def __exit__(self, *exc):
+    def __exit__(self, *exc: object) -> None:
         self.detach()
 
 
-def _models_of(service_name):
+def _models_of(service_name: str) -> builtins.list[Any]:
     """The models of ``service_name``: every framework-free RemoteModel declared
     with ``contract=`` for it (ADR-032), and, when Django is loaded, the Django
     RemoteModels declaring ``remote_service = service_name``."""
@@ -627,8 +653,12 @@ def _models_of(service_name):
                      if getattr(model, 'remote_service', None) == service_name]
 
 
-def fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True,
-         caller=None):
+def fake(service: type | ServiceSpec,
+         seed: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
+         generate: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
+         actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+         hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+         idempotency: Any = True, caller: str | None = None) -> Fake:
     """A fake of ``service``: its contract, served from memory, in process.
 
     Used as a context manager, it attaches to every ``RemoteModel`` of the

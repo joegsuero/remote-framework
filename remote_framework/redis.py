@@ -24,12 +24,18 @@ A store that cannot reach Redis **fails closed**: the request is refused with
 :class:`SharedStoreUnavailable`, never served without replay protection or run
 twice. The URL, which usually carries a password, never appears in an error.
 """
+from __future__ import annotations
+
 import json
+from typing import TYPE_CHECKING, Any
 
 from .exceptions import ConfigurationError
 from .handler import HandlerError
 from .idempotency import DjangoCacheIdempotencyStore
 from .signing import DjangoCacheNonceStore
+
+if TYPE_CHECKING:
+    import redis
 
 #: Seconds to connect to Redis, and to wait for one answer. A nonce check sits
 #: in front of every signed request: a Redis that hangs must not hang them all.
@@ -43,7 +49,7 @@ class SharedStoreUnavailable(HandlerError):
     status = 503
 
 
-def redis_client(url=None, timeout=DEFAULT_TIMEOUT):
+def redis_client(url: str | None = None, timeout: float = DEFAULT_TIMEOUT) -> redis.Redis:
     """A ``redis.Redis`` for ``url``, or for ``REMOTE_MODEL_REDIS_URL``."""
     try:
         import redis
@@ -73,10 +79,10 @@ class RedisCache:
     """The four calls the shared stores make (``add``, ``get``, ``set``,
     ``delete``), over a ``redis.Redis``."""
 
-    def __init__(self, client):
+    def __init__(self, client: redis.Redis) -> None:
         self.redis = client
 
-    def _call(self, operation, *args, **kwargs):
+    def _call(self, operation: str, *args: Any, **kwargs: Any) -> Any:
         import redis
         try:
             return getattr(self.redis, operation)(*args, **kwargs)
@@ -88,31 +94,33 @@ class RedisCache:
                 f'without the shared store a replay could be accepted or a write run '
                 f'twice.') from None
 
-    def add(self, key, value, timeout):
+    def add(self, key: str, value: Any, timeout: float) -> bool:
         # SET NX EX: claims the key in one atomic step, or fails if it exists.
         return bool(self._call('set', key, json.dumps(value), nx=True,
                                ex=max(1, int(timeout))))
 
-    def get(self, key):
+    def get(self, key: str) -> Any:
         raw = self._call('get', key)
         return None if raw is None else json.loads(raw)
 
-    def set(self, key, value, timeout):
+    def set(self, key: str, value: Any, timeout: float) -> None:
         self._call('set', key, json.dumps(value), ex=max(1, int(timeout)))
 
-    def delete(self, key):
+    def delete(self, key: str) -> None:
         self._call('delete', key)
 
 
 class RedisNonceStore(DjangoCacheNonceStore):
     """Replay protection every process shares."""
 
-    def __init__(self, url=None, client=None, prefix='remote_framework:nonce:'):
+    def __init__(self, url: str | None = None, client: redis.Redis | None = None,
+                 prefix: str = 'remote_framework:nonce:') -> None:
         super().__init__(prefix=prefix, cache=RedisCache(client or redis_client(url)))
 
 
 class RedisIdempotencyStore(DjangoCacheIdempotencyStore):
     """Answers to keyed writes, which every process shares."""
 
-    def __init__(self, url=None, client=None, prefix='remote_framework:idempotency:', **kwargs):
+    def __init__(self, url: str | None = None, client: redis.Redis | None = None,
+                 prefix: str = 'remote_framework:idempotency:', **kwargs: Any) -> None:
         super().__init__(prefix=prefix, cache=RedisCache(client or redis_client(url)), **kwargs)

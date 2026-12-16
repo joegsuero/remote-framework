@@ -41,13 +41,20 @@ request -- through the cache, so it costs a dictionary lookup -- which is
 what lets a rotated key, token or password take effect within one ``ttl``.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 import os
 import threading
 import time
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from .exceptions import ConfigurationError
+
+if TYPE_CHECKING:
+    from typing import TypeGuard
 
 logger = logging.getLogger('remote_framework.secret')
 
@@ -79,27 +86,28 @@ class SecretRef:
     #: Seconds a resolved value is reused. ``0`` reads the source every time.
     ttl = 0.0
 
-    def __init__(self, ttl=None, clock=None):
+    def __init__(self, ttl: float | None = None,
+                 clock: Callable[[], float] | None = None) -> None:
         if ttl is not None:
             self.ttl = float(ttl)
         self._clock = clock or time.monotonic
         self._lock = threading.Lock()
-        self._value = None
-        self._expires_at = None
+        self._value: str | None = None
+        self._expires_at: float | None = None
 
     # --- WHAT SUBCLASSES PROVIDE ---
 
-    def fetch(self):
+    def fetch(self) -> str:
         """Read the secret from its source. Raise if it cannot be read."""
         raise NotImplementedError
 
-    def describe(self):
+    def describe(self) -> str:
         """Where the secret lives, for messages. Never the value."""
         raise NotImplementedError
 
     # --- RESOLVING ---
 
-    def resolve(self):
+    def resolve(self) -> str:
         """The secret's current value.
 
         A thread that holds a usable value never waits for a refresh another
@@ -122,17 +130,17 @@ class SecretRef:
                 return self._value
             return self._refresh(fallback=None)
 
-    def invalidate(self):
+    def invalidate(self) -> None:
         """Forget the cached value, so the next resolve reads the source."""
         with self._lock:
             self._expires_at = None
 
     # --- INTERNALS ---
 
-    def _fresh(self):
+    def _fresh(self) -> bool:
         return self._expires_at is not None and self._clock() < self._expires_at
 
-    def _refresh(self, fallback):
+    def _refresh(self, fallback: str | None) -> str:
         try:
             value = self.fetch()
             if not value:
@@ -157,7 +165,7 @@ class SecretRef:
         self._expires_at = self._clock() + self.ttl
         return value
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f'<{type(self).__name__} {self.describe()}>'
 
     # An f-string or a log line that reaches a reference by mistake gets its
@@ -165,7 +173,7 @@ class SecretRef:
     # is allowed to go near it.
     __str__ = __repr__
 
-    def __reduce__(self):
+    def __reduce__(self) -> NoReturn:
         # Pickling would copy the cached value into wherever the pickle goes.
         raise TypeError(f'{type(self).__name__} cannot be pickled.')
 
@@ -177,18 +185,19 @@ class EnvSecret(SecretRef):
     and tests change it with ``monkeypatch.setenv``.
     """
 
-    def __init__(self, name, ttl=None, clock=None):
+    def __init__(self, name: str, ttl: float | None = None,
+                 clock: Callable[[], float] | None = None) -> None:
         super().__init__(ttl=ttl, clock=clock)
         if not name:
             raise ConfigurationError('EnvSecret needs a variable name.')
         self.name = name
 
-    def fetch(self):
+    def fetch(self) -> str:
         if self.name not in os.environ:
             raise LookupError('the variable is not set')
         return os.environ[self.name]
 
-    def describe(self):
+    def describe(self) -> str:
         return f"environment variable '{self.name}'"
 
 
@@ -203,17 +212,18 @@ class FileSecret(SecretRef):
 
     ttl = DEFAULT_FILE_TTL
 
-    def __init__(self, path, ttl=None, clock=None):
+    def __init__(self, path: str | os.PathLike[str], ttl: float | None = None,
+                 clock: Callable[[], float] | None = None) -> None:
         super().__init__(ttl=ttl, clock=clock)
         if not path:
             raise ConfigurationError('FileSecret needs a path.')
         self.path = os.fspath(path)
 
-    def fetch(self):
+    def fetch(self) -> str:
         with open(self.path, encoding='utf-8') as handle:
             return handle.read().rstrip('\r\n')
 
-    def describe(self):
+    def describe(self) -> str:
         return f"file '{self.path}'"
 
 
@@ -233,9 +243,12 @@ class VaultSecret(SecretRef):
 
     ttl = DEFAULT_REMOTE_TTL
 
-    def __init__(self, path, key, mount='secret', address=None, token=None,
-                 namespace=None, kv_version=2, verify=True,
-                 timeout=DEFAULT_TIMEOUT, ttl=None, clock=None):
+    def __init__(self, path: str, key: str, mount: str = 'secret',
+                 address: str | None = None, token: str | SecretRef | None = None,
+                 namespace: str | None = None, kv_version: int = 2,
+                 verify: bool | str = True, timeout: float = DEFAULT_TIMEOUT,
+                 ttl: float | None = None,
+                 clock: Callable[[], float] | None = None) -> None:
         super().__init__(ttl=ttl, clock=clock)
         if not path or not key:
             raise ConfigurationError('VaultSecret needs a path and a key.')
@@ -252,11 +265,11 @@ class VaultSecret(SecretRef):
         self.verify = verify
         self.timeout = timeout
 
-    def url(self, address):
+    def url(self, address: str) -> str:
         middle = 'data/' if self.kv_version == 2 else ''
         return f"{address.rstrip('/')}/v1/{self.mount}/{middle}{self.path}"
 
-    def fetch(self):
+    def fetch(self) -> str:
         import requests
 
         address = self.address or os.environ.get('VAULT_ADDR')
@@ -301,7 +314,7 @@ class VaultSecret(SecretRef):
             raise LookupError(f"the secret has no key '{self.key}'")
         return data[self.key]
 
-    def describe(self):
+    def describe(self) -> str:
         return f"Vault secret '{self.mount}/{self.path}#{self.key}'"
 
 
@@ -320,8 +333,10 @@ class AWSSecret(SecretRef):
 
     ttl = DEFAULT_REMOTE_TTL
 
-    def __init__(self, secret_id, key=None, region=None, client=None,
-                 ttl=None, clock=None):
+    def __init__(self, secret_id: str, key: str | None = None,
+                 region: str | None = None, client: Any = None,
+                 ttl: float | None = None,
+                 clock: Callable[[], float] | None = None) -> None:
         super().__init__(ttl=ttl, clock=clock)
         if not secret_id:
             raise ConfigurationError('AWSSecret needs a secret id.')
@@ -330,7 +345,7 @@ class AWSSecret(SecretRef):
         self.region = region
         self._client = client
 
-    def client(self):
+    def client(self) -> Any:
         if self._client is None:
             try:
                 import boto3
@@ -342,7 +357,7 @@ class AWSSecret(SecretRef):
                                         region_name=self.region)
         return self._client
 
-    def fetch(self):
+    def fetch(self) -> str:
         try:
             response = self.client().get_secret_value(SecretId=self.secret_id)
         except LookupError:
@@ -368,19 +383,19 @@ class AWSSecret(SecretRef):
             raise LookupError(f"the secret has no key '{self.key}'")
         return fields[self.key]
 
-    def describe(self):
+    def describe(self) -> str:
         suffix = f'#{self.key}' if self.key else ''
         return f"AWS secret '{self.secret_id}{suffix}'"
 
 
 # --- WHERE THE REST OF THE LIBRARY MEETS IT ---------------------------------
 
-def is_ref(value):
+def is_ref(value: object) -> TypeGuard[SecretRef]:
     """Whether ``value`` is a reference rather than a value."""
     return isinstance(value, SecretRef)
 
 
-def reveal(value):
+def reveal(value: Any) -> Any:
     """Resolve ``value`` if it is a reference; return anything else unchanged.
 
     A mapping has its values resolved one level down, because that is the
@@ -396,7 +411,7 @@ def reveal(value):
     return value
 
 
-def references_in(value):
+def references_in(value: object) -> list[SecretRef]:
     """Every reference in ``value``, looking one mapping level down."""
     if isinstance(value, SecretRef):
         return [value]

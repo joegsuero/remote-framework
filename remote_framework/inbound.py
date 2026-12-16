@@ -23,15 +23,20 @@ one of them ends up trusting a header the other two refuse.
 ``headers`` throughout is anything with a case-insensitive ``get(name)``.
 """
 
+from __future__ import annotations
+
 import contextlib
 import logging
 import uuid
+from collections.abc import Callable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any
 
 from .config import SETTINGS, instance_from_setting
 from .context import (
     CORRELATION_HEADER,
     TENANT_HEADER,
     USER_HEADER,
+    RequestContext,
     current_context,
     reset_context,
     set_context,
@@ -45,24 +50,35 @@ from .signing import DEFAULT_MAX_AGE, SignatureVerifier
 #: request does, and somebody filtering for one should not get the rest.
 signature_logger = logging.getLogger('remote_framework.signing')
 
+if TYPE_CHECKING:
+    from typing import Protocol
 
-def _setting(name, default=None):
+    #: What a refused request is answered with: a status and a JSON body.
+    Refusal = tuple[int, dict[str, Any]]
+
+    class HeaderLookup(Protocol):
+        """Anything with a case-insensitive ``get(name)``: all these rules read."""
+
+        def get(self, name: str, /) -> str | None: ...
+
+
+def _setting(name: str, default: Any = None) -> Any:
     return SETTINGS.get_value(name, default=default)
 
 
 # --- THE DEADLINE -------------------------------------------------------------
 
-def deadline_header():
+def deadline_header() -> str:
     """The header a caller's remaining budget arrives in."""
     return _setting('REMOTE_MODEL_DEADLINE_HEADER', DEADLINE_HEADER)
 
 
-def local_budget():
+def local_budget() -> float | None:
     """``REMOTE_MODEL_DEADLINE``: this service's own ceiling, in seconds, or ``None``."""
     return _setting('REMOTE_MODEL_DEADLINE', None)
 
 
-def deadline_for(headers):
+def deadline_for(headers: HeaderLookup) -> Deadline | None:
     """The budget a request runs under: the tighter of the caller's and ours, or ``None``.
 
     With no header and no ``REMOTE_MODEL_DEADLINE``, ``None``: the request
@@ -81,12 +97,12 @@ def deadline_for(headers):
 
 # --- THE REQUEST CONTEXT ------------------------------------------------------
 
-def correlation_header():
+def correlation_header() -> str | None:
     """The header the correlation id travels in, or ``None`` when turned off."""
     return _setting('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
 
 
-def correlation_id_for(headers):
+def correlation_id_for(headers: HeaderLookup) -> str:
     """Tie this request's logs to the caller's. Generated when absent.
 
     Adopted without question: it is a log tag, and a caller who forges one
@@ -100,7 +116,7 @@ def correlation_id_for(headers):
             or uuid.uuid4().hex)
 
 
-def trusted_header(headers, setting, default):
+def trusted_header(headers: HeaderLookup, setting: str, default: str) -> str | None:
     """An identity header's value, only when a gateway is trusted to have set it."""
     if not _setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False):
         return None
@@ -108,17 +124,19 @@ def trusted_header(headers, setting, default):
     return (headers.get(name) if name else None) or None
 
 
-def trusted_user(headers):
+def trusted_user(headers: HeaderLookup) -> str | None:
     """``X-User-Id`` (or its configured name), under ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` only."""
     return trusted_header(headers, 'REMOTE_MODEL_USER_HEADER', USER_HEADER)
 
 
-def trusted_tenant(headers):
+def trusted_tenant(headers: HeaderLookup) -> str | None:
     """``X-Tenant-Id`` (or its configured name), under ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` only."""
     return trusted_header(headers, 'REMOTE_MODEL_TENANT_HEADER', TENANT_HEADER)
 
 
-def context_for(headers, user_id=None, tenant=None, backend=None):
+def context_for(headers: HeaderLookup, user_id: str | None = None,
+                tenant: str | None = None,
+                backend: Mapping[str, Any] | None = None) -> RequestContext:
     """The request context for an inbound request, merged over the current one.
 
     ``user_id`` and ``tenant`` are what this process authenticated; each
@@ -132,7 +150,8 @@ def context_for(headers, user_id=None, tenant=None, backend=None):
 
 
 @contextlib.contextmanager
-def serving(context, headers):
+def serving(context: RequestContext,
+            headers: Mapping[str, str]) -> Iterator[RequestContext]:
     """Run the block as the request ``context`` describes, inside the caller's trace."""
     token = set_context(context)
     try:
@@ -155,7 +174,7 @@ class SignatureGate:
     error names when there are no keys: whoever installed it.
     """
 
-    def __init__(self, component='RemoteSignatureMiddleware'):
+    def __init__(self, component: str = 'RemoteSignatureMiddleware') -> None:
         keys = SETTINGS.get_raw('REMOTE_MODEL_SIGNING_KEYS')
         if not keys:
             raise ConfigurationError(
@@ -163,7 +182,7 @@ class SignatureGate:
                 'REMOTE_MODEL_SIGNING_KEYS is empty, so nothing could be '
                 'verified. Configure the keys, or remove the middleware.'
             )
-        self.prefixes = tuple(
+        self.prefixes: tuple[str, ...] = tuple(
             _setting('REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES') or ('/',))
         self.verifier = SignatureVerifier(
             keys,
@@ -171,11 +190,12 @@ class SignatureGate:
             nonce_store=instance_from_setting('REMOTE_MODEL_SIGNATURE_NONCE_STORE'),
         )
 
-    def applies_to(self, path):
+    def applies_to(self, path: str) -> bool:
         """Whether a request to ``path`` (no query string) has to be signed."""
         return path.startswith(self.prefixes)
 
-    def check(self, method, path, full_path, headers, body):
+    def check(self, method: str, path: str, full_path: str, headers: Mapping[str, str],
+              body: bytes | str | None) -> tuple[str | None, Refusal | None]:
         """``(key id, None)`` for a good signature, ``(None, (status, body))`` for a refusal.
 
         ``full_path`` is the path with its query string: what the caller
@@ -214,7 +234,8 @@ __all__ = [
 _UNAVAILABLE = 'A service this one depends on is unavailable.'
 
 
-def _remote_error_table():
+def _remote_error_table() -> tuple[
+        tuple[type[Exception], int, str | Callable[[Any], dict[str, Any]]], ...]:
     # Most specific first: answered by the first kind the error is an
     # instance of, so RemoteUnavailable is a 503 before RemoteAPIError
     # could make it a 502.
@@ -230,7 +251,7 @@ def _remote_error_table():
     )
     from .resilience import CircuitOpen
 
-    def by_field(error):
+    def by_field(error: Any) -> dict[str, Any]:
         errors = error.error_dict
         return {'detail': errors if isinstance(errors, dict) and errors else str(error)}
 
@@ -247,12 +268,12 @@ def _remote_error_table():
     )
 
 
-def remote_error_kinds():
+def remote_error_kinds() -> tuple[type[Exception], ...]:
     """The generated client's errors an app answers for, when one escapes its own route."""
     return tuple(kind for kind, _, _ in _remote_error_table())
 
 
-def remote_error_answer(error):
+def remote_error_answer(error: BaseException) -> Refusal | None:
     """``(status, body)`` for another service's error escaping a route, or ``None``.
 
     Whose fault it is decides the status: the other service's 400 is a 400

@@ -1,7 +1,13 @@
+from __future__ import annotations
+
 import time
+from typing import TYPE_CHECKING, Any, cast
 
 from .base import BaseAuth, Credential, raw_setting
 from .exceptions import AuthError
+
+if TYPE_CHECKING:
+    from ...secret import SecretRef
 
 
 class OAuth2Auth(BaseAuth):
@@ -15,8 +21,11 @@ class OAuth2Auth(BaseAuth):
     access_token = Credential()
     refresh_token = Credential()
 
-    def __init__(self, client_id=None, client_secret=None, token_url=None,
-                 access_token=None, refresh_token=None, token_type='Bearer', **kwargs):
+    def __init__(self, client_id: str | None = None,
+                 client_secret: str | SecretRef | None = None, token_url: str | None = None,
+                 access_token: str | SecretRef | None = None,
+                 refresh_token: str | SecretRef | None = None, token_type: str = 'Bearer',
+                 **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self.client_id = client_id or self.config.get('client_id')
         self.client_secret = client_secret or self.config.get('client_secret')
@@ -24,7 +33,7 @@ class OAuth2Auth(BaseAuth):
         self.access_token = access_token or self.config.get('access_token')
         self.refresh_token = refresh_token or self.config.get('refresh_token')
         self.token_type = token_type or self.config.get('token_type', 'Bearer')
-        self.token_expires_at = self.config.get('token_expires_at')
+        self.token_expires_at: float | None = self.config.get('token_expires_at')
 
         # Configuración desde settings
         if not self.client_id:
@@ -34,7 +43,7 @@ class OAuth2Auth(BaseAuth):
         if not self.token_url:
             self.token_url = self.settings.get_value('REMOTE_MODEL_OAUTH_TOKEN_URL', None)
 
-    def get_headers(self):
+    def get_headers(self) -> dict[str, str]:
         token = self._get_valid_access_token()
         if token:
             return {
@@ -42,14 +51,14 @@ class OAuth2Auth(BaseAuth):
             }
         return {}
 
-    def authenticate_request(self, request_kwargs):
+    def authenticate_request(self, request_kwargs: dict[str, Any]) -> None:
         token = self._get_valid_access_token()
         if token:
             if 'headers' not in request_kwargs:
                 request_kwargs['headers'] = {}
             request_kwargs['headers']['Authorization'] = f'{self.token_type} {token}'
 
-    def _get_valid_access_token(self):
+    def _get_valid_access_token(self) -> Any:
         """
         Obtener access token válido (refrescar si es necesario)
         """
@@ -62,7 +71,7 @@ class OAuth2Auth(BaseAuth):
             return self.access_token
         return None
 
-    def _is_access_token_expired(self):
+    def _is_access_token_expired(self) -> bool:
         """
         Verificar si el access token ha expirado
         """
@@ -70,7 +79,7 @@ class OAuth2Auth(BaseAuth):
             return False
         return time.time() >= self.token_expires_at
 
-    def _refresh_access_token(self):
+    def _refresh_access_token(self) -> None:
         """
         Refrescar access token usando refresh token (refresh_token grant).
         """
@@ -115,7 +124,7 @@ class OAuth2Auth(BaseAuth):
         except requests.exceptions.RequestException as e:
             raise AuthError(f"Failed to refresh OAuth2 token: {e}")
 
-    def _request_new_token(self):
+    def _request_new_token(self) -> None:
         """
         Solicitar nuevo token (client_credentials flow).
         """
@@ -129,7 +138,7 @@ class OAuth2Auth(BaseAuth):
 
         try:
             response = requests.post(
-                self.token_url,
+                cast(str, self.token_url),  # checked just above
                 data={
                     'grant_type': 'client_credentials',
                     'client_id': self.client_id,
@@ -156,5 +165,5 @@ class OAuth2Auth(BaseAuth):
                 f"Failed to request new OAuth2 token: {e}"
             )
 
-    def is_expired(self):
+    def is_expired(self) -> bool:
         return self._is_access_token_expired()

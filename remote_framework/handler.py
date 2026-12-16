@@ -15,6 +15,9 @@ only turns a request into one of these calls and the result into a response.
 ADR-013 has the reasoning.
 """
 
+from __future__ import annotations
+
+import builtins
 import contextlib
 import copy
 import datetime
@@ -27,12 +30,24 @@ import json
 import logging
 import threading
 import uuid
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from .binding.rest import Query, parse_value
 from .context import current_caller
 from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of
 from .exceptions import ConfigurationError
 from .wire import record_problems, value_problem
+
+if TYPE_CHECKING:
+    from .binding.rest import Condition
+    from .contract import ActionSpec, MessageSpec, ServiceSpec
+
+    #: A record as a store keeps it: contract field name -> Python value.
+    _Record = dict[str, Any]
+    _Write = Callable[[_Record], _Record]
+
+_T = TypeVar('_T')
 
 logger = logging.getLogger('remote_framework.server')
 
@@ -42,7 +57,7 @@ logger = logging.getLogger('remote_framework.server')
 class HandlerError(Exception):
     """Something a server answers with an error status. ``status`` is the HTTP one."""
 
-    status = 500
+    status: int = 500
 
 
 class NotFound(HandlerError):
@@ -56,7 +71,7 @@ class InvalidInput(HandlerError):
 
     status = 400
 
-    def __init__(self, errors):
+    def __init__(self, errors: dict[str, list[str]]) -> None:
         super().__init__('; '.join(f'{k}: {" ".join(v)}' for k, v in errors.items()))
         self.errors = errors
 
@@ -82,6 +97,9 @@ class Conflict(HandlerError):
     """
 
     status = 409
+
+    #: Set on a Conflict that is another service's 409, not this record's.
+    downstream: bool
 
 
 class KeyInUse(HandlerError):
@@ -109,7 +127,7 @@ class ContractViolation(HandlerError):
 
 # --- WIRE FORMS ---------------------------------------------------------------
 
-def to_wire(spec, value):
+def to_wire(spec: FieldSpec, value: Any) -> Any:
     """A stored value in its JSON form (ADR-005 §4)."""
     if value is None:
         return None
@@ -118,7 +136,7 @@ def to_wire(spec, value):
     return _one_to_wire(spec, value)
 
 
-def _one_to_wire(spec, value):
+def _one_to_wire(spec: FieldSpec, value: Any) -> Any:
     if spec.message is not None:
         return _message_to_wire(spec.message, value)
     if isinstance(value, enum.Enum):
@@ -135,7 +153,7 @@ def _one_to_wire(spec, value):
     return value
 
 
-def _message_to_wire(message, value):
+def _message_to_wire(message: MessageSpec, value: Any) -> Any:
     if hasattr(value, 'as_dict'):
         value = value.as_dict()       # a Message instance, from an implementation
     if not isinstance(value, dict):
@@ -143,7 +161,7 @@ def _message_to_wire(message, value):
     return {field.name: to_wire(field, value.get(field.name)) for field in message.fields}
 
 
-def _from_wire(spec, value):
+def _from_wire(spec: FieldSpec, value: Any) -> Any:
     """A value received in a request body, as the stored Python type, or ValueError."""
     if spec.many:
         if not isinstance(value, list):
@@ -152,7 +170,7 @@ def _from_wire(spec, value):
             raise ValueError('a list cannot hold null')
         if spec.message is None:
             return [_one_from_wire(spec, item) for item in value]
-        parsed = []
+        parsed: list[Any] = []
         for index, item in enumerate(value):
             try:
                 parsed.append(_one_from_wire(spec, item))
@@ -163,7 +181,7 @@ def _from_wire(spec, value):
     return _one_from_wire(spec, value)
 
 
-def _message_from_wire(message, value):
+def _message_from_wire(message: MessageSpec, value: Any) -> dict[str, Any]:
     """A message from a request body: a dict of Python values, or ValueError
     naming every field of it that was refused.
 
@@ -174,7 +192,8 @@ def _message_from_wire(message, value):
         value = value.as_dict()
     if not isinstance(value, dict):
         raise ValueError(f'not a JSON object, as a {message.name} is')
-    parsed, problems = {}, []
+    parsed: dict[str, Any] = {}
+    problems: list[str] = []
     for field in message.fields:
         if value.get(field.name) is None:
             if field.name not in value and field.has_default:
@@ -194,7 +213,7 @@ def _message_from_wire(message, value):
     return parsed
 
 
-def from_json(spec, value):
+def from_json(spec: FieldSpec, value: Any) -> Any:
     """A value read back from its JSON form, without judging it: from a JSON
     column a store wrote, or from an answer the server already checked."""
     if value is None:
@@ -204,7 +223,7 @@ def from_json(spec, value):
     return _one_from_json(spec, value)
 
 
-def _one_from_json(spec, value):
+def _one_from_json(spec: FieldSpec, value: Any) -> Any:
     if spec.message is not None:
         if not isinstance(value, dict):
             return value
@@ -215,7 +234,7 @@ def _one_from_json(spec, value):
     return value
 
 
-def _one_from_wire(spec, value):
+def _one_from_wire(spec: FieldSpec, value: Any) -> Any:
     if spec.message is not None:
         return _message_from_wire(spec.message, value)
     parsed = _scalar_from_wire(spec, value)
@@ -227,7 +246,7 @@ def _one_from_wire(spec, value):
     return parsed
 
 
-def _scalar_from_wire(spec, value):
+def _scalar_from_wire(spec: FieldSpec, value: Any) -> Any:
     kind = spec.type
     if kind is bool:
         if not isinstance(value, bool):
@@ -258,7 +277,7 @@ def _scalar_from_wire(spec, value):
     return parsed
 
 
-def deprecation_headers(service):
+def deprecation_headers(service: ServiceSpec) -> list[tuple[str, str]]:
     """The headers a deprecated version answers with: ``Deprecation`` and ``Sunset``.
 
     ``Deprecation: true`` is the form of the IETF draft most tooling reads;
@@ -278,7 +297,7 @@ def deprecation_headers(service):
 
 # --- THE STORE PROTOCOL -------------------------------------------------------
 
-def _resource_spec(resource):
+def _resource_spec(resource: Any) -> ResourceSpec:
     """A ``ResourceSpec`` from itself or from the ``Resource`` class declaring it."""
     if isinstance(resource, ResourceSpec):
         return resource
@@ -302,22 +321,27 @@ class Store:
     may leave out list fields from the comparison, and has to say so.
     """
 
-    def list(self, query, limit, offset):  # pragma: no cover - protocol
+    def list(self, query: Query, limit: int,
+             offset: int) -> tuple[list[dict[str, Any]], int]:  # pragma: no cover - protocol
         raise NotImplementedError
 
-    def get(self, pk):  # pragma: no cover - protocol
+    def get(self, pk: Any) -> dict[str, Any] | None:  # pragma: no cover - protocol
         raise NotImplementedError
 
-    def create(self, values):  # pragma: no cover - protocol
+    def create(self, values: dict[str, Any]) -> dict[str, Any]:  # pragma: no cover - protocol
         raise NotImplementedError
 
-    def update(self, pk, values, expected=None):  # pragma: no cover - protocol
+    def update(self, pk: Any, values: dict[str, Any],
+               expected: dict[str, Any] | None = None
+               ) -> dict[str, Any] | None:  # pragma: no cover - protocol
         raise NotImplementedError
 
-    def delete(self, pk):  # pragma: no cover - protocol
+    def delete(self, pk: Any) -> bool:  # pragma: no cover - protocol
         raise NotImplementedError
 
-    def check(self, values, pk=None):
+    # builtins.list: in this class `list` is the method.
+    def check(self, values: dict[str, Any],
+              pk: Any = None) -> dict[str, builtins.list[str]]:
         """What the store would refuse in ``values`` -- a duplicate key, a
         unique column already holding the value -- as ``{field: [messages]}``.
 
@@ -333,7 +357,8 @@ class Store:
 HOOKS = ('create', 'update', 'delete')
 
 
-def _hooked(hook, args, write):
+def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
+            write: Callable[[Any], _T]) -> _T:
     """Run ``hook(*args)`` around ``write``: what it returns is what is written.
 
     A plain function returns the values to write (``create``, ``update``) or
@@ -376,13 +401,13 @@ def _hooked(hook, args, write):
 class DependencyFailed(HandlerError):
     """A service this one calls failed while serving the request: 502, 503 or 504."""
 
-    def __init__(self, status, message):
+    def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
         self.status = status
 
 
 @contextlib.contextmanager
-def _dependencies():
+def _dependencies() -> Iterator[None]:
     """Answer for another service's failure that escapes a hook or an action.
 
     Without it, the error from the generated client was a 500 here, and every
@@ -426,7 +451,7 @@ def _dependencies():
                                     f'{type(error).__name__}') from error
 
 
-def _updates_conditionally(store):
+def _updates_conditionally(store: Store) -> bool:
     try:
         parameters = inspect.signature(store.update).parameters
     except (TypeError, ValueError):     # a builtin or a C callable: take its word
@@ -442,15 +467,16 @@ class Page:
 
     __slots__ = ('records', 'count', 'limit', 'offset')
 
-    def __init__(self, records, count, limit, offset):
+    def __init__(self, records: list[dict[str, Any]], count: int, limit: int,
+                 offset: int) -> None:
         self.records, self.count, self.limit, self.offset = records, count, limit, offset
 
     @property
-    def has_next(self):
+    def has_next(self) -> bool:
         return self.limit > 0 and self.offset + len(self.records) < self.count
 
     @property
-    def has_previous(self):
+    def has_previous(self) -> bool:
         return self.limit > 0 and self.offset > 0
 
 
@@ -468,9 +494,12 @@ class ResourceHandler:
 
     #: How many times an action is run again after a :class:`Conflict` before
     #: the caller gets the 409. ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES``.
-    conflict_retries = None
+    conflict_retries: int | None = None
 
-    def __init__(self, resource, store, actions=None, hooks=None, idempotency=None):
+    def __init__(self, resource: ResourceSpec, store: Store,
+                 actions: Mapping[str, Callable[..., Any]] | None = None,
+                 hooks: Mapping[str, Callable[..., Any]] | None = None,
+                 idempotency: Any = None) -> None:
         self.resource = resource
         self.store = store
         #: Where answers to ``Idempotency-Key`` requests are kept, or ``None``
@@ -511,7 +540,7 @@ class ResourceHandler:
 
     # --- reading ---
 
-    def _authorize(self, operation):
+    def _authorize(self, operation: str | ActionSpec) -> None:
         """Refuse unless the caller may run ``operation`` (a name, or an action).
 
         Before anything else the operation does: a refused caller learns no
@@ -536,7 +565,7 @@ class ResourceHandler:
             raise NotAllowed(f'{caller!r} is not among the callers the contract of '
                              f'{what} allows.')
 
-    def list(self, query):
+    def list(self, query: Query) -> Page:
         """A :class:`Page` for ``query``, cut to the contract's page sizes."""
         self._authorize('list')
         if 'list' not in self.resource.operations:
@@ -547,7 +576,7 @@ class ResourceHandler:
         return Page([self._out(record) for record in records], count, limit,
                     query.offset)
 
-    def get(self, pk_text):
+    def get(self, pk_text: Any) -> dict[str, Any]:
         self._authorize('get')
         record = self.store.get(self._pk(pk_text))
         if record is None:
@@ -556,7 +585,8 @@ class ResourceHandler:
 
     # --- writing ---
 
-    def create(self, body, idempotency_key=None, caller=None):
+    def create(self, body: Any, idempotency_key: str | None = None,
+               caller: str | None = None) -> dict[str, Any]:
         """Store a new record from ``body``; the record as it was stored.
 
         With ``idempotency_key`` the create runs once: a repeat of it gets
@@ -566,14 +596,14 @@ class ResourceHandler:
         return self._once(idempotency_key, caller, 'create', body,
                           lambda: self._create(body))
 
-    def _create(self, body):
+    def _create(self, body: Any) -> dict[str, Any]:
         values = self._in(body, creating=True, partial=False, pk=None)
         hook = self.hooks.get('create')
         if hook is None:
             return self._out(self.store.create(values))
         return self._out(_hooked(hook, (dict(values),), self.store.create))
 
-    def update(self, pk_text, body, partial=False):
+    def update(self, pk_text: Any, body: Any, partial: bool = False) -> dict[str, Any]:
         self._authorize('update')
         pk = self._pk(pk_text)
         values = self._in(body, creating=False, partial=partial, pk=pk)
@@ -589,7 +619,7 @@ class ResourceHandler:
             pk, 'update', lambda record, write: _hooked(
                 hook, (dict(record), dict(values)), write)))
 
-    def delete(self, pk_text):
+    def delete(self, pk_text: Any) -> None:
         self._authorize('delete')
         pk = self._pk(pk_text)
         hook = self.hooks.get('delete')
@@ -601,12 +631,13 @@ class ResourceHandler:
         if record is None:
             raise NotFound(self._not_found())
 
-        def remove(_):
+        def remove(_: Any) -> None:
             if not self.store.delete(pk):
                 raise NotFound(self._not_found())
         _hooked(hook, (dict(record),), remove)
 
-    def act(self, pk_text, name, body, idempotency_key=None, caller=None):
+    def act(self, pk_text: Any, name: str, body: Any, idempotency_key: str | None = None,
+            caller: str | None = None) -> Any:
         """Run the action ``name`` on one record; the record after it, or ``None``.
 
         With ``idempotency_key`` it runs once, whatever the action: a repeat
@@ -630,10 +661,11 @@ class ResourceHandler:
         return self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
                           lambda: self._act(spec, pk, name, body))
 
-    def _act(self, spec, pk, name, body):
-        params, answered = {}, {}
+    def _act(self, spec: ActionSpec, pk: Any, name: str, body: Any) -> Any:
+        params: dict[str, Any] = {}
+        answered: dict[str, Any] = {}
 
-        def decide(record, write):
+        def decide(record: _Record, write: _Write) -> _Record:
             if not params:
                 params.update(self._params(spec, {} if body is None else body))
             with _dependencies():
@@ -663,7 +695,7 @@ class ResourceHandler:
             return None
         return self._out(record)
 
-    def _answer(self, spec, message):
+    def _answer(self, spec: ActionSpec, message: Any) -> Any:
         """An action's message as it goes on the wire, or ContractViolation."""
         holder = FieldSpec(name=spec.name, type=spec.message)
         wire = to_wire(holder, message)
@@ -676,7 +708,8 @@ class ResourceHandler:
                 'not send it. The details are in its log.')
         return wire
 
-    def _once(self, key, caller, what, body, run):
+    def _once(self, key: str | None, caller: str | None, what: str, body: Any,
+              run: Callable[[], _T]) -> _T:
         """``run()`` once per ``Idempotency-Key``; a repeat gets its answer (ADR-028).
 
         The key is scoped by resource, operation, record and caller, so one
@@ -724,7 +757,8 @@ class ResourceHandler:
                              self.resource.name)
         return result
 
-    def _cycle(self, pk, what, decide):
+    def _cycle(self, pk: Any, what: str,  # type: ignore[return]  # itertools.count() never ends
+               decide: Callable[[_Record, _Write], _Record]) -> _Record:
         """Read, ``decide(record, write)``, and write only if nothing changed in
         between; on a conflict, all of it again (ADR-024). The written record."""
         retries = self._conflict_retries()
@@ -734,7 +768,7 @@ class ResourceHandler:
                 raise NotFound(self._not_found())
             seen = self._seen(record)
 
-            def write(changes, seen=seen):
+            def write(changes: _Record, seen: _Record = seen) -> _Record:
                 written = self.store.update(pk, changes, expected=seen)
                 if written is None:
                     raise NotFound(self._not_found())
@@ -750,23 +784,24 @@ class ResourceHandler:
                         f'{what} ran ({attempt + 1} attempts); nothing was written. '
                         f'Retry it.')
 
-    def _seen(self, record):
+    def _seen(self, record: Mapping[str, Any]) -> dict[str, Any]:
         # Every scalar field the implementation was shown, not only the ones it
         # changes: a reservation writes `reserved` but decided on `quantity`.
         # The key is in the WHERE already; lists are left to the store.
         return {f.name: record[f.name] for f in self.resource.fields
                 if not f.pk and not f.stored_as_json and f.name in record}
 
-    def _conflict_retries(self):
+    def _conflict_retries(self) -> int:
         if self.conflict_retries is not None:
             return self.conflict_retries
         from .config import SETTINGS
         return max(0, int(SETTINGS.get_value('REMOTE_MODEL_ACTION_CONFLICT_RETRIES', 3)))
 
-    def _params(self, spec, body):
+    def _params(self, spec: ActionSpec, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict):
             raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
-        errors, values = {}, {}
+        errors: dict[str, list[str]] = {}
+        values: dict[str, Any] = {}
         for param in spec.params:
             if param.name not in body:
                 if param.has_default:
@@ -793,7 +828,7 @@ class ResourceHandler:
 
     # --- the rules ---
 
-    def _pk(self, text):
+    def _pk(self, text: Any) -> Any:
         """The key from its text in a URL; one that cannot be a key names no record."""
         if isinstance(text, self.resource.pk.type) and not isinstance(text, bool):
             return text
@@ -802,10 +837,10 @@ class ResourceHandler:
         except ValueError:
             raise NotFound(self._not_found())
 
-    def _not_found(self):
+    def _not_found(self) -> str:
         return f'No {self.resource.name} has that {self.resource.pk.name}.'
 
-    def _in(self, body, creating, partial, pk):
+    def _in(self, body: Any, creating: bool, partial: bool, pk: Any) -> dict[str, Any]:
         """What a write stores, from its body. ADR-011, field by field.
 
         Read-only fields are ignored rather than refused: hand-written clients
@@ -814,7 +849,8 @@ class ResourceHandler:
         """
         if not isinstance(body, dict):
             raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
-        errors, values = {}, {}
+        errors: dict[str, list[str]] = {}
+        values: dict[str, Any] = {}
         for spec in self.resource.fields:
             if spec.read_only and creating and spec.has_initial:
                 # The contract's word for where it starts. Before any hook,
@@ -855,7 +891,7 @@ class ResourceHandler:
             raise InvalidInput(errors)
         return values
 
-    def _out(self, record):
+    def _out(self, record: Mapping[str, Any]) -> dict[str, Any]:
         """A stored record as it goes on the wire, or ContractViolation."""
         wire = {spec.name: to_wire(spec, record.get(spec.name))
                 for spec in self.resource.fields}
@@ -872,7 +908,7 @@ class ResourceHandler:
 
 # --- AN IN-MEMORY STORE -------------------------------------------------------
 
-def _matches(record, condition):
+def _matches(record: Mapping[str, Any], condition: Condition) -> bool:
     value = record.get(condition.field)
     lookup, wanted = condition.lookup, condition.value
     if lookup == 'isnull':
@@ -911,7 +947,7 @@ def _matches(record, condition):
     return not result if condition.negated else result
 
 
-def _searched(record, query):
+def _searched(record: Mapping[str, Any], query: Query) -> bool:
     return all(any(term.casefold() in str(record.get(name) or '').casefold()
                    for name in query.searched_fields)
                for term in query.search)
@@ -922,19 +958,20 @@ class _Reverse:
 
     __slots__ = ('key',)
 
-    def __init__(self, key):
+    def __init__(self, key: Any) -> None:
         self.key = key
 
-    def __lt__(self, other):
+    def __lt__(self, other: _Reverse) -> bool:
         return other.key < self.key
 
-    def __eq__(self, other):
+    # Any, not object: only ever compared with another _Reverse.
+    def __eq__(self, other: Any) -> bool:
         return self.key == other.key
 
 
-def _sort_key(ordering):
-    def key(record):
-        parts = []
+def _sort_key(ordering: Sequence[str]) -> Callable[[Mapping[str, Any]], list[Any]]:
+    def key(record: Mapping[str, Any]) -> list[Any]:
+        parts: list[Any] = []
         for name in ordering:
             value = record.get(name.lstrip('-'))
             # NULLs first ascending, as SQLite and MySQL order them.
@@ -955,13 +992,14 @@ class MemoryStore(Store):
     a create hook fills it (ADR-026). A create with neither is refused.
     """
 
-    def __init__(self, resource, records=(), generate=None):
+    def __init__(self, resource: Any, records: Iterable[Mapping[str, Any]] = (),
+                 generate: Mapping[str, Callable[[], Any]] | None = None) -> None:
         # The Resource class or its spec, as SQLAlchemyStore takes either:
         # one store refusing what the next accepts is a trap for whoever
         # swaps one for the other.
         resource = _resource_spec(resource)
         pk = resource.pk
-        problems = []
+        problems: list[str] = []
         if pk.read_only and pk.type is str:
             problems.append(
                 f'{resource.name}.{pk.name}: the contract says the server '
@@ -972,12 +1010,12 @@ class MemoryStore(Store):
             raise ConfigurationError('; '.join(problems))
         self.resource = resource
         self._lock = threading.Lock()
-        self._records = []
+        self._records: list[dict[str, Any]] = []
         self._ids = itertools.count(1)
         for record in records:
             self._insert(dict(record))
 
-    def unfilled(self):
+    def unfilled(self) -> list[str]:
         """Read-only, never-null fields nothing here fills on a create.
 
         Asked by :class:`ResourceHandler` when it is built: without a create
@@ -988,7 +1026,7 @@ class MemoryStore(Store):
                 if spec.read_only and not spec.pk and not spec.nullable
                 and not spec.has_initial and spec.name not in self.generate]
 
-    def _insert(self, values):
+    def _insert(self, values: dict[str, Any]) -> dict[str, Any]:
         pk = self.resource.pk
         if values.get(pk.name) is None:
             values[pk.name] = (uuid.uuid4() if pk.type is uuid.UUID
@@ -1003,18 +1041,18 @@ class MemoryStore(Store):
         self._records.append(record)
         return copy.deepcopy(record)
 
-    def _find(self, pk):
+    def _find(self, pk: Any) -> dict[str, Any] | None:
         name = self.resource.pk.name
         return next((r for r in self._records if r[name] == pk), None)
 
-    def check(self, values, pk=None):
+    def check(self, values: dict[str, Any], pk: Any = None) -> dict[str, list[str]]:
         key = values.get(self.resource.pk.name)
         with self._lock:
             if key is not None and key != pk and self._find(key) is not None:
                 return {self.resource.pk.name: ['a record with this key already exists']}
         return {}
 
-    def list(self, query, limit, offset):
+    def list(self, query: Query, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         with self._lock:
             found = [r for r in self._records
                      if all(_matches(r, c) for c in query.conditions)
@@ -1025,12 +1063,12 @@ class MemoryStore(Store):
         # or changing it would change the record behind every check.
         return [copy.deepcopy(r) for r in page], len(found)
 
-    def get(self, pk):
+    def get(self, pk: Any) -> dict[str, Any] | None:
         with self._lock:
             record = self._find(pk)
             return copy.deepcopy(record) if record is not None else None
 
-    def create(self, values):
+    def create(self, values: dict[str, Any]) -> dict[str, Any]:
         values = dict(values)
         for name, make in self.generate.items():
             # What a hook computed wins, as a column default yields to a value.
@@ -1050,7 +1088,8 @@ class MemoryStore(Store):
         with self._lock:
             return self._insert(values)
 
-    def update(self, pk, values, expected=None):
+    def update(self, pk: Any, values: dict[str, Any],
+               expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         with self._lock:
             record = self._find(pk)
             if record is None:
@@ -1060,7 +1099,7 @@ class MemoryStore(Store):
             record.update(copy.deepcopy(values))
             return copy.deepcopy(record)
 
-    def delete(self, pk):
+    def delete(self, pk: Any) -> bool:
         with self._lock:
             record = self._find(pk)
             if record is None:
@@ -1068,7 +1107,7 @@ class MemoryStore(Store):
             self._records.remove(record)
             return True
 
-    def records(self):
+    def records(self) -> builtins.list[dict[str, Any]]:
         """Every record, for a test to look at."""
         with self._lock:
             return [copy.deepcopy(r) for r in self._records]

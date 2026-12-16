@@ -26,9 +26,13 @@ workers a repeat landing on another worker runs again. Pass
 where that matters.
 """
 
+from __future__ import annotations
+
 import copy
 import threading
 import time
+from collections.abc import Callable
+from typing import Any
 
 from .handler import HandlerError
 
@@ -46,7 +50,7 @@ class IdempotencyStoreFull(HandlerError):
     status = 503
 
 
-def store_for(option):
+def store_for(option: Any) -> Any:
     """A door's ``idempotency=``: ``True`` for the store
     ``REMOTE_MODEL_IDEMPOTENCY_STORE`` names, else this process's own; ``False``
     for none; or a store."""
@@ -65,16 +69,17 @@ def store_for(option):
 class MemoryIdempotencyStore:
     """Answers kept in this process, bounded and pruned."""
 
-    def __init__(self, ttl=DEFAULT_TTL, lease=DEFAULT_LEASE, max_entries=100_000,
-                 clock=None):
+    def __init__(self, ttl: float = DEFAULT_TTL, lease: float = DEFAULT_LEASE,
+                 max_entries: int = 100_000,
+                 clock: Callable[[], float] | None = None) -> None:
         self.ttl = ttl
         self.lease = lease
-        self._entries = {}
+        self._entries: dict[str, tuple[float, str, str, Any]] = {}
         self._lock = threading.Lock()
         self._max_entries = max_entries
         self._clock = clock or time.monotonic
 
-    def begin(self, key, fingerprint):
+    def begin(self, key: str, fingerprint: str) -> tuple[str, Any]:
         now = self._clock()
         with self._lock:
             entry = self._entries.get(key)
@@ -99,16 +104,16 @@ class MemoryIdempotencyStore:
                 return 'running', None
             return 'done', copy.deepcopy(result)
 
-    def finish(self, key, fingerprint, result):
+    def finish(self, key: str, fingerprint: str, result: Any) -> None:
         with self._lock:
             self._entries[key] = (self._clock() + self.ttl, fingerprint, 'done',
                                   copy.deepcopy(result))
 
-    def abandon(self, key):
+    def abandon(self, key: str) -> None:
         with self._lock:
             self._entries.pop(key, None)
 
-    def _prune(self, now):
+    def _prune(self, now: float) -> None:
         for key in [k for k, entry in self._entries.items() if entry[0] <= now]:
             del self._entries[key]
 
@@ -121,21 +126,21 @@ class DjangoCacheIdempotencyStore:
     it is only as shared as the cache: LocMemCache is per process.
     """
 
-    def __init__(self, prefix='remote_framework:idempotency:', cache=None,
-                 ttl=DEFAULT_TTL, lease=DEFAULT_LEASE):
+    def __init__(self, prefix: str = 'remote_framework:idempotency:', cache: Any = None,
+                 ttl: float = DEFAULT_TTL, lease: float = DEFAULT_LEASE) -> None:
         self.prefix = prefix
         self.ttl = ttl
         self.lease = lease
         self._cache = cache
 
     @property
-    def cache(self):
+    def cache(self) -> Any:
         if self._cache is not None:
             return self._cache
         from django.core.cache import cache
         return cache
 
-    def begin(self, key, fingerprint):
+    def begin(self, key: str, fingerprint: str) -> tuple[str, Any]:
         name = self.prefix + key
         for _ in range(2):
             if self.cache.add(name, ('running', fingerprint, None), self.lease):
@@ -149,10 +154,10 @@ class DjangoCacheIdempotencyStore:
             return ('running', None) if state == 'running' else ('done', result)
         return 'running', None
 
-    def finish(self, key, fingerprint, result):
+    def finish(self, key: str, fingerprint: str, result: Any) -> None:
         self.cache.set(self.prefix + key, ('done', fingerprint, result), self.ttl)
 
-    def abandon(self, key):
+    def abandon(self, key: str) -> None:
         self.cache.delete(self.prefix + key)
 
 

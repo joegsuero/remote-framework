@@ -167,6 +167,13 @@ pip install "remote-framework[django] @ git+https://github.com/joegsuero/remote-
 - Django 4.2 to 6.1, when you use the `django` or `server` extras.
 - The `grpc` extra needs `grpcio>=1.60` and `protobuf>=5.26`.
 
+## Type checking
+
+The package ships type hints and a `py.typed` marker, so mypy and pyright
+check your calls against it: a wrong argument to `configure()`, `client()` or
+a `RemoteModel` manager is reported in your code. Django, DRF and gRPC have
+no types of their own, so what comes from them reads as `Any`.
+
 ## Check the install
 
 ```bash

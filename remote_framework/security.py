@@ -21,13 +21,20 @@ letting the socket layer look the name up a second time and get a different
 answer. See :mod:`remote_framework.transport`.
 """
 
+from __future__ import annotations
+
 import ipaddress
 import re
 import socket
 import time
+from collections.abc import Collection, Mapping
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
 from .exceptions import SecurityError
+
+if TYPE_CHECKING:
+    IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 #: How long a resolved hostname stays cached, in seconds. Short on purpose:
 #: this cache exists to avoid resolving the same host on every request, not to
@@ -56,9 +63,19 @@ class SecurityProfile:
                  'require_identity', 'block_unresolvable', 'trust_env_proxies',
                  'description')
 
-    def __init__(self, name, require_https, allow_private, allow_loopback,
-                 require_identity, description, block_unresolvable=True,
-                 trust_env_proxies=True):
+    name: str
+    require_https: bool
+    allow_private: bool
+    allow_loopback: bool
+    require_identity: bool
+    block_unresolvable: bool
+    trust_env_proxies: bool
+    description: str
+
+    def __init__(self, name: str, require_https: bool, allow_private: bool,
+                 allow_loopback: bool, require_identity: bool, description: str,
+                 block_unresolvable: bool = True,
+                 trust_env_proxies: bool = True) -> None:
         self.name = name
         self.require_https = require_https
         self.allow_private = allow_private
@@ -77,7 +94,7 @@ class SecurityProfile:
         self.trust_env_proxies = trust_env_proxies
         self.description = description
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         return f'<SecurityProfile {self.name}>'
 
 
@@ -118,7 +135,7 @@ PROFILES = {
 DEFAULT_PROFILE = 'public'
 
 
-def get_profile(name):
+def get_profile(name: str | SecurityProfile) -> SecurityProfile:
     """Return the :class:`SecurityProfile` called ``name``."""
     if isinstance(name, SecurityProfile):
         return name
@@ -138,7 +155,7 @@ def get_profile(name):
 _IPV4_LIKE = re.compile(r'^(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+)){0,3}$')
 
 
-def parse_ip_literal(hostname):
+def parse_ip_literal(hostname: str) -> IPAddress | None:
     """Return ``hostname`` as an IP address, or ``None`` if it is a name.
 
     Handles every notation an IPv4 address can be written in, not just the
@@ -167,10 +184,10 @@ def parse_ip_literal(hostname):
     return None
 
 
-_dns_cache = {}
+_dns_cache: dict[str, tuple[float, list[IPAddress]]] = {}
 
 
-def resolve_hostname(hostname, use_cache=True):
+def resolve_hostname(hostname: str, use_cache: bool = True) -> list[IPAddress]:
     """Return every IP address ``hostname`` resolves to.
 
     Raises :class:`SecurityError` when the name does not resolve: a destination
@@ -194,10 +211,12 @@ def resolve_hostname(hostname, use_cache=True):
             f"A destination that cannot be resolved cannot be validated."
         ) from e
 
-    addresses = []
-    seen = set()
+    addresses: list[IPAddress] = []
+    seen: set[str] = set()
     for info in infos:
-        raw = info[4][0].split('%', 1)[0]
+        # The stubs allow sockaddr shapes of other families; an IPv4 or IPv6
+        # sockaddr, all a TCP lookup returns, starts with the host string.
+        raw = cast(str, info[4][0]).split('%', 1)[0]
         if raw in seen:
             continue
         seen.add(raw)
@@ -211,12 +230,12 @@ def resolve_hostname(hostname, use_cache=True):
     return addresses
 
 
-def clear_dns_cache():
+def clear_dns_cache() -> None:
     """Drop the resolution cache. Intended for tests."""
     _dns_cache.clear()
 
 
-def classify_address(address):
+def classify_address(address: IPAddress) -> str | None:
     """Return why ``address`` is unsafe, or ``None`` when it is a public address.
 
     The returned key is one of ``'loopback'``, ``'link_local'``, ``'private'``,
@@ -251,8 +270,10 @@ class URLValidator:
     ALWAYS_BLOCKED = frozenset(
         {'link_local', 'multicast', 'reserved', 'unspecified'})
 
-    def __init__(self, require_https=None, allowed_hosts=None,
-                 profile=DEFAULT_PROFILE, resolve_dns=True):
+    def __init__(self, require_https: bool | None = None,
+                 allowed_hosts: Collection[str] | None = None,
+                 profile: str | SecurityProfile = DEFAULT_PROFILE,
+                 resolve_dns: bool = True) -> None:
         self.profile = get_profile(profile)
         # An explicit setting overrides the profile's default.
         self.require_https = (
@@ -262,12 +283,12 @@ class URLValidator:
         self.allowed_hosts = allowed_hosts  # None means every host
         self.resolve_dns = resolve_dns
 
-    def validate(self, url):
+    def validate(self, url: str) -> bool:
         """Validate ``url``. Raises :class:`SecurityError` on any violation."""
         self.approve(url)
         return True
 
-    def approve(self, url):
+    def approve(self, url: str) -> tuple[IPAddress, ...]:
         """Validate ``url`` and return the addresses it was approved for.
 
         The same checks as :meth:`validate`, except that the resolution result
@@ -307,7 +328,7 @@ class URLValidator:
 
         return tuple(self._check_destination(hostname))
 
-    def validate_redirect(self, url, from_url=None):
+    def validate_redirect(self, url: str, from_url: str | None = None) -> bool:
         """Validate a redirect target with the same policy as the original URL.
 
         ``requests`` follows redirects on its own by default, and nothing
@@ -317,7 +338,8 @@ class URLValidator:
         self.approve_redirect(url, from_url)
         return True
 
-    def approve_redirect(self, url, from_url=None):
+    def approve_redirect(self, url: str,
+                         from_url: str | None = None) -> tuple[IPAddress, ...]:
         """:meth:`approve` for a redirect hop, with the hop named in the error."""
         try:
             return self.approve(url)
@@ -327,7 +349,7 @@ class URLValidator:
 
     # --- INTERNALS ---
 
-    def _check_destination(self, hostname):
+    def _check_destination(self, hostname: str) -> list[IPAddress]:
         """Check every address ``hostname`` resolves to. Returns them."""
         lowered = hostname.lower().rstrip('.')
         if lowered in BLOCKED_HOSTNAMES:
@@ -368,7 +390,7 @@ class URLValidator:
         # fail over to the second when the first refuses the connection.
         return addresses
 
-    def _blocked_message(self, hostname, address, category):
+    def _blocked_message(self, hostname: str, address: IPAddress, category: str) -> str:
         shown = (f"'{hostname}'" if str(address) == hostname
                  else f"'{hostname}' (resolves to {address})")
         message = (
@@ -399,7 +421,7 @@ SENSITIVE_HEADER_KEYS = frozenset({
 })
 
 
-def sanitize_headers(headers):
+def sanitize_headers(headers: Mapping[str, Any] | None) -> dict[str, Any]:
     """Return a copy of ``headers`` with sensitive values masked, for logging."""
     if not headers:
         return {}
@@ -426,12 +448,12 @@ SENSITIVE_KEY_FRAGMENTS = (
 MAX_REDACTION_DEPTH = 6
 
 
-def _is_sensitive_key(key):
+def _is_sensitive_key(key: object) -> bool:
     lowered = str(key).lower()
     return any(fragment in lowered for fragment in SENSITIVE_KEY_FRAGMENTS)
 
 
-def redact_structure(data, _depth=0):
+def redact_structure(data: Any, _depth: int = 0) -> Any:
     """Return ``data`` with values under sensitive-looking keys masked.
 
     Error bodies end up in logs and in Sentry. Truncating them bounds the
@@ -455,7 +477,7 @@ def redact_structure(data, _depth=0):
     return data
 
 
-def mask_credential(value):
+def mask_credential(value: object) -> str:
     """Mask a credential string for safe logging.
 
     Examples:
@@ -474,7 +496,7 @@ def mask_credential(value):
     return _mask_string(value)
 
 
-def _mask_string(s):
+def _mask_string(s: str) -> str:
     """Mask the middle of a string, preserving the first and last 3 chars."""
     if len(s) <= 6:
         return '***'

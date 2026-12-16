@@ -506,6 +506,14 @@ what they are.
 
 ### Added
 
+- **Type hints across the package, checked by mypy** (ADR-034). Every
+  function and method of `remote_framework` is annotated, and the wheel ships
+  `py.typed`, so mypy and pyright read the types of the installed package: a
+  `configure(from_env='yes')` or a misplaced argument to `client()` is now
+  reported in the caller's code. The names the root package hands out lazily
+  are declared for type checkers too. `mypy` is configured in
+  `pyproject.toml`, added to the `lint` extra and run in CI. No runtime
+  behaviour changes; Python 3.9 still imports every module.
 - **Configuration from sources, for services without Django** (ADR-033).
   `configure(FileSource('remote.toml'), from_env=True, **settings)` applies
   a TOML file (`[tool.remote_framework]` in `pyproject.toml`), the

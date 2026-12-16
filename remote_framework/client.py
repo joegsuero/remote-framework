@@ -35,8 +35,12 @@ The transport, the policy and the binding are the HTTP backend's. A fake
 ``Fake.client()``. ADR-015 has the reasoning.
 """
 
+from __future__ import annotations
+
 import types
 import warnings
+from collections.abc import Callable, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 from .binding.rest import parse_value
 from .contract import (
@@ -58,8 +62,13 @@ from .openapi import collection_path, filter_parameters
 from .query import RemoteQuerySet
 from .querystring import MatchesNothing, encode_filters
 
+if TYPE_CHECKING:
+    from .backends.http import HttpBackend
+    from .config import ServiceSettings
+    from .contract import ActionSpec, MessageSpec, ResourceSpec
 
-def _from_wire(spec, value):
+
+def _from_wire(spec: FieldSpec, value: Any) -> Any:
     """A value from a response, as its contract type."""
     if value is None:
         return None
@@ -68,7 +77,7 @@ def _from_wire(spec, value):
     return _one_from_wire(spec, value)
 
 
-def _one_from_wire(spec, value):
+def _one_from_wire(spec: FieldSpec, value: Any) -> Any:
     if spec.message is not None:
         # An instance of the declared Message, as a record is one of its
         # Resource: `pedido.lineas[0].cantidad` (ADR-030).
@@ -80,21 +89,21 @@ def _one_from_wire(spec, value):
     return parse_value(spec, str(value))
 
 
-_VALUE_CLASSES = {}
+_VALUE_CLASSES: dict[MessageSpec, type] = {}
 
 
-def _value_class(message):
+def _value_class(message: MessageSpec) -> type:
     """The class a message is answered as: its declaration, or for one read
     from OpenAPI a plain class with its fields."""
     declared = message_class(message)
     if declared is not None:
         return declared
     if message not in _VALUE_CLASSES:
-        def __init__(self, **values):
+        def __init__(self: Any, **values: Any) -> None:
             for field in message.fields:
                 setattr(self, field.name, values.get(field.name))
 
-        def as_dict(self):
+        def as_dict(self: Any) -> dict[str, Any]:
             from .contract import _plain
             return {field.name: _plain(getattr(self, field.name)) for field in message.fields}
 
@@ -114,7 +123,12 @@ class _ResourceModel:
     resource class, with every value in its contract type.
     """
 
-    def __init__(self, service, resource, declaration):
+    # Set by RecordManager on a model's adapter; ContractQuerySet reads it
+    # with getattr, since a client's own adapter has none.
+    DoesNotExist: type[Exception]
+
+    def __init__(self, service: ServiceSpec, resource: ResourceSpec,
+                 declaration: Callable[..., Any]) -> None:
         self.resource = resource
         self.declaration = declaration
         self.__name__ = resource.name
@@ -122,19 +136,20 @@ class _ResourceModel:
         self._meta = types.SimpleNamespace(object_name=resource.name,
                                            pk=types.SimpleNamespace(name=resource.pk.name))
 
-    def __call__(self, **wire):
+    def __call__(self, **wire: Any) -> Any:
         values = {spec.name: _from_wire(spec, wire.get(spec.name))
                   for spec in self.resource.fields}
         return self.declaration(**values)
 
-    def get_remote_endpoint(self):
+    def get_remote_endpoint(self) -> str:
         return self._endpoint
 
-    def get_remote_base_url(self):
+    def get_remote_base_url(self) -> None:
         return None
 
 
-def _refuse_out_of_bounds(subject, specs, values):
+def _refuse_out_of_bounds(subject: str, specs: Iterable[FieldSpec],
+                          values: Mapping[str, Any]) -> None:
     """Raise :class:`RemoteValidationError` before sending a value the contract rules out.
 
     Only what the contract can judge from here: an enumeration's choices and
@@ -142,7 +157,7 @@ def _refuse_out_of_bounds(subject, specs, values):
     value of another type is left for the service to refuse, which it does
     in its own words. ``status_code`` is ``None``: nothing was sent.
     """
-    errors = {}
+    errors: dict[str, list[str]] = {}
     for spec in specs:
         problem = _out_of_bounds(spec, values.get(spec.name))
         if problem:
@@ -154,7 +169,7 @@ def _refuse_out_of_bounds(subject, specs, values):
             response_data=errors)
 
 
-def _out_of_bounds(spec, value):
+def _out_of_bounds(spec: FieldSpec, value: Any) -> str | None:
     """Why the contract rules ``value`` out, judged from here, or ``None``."""
     if value is None:
         return None
@@ -181,16 +196,16 @@ def _out_of_bounds(spec, value):
     return None
 
 
-def _keyed(idempotency_key):
+def _keyed(idempotency_key: str | None) -> dict[str, str]:
     # Passed only when given: a backend written before ADR-028 still serves
     # every call that does not ask for a key.
     return {} if idempotency_key is None else {'idempotency_key': idempotency_key}
 
 
-_WARNED = set()
+_WARNED: set[tuple[str, str]] = set()
 
 
-def _warn_deprecated(resource, names):
+def _warn_deprecated(resource: ResourceSpec, names: Iterable[str]) -> None:
     """Say once per process that a deprecated field is still being used."""
     for name in names:
         try:
@@ -203,7 +218,8 @@ def _warn_deprecated(resource, names):
                           DeprecationWarning, stacklevel=4)
 
 
-def checked_action(resource, name, params):
+def checked_action(resource: ResourceSpec, name: str,
+                   params: Mapping[str, Any]) -> ActionSpec:
     """The ``ActionSpec`` of ``name``, once ``params`` are what it takes.
 
     Unknown or missing parameters are :class:`InvalidFilter`, and a value the
@@ -228,7 +244,7 @@ def checked_action(resource, name, params):
     return spec
 
 
-def acted(model, spec, result):
+def acted(model: Callable[..., Any], spec: ActionSpec, result: Any) -> Any:
     """An action's answer as the caller gets it: a record of ``model``, the
     declared message, or ``None``."""
     if spec.returns == 'nothing' or not isinstance(result, dict):
@@ -238,7 +254,7 @@ def acted(model, spec, result):
     return model(**result)
 
 
-def require(resource, operation):
+def require(resource: ResourceSpec, operation: str) -> None:
     """:class:`InvalidFilter` unless the contract allows ``operation``."""
     if operation not in resource.operations:
         raise InvalidFilter(
@@ -246,7 +262,7 @@ def require(resource, operation):
             f"{', '.join(resource.operations)}")
 
 
-def refuse_unwritable(resource, values):
+def refuse_unwritable(resource: ResourceSpec, values: Mapping[str, Any]) -> None:
     """:class:`RemoteValidationError` for a value the contract rules out in a write."""
     # Read-only fields are ignored by the service, so not judged here.
     _refuse_out_of_bounds(resource.name, [f for f in resource.fields if not f.read_only],
@@ -256,7 +272,9 @@ def refuse_unwritable(resource, values):
 class ContractQuerySet(RemoteQuerySet):
     """A queryset that knows what the contract allows, and checks it first."""
 
-    def search(self, *terms):
+    _searching: bool
+
+    def search(self, *terms: object) -> ContractQuerySet:
         """Records where every word appears in some ``searchable`` field.
 
         ``catalogo.Producto.objects.search('martillo acero')``; terms of
@@ -276,12 +294,12 @@ class ContractQuerySet(RemoteQuerySet):
             clone._searching = True
         return clone
 
-    def _clone(self):
+    def _clone(self) -> ContractQuerySet:
         clone = super()._clone()
         clone._searching = getattr(self, '_searching', False)
         return clone
 
-    def create(self, **values):
+    def create(self, **values: Any) -> Any:
         """A new record, refused before the request if the contract rules it out."""
         resource = self.model.resource
         require(resource, 'create')
@@ -289,7 +307,7 @@ class ContractQuerySet(RemoteQuerySet):
         refuse_unwritable(resource, values)
         return super().create(**values)
 
-    def get(self, **kwargs):
+    def get(self, **kwargs: Any) -> Any:
         """One record. By its key alone, ``get(pk=7)``, fetched from its own
         URL (or RPC) rather than found by a filter the contract may not
         declare -- which is how a form or the admin asks for one."""
@@ -304,17 +322,17 @@ class ContractQuerySet(RemoteQuerySet):
             raise getattr(self.model, 'DoesNotExist', ObjectDoesNotExist)(
                 f'{resource.name} matching query does not exist.') from None
 
-    def _fetch_raw(self):
+    def _fetch_raw(self) -> list[dict[str, Any]]:
         if self._cached_raw is None:
             self._check()
         return super()._fetch_raw()
 
-    async def _afetch_raw(self):
+    async def _afetch_raw(self) -> list[dict[str, Any]]:
         if self._cached_raw is None:
             self._check()
         return await super()._afetch_raw()
 
-    def _check(self):
+    def _check(self) -> None:
         resource = self.model.resource
         merged = dict(self._filters)
         merged.update({f'exclude__{key}': value for key, value in self._excludes.items()})
@@ -333,7 +351,7 @@ class ContractQuerySet(RemoteQuerySet):
                          and not (name == 'search' and searched))
         orderable = {spec.name for spec in resource.fields if spec.orderable}
         disordered = [name for name in self._ordering if name.lstrip('-') not in orderable]
-        problems = []
+        problems: list[str] = []
         if refused:
             problems.append(
                 f"{', '.join(refused)}: not a filter of {resource.name}, which "
@@ -352,35 +370,37 @@ class ContractQuerySet(RemoteQuerySet):
 class ResourceClient:
     """One resource of a service, through the contract's client."""
 
-    def __init__(self, model, backend):
+    # The backend is Any: an HTTP, async or gRPC backend, or a test double,
+    # each with the a*-methods and act() this calls by name.
+    def __init__(self, model: Any, backend: Any) -> None:
         self._model = model
         self._backend = backend
         self.resource = model.resource
 
     @property
-    def objects(self):
+    def objects(self) -> ContractQuerySet:
         """A fresh queryset over the resource."""
         return ContractQuerySet(self._model, backend=self._backend)
 
-    def _require(self, operation):
+    def _require(self, operation: str) -> None:
         require(self.resource, operation)
 
-    def get(self, pk):
+    def get(self, pk: Any) -> Any:
         """The record with key ``pk``, fetched from its item URL."""
         self._require('get')
         return self._backend.get(self._model, pk)
 
-    async def aget(self, pk):
+    async def aget(self, pk: Any) -> Any:
         self._require('get')
         return await self._backend.aget(self._model, pk)
 
-    async def acreate(self, idempotency_key=None, **values):
+    async def acreate(self, idempotency_key: str | None = None, **values: Any) -> Any:
         self._require('create')
         _warn_deprecated(self.resource, values)
         self._writable(values)
         return await self._backend.acreate(self._model, values, **_keyed(idempotency_key))
 
-    def create(self, idempotency_key=None, **values):
+    def create(self, idempotency_key: str | None = None, **values: Any) -> Any:
         """A new record from ``values``.
 
         ``idempotency_key`` makes it safe to send again: the request is
@@ -394,37 +414,38 @@ class ResourceClient:
         self._writable(values)
         return self._backend.create(self._model, values, **_keyed(idempotency_key))
 
-    def update(self, pk, **values):
+    def update(self, pk: Any, **values: Any) -> Any:
         """Change the named fields of one record (a PATCH)."""
         self._require('update')
         _warn_deprecated(self.resource, values)
         self._writable(values)
         return self._backend.patch(self._model, pk, values)
 
-    async def aupdate(self, pk, **values):
+    async def aupdate(self, pk: Any, **values: Any) -> Any:
         self._require('update')
         _warn_deprecated(self.resource, values)
         self._writable(values)
         return await self._backend.apatch(self._model, pk, values)
 
-    def delete(self, pk):
+    def delete(self, pk: Any) -> None:
         self._require('delete')
         self._backend.delete(self._model, pk)
 
-    async def adelete(self, pk):
+    async def adelete(self, pk: Any) -> None:
         self._require('delete')
         await self._backend.adelete(self._model, pk)
 
-    def _writable(self, values):
+    def _writable(self, values: Mapping[str, Any]) -> None:
         refuse_unwritable(self.resource, values)
 
-    def _action(self, name, params):
+    def _action(self, name: str, params: Mapping[str, Any]) -> ActionSpec:
         return checked_action(self.resource, name, params)
 
-    def _acted(self, spec, result):
+    def _acted(self, spec: ActionSpec, result: Any) -> Any:
         return acted(self._model, spec, result)
 
-    def act(self, name, pk, idempotency_key=None, **params):
+    def act(self, name: str, pk: Any, idempotency_key: str | None = None,
+            **params: Any) -> Any:
         """Run the action ``name`` on the record ``pk``: the record after it, or ``None``.
 
         The parameters are checked against the contract before the request.
@@ -441,13 +462,14 @@ class ResourceClient:
         return self._acted(spec, self._backend.act(self._model, pk, spec, params,
                                                    **_keyed(idempotency_key)))
 
-    async def aact(self, name, pk, idempotency_key=None, **params):
+    async def aact(self, name: str, pk: Any, idempotency_key: str | None = None,
+                   **params: Any) -> Any:
         """:meth:`act`, awaited: ``await catalogo.Pedido.aact('cancelar', 7)``."""
         spec = self._action(name, params)
         return self._acted(spec, await self._backend.aact(self._model, pk, spec, params,
                                                           **_keyed(idempotency_key)))
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> Callable[..., Any]:
         # catalogo.Pedido.cancelar(7, motivo='...') for each declared action,
         # and acancelar(...) awaited, the a- prefix of aget and acreate.
         resource = self.__dict__.get('resource')
@@ -463,15 +485,16 @@ class ResourceClient:
 class ServiceClient:
     """Every resource of a service: ``catalogo.Producto``, ``catalogo.Categoria``."""
 
-    def __init__(self, service, backend):
-        spec = service if isinstance(service, ServiceSpec) else contract_of(service)
+    def __init__(self, service: type | ServiceSpec, backend: Any) -> None:
+        spec = (service if isinstance(service, ServiceSpec)
+            else cast('ServiceSpec', contract_of(service)))
         declarations = {} if isinstance(service, ServiceSpec) else {
             name: value for name, value in vars(service).items()
             if isinstance(value, type) and getattr(value, '__remote_contract__', None)
             in spec.resources}
         self.spec = spec
         self.backend = backend
-        self._resources = {}
+        self._resources: dict[str, ResourceClient] = {}
         from .remote_model import bound_model
         for resource in spec.resources:
             declaration = declarations.get(resource.name)
@@ -482,33 +505,33 @@ class ServiceClient:
                        _ResourceModel(spec, resource, declaration or _record_class(resource)))
             self._resources[resource.name] = ResourceClient(adapter, backend)
 
-    def ping(self):
+    def ping(self) -> Any:
         """Ask the service whether it is up: its ``/_health`` answer, or the
         ``Remote*`` error that says why not. Through the backend's whole policy
         (deadline, retries, circuit breaker), so it fails as a call would."""
         return self.backend.health()
 
-    async def aping(self):
+    async def aping(self) -> Any:
         return await self.backend.ahealth()
 
-    def __getattr__(self, name):
+    def __getattr__(self, name: str) -> ResourceClient:
         resources = self.__dict__.get('_resources', {})
         if name in resources:
             return resources[name]
         raise AttributeError(f'{self.spec.name} has no resource {name!r}')
 
 
-def _record_class(resource):
+def _record_class(resource: ResourceSpec) -> type:
     """A record type for a contract with no declaration behind it (one read
     from OpenAPI): a plain class with the resource's fields."""
-    def __init__(self, **values):
+    def __init__(self: Any, **values: Any) -> None:
         for spec in resource.fields:
             setattr(self, spec.name, values.get(spec.name))
 
-    def __repr__(self):
+    def __repr__(self: Any) -> str:
         return f'<{resource.name} {resource.pk.name}={getattr(self, resource.pk.name)!r}>'
 
-    def __eq__(self, other):
+    def __eq__(self: Any, other: object) -> bool:
         return type(other) is type(self) and vars(other) == vars(self)
 
     return type(resource.name, (), {'__init__': __init__, '__repr__': __repr__,
@@ -518,7 +541,7 @@ def _record_class(resource):
 TRANSPORTS = ('http', 'grpc')
 
 
-def transport_of(config):
+def transport_of(config: ServiceSettings) -> str:
     """'http' or 'grpc' for a service's settings: its ``transport`` key, else
     its URL's scheme. Contradicting the URL is refused rather than guessed."""
     from .backends.grpc_url import is_grpc_url
@@ -538,7 +561,8 @@ def transport_of(config):
     return chosen
 
 
-def backend_for(service, asynchronous=False, config=None):
+def backend_for(service: type | ServiceSpec, asynchronous: bool = False,
+                config: ServiceSettings | None = None) -> HttpBackend:
     """The backend ``REMOTE_SERVICES[<name>]`` asks for: HTTP (``AsyncHttpBackend``
     when ``asynchronous``) or gRPC, whose backend is awaitable as it is.
 
@@ -546,7 +570,8 @@ def backend_for(service, asynchronous=False, config=None):
     a service from ``https://`` to ``grpcs://`` is one line of settings.
     """
     from .config import service_settings
-    spec = service if isinstance(service, ServiceSpec) else contract_of(service)
+    spec = (service if isinstance(service, ServiceSpec)
+            else cast('ServiceSpec', contract_of(service)))
     config = config if config is not None else service_settings(spec.name)
     if transport_of(config) == 'grpc':
         from .backends.grpc_backend import GrpcBackend
@@ -559,7 +584,8 @@ def backend_for(service, asynchronous=False, config=None):
     return HttpBackend(config=config)
 
 
-def client(service, backend=None, asynchronous=False):
+def client(service: type | ServiceSpec, backend: Any = None,
+           asynchronous: bool = False) -> ServiceClient:
     """The client of ``service``: a class decorated with ``@service``, or its spec.
 
     ``backend`` defaults to the one ``REMOTE_SERVICES[<service name>]`` asks

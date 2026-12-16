@@ -27,9 +27,19 @@ field that was never deprecated fails even then (ADR-019). Deprecating it first
 is what tells the clients of the old version to stop using it.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, cast
 
 from .contract import _type_name
+
+if TYPE_CHECKING:
+    from .contract import FieldSpec, MessageSpec, ResourceSpec, ServiceSpec
+
+    #: One side of a bound: ``(value, exclusive)``, or ``None`` when it is open.
+    _Bounded = tuple[Any, bool]
+    _Side = _Bounded | None
 
 BREAKING = 'breaking'
 COMPATIBLE = 'compatible'
@@ -48,7 +58,7 @@ class Change:
     unannounced: bool = False
 
     @property
-    def breaking(self):
+    def breaking(self) -> bool:
         return self.kind == BREAKING
 
 
@@ -56,31 +66,31 @@ class Change:
 class Diff:
     """Every difference between two versions of one service."""
 
-    old: object
-    new: object
-    changes: tuple
+    old: ServiceSpec
+    new: ServiceSpec
+    changes: tuple[Change, ...]
 
     @property
-    def breaking(self):
+    def breaking(self) -> tuple[Change, ...]:
         return tuple(change for change in self.changes if change.breaking)
 
     @property
-    def compatible(self):
+    def compatible(self) -> tuple[Change, ...]:
         return tuple(change for change in self.changes if not change.breaking)
 
     @property
-    def new_version(self):
+    def new_version(self) -> bool:
         return self.new.version != self.old.version
 
     @property
-    def fails(self):
+    def fails(self) -> bool:
         """A breaking change the version does not announce, or a removal
         nothing announced."""
         if any(change.unannounced for change in self.changes):
             return True
         return bool(self.breaking) and not self.new_version
 
-    def as_dict(self):
+    def as_dict(self) -> dict[str, Any]:
         return {
             'service': self.new.name,
             'old_version': self.old.version,
@@ -91,7 +101,7 @@ class Diff:
         }
 
 
-def diff(old, new):
+def diff(old: ServiceSpec, new: ServiceSpec) -> Diff:
     """Compare two versions of a contract, both ``ServiceSpec``.
 
     Raises ``ValueError`` when they cannot be compared at all: two different
@@ -106,7 +116,7 @@ def diff(old, new):
             f"the new side is {new.version} and the old one {old.version}: "
             f"the arguments are the wrong way round, old first")
 
-    changes = []
+    changes: list[Change] = []
     old_resources = {r.name: r for r in old.resources}
     new_resources = {r.name: r for r in new.resources}
     for name, before in old_resources.items():
@@ -126,13 +136,13 @@ def diff(old, new):
     return Diff(old=old, new=new, changes=tuple(changes))
 
 
-def _major(version):
+def _major(version: str) -> int:
     return int(version[1:])
 
 
-def _resource_changes(old, new):
+def _resource_changes(old: ResourceSpec, new: ResourceSpec) -> list[Change]:
     name = new.name
-    changes = []
+    changes: list[Change] = []
     changes += [Change(BREAKING, name,
                        f'no longer allows {op}: a client that calls it is '
                        f'refused')
@@ -184,13 +194,13 @@ def _resource_changes(old, new):
     return changes
 
 
-def _same_type(old, new):
+def _same_type(old: FieldSpec, new: FieldSpec) -> bool:
     if old.message is not None and new.message is not None:
         return True       # compared field by field, below
     return old.type is new.type
 
 
-def _field_changes(where, old, new, writable):
+def _field_changes(where: str, old: FieldSpec, new: FieldSpec, writable: bool) -> list[Change]:
     if not _same_type(old, new):
         # Lookups and lengths are then compared across types, which says
         # nothing a reader can use: the type change is the news.
@@ -258,7 +268,7 @@ def _field_changes(where, old, new, writable):
 
     # What no client writes cannot refuse a client for being tighter.
     written = writable and not new.read_only
-    if new.message is not None:
+    if old.message is not None and new.message is not None:
         changes += _message_changes(where, old.message, new.message, written)
     changes += _length_changes(where, old.max_length, new.max_length, written)
     changes += _constraint_changes(where, old, new, written)
@@ -272,14 +282,15 @@ def _field_changes(where, old, new, writable):
     return changes
 
 
-def _message_changes(where, old, new, written):
+def _message_changes(where: str, old: MessageSpec, new: MessageSpec,
+                     written: bool) -> list[Change]:
     """A message's fields, compared as a resource's are, under ``where``.
 
     ``written``: whether a client sends this message, so that what tightens a
     write breaks it. A field added to it breaks a writer only if it is
     required; removing one breaks a reader, and has to be deprecated first.
     """
-    changes = []
+    changes: list[Change] = []
     if old.name != new.name:
         changes.append(Change(COMPATIBLE, where,
                               f'holds {new.name} instead of {old.name}, with the same rules '
@@ -310,19 +321,22 @@ def _message_changes(where, old, new, written):
     return changes
 
 
-def _constraint_changes(where, old, new, writable):
+def _constraint_changes(where: str, old: FieldSpec, new: FieldSpec,
+                        writable: bool) -> list[Change]:
     """Bounds, a minimum length and a pattern: tightened on a write, a break.
 
     As with ``max_length``, only the writing side is protected: a reader
     that counted on a bound the service loosened is not (ADR-027).
     """
-    changes = []
+    changes: list[Change] = []
     for side in ('lower', 'upper'):
         before, after = _bound(old, side), _bound(new, side)
         if before == after:
             continue
         word = 'minimum' if side == 'lower' else 'maximum'
-        said = (f'no longer has a {word} (was {_said(before, side)})' if after is None
+        # When `after` is open, `before` is not: equal sides were skipped above.
+        said = (f'no longer has a {word} (was {_said(cast("_Bounded", before), side)})'
+                if after is None
                 else f'must be {_said(after, side)} now (was '
                      f'{_said(before, side) if before else f"no {word}"})')
         if writable and _tighter(before, after, side):
@@ -353,7 +367,7 @@ def _constraint_changes(where, old, new, writable):
     return changes
 
 
-def _bound(field, side):
+def _bound(field: FieldSpec, side: str) -> _Side:
     """``(value, exclusive)`` of one side, or ``None`` when it is open."""
     inclusive, exclusive = ('ge', 'gt') if side == 'lower' else ('le', 'lt')
     if getattr(field, exclusive) is not None:
@@ -367,7 +381,7 @@ def _bound(field, side):
     return None
 
 
-def _tighter(before, after, side):
+def _tighter(before: _Side, after: _Side, side: str) -> bool:
     if after is None:
         return False
     if before is None:
@@ -378,14 +392,15 @@ def _tighter(before, after, side):
     return new > old if side == 'lower' else new < old
 
 
-def _said(bound, side):
+def _said(bound: _Bounded, side: str) -> str:
     value, exclusive = bound
     if side == 'lower':
         return f'more than {value}' if exclusive else f'at least {value}'
     return f'less than {value}' if exclusive else f'at most {value}'
 
 
-def _caller_changes(where, before, after):
+def _caller_changes(where: str, before: frozenset[str] | None,
+                    after: frozenset[str] | None) -> list[Change]:
     """Who may call it: narrowing refuses a caller that worked; widening is not."""
     if before == after:
         return []
@@ -396,7 +411,7 @@ def _caller_changes(where, before, after):
                        f"is only for {', '.join(sorted(after))} now: any other caller "
                        f"that called it is refused")]
     removed, added = sorted(before - after), sorted(after - before)
-    changes = []
+    changes: list[Change] = []
     if removed:
         changes.append(Change(BREAKING, where,
                               f"no longer allows {', '.join(removed)}: "
@@ -407,7 +422,7 @@ def _caller_changes(where, before, after):
     return changes
 
 
-def _action_changes(name, old, new):
+def _action_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Change]:
     old_actions = {a.name: a for a in old.actions}
     new_actions = {a.name: a for a in new.actions}
     changes = [Change(BREAKING, f'{name}.{n}()',
@@ -475,7 +490,7 @@ def _action_changes(name, old, new):
     return changes
 
 
-def _choice_changes(where, old, new):
+def _choice_changes(where: str, old: FieldSpec, new: FieldSpec) -> list[Change]:
     """An enumeration that loses a value breaks; one that gains a value does not.
 
     Losing one refuses a client that writes it or filters by it. Gaining one
@@ -503,7 +518,7 @@ def _choice_changes(where, old, new):
     return changes
 
 
-def _page_changes(name, old, new):
+def _page_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Change]:
     """A lower ceiling breaks; the default page size is the server's to move.
 
     The binding tells every client to follow ``next``, so a smaller default
@@ -514,7 +529,7 @@ def _page_changes(name, old, new):
     """
     if 'list' not in new.operations or 'list' not in old.operations:
         return []
-    changes = []
+    changes: list[Change] = []
     if new.max_page_size < old.max_page_size:
         changes.append(Change(
             BREAKING, name,
@@ -533,11 +548,12 @@ def _page_changes(name, old, new):
     return changes
 
 
-def _write_changes(where, old, new, writable, creates):
+def _write_changes(where: str, old: FieldSpec, new: FieldSpec, writable: bool,
+                   creates: bool) -> list[Change]:
     """What a write means for one field: required, read-only, default."""
     if not writable:
         return []
-    changes = []
+    changes: list[Change] = []
     if creates and new.required and not old.required:
         changes.append(Change(
             BREAKING, where,
@@ -568,10 +584,11 @@ def _write_changes(where, old, new, writable, creates):
     return changes
 
 
-def _length_changes(where, old, new, writable):
+def _length_changes(where: str, old: int | None, new: int | None,
+                    writable: bool) -> list[Change]:
     if old == new:
         return []
-    limit = {None: 'any length'}
+    limit: dict[int | None, str] = {None: 'any length'}
     before = limit.get(old, f'at most {old} characters')
     after = limit.get(new, f'at most {new} characters')
     tighter = new is not None and (old is None or new < old)

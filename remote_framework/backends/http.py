@@ -9,15 +9,19 @@ the requests the policy asks for through a ``requests`` session with the
 address pinned and the peer verified.
 """
 
+from __future__ import annotations
+
+import builtins
 import logging
 import threading
 import warnings
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
 import requests
 
 from remote_framework.backends.exceptions import ConfigurationError
-from remote_framework.config import RemoteSettings
 
 from .. import __version__
 from ..binding import rest
@@ -52,6 +56,12 @@ from .auth.base import raw_setting
 from .base import BaseBackend
 from .http_transport import REQUESTS_CONNECTION_EXCEPTIONS, RequestsTransport  # noqa: F401
 
+if TYPE_CHECKING:
+    from ..contract import ActionSpec
+    from ..resilience import CircuitBreaker
+    from .base import SettingsReader
+    from .http_transport import Transport
+
 logger = logging.getLogger('remote_framework.http')
 
 #: Longest error-response excerpt copied into an exception message. Bodies end
@@ -59,11 +69,11 @@ logger = logging.getLogger('remote_framework.http')
 MAX_ERROR_BODY_CHARS = 500
 
 
-_DEPRECATIONS_SEEN = set()
+_DEPRECATIONS_SEEN: set[str] = set()
 _DEPRECATIONS_LOCK = threading.Lock()
 
 
-def _warn_if_deprecated(response):
+def _warn_if_deprecated(response: Any) -> None:
     """Say once per process and host that a service answers as deprecated.
 
     The server's ``Deprecation`` header is the one way a client in production
@@ -89,16 +99,19 @@ def _warn_if_deprecated(response):
 
 
 
-def _keyed(idempotency_key):
+def _keyed(idempotency_key: str | None) -> dict[str, dict[str, str]]:
     """``headers=`` for a write the caller keyed, or nothing: a request
     without the header is the same request it always was."""
     return {} if idempotency_key is None else {'headers': idempotency_headers(idempotency_key)}
 
 class HttpBackend(RequestPolicy, BaseBackend):
 
-    def __init__(self, base_url=None, auth_method=None, auth_config=None,
-                 timeout=None, max_retries=None, config: RemoteSettings = None,
-                 circuit_breaker=None, tls=None, signer=None, **kwargs):
+    def __init__(self, base_url: str | None = None, auth_method: str | None = None,
+                 auth_config: Mapping[str, Any] | None = None, timeout: float | None = None,
+                 max_retries: int | None = None, config: SettingsReader | None = None,
+                 circuit_breaker: CircuitBreaker | NullCircuitBreaker | None = None,
+                 tls: TLSConfig | None = None, signer: RequestSigner | None = None,
+                 **kwargs: Any) -> None:
 
         super().__init__(
             config=config,
@@ -107,13 +120,13 @@ class HttpBackend(RequestPolicy, BaseBackend):
             **kwargs
         )
 
-        self.base_url = self._get_config_value(
+        self.base_url: str = self._get_config_value(
             'REMOTE_MODEL_BASE_URL', base_url, default='')
-        self.auth_method = self._get_config_value(
+        self.auth_method: str = self._get_config_value(
             'REMOTE_MODEL_AUTH_METHOD', auth_method, default='none')
         # As written: a secret reference in it stays one, so the auth method
         # resolves it per request and a rotated credential needs no restart.
-        self.auth_config = (auth_config if auth_config is not None
+        self.auth_config: Mapping[str, Any] = (auth_config if auth_config is not None
                             else raw_setting(self.config, 'REMOTE_MODEL_AUTH_CONFIG', {}))
 
         # Security posture. `require_https` stays honoured when set explicitly;
@@ -135,11 +148,13 @@ class HttpBackend(RequestPolicy, BaseBackend):
         self.pin_address = self._get_config_value(
             'REMOTE_MODEL_PIN_ADDRESS', default=True)
         explicit = self._get_config_value('REMOTE_MODEL_TRUST_ENV_PROXIES')
-        self.trust_env_proxies = (self.security_profile.trust_env_proxies
+        self.trust_env_proxies: bool = (self.security_profile.trust_env_proxies
                                   if explicit is None else bool(explicit))
-        self.circuit_breaker = self._build_circuit_breaker(circuit_breaker)
-        self.tls = tls if tls is not None else self._build_tls_config()
-        self.signer = signer if signer is not None else self._build_signer()
+        self.circuit_breaker: CircuitBreaker | NullCircuitBreaker = (
+            self._build_circuit_breaker(circuit_breaker))
+        self.tls: TLSConfig = tls if tls is not None else self._build_tls_config()
+        self.signer: RequestSigner | None = (
+            signer if signer is not None else self._build_signer())
         # Only watch files that exist: with no client material there is
         # nothing to rotate, and the request path should not pay a stat for it.
         paths = self.tls.material_paths()
@@ -152,7 +167,9 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
         self._setup_backend(**kwargs)
 
-    def _build_circuit_breaker(self, provided):
+    def _build_circuit_breaker(
+            self, provided: CircuitBreaker | NullCircuitBreaker | None,
+    ) -> CircuitBreaker | NullCircuitBreaker:
         """Return the breaker this backend reports to.
 
         The default is the process-wide one, keyed by service: Django builds a
@@ -172,7 +189,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
                 'REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT', default=30.0),
         )
 
-    def _build_tls_config(self):
+    def _build_tls_config(self) -> TLSConfig:
         """The TLS posture, resolved from settings.
 
         Certificate material is a property of the deployment, not of a model,
@@ -192,7 +209,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             profile=self.security_profile,
         )
 
-    def _build_signer(self):
+    def _build_signer(self) -> RequestSigner | None:
         """The HMAC signer, when a signing key is configured.
 
         Read raw: a secret reference goes to the signer as a reference, so a
@@ -207,7 +224,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             secret,
             key_id=self._get_config_value('REMOTE_MODEL_SIGNING_KEY_ID'))
 
-    def _setup_backend(self, **kwargs):
+    def _setup_backend(self, **kwargs: Any) -> None:
         """Inicializa la sesión HTTP y la autenticación."""
 
         if not self.base_url:
@@ -218,7 +235,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         self._session = requests.Session()
         self._configure_auth()
 
-    def _check_identity_requirement(self):
+    def _check_identity_requirement(self) -> None:
         """Refuse anonymous traffic where the profile demands an identity.
 
         On a private network the transport is trusted to the mesh, so the
@@ -256,13 +273,13 @@ class HttpBackend(RequestPolicy, BaseBackend):
             f"for local development."
         )
 
-    def _configure_auth(self):
+    def _configure_auth(self) -> None:
         """Método para aplicar la autenticación basada en self.auth_method."""
 
         from .auth import get_auth_method
         self.auth = get_auth_method(self.auth_method, settings=self.config,
                                     **self.auth_config)
-        self.session = self.auth.get_session() or requests.Session()
+        self.session: Any = self.auth.get_session() or requests.Session()
         if not self.trust_env_proxies and hasattr(self.session, 'trust_env'):
             # Also stops `requests` reading .netrc and the CA variables. The
             # CA is handled by `_trust_store`, which reads the environment
@@ -280,13 +297,13 @@ class HttpBackend(RequestPolicy, BaseBackend):
             # until `requests` has prepared the request.
             self.session.auth = self.signer
         self._setup_session_headers()
-        self.transport = RequestsTransport(
+        self.transport: Transport = RequestsTransport(
             self.session, self.tls,
             trust_env_proxies=self.trust_env_proxies,
             profile_name=self.security_profile.name,
             rotation=self.__dict__.pop('_rotation_before_transport', None))
 
-    def _apply_tls(self, session):
+    def _apply_tls(self, session: Any) -> None:
         """Put the client certificate and the trust store on the session."""
         if not hasattr(session, 'mount'):
             return
@@ -294,7 +311,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             session.cert = self.tls.requests_cert
         session.verify = self.tls.requests_verify
 
-    def _setup_session_headers(self):
+    def _setup_session_headers(self) -> None:
         """Configure default session headers"""
         default_headers = {
             'Content-Type': 'application/json',
@@ -307,7 +324,9 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
     # --- CORE CRUD OPERATIONS ---
 
-    def list(self, model, filters=None, limit=None, offset=None, ordering=None):
+    def list(self, model: type[Any], filters: Mapping[str, Any] | None = None,
+             limit: int | None = None, offset: int | None = None,
+             ordering: Sequence[str] | None = None) -> dict[str, Any]:
         """List resources, following the server's pages until the answer is whole.
 
         A server that pages (the generated one always does) answers at most a
@@ -332,7 +351,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
         try:
             url = self._build_url(model)
-            items, total = [], None
+            items: list[Any] = []
+            total: int | None = None
             position = offset
             while True:
                 wanted = None if limit is None else limit - len(items)
@@ -356,7 +376,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
                 f"Unexpected error during list operation: {e}")
 
     @staticmethod
-    def _more_after(data, page, limit, items, seen, total):
+    def _more_after(data: Any, page: Sequence[Any], limit: int | None, items: Sequence[Any],
+                    seen: int, total: int | None) -> bool:
         """Whether another page is worth asking for."""
         if limit == 0:
             return False          # the count alone was asked for
@@ -370,7 +391,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         # with a next link; the count is what ends that.
         return total is None or seen < total
 
-    def request(self, method, url, **kwargs):
+    def request(self, method: str, url: str, **kwargs: Any) -> Any:
         """Execute a raw request to a specific URL."""
         # Prepend base_url if it's a relative path
         if not url.startswith(('http://', 'https://')):
@@ -382,7 +403,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
         response = self._request_with_retry(method, url, **kwargs)
         return self._handle_response(response, f"RAW {method} {url}")
 
-    def act(self, model, remote_id, action, params, idempotency_key=None):
+    def act(self, model: type[Any], remote_id: Any, action: ActionSpec,
+            params: Mapping[str, Any], idempotency_key: str | None = None) -> Any:
         """Run ``action`` (an ``ActionSpec``) on record ``remote_id``: its JSON answer.
 
         The binding of an action lives here and not in the generated client,
@@ -397,11 +419,11 @@ class HttpBackend(RequestPolicy, BaseBackend):
         headers = idempotency_headers(idempotency_key, action.idempotent)
         return self.request('POST', url, json=json_serializer(params), headers=headers)
 
-    def health(self):
+    def health(self) -> Any:
         """The service's ``GET /_health`` answer, under the base URL."""
         return self.request('GET', HEALTH_PATH.lstrip('/'))
 
-    def get(self, model, remote_id):
+    def get(self, model: type[Any], remote_id: Any) -> Any:
         """Retrieve specific resource by ID."""
         try:
             url = self._build_url(model, remote_id)
@@ -415,7 +437,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during get operation: {e}")
 
-    def create(self, model, data, idempotency_key=None):
+    def create(self, model: type[Any], data: Mapping[str, Any],
+               idempotency_key: str | None = None) -> Any:
         """Create new resource (POST); with ``idempotency_key``, retried safely (ADR-028)."""
         try:
             url = self._build_url(model)
@@ -431,7 +454,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during create operation: {e}")
 
-    def update(self, model, remote_id, data):
+    def update(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         """Full resource update (PUT)."""
         try:
             url = self._build_url(model, remote_id)
@@ -447,7 +470,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during update operation: {e}")
 
-    def patch(self, model, remote_id, data):
+    def patch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         """Partial resource update (PATCH). Overrides BaseBackend."""
         try:
             url = self._build_url(model, remote_id)
@@ -463,7 +486,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during patch operation: {e}")
 
-    def delete(self, model, remote_id, get_instance=False):
+    def delete(self, model: type[Any], remote_id: Any, get_instance: bool = False) -> Any:
         """Delete resource."""
         try:
             url = self._build_url(model, remote_id)
@@ -484,7 +507,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
     # --- URL & PARAMETER BUILDING ---
 
-    def _build_url(self, model, resource_id=None):
+    def _build_url(self, model: type[Any], resource_id: Any = None) -> str:
         """Build complete URL for endpoint with security validation."""
         self._validate_model_config(model)
 
@@ -498,16 +521,18 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
         return url
 
-    def _extract_list_data(self, data):
+    def _extract_list_data(self, data: Any) -> tuple[builtins.list[Any], int | None]:
         """``(items, total)`` from a list response. See :func:`rest.page`."""
         return rest.page(data)
 
-    def _build_query_params(self, filters=None, limit=None, offset=None, ordering=None,
-                            repeat=False):
+    def _build_query_params(self, filters: Mapping[str, Any] | None = None,
+                            limit: int | None = None, offset: int | None = None,
+                            ordering: Sequence[str] | None = None,
+                            repeat: bool = False) -> dict[str, Any]:
         """The query string of a list. See :func:`rest.list_params`."""
         return rest.list_params(filters, limit, offset, ordering, repeat=repeat)
 
-    def _validate_model_config(self, model):
+    def _validate_model_config(self, model: type[Any]) -> None:
         """Ensure the model has a remote endpoint configured."""
         endpoint = model.get_remote_endpoint()
         if not endpoint:
@@ -518,7 +543,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
     # --- REQUEST & RESPONSE HANDLING ---
 
     @staticmethod
-    def _error_excerpt(response):
+    def _error_excerpt(response: Any) -> str:
         """Return a short, safe excerpt of an error body for a message.
 
         The whole body used to be interpolated into the exception message, and
@@ -532,7 +557,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         return f"{text[:MAX_ERROR_BODY_CHARS]}... [truncated, {len(text)} chars]"
 
     @staticmethod
-    def _error_payload(response):
+    def _error_payload(response: Any) -> Any:
         """Parsed JSON body when it parses, else the raw text -- redacted.
 
         A DRF validation error is a dict of field -> messages; keeping it
@@ -546,7 +571,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             return response.text
 
     @staticmethod
-    def _retry_after_seconds(response):
+    def _retry_after_seconds(response: Any) -> float | None:
         """The server's own `Retry-After`, in seconds, when it sent one.
 
         Only the delta-seconds form is read; an HTTP-date needs clock
@@ -560,13 +585,13 @@ class HttpBackend(RequestPolicy, BaseBackend):
         except (TypeError, ValueError):
             return None
 
-    def _api_error(self, response, operation):
+    def _api_error(self, response: Any, operation: str) -> RemoteAPIError:
         """Build the most specific exception for an error response."""
         status = response.status_code
         error_class = exception_for_status(status)
         message = (f"Error in {operation}: {status} - "
                    f"{self._error_excerpt(response)}")
-        kwargs = {
+        kwargs: dict[str, Any] = {
             'status_code': status,
             'response_data': self._error_payload(response),
         }
@@ -574,7 +599,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             kwargs['retry_after'] = self._retry_after_seconds(response)
         return error_class(message, **kwargs)
 
-    def _handle_response(self, response, operation):
+    def _handle_response(self, response: Any, operation: str) -> Any:
         """Handle HTTP response with proper error handling."""
         _warn_if_deprecated(response)
 
@@ -608,13 +633,13 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
     # --- SENDING ---
 
-    def _request_with_retry(self, method, url, **kwargs):
+    def _request_with_retry(self, method: str, url: str, **kwargs: Any) -> Any:
         """One logical request: the policy, driven over this backend's transport."""
         return drive(self._policy(method, url, **kwargs),
                      perform_blocking(self.transport.send))
 
     @property
-    def _rotation(self):
+    def _rotation(self) -> RotationWatcher | None:
         """The certificate watcher, which the transport owns once it exists."""
         transport = self.__dict__.get('transport')
         if transport is not None:
@@ -622,7 +647,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         return self.__dict__.get('_rotation_before_transport')
 
     @_rotation.setter
-    def _rotation(self, watcher):
+    def _rotation(self, watcher: RotationWatcher | None) -> None:
         transport = self.__dict__.get('transport')
         if transport is not None:
             transport.rotation = watcher

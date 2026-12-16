@@ -1,5 +1,9 @@
+from __future__ import annotations
+
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 try:
     from django.db import models
@@ -17,6 +21,9 @@ from .context import current_context
 from .exceptions import RemoteConnectionError
 from .query import RemoteQuerySet
 
+if TYPE_CHECKING:
+    from .backends.base import BaseBackend
+
 #: How many differently-configured backends one model keeps alive at once.
 #: Each holds a `requests.Session` and its connection pool, so this is a real
 #: resource, not just a dict.
@@ -32,7 +39,8 @@ _MODEL_BACKEND_CONFIG = (
 )
 
 
-def build_backend_for_model(model, overrides=None):
+def build_backend_for_model(model: Any,
+                            overrides: Mapping[str, Any] | None = None) -> BaseBackend:
     """Build a backend instance configured from ``model``'s remote attributes.
 
     Precedence, narrowest first: the current request context's ``backend``
@@ -44,7 +52,7 @@ def build_backend_for_model(model, overrides=None):
     Per-model ``remote_backend`` wins over the service's ``backend`` and the
     ``REMOTE_MODEL_BACKEND`` setting, which in turn win over ``http``.
     """
-    kwargs = {}
+    kwargs: dict[str, Any] = {}
     service = getattr(model, 'remote_service', None)
     config = service_settings(service) if service else None
     if config is not None:
@@ -89,13 +97,13 @@ class RemoteManager(models.Manager):
     single cached backend it always was.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._backends = OrderedDict()
+        self._backends: OrderedDict[str, BaseBackend] = OrderedDict()
         self._backends_lock = threading.Lock()
-        self._backend_override = None
+        self._backend_override: BaseBackend | None = None
 
-    def __copy__(self):
+    def __copy__(self) -> RemoteManager:
         """A copy with its own backend cache.
 
         Django gives every model that inherits ``objects`` from the abstract
@@ -111,7 +119,7 @@ class RemoteManager(models.Manager):
         clone._backends_lock = threading.Lock()
         return clone
 
-    def _initialize_backend(self, overrides=None):
+    def _initialize_backend(self, overrides: Mapping[str, Any] | None = None) -> BaseBackend:
         """Creates and returns the backend instance."""
         try:
             return build_backend_for_model(self.model, overrides)
@@ -121,11 +129,11 @@ class RemoteManager(models.Manager):
             ) from e
 
     @property
-    def _cache_size(self):
+    def _cache_size(self) -> int:
         return SETTINGS.get_value('REMOTE_MODEL_BACKEND_CACHE_SIZE',
                                   DEFAULT_BACKEND_CACHE_SIZE)
 
-    def set_backend(self, backend):
+    def set_backend(self, backend: BaseBackend | None) -> None:
         """Use ``backend`` for every context, ignoring the cache.
 
         The supported way to inject a double -- what ``mock_remote_model``
@@ -133,7 +141,7 @@ class RemoteManager(models.Manager):
         """
         self._backend_override = backend
 
-    def get_backend(self):
+    def get_backend(self) -> BaseBackend:
         """The backend for the current context, built and cached on first use."""
         if self._backend_override is not None:
             return self._backend_override
@@ -161,7 +169,7 @@ class RemoteManager(models.Manager):
                 self._backends.popitem(last=False)
             return existing
 
-    def reset_backend(self):
+    def reset_backend(self) -> None:
         """Drop every cached backend and any override, so the next call rebuilds.
 
         Needed whenever configuration changes at runtime -- notably in tests.
@@ -170,7 +178,7 @@ class RemoteManager(models.Manager):
         with self._backends_lock:
             self._backends.clear()
 
-    def get_queryset(self):
+    def get_queryset(self) -> RemoteQuerySet:
         """Django hook to get the base QuerySet instance.
 
         A model declared with ``contract=`` gets the generated client's
@@ -183,10 +191,12 @@ class RemoteManager(models.Manager):
             return ContractQuerySet(self.model, backend=backend)
         return RemoteQuerySet(self.model, backend=backend)
 
-    def create(self, **kwargs):
+    def create(self, **kwargs: Any) -> Any:
         """Convenience method for 'objects.create()'."""
         return self.get_queryset().create(**kwargs)
 
-    def raw(self, url, method='GET', **kwargs):
+    def raw(self, url: str, method: str = 'GET', **kwargs: Any) -> Any:
         """Perform a raw API call to a specific URL."""
-        return self.get_backend().request(method, url, **kwargs)
+        # Every backend implements request(); BaseBackend does not declare it.
+        backend: Any = self.get_backend()
+        return backend.request(method, url, **kwargs)

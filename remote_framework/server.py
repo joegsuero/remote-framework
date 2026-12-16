@@ -43,10 +43,16 @@ is reported at once, as ``ImproperlyConfigured``.
 Needs the ``server`` extra (Django REST framework).
 """
 
+from __future__ import annotations
+
+import builtins
 import datetime
 import decimal
 import logging
 import uuid
+from collections.abc import Callable, Mapping
+from contextvars import Token
+from typing import TYPE_CHECKING, Any, cast
 
 try:
     from django.conf import settings
@@ -85,11 +91,15 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
 from .idempotency import store_for
 from .openapi import collection_path
 
+if TYPE_CHECKING:
+    from .binding.rest import Query
+    from .contract import FieldSpec, MessageSpec, ResourceSpec
+
 logger = logging.getLogger('remote_framework.server')
 
 #: The contract type each Django field holds. Anything else -- a relation, a
 #: JSON column, a file -- has no contract type yet.
-MODEL_FIELD_TYPES = {
+MODEL_FIELD_TYPES: dict[str, type] = {
     'AutoField': int, 'BigAutoField': int, 'SmallAutoField': int,
     'IntegerField': int, 'BigIntegerField': int, 'SmallIntegerField': int,
     'PositiveIntegerField': int, 'PositiveBigIntegerField': int,
@@ -103,10 +113,13 @@ MODEL_FIELD_TYPES = {
     'UUIDField': uuid.UUID,
 }
 
-_PATH_CONVERTERS = {int: 'int', uuid.UUID: 'uuid', str: 'str'}
+_PATH_CONVERTERS: dict[type, str] = {int: 'int', uuid.UUID: 'uuid', str: 'str'}
 
 
-def serve(service, actions=None, hooks=None, idempotency=True, **querysets):
+def serve(service: Any,
+          actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+          hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+          idempotency: Any = True, **querysets: Any) -> list[Any]:
     """URL patterns serving ``service``, one queryset per resource.
 
     ``service`` is a class decorated with ``@service``, or its ``ServiceSpec``.
@@ -138,7 +151,7 @@ def serve(service, actions=None, hooks=None, idempotency=True, **querysets):
             f'{spec.name} {spec.version} cannot be served:\n{listing}')
 
     kept = store_for(idempotency)
-    patterns = []
+    patterns: list[Any] = []
     for resource in spec.resources:
         try:
             viewset = _viewset(resource, querysets[resource.name],
@@ -176,7 +189,7 @@ def serve(service, actions=None, hooks=None, idempotency=True, **querysets):
     return patterns
 
 
-def _health_view(spec):
+def _health_view(spec: ServiceSpec) -> Callable[[Any], Any]:
     """``GET <mount>/_health``, as the other doors answer it.
 
     A plain Django view, outside DRF's authentication: a liveness probe cannot
@@ -188,7 +201,7 @@ def _health_view(spec):
     from django.views.decorators.http import require_safe
 
     @require_safe
-    def health(request):
+    def health(request: Any) -> Any:
         return JsonResponse({'status': 'ok', 'service': spec.name, 'version': spec.version})
     return health
 
@@ -196,8 +209,8 @@ def _health_view(spec):
 # --- CHECKS AT STARTUP ---------------------------------------------------------
 
 
-def _configuration_problems(spec, querysets):
-    problems = []
+def _configuration_problems(spec: ServiceSpec, querysets: Mapping[str, Any]) -> list[str]:
+    problems: list[str] = []
     names = [resource.name for resource in spec.resources]
     problems += [
         f"{unknown}: no resource of {spec.name} {spec.version} has that name. "
@@ -232,7 +245,7 @@ def _configuration_problems(spec, querysets):
     return problems
 
 
-def _field_problems(resource, field, model):
+def _field_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> list[str]:
     where = f'{resource.name}.{field.name}'
     try:
         column = model._meta.get_field(field.name)
@@ -245,7 +258,8 @@ def _field_problems(resource, field, model):
 
     kind = column.get_internal_type()
     if field.stored_as_json:
-        what = 'a list' if field.many else f'a {field.message.name}'
+        # Stored as JSON and not a list: it holds a message.
+        what = 'a list' if field.many else f"a {cast('MessageSpec', field.message).name}"
         if kind != 'JSONField':
             return [f'{where}: the contract says it is {what}, and '
                     f'{model.__name__}.{field.name} is a {kind}. It is '
@@ -264,7 +278,7 @@ def _field_problems(resource, field, model):
                 f'{model.__name__}.{field.name} is a {kind}, which holds '
                 f'{_TYPE_NAMES[holds]}']
 
-    problems = []
+    problems: list[str] = []
     if column.null and not field.nullable:
         problems.append(
             f'{where}: the column admits NULL and the contract says it is '
@@ -285,7 +299,7 @@ def _field_problems(resource, field, model):
     return problems
 
 
-def _relation_problems(where, field, model, column):
+def _relation_problems(where: str, field: FieldSpec, model: Any, column: Any) -> list[str]:
     """A ForeignKey can serve a reference, and nothing else can be a relation."""
     if field.ref is None or not (column.many_to_one or column.one_to_one):
         return [f'{where}: {model.__name__}.{field.name} is a relation, and only a '
@@ -297,7 +311,8 @@ def _relation_problems(where, field, model, column):
                 f'{model.__name__}.{field.name} is a ForeignKey into this database. '
                 f'Store the key in a plain column']
     target = column.target_field
-    holds = MODEL_FIELD_TYPES.get(target.get_internal_type())
+    # Any: an identity test against it would narrow field.type to Optional.
+    holds: Any = MODEL_FIELD_TYPES.get(target.get_internal_type())
     if holds is not field.type:
         return [f'{where}: the contract says the key is a '
                 f'{_TYPE_NAMES[field.type]}, and {model.__name__}.{field.name} '
@@ -313,7 +328,7 @@ def _relation_problems(where, field, model, column):
 _AUTO_FIELDS = ('AutoField', 'BigAutoField', 'SmallAutoField')
 
 
-def _write_problems(resource, field, model):
+def _write_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> list[str]:
     """Where the model would contradict what the contract says a write does.
 
     The contract decides what a write requires (ADR-011), and the model has to
@@ -329,7 +344,7 @@ def _write_problems(resource, field, model):
                 or column.has_default()
                 or getattr(column, 'auto_now', False)
                 or getattr(column, 'auto_now_add', False))
-    problems = []
+    problems: list[str] = []
     if field.pk and field.read_only and creates and not assigned:
         problems.append(
             f'{where}: the contract says the server assigns it, and '
@@ -363,7 +378,7 @@ class DjangoStore(Store):
     out either, where ``exclude(a=1, b=2)`` would only leave out both.
     """
 
-    def __init__(self, resource, queryset):
+    def __init__(self, resource: Any, queryset: Any) -> None:
         from .handler import _resource_spec
         resource = _resource_spec(resource)
         self.resource = resource
@@ -372,35 +387,35 @@ class DjangoStore(Store):
         # A reference served by a ForeignKey is the key itself on the wire:
         # read and written through the column's attname (categoria_id), never
         # as the related instance, which would cost a query per row.
-        self._attnames = {}
+        self._attnames: dict[str, str] = {}
         for spec in resource.fields:
             column = self.model._meta.get_field(spec.name)
             self._attnames[spec.name] = (column.attname if column.is_relation
                                          else spec.name)
 
-    def _record(self, instance):
+    def _record(self, instance: Any) -> dict[str, Any]:
         return {spec.name: self._stored(spec, getattr(instance, self._attnames[spec.name]))
                 for spec in self.resource.fields}
 
     @staticmethod
-    def _stored(spec, value):
+    def _stored(spec: FieldSpec, value: Any) -> Any:
         # A list or a message lives in a JSONField in its wire form, so that a
         # decimal or a date inside survives JSON; read back as Python values.
         if spec.stored_as_json:
             return from_json(spec, value)
         return value
 
-    def _column_values(self, values):
+    def _column_values(self, values: Mapping[str, Any]) -> dict[str, Any]:
         out = dict(values)
         for spec in self.resource.fields:
             if spec.stored_as_json and out.get(spec.name) is not None:
                 out[spec.name] = to_wire(spec, out[spec.name])
         return {self._attnames.get(name, name): value for name, value in out.items()}
 
-    def _one(self, pk):
+    def _one(self, pk: Any) -> Any:
         return self.queryset.all().filter(**{self.resource.pk.name: pk}).first()
 
-    def list(self, query, limit, offset):
+    def list(self, query: Query, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
         rows = self.queryset.all()
         for condition in query.conditions:
             value = (list(condition.value) if condition.lookup == 'in'
@@ -422,16 +437,17 @@ class DjangoStore(Store):
         page = [] if limit == 0 else rows[offset:offset + limit]
         return [self._record(instance) for instance in page], count
 
-    def get(self, pk):
+    def get(self, pk: Any) -> dict[str, Any] | None:
         instance = self._one(pk)
         return None if instance is None else self._record(instance)
 
-    def create(self, values):
+    def create(self, values: dict[str, Any]) -> dict[str, Any]:
         instance = self.model(**self._column_values(values))
         self._save(instance)
         return self._record(instance)
 
-    def update(self, pk, values, expected=None):
+    def update(self, pk: Any, values: dict[str, Any],
+               expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         if expected:
             return self._update_if_unchanged(pk, values, expected)
         instance = self._one(pk)
@@ -442,7 +458,8 @@ class DjangoStore(Store):
         self._save(instance)
         return self._record(instance)
 
-    def _update_if_unchanged(self, pk, values, expected):
+    def _update_if_unchanged(self, pk: Any, values: dict[str, Any],
+                             expected: dict[str, Any]) -> dict[str, Any] | None:
         """``UPDATE ... WHERE pk AND <what was read>``, as one statement (ADR-024).
 
         ``QuerySet.update()`` and not ``save()``: reading the row, comparing
@@ -457,7 +474,7 @@ class DjangoStore(Store):
         for field in self.model._meta.concrete_fields:
             if getattr(field, 'auto_now', False) and field.attname not in columns:
                 columns[field.attname] = django_now()
-        condition = {self.resource.pk.name: pk}
+        condition: dict[str, Any] = {self.resource.pk.name: pk}
         scalars = {name: value for name, value in expected.items()
                    if not self.resource.field(name).stored_as_json}
         for column, value in self._column_values(scalars).items():
@@ -471,14 +488,16 @@ class DjangoStore(Store):
             raise Conflict(f'{self.resource.name} {pk} changed since it was read')
         return self.get(pk)
 
-    def delete(self, pk):
+    def delete(self, pk: Any) -> bool:
         instance = self._one(pk)
         if instance is None:
             return False
         instance.delete()
         return True
 
-    def check(self, values, pk=None):
+    # builtins.list: in this class `list` is the method.
+    def check(self, values: dict[str, Any],
+              pk: Any = None) -> dict[str, builtins.list[str]]:
         # Uniqueness is a refusal of the request, not a server error: asked
         # before saving, as DRF's validators did, and answered with a 400.
         instance = self._one(pk) if pk is not None else None
@@ -494,7 +513,7 @@ class DjangoStore(Store):
                     for name, messages in error.message_dict.items()}
         return {}
 
-    def _save(self, instance):
+    def _save(self, instance: Any) -> None:
         instance.save()
 
 
@@ -508,24 +527,25 @@ class _ContractViewSet(viewsets.ViewSet):
     authentication, permissions and throttling apply unchanged (ADR-008).
     """
 
-    contract_handler = None
-    contract_service = None
+    # Set on each subclass by _viewset(); None only on this base.
+    contract_handler: ResourceHandler = cast(ResourceHandler, None)
+    contract_service: ServiceSpec = cast(ServiceSpec, None)
     # JSON both ways: the binding is JSON, and a browsable HTML page or a
     # form-encoded body is not something a client of it sends or reads.
     renderer_classes = [JSONRenderer]
     parser_classes = [JSONParser]
 
-    def _key(self, kwargs):
+    def _key(self, kwargs: Mapping[str, Any]) -> Any:
         return kwargs[self.contract_handler.resource.pk.name]
 
-    def initial(self, request, *args, **kwargs):
+    def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
         # DRF authenticates in initial(); the handler runs after it, inside
         # dispatch, so the caller is known by then and cleared by
         # finalize_response(), which dispatch() reaches on every path.
-        self._caller_token = set_caller(_caller(request))
+        self._caller_token: Token[str | None] = set_caller(_caller(request))
 
-    def finalize_response(self, request, response, *args, **kwargs):
+    def finalize_response(self, request: Any, response: Any, *args: Any, **kwargs: Any) -> Any:
         token = self.__dict__.pop('_caller_token', None)
         if token is not None:
             reset_caller(token)
@@ -534,7 +554,7 @@ class _ContractViewSet(viewsets.ViewSet):
             response[name] = value
         return response
 
-    def list(self, request, **kwargs):
+    def list(self, request: Any, **kwargs: Any) -> Any:
         query = parse_list(self.contract_handler.resource,
                            request.query_params.lists())
         page = self.contract_handler.list(query)
@@ -546,31 +566,31 @@ class _ContractViewSet(viewsets.ViewSet):
                          if page.has_previous else None,
                          'results': page.records})
 
-    def retrieve(self, request, **kwargs):
+    def retrieve(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.get(self._key(kwargs)))
 
-    def create(self, request, **kwargs):
+    def create(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.create(request.data, **_once(request)),
                         status=201)
 
-    def update(self, request, **kwargs):
+    def update(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.update(self._key(kwargs), request.data))
 
-    def partial_update(self, request, **kwargs):
+    def partial_update(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.update(self._key(kwargs), request.data,
                                                      partial=True))
 
-    def destroy(self, request, **kwargs):
+    def destroy(self, request: Any, **kwargs: Any) -> Any:
         self.contract_handler.delete(self._key(kwargs))
         return Response(status=204)
 
-    def act(self, request, action_name, **kwargs):
+    def act(self, request: Any, action_name: str, **kwargs: Any) -> Any:
         result = self.contract_handler.act(self._key(kwargs), action_name,
                                            request.data if request.body else None,
                                            **_once(request))
         return Response(status=204) if result is None else Response(result)
 
-    def handle_exception(self, exc):
+    def handle_exception(self, exc: Exception) -> Any:
         if isinstance(exc, (InvalidInput, QueryRefused)):
             return Response(exc.errors, status=400)
         if isinstance(exc, NotFound):
@@ -580,14 +600,14 @@ class _ContractViewSet(viewsets.ViewSet):
         return super().handle_exception(exc)
 
 
-def _link(url, limit, offset):
+def _link(url: str, limit: int, offset: int) -> str:
     url = replace_query_param(url, 'limit', limit)
     if offset <= 0:
         return remove_query_param(url, 'offset')
     return replace_query_param(url, 'offset', offset)
 
 
-def _caller(request):
+def _caller(request: Any) -> str | None:
     """Who is calling: the key id that signed the request
     (``RemoteSignatureMiddleware``), else the user DRF authenticated, as text;
     or ``None``."""
@@ -598,13 +618,17 @@ def _caller(request):
     return None if caller is None else str(caller)
 
 
-def _once(request):
+def _once(request: Any) -> dict[str, Any]:
     """A write's ``Idempotency-Key`` and its caller."""
     return {'idempotency_key': request.headers.get('Idempotency-Key'),
             'caller': _caller(request)}
 
 
-def _viewset(resource, queryset, actions=None, service=None, hooks=None, idempotency=None):
+def _viewset(resource: ResourceSpec, queryset: Any,
+             actions: Mapping[str, Callable[..., Any]] | None = None,
+             service: ServiceSpec | None = None,
+             hooks: Mapping[str, Callable[..., Any]] | None = None,
+             idempotency: Any = None) -> type[_ContractViewSet]:
     handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions,
                               hooks=hooks, idempotency=idempotency)
     return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),

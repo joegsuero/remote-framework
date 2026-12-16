@@ -40,11 +40,16 @@ see :mod:`remote_framework.observability`. Spans carry ``url.path`` only, never
 the query string.
 """
 
+from __future__ import annotations
+
 import logging
 import re
+from typing import Any, TypeVar, overload
 
 #: Shown in place of a redacted value.
 MASK = '***'
+
+_T = TypeVar('_T')
 
 #: A name equal to one of these, after lowercasing and dropping ``-`` and
 #: ``_``, is a credential. Short names only match whole: "key" is a credential,
@@ -65,7 +70,7 @@ _PARAM = re.compile(r'(?P<lead>[?&;])(?P<name>[^=&;#?\s\'"]+)='
 _USERINFO = re.compile(r'(?P<lead>[a-zA-Z][a-zA-Z0-9+.-]*://[^/:@\s\'"]*:)[^/@\s\'"]+@')
 
 
-def _extra_names():
+def _extra_names() -> frozenset[str]:
     try:
         from .config import SETTINGS
         names = SETTINGS.get_value('REMOTE_MODEL_REDACTED_QUERY_PARAMS') or ()
@@ -76,20 +81,24 @@ def _extra_names():
     return frozenset(_normal(name) for name in names)
 
 
-def _normal(name):
+def _normal(name: str) -> str:
     return name.lower().replace('-', '').replace('_', '')
 
 
-def _sensitive(normal, extra):
+def _sensitive(normal: str, extra: frozenset[str]) -> bool:
     return normal in _EXACT or normal in extra or any(part in normal for part in _PARTS)
 
 
-def is_credential(name):
+def is_credential(name: str) -> bool:
     """Whether a query parameter called ``name`` carries a credential."""
     return _sensitive(_normal(name), _extra_names())
 
 
-def redact(text):
+@overload
+def redact(text: str) -> str: ...
+@overload
+def redact(text: _T) -> _T: ...
+def redact(text: Any) -> Any:
     """``text`` with every credential in a URL inside it masked.
 
     Anything that is not a string is returned as it is.
@@ -98,7 +107,7 @@ def redact(text):
         return text
     extra = _extra_names()
 
-    def param(match):
+    def param(match: re.Match[str]) -> str:
         if match['value'] and _sensitive(_normal(match['name']), extra):
             return f"{match['lead']}{match['name']}={MASK}"
         return match[0]
@@ -112,7 +121,7 @@ redact_url = redact
 class RedactingFilter(logging.Filter):
     """Masks credentials in URLs in a record's message and arguments."""
 
-    def filter(self, record):
+    def filter(self, record: logging.LogRecord) -> bool:
         record.msg = redact(record.msg)
         if isinstance(record.args, tuple):
             record.args = tuple(redact(arg) for arg in record.args)
@@ -121,7 +130,7 @@ class RedactingFilter(logging.Filter):
         return True
 
 
-def get_logger(name='remote_framework'):
+def get_logger(name: str = 'remote_framework') -> logging.Logger:
     """Return a logger inside the ``remote_framework`` namespace.
 
     Args:

@@ -21,13 +21,22 @@ Without it a chain still works -- each hop just starts its own budget, which is
 the behaviour you had before deadlines existed.
 """
 
+from __future__ import annotations
+
 import json
 import logging
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any
 
 from . import inbound
 from .config import SETTINGS
 from .context import current_context
-from .deadlines import deadline
+from .deadlines import Deadline, deadline
+
+if TYPE_CHECKING:
+    from django.http import HttpRequest, HttpResponseBase
+
+    GetResponse = Callable[[HttpRequest], HttpResponseBase]
 
 logger = logging.getLogger('remote_framework.deadlines')
 #: Signature refusals are a different thing to look for than a deadline being
@@ -35,7 +44,7 @@ logger = logging.getLogger('remote_framework.deadlines')
 signature_logger = inbound.signature_logger
 
 
-def _header_key(header_name):
+def _header_key(header_name: str) -> str:
     """Django's WSGI spelling of a header name."""
     return 'HTTP_' + header_name.upper().replace('-', '_')
 
@@ -47,10 +56,10 @@ class _MetaHeaders:
     test or a WSGI layer that sets ``HTTP_*`` keys directly must keep working.
     """
 
-    def __init__(self, meta):
+    def __init__(self, meta: Mapping[str, Any]) -> None:
         self.meta = meta
 
-    def get(self, name, default=None):
+    def get(self, name: str, default: Any = None) -> Any:
         return self.meta.get(_header_key(name), default) if name else default
 
 
@@ -68,22 +77,22 @@ class RemoteDeadlineMiddleware:
     With no header and no ``REMOTE_MODEL_DEADLINE``, this does nothing.
     """
 
-    def __init__(self, get_response):
+    def __init__(self, get_response: GetResponse) -> None:
         self.get_response = get_response
 
     @property
-    def header_name(self):
+    def header_name(self) -> str:
         return inbound.deadline_header()
 
     @property
-    def local_budget(self):
+    def local_budget(self) -> float | None:
         return inbound.local_budget()
 
-    def deadline_for(self, request):
+    def deadline_for(self, request: HttpRequest) -> Deadline | None:
         """The budget this request runs under, or ``None``."""
         return inbound.deadline_for(_MetaHeaders(request.META))
 
-    def __call__(self, request):
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
         budget = self.deadline_for(request)
         if budget is None:
             return self.get_response(request)
@@ -125,30 +134,30 @@ class RemoteContextMiddleware:
     them from wherever your project keeps them.
     """
 
-    def __init__(self, get_response):
+    def __init__(self, get_response: GetResponse) -> None:
         self.get_response = get_response
 
-    def _setting(self, name, default):
+    def _setting(self, name: str, default: Any) -> Any:
         return SETTINGS.get_value(name, default=default)
 
-    def _header(self, request, setting, default):
+    def _header(self, request: HttpRequest, setting: str, default: str) -> str | None:
         name = self._setting(setting, default)
         return request.META.get(_header_key(name)) if name else None
 
     # --- WHAT GOES INTO THE CONTEXT ---
 
-    def get_correlation_id(self, request):
+    def get_correlation_id(self, request: HttpRequest) -> str:
         """Tie this request's logs to the caller's. Generated when absent."""
         return inbound.correlation_id_for(_MetaHeaders(request.META))
 
-    def get_user_id(self, request):
+    def get_user_id(self, request: HttpRequest) -> str | None:
         """The authenticated user, as a string, or ``None``."""
         user = getattr(request, 'user', None)
         if user is not None and getattr(user, 'is_authenticated', False):
             return str(user.pk)
         return inbound.trusted_user(_MetaHeaders(request.META))
 
-    def get_tenant(self, request):
+    def get_tenant(self, request: HttpRequest) -> str | None:
         """The tenant being served, or ``None``.
 
         Django has no tenant concept, so this reads ``request.tenant`` -- what
@@ -160,7 +169,7 @@ class RemoteContextMiddleware:
             return str(getattr(tenant, 'pk', tenant))
         return inbound.trusted_tenant(_MetaHeaders(request.META))
 
-    def get_backend_overrides(self, request):
+    def get_backend_overrides(self, request: HttpRequest) -> Mapping[str, Any]:
         """Backend arguments this request needs, e.g. a per-tenant base URL.
 
         Empty by default. Whatever this returns keys the backend cache, so
@@ -169,7 +178,7 @@ class RemoteContextMiddleware:
         """
         return {}
 
-    def __call__(self, request):
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
         context = current_context().merge(
             tenant=self.get_tenant(request),
             user_id=self.get_user_id(request),
@@ -214,14 +223,14 @@ class RemoteSignatureMiddleware:
     view can tell one caller from another by the key they hold.
     """
 
-    def __init__(self, get_response):
+    def __init__(self, get_response: GetResponse) -> None:
         self.get_response = get_response
         self.gate = inbound.SignatureGate('RemoteSignatureMiddleware')
         # Kept as attributes, as before the gate held them.
         self.prefixes = self.gate.prefixes
         self.verifier = self.gate.verifier
 
-    def __call__(self, request):
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
         request.signed_by = None
         if not self.gate.applies_to(request.path):
             return self.get_response(request)
@@ -238,7 +247,7 @@ class RemoteSignatureMiddleware:
         return self.get_response(request)
 
 
-def _build_nonce_store():
+def _build_nonce_store() -> Any:
     """The replay store named by settings, or ``None`` for the in-process default."""
     from .config import instance_from_setting
     return instance_from_setting('REMOTE_MODEL_SIGNATURE_NONCE_STORE')

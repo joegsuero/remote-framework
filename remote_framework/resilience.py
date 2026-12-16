@@ -21,8 +21,12 @@ working correctly and saying no; tripping on those would take a healthy service
 offline because a client sent bad input.
 """
 
+from __future__ import annotations
+
 import threading
 import time
+from collections.abc import Callable
+from typing import Any
 from urllib.parse import urlparse
 
 from .exceptions import RemoteModelException
@@ -40,14 +44,15 @@ class CircuitOpen(RemoteModelException):
     connection errors should not retry this.
     """
 
-    def __init__(self, message, service=None, retry_after=None):
+    def __init__(self, message: str, service: str | None = None,
+                 retry_after: float | None = None) -> None:
         self.service = service
         #: Seconds until the breaker will allow a trial request.
         self.retry_after = retry_after
         super().__init__(message)
 
 
-def service_key(url):
+def service_key(url: str) -> str:
     """Return the ``scheme://host:port`` key a URL belongs to."""
     parsed = urlparse(url)
     if not parsed.netloc:
@@ -62,9 +67,11 @@ class CircuitBreaker:
     share the backend instance that owns this.
     """
 
-    def __init__(self, failure_threshold=5, reset_timeout=30.0,
-                 success_threshold=1, time_source=time.monotonic,
-                 on_transition=None):
+    def __init__(
+        self, failure_threshold: int = 5, reset_timeout: float = 30.0,
+        success_threshold: int = 1, time_source: Callable[[], float] = time.monotonic,
+        on_transition: Callable[[str, str, str, str | None], object] | None = None,
+    ) -> None:
         if failure_threshold < 1:
             raise ValueError('failure_threshold must be at least 1')
         #: Called as ``(service, from_state, to_state, last_error)`` whenever
@@ -78,11 +85,11 @@ class CircuitBreaker:
         self.success_threshold = success_threshold
         self._now = time_source
         self._lock = threading.RLock()
-        self._circuits = {}
+        self._circuits: dict[str, dict[str, Any]] = {}
 
     # --- STATE ---
 
-    def _circuit(self, service):
+    def _circuit(self, service: str) -> dict[str, Any]:
         circuit = self._circuits.get(service)
         if circuit is None:
             circuit = {
@@ -95,14 +102,14 @@ class CircuitBreaker:
             self._circuits[service] = circuit
         return circuit
 
-    def state(self, service):
+    def state(self, service: str) -> str:
         """Current state of ``service``, resolving an elapsed OPEN to HALF_OPEN."""
         with self._lock:
             circuit = self._circuit(service)
             self._maybe_half_open(service, circuit)
             return circuit['state']
 
-    def _transition(self, service, circuit, new_state):
+    def _transition(self, service: str, circuit: dict[str, Any], new_state: str) -> None:
         old_state = circuit['state']
         if old_state == new_state:
             return
@@ -111,20 +118,20 @@ class CircuitBreaker:
             self.on_transition(service, old_state, new_state,
                                circuit['last_error'])
 
-    def _maybe_half_open(self, service, circuit):
+    def _maybe_half_open(self, service: str, circuit: dict[str, Any]) -> None:
         if circuit['state'] != OPEN:
             return
         if self._now() - circuit['opened_at'] >= self.reset_timeout:
             self._transition(service, circuit, HALF_OPEN)
             circuit['successes'] = 0
 
-    def _retry_after(self, circuit):
+    def _retry_after(self, circuit: dict[str, Any]) -> float:
         elapsed = self._now() - circuit['opened_at']
         return max(0.0, self.reset_timeout - elapsed)
 
     # --- THE GATE ---
 
-    def before_request(self, service):
+    def before_request(self, service: str) -> None:
         """Raise :class:`CircuitOpen` when ``service`` is not to be called.
 
         In HALF_OPEN exactly one caller is let through as a trial; the rest are
@@ -150,7 +157,7 @@ class CircuitBreaker:
                 retry_after=self._retry_after(circuit),
             )
 
-    def release(self, service):
+    def release(self, service: str) -> None:
         """Give back a half-open trial without judging the service.
 
         For requests that ended for a reason that says nothing about the
@@ -162,7 +169,7 @@ class CircuitBreaker:
         with self._lock:
             self._circuit(service).pop('trial_in_flight', None)
 
-    def record_success(self, service):
+    def record_success(self, service: str) -> None:
         """Note that ``service`` answered."""
         with self._lock:
             circuit = self._circuit(service)
@@ -179,7 +186,7 @@ class CircuitBreaker:
             circuit['opened_at'] = None
             circuit['last_error'] = None
 
-    def record_failure(self, service, error=None):
+    def record_failure(self, service: str, error: object = None) -> None:
         """Note that ``service`` failed in a way that counts."""
         with self._lock:
             circuit = self._circuit(service)
@@ -200,7 +207,7 @@ class CircuitBreaker:
 
     # --- INTROSPECTION ---
 
-    def snapshot(self):
+    def snapshot(self) -> dict[str, dict[str, Any]]:
         """State of every known service. For metrics and for ``remote doctor``."""
         with self._lock:
             return {
@@ -212,7 +219,7 @@ class CircuitBreaker:
                 for service, circuit in self._circuits.items()
             }
 
-    def reset(self, service=None):
+    def reset(self, service: str | None = None) -> None:
         """Forget one service's circuit, or all of them."""
         with self._lock:
             if service is None:
@@ -227,35 +234,36 @@ class NullCircuitBreaker:
     failure_threshold = 0
     reset_timeout = 0.0
 
-    def before_request(self, service):
+    def before_request(self, service: str) -> None:
         return
 
-    def release(self, service):
+    def release(self, service: str) -> None:
         return
 
-    def record_success(self, service):
+    def record_success(self, service: str) -> None:
         return
 
-    def record_failure(self, service, error=None):
+    def record_failure(self, service: str, error: object = None) -> None:
         return
 
-    def state(self, service):
+    def state(self, service: str) -> str:
         return CLOSED
 
-    def snapshot(self):
+    def snapshot(self) -> dict[str, dict[str, Any]]:
         return {}
 
-    def reset(self, service=None):
+    def reset(self, service: str | None = None) -> None:
         return
 
 
 # --- PROCESS-WIDE INSTANCE --------------------------------------------------
 
-_shared_breaker = None
+_shared_breaker: CircuitBreaker | None = None
 _shared_breaker_lock = threading.Lock()
 
 
-def _report_transition(service, old_state, new_state, last_error):
+def _report_transition(service: str, old_state: str, new_state: str,
+                       last_error: str | None) -> None:
     """Publish a circuit transition as a metric.
 
     `snapshot()` has always exposed this and nothing published it, so a circuit
@@ -269,8 +277,8 @@ def _report_transition(service, old_state, new_state, last_error):
     })
 
 
-def get_shared_breaker(failure_threshold=5, reset_timeout=30.0,
-                       success_threshold=1):
+def get_shared_breaker(failure_threshold: int = 5, reset_timeout: float = 30.0,
+                       success_threshold: int = 1) -> CircuitBreaker:
     """Return the process-wide breaker, creating it on first use.
 
     Shared on purpose. Django builds one manager -- and so one backend -- per
@@ -294,7 +302,7 @@ def get_shared_breaker(failure_threshold=5, reset_timeout=30.0,
     return _shared_breaker
 
 
-def current_shared_breaker():
+def current_shared_breaker() -> CircuitBreaker | None:
     """The process-wide breaker if one exists, without creating it.
 
     For observers -- a metrics callback should report on the breaker the
@@ -304,7 +312,7 @@ def current_shared_breaker():
     return _shared_breaker
 
 
-def reset_shared_breaker():
+def reset_shared_breaker() -> None:
     """Drop the process-wide breaker. Intended for tests."""
     global _shared_breaker
     with _shared_breaker_lock:

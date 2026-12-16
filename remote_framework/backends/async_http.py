@@ -26,9 +26,13 @@ passed explicitly is refused, since a proxied connection cannot be pinned.
 Needs the ``async`` extra (``httpcore[asyncio]``).
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import ssl
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 try:
@@ -55,13 +59,18 @@ from ..querystring import MatchesNothing
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
 from .http import HttpBackend, _keyed, logger
 
+if TYPE_CHECKING:
+    from ..contract import ActionSpec
+    from ..pipeline import Effect, Send
+    from ..tls import RotationWatcher, TLSConfig
+
 _REDIRECTS = (301, 302, 303, 307, 308)
 
 
 # --- THE NETWORK: PINNED, AND VERIFIED ---------------------------------------
 
 
-def _query_string(params):
+def _query_string(params: Mapping[str, Any]) -> str:
     """``params`` as requests encodes them: a list value is a repeated parameter."""
     return urlencode([(key, str(item)) for key, value in params.items()
                       for item in (value if isinstance(value, list) else [value])])
@@ -69,22 +78,23 @@ def _query_string(params):
 class _VerifiedStream(httpcore.AsyncNetworkStream):
     """A stream whose TLS handshake is followed by the workload identity check."""
 
-    def __init__(self, stream):
+    def __init__(self, stream: httpcore.AsyncNetworkStream) -> None:
         self._stream = stream
 
-    async def read(self, max_bytes, timeout=None):
+    async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
         return await self._stream.read(max_bytes, timeout=timeout)
 
-    async def write(self, buffer, timeout=None):
+    async def write(self, buffer: bytes, timeout: float | None = None) -> None:
         await self._stream.write(buffer, timeout=timeout)
 
-    async def aclose(self):
+    async def aclose(self) -> None:
         await self._stream.aclose()
 
-    def get_extra_info(self, info):
+    def get_extra_info(self, info: str) -> Any:
         return self._stream.get_extra_info(info)
 
-    async def start_tls(self, ssl_context, server_hostname=None, timeout=None):
+    async def start_tls(self, ssl_context: ssl.SSLContext, server_hostname: str | None = None,
+                        timeout: float | None = None) -> httpcore.AsyncNetworkStream:
         stream = await self._stream.start_tls(ssl_context, server_hostname=server_hostname,
                                               timeout=timeout)
         verifier = current_peer_verifier()
@@ -102,13 +112,15 @@ class _VerifiedStream(httpcore.AsyncNetworkStream):
 class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
     """Dial the address the validator approved for the host, not the host's name."""
 
-    def __init__(self, inner=None):
+    def __init__(self, inner: httpcore.AsyncNetworkBackend | None = None) -> None:
         self._inner = inner or httpcore.AnyIOBackend()
 
-    async def connect_tcp(self, host, port, timeout=None, local_address=None,
-                          socket_options=None):
+    async def connect_tcp(self, host: str, port: int, timeout: float | None = None,
+                          local_address: str | None = None,
+                          socket_options: Iterable[Any] | None = None,
+                          ) -> httpcore.AsyncNetworkStream:
         addresses = current_pin(host) or (host,)
-        last_error = None
+        last_error: BaseException | None = None
         for address in addresses:
             # Each address cleared the same policy; trying the next keeps the
             # failover a multi-record name has, as the synchronous pin does.
@@ -119,12 +131,14 @@ class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
                 return _VerifiedStream(stream)
             except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as error:
                 last_error = error
-        raise last_error
+        # Never None here: there is always at least one address to try.
+        raise cast(BaseException, last_error)
 
-    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+    async def connect_unix_socket(self, path: str, timeout: float | None = None,
+                                  socket_options: Iterable[Any] | None = None) -> NoReturn:
         raise httpcore.ConnectError('unix sockets are not part of this transport')
 
-    async def sleep(self, seconds):
+    async def sleep(self, seconds: float) -> None:
         await self._inner.sleep(seconds)
 
 
@@ -133,7 +147,8 @@ class _PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
 class AsyncResponse:
     """The part of a response the policy and the backend read."""
 
-    def __init__(self, status, headers, content, url):
+    def __init__(self, status: int, headers: Iterable[tuple[bytes, bytes]], content: bytes,
+                 url: str) -> None:
         self.status_code = status
         self.headers = {name.decode('latin-1').lower(): value.decode('latin-1')
                         for name, value in headers}
@@ -142,16 +157,16 @@ class AsyncResponse:
         self.is_redirect = status in _REDIRECTS and 'location' in self.headers
 
     @property
-    def text(self):
+    def text(self) -> str:
         return self.content.decode('utf-8', errors='replace')
 
-    def json(self):
+    def json(self) -> Any:
         return json.loads(self.content.decode('utf-8'))
 
 
 # --- THE TRANSPORT ------------------------------------------------------------
 
-def _ssl_context(tls):
+def _ssl_context(tls: TLSConfig) -> ssl.SSLContext:
     """The TLS posture of a :class:`~remote_framework.tls.TLSConfig`, as a context."""
     verify = tls.requests_verify
     if verify is False:
@@ -174,7 +189,7 @@ def _ssl_context(tls):
     return context
 
 
-def _is_dir(path):
+def _is_dir(path: str) -> bool:
     import os
     return os.path.isdir(path)
 
@@ -182,26 +197,26 @@ def _is_dir(path):
 class HttpcoreTransport:
     """Performs each :class:`~remote_framework.pipeline.Send`, asynchronously."""
 
-    def __init__(self, backend):
+    def __init__(self, backend: AsyncHttpBackend) -> None:
         self.backend = backend
-        self.rotation = backend.transport.rotation
-        self._pool = None
+        self.rotation: RotationWatcher | None = backend.transport.rotation
+        self._pool: httpcore.AsyncConnectionPool | None = None
 
-    def _connection_pool(self):
+    def _connection_pool(self) -> httpcore.AsyncConnectionPool:
         if self._pool is None:
             self._pool = httpcore.AsyncConnectionPool(
                 ssl_context=_ssl_context(self.backend.tls),
                 network_backend=_PinnedNetworkBackend())
         return self._pool
 
-    async def _drop_pool_if_rotated(self):
+    async def _drop_pool_if_rotated(self) -> None:
         if self.rotation is not None and self.rotation.rotated() and self._pool is not None:
             logger.info('TLS material rotated; reopening connections so the new '
                         'certificate is presented.')
             pool, self._pool = self._pool, None
             await pool.aclose()
 
-    async def send(self, effect):
+    async def send(self, effect: Send) -> AsyncResponse:
         if effect.kwargs.get('proxies'):
             raise ConfigurationError(
                 'A proxy is configured for this request, and the asynchronous '
@@ -226,7 +241,7 @@ class HttpcoreTransport:
             raise TransportError(error) from error
         return AsyncResponse(response.status, response.headers, response.content, url)
 
-    def _prepare(self, effect):
+    def _prepare(self, effect: Send) -> tuple[str, bytes, dict[str, str]]:
         """URL with its query string, body bytes and headers, as requests would build them."""
         kwargs = effect.kwargs
         target = urlsplit(effect.url)
@@ -253,7 +268,7 @@ class HttpcoreTransport:
             headers.update(signer.headers_for(effect.method, path, body))
         return url, body, {k: str(v) for k, v in headers.items()}
 
-    async def aclose(self):
+    async def aclose(self) -> None:
         if self._pool is not None:
             pool, self._pool = self._pool, None
             await pool.aclose()
@@ -281,19 +296,19 @@ class AsyncHttpBackend(HttpBackend):
     #: calling the refused synchronous list().
     async_only = True
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.async_transport = HttpcoreTransport(self)
 
-    async def _arequest_with_retry(self, method, url, **kwargs):
-        async def perform(effect):
+    async def _arequest_with_retry(self, method: str, url: str, **kwargs: Any) -> Any:
+        async def perform(effect: Effect) -> Any:
             if isinstance(effect, Sleep):
                 await asyncio.sleep(effect.seconds)
                 return None
             return await self.async_transport.send(effect)
         return await drive_async(self._policy(method, url, **kwargs), perform)
 
-    async def _call(self, operation, method, url, **kwargs):
+    async def _call(self, operation: str, method: str, url: str, **kwargs: Any) -> Any:
         try:
             response = await self._arequest_with_retry(method, url, **kwargs)
             return self._handle_response(response, operation)
@@ -302,7 +317,9 @@ class AsyncHttpBackend(HttpBackend):
         except Exception as error:
             raise RemoteConnectionError(f'Unexpected error during {operation}: {error}')
 
-    async def alist(self, model, filters=None, limit=None, offset=None, ordering=None):
+    async def alist(self, model: type[Any], filters: Mapping[str, Any] | None = None,
+                    limit: int | None = None, offset: int | None = None,
+                    ordering: Sequence[str] | None = None) -> dict[str, Any]:
         """:meth:`HttpBackend.list`, following pages the same way."""
         try:
             repeat = getattr(model, 'resource', None) is not None
@@ -310,7 +327,9 @@ class AsyncHttpBackend(HttpBackend):
         except MatchesNothing:
             return {'results': [], 'count': 0}
         url = self._build_url(model)
-        items, total, position = [], None, offset
+        items: list[Any] = []
+        total: int | None = None
+        position = offset
         while True:
             wanted = None if limit is None else limit - len(items)
             params = self._build_query_params(filters, wanted, position, ordering, repeat)
@@ -325,53 +344,55 @@ class AsyncHttpBackend(HttpBackend):
             items = items[:limit]
         return {'results': items, 'count': total}
 
-    async def aget(self, model, remote_id):
+    async def aget(self, model: type[Any], remote_id: Any) -> Any:
         data = await self._call(f'GET {model.__name__} {remote_id}', 'GET',
                                 self._build_url(model, remote_id))
         return model(**data)
 
-    async def acreate(self, model, data, idempotency_key=None):
+    async def acreate(self, model: type[Any], data: Mapping[str, Any],
+                      idempotency_key: str | None = None) -> Any:
         result = await self._call(f'CREATE {model.__name__}', 'POST', self._build_url(model),
                                   json=data, **_keyed(idempotency_key))
         return model(**result)
 
-    async def aupdate(self, model, remote_id, data):
+    async def aupdate(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         result = await self._call(f'UPDATE {model.__name__} {remote_id}', 'PUT',
                                   self._build_url(model, remote_id), json=data)
         return model(**result)
 
-    async def apatch(self, model, remote_id, data):
+    async def apatch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         result = await self._call(f'PATCH {model.__name__} {remote_id}', 'PATCH',
                                   self._build_url(model, remote_id), json=data)
         return model(**result)
 
-    async def adelete(self, model, remote_id):
+    async def adelete(self, model: type[Any], remote_id: Any) -> Any:
         return await self._call(f'DELETE {model.__name__} {remote_id}', 'DELETE',
                                 self._build_url(model, remote_id))
 
-    async def aact(self, model, remote_id, action, params, idempotency_key=None):
+    async def aact(self, model: type[Any], remote_id: Any, action: ActionSpec,
+                   params: Mapping[str, Any], idempotency_key: str | None = None) -> Any:
         """:meth:`HttpBackend.act`, awaited."""
         url = f'{self._build_url(model, remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
         return await self.arequest('POST', url, json=json_serializer(params), headers=headers)
 
-    async def ahealth(self):
+    async def ahealth(self) -> Any:
         """:meth:`HttpBackend.health`, awaited."""
         return await self.arequest('GET', HEALTH_PATH.lstrip('/'))
 
-    async def arequest(self, method, url, **kwargs):
+    async def arequest(self, method: str, url: str, **kwargs: Any) -> Any:
         if not url.startswith(('http://', 'https://')):
             from urllib.parse import urljoin
             url = urljoin(f"{self.base_url.rstrip('/')}/", url.lstrip('/'))
         self._url_validator.validate(url)
         return await self._call(f'RAW {method} {url}', method, url, **kwargs)
 
-    async def aclose(self):
+    async def aclose(self) -> None:
         await self.async_transport.aclose()
 
 
-def _async_only(name):
-    def refuse(self, *args, **kwargs):
+def _async_only(name: str) -> Callable[..., NoReturn]:
+    def refuse(self: Any, *args: Any, **kwargs: Any) -> NoReturn:
         raise AsyncOnly(
             f'AsyncHttpBackend.{name}() is the synchronous method, inherited from '
             f'HttpBackend: it would block the event loop on a separate requests '

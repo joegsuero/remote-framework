@@ -41,11 +41,15 @@ Destination and transport security, each with its equivalent or a refusal:
   cannot be honoured over gRPC yet: the backend refuses to build.
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import os
 import threading
-from urllib.parse import urlsplit
+from collections.abc import Mapping, Sequence
+from typing import TYPE_CHECKING, Any, NoReturn, cast
+from urllib.parse import SplitResult, urlsplit
 
 try:
     import grpc
@@ -69,6 +73,11 @@ from ..pipeline import (
 from ..querystring import MatchesNothing, encode_filters
 from .grpc_url import http_equivalent, is_grpc_url
 from .http import HttpBackend
+
+if TYPE_CHECKING:
+    from ..contract import ActionSpec, FieldSpec, ResourceSpec, ServiceSpec
+    from ..pipeline import Effect, Send
+    from ..tls import RotationWatcher
 
 #: gRPC codes as the handler's statuses: what the policy and the error
 #: mapping of the HTTP backend read.
@@ -97,7 +106,9 @@ class GrpcResponse:
 
     is_redirect = False
 
-    def __init__(self, status_code, content=b'', headers=None, url='', message=None):
+    def __init__(self, status_code: int, content: bytes = b'',
+                 headers: Mapping[str, Any] | None = None, url: str = '',
+                 message: Any = None) -> None:
         self.status_code = status_code
         self.content = content
         self.headers = {k.lower(): v for k, v in (headers or {}).items()}
@@ -105,29 +116,30 @@ class GrpcResponse:
         self.message = message
 
     @property
-    def text(self):
+    def text(self) -> str:
         return self.content.decode('utf-8', 'replace') if self.status_code >= 400 else ''
 
-    def json(self):
+    def json(self) -> Any:
         return json.loads(self.content.decode('utf-8'))
 
 
 class GrpcTransport:
     """Sends a ``Send`` effect as one unary call. One channel per pinned target."""
 
-    def __init__(self, backend):
+    def __init__(self, backend: GrpcBackend) -> None:
         self.backend = backend
-        self.rotation = None
-        self._channels = {}
+        self.rotation: RotationWatcher | None = None
+        # A grpc.Channel here, a grpc.aio.Channel in AsyncGrpcTransport.
+        self._channels: dict[tuple[Any, ...], Any] = {}
         self._lock = threading.Lock()
         #: The approved address that last answered, per ``host:port``. Tried
         #: first, so an address that refuses costs one failed attempt, not one
         #: per call.
-        self._answered = {}
+        self._answered: dict[str, str] = {}
 
     # --- the channel ---
 
-    def addresses(self, effect):
+    def addresses(self, effect: Send) -> list[str]:
         """Every approved address, the one that last answered first.
 
         Each cleared the same policy, so dialling the next is safe. Dialling
@@ -136,14 +148,16 @@ class GrpcTransport:
         resolving to ::1 first for a server listening on 127.0.0.1.
         """
         parts = urlsplit(effect.url)
-        addresses = [str(a) for a in effect.approved] or [parts.hostname]
+        # A validated URL always names a host.
+        addresses = [str(a) for a in effect.approved] or [cast(str, parts.hostname)]
         answered = self._answered.get(parts.netloc)
         if answered in addresses:
             addresses.remove(answered)
             addresses.insert(0, answered)
         return addresses
 
-    def _target(self, effect, address=None):
+    def _target(self, effect: Send,
+                address: str | None = None) -> tuple[SplitResult, bool, str, str]:
         parts = urlsplit(effect.url)
         secure = parts.scheme == 'https'
         port = parts.port or (443 if secure else 80)
@@ -152,8 +166,10 @@ class GrpcTransport:
         dialled = f'[{address}]:{port}' if ':' in address else f'{address}:{port}'
         return parts, secure, dialled, f'{parts.hostname}:{port}'
 
-    def _options(self, parts, secure, authority):
-        options = [('grpc.enable_retries', 0), ('grpc.default_authority', authority)]
+    def _options(self, parts: SplitResult, secure: bool,
+                 authority: str) -> list[tuple[str, Any]]:
+        options: list[tuple[str, Any]] = [('grpc.enable_retries', 0),
+                                          ('grpc.default_authority', authority)]
         if secure:
             # The certificate is checked against the name, while the socket
             # goes to the approved address.
@@ -162,10 +178,10 @@ class GrpcTransport:
             options.append(('grpc.enable_http_proxy', 0))
         return options
 
-    def _credentials(self):
+    def _credentials(self) -> grpc.ChannelCredentials:
         tls = self.backend.tls
 
-        def read(path):
+        def read(path: str | None) -> bytes | None:
             if not path:
                 return None
             with open(path, 'rb') as handle:
@@ -176,9 +192,9 @@ class GrpcTransport:
             private_key=read(tls.client_key or tls.client_cert) if tls.client_cert else None,
             certificate_chain=read(tls.client_cert))
 
-    def channel(self, effect, address=None):
+    def channel(self, effect: Send, address: str | None = None) -> grpc.Channel:
         parts, secure, dialled, authority = self._target(effect, address)
-        key = (dialled, authority, secure)
+        key: tuple[Any, ...] = (dialled, authority, secure)
         with self._lock:
             channel = self._channels.get(key)
             if channel is None:
@@ -190,7 +206,7 @@ class GrpcTransport:
 
     # --- the call ---
 
-    def metadata(self, effect, path, body):
+    def metadata(self, effect: Send, path: str, body: bytes) -> tuple[tuple[str, str], ...]:
         headers = dict(effect.kwargs.get('headers') or {})
         signer = self.backend.signer
         if signer is not None:
@@ -200,7 +216,8 @@ class GrpcTransport:
         return tuple((str(k).lower(), str(v)) for k, v in headers.items()
                      if str(k).lower() not in ('content-type', 'user-agent', 'host'))
 
-    def send(self, effect):
+    # The loop cannot fall through: the last address always returns or raises.
+    def send(self, effect: Send) -> GrpcResponse:  # type: ignore[return]
         parts = urlsplit(effect.url)
         path = parts.path
         body = effect.kwargs.get('data') or b''
@@ -220,7 +237,7 @@ class GrpcTransport:
             return GrpcResponse(200, answer, dict(outcome.initial_metadata() or ()),
                                 effect.url)
 
-    def close(self):
+    def close(self) -> None:
         with self._lock:
             channels, self._channels = self._channels, {}
         for channel in channels.values():
@@ -230,7 +247,7 @@ class GrpcTransport:
 class AsyncGrpcTransport(GrpcTransport):
     """The same, over ``grpc.aio``: one channel per target and event loop."""
 
-    def channel(self, effect, address=None):
+    def channel(self, effect: Send, address: str | None = None) -> grpc.aio.Channel:
         parts, secure, dialled, authority = self._target(effect, address)
         key = (dialled, authority, secure, id(asyncio.get_running_loop()))
         with self._lock:
@@ -243,7 +260,9 @@ class AsyncGrpcTransport(GrpcTransport):
                 self._channels[key] = channel
         return channel
 
-    async def send(self, effect):
+    # Async where GrpcTransport.send is not: this transport is only ever driven by
+    # drive_async. The loop cannot fall through, as in GrpcTransport.send.
+    async def send(self, effect: Send) -> GrpcResponse:  # type: ignore[override, return]
         parts = urlsplit(effect.url)
         path = parts.path
         body = effect.kwargs.get('data') or b''
@@ -263,20 +282,20 @@ class AsyncGrpcTransport(GrpcTransport):
             self._answered[parts.netloc] = address
             return GrpcResponse(200, answer, dict(initial or ()), effect.url)
 
-    async def aclose(self):
+    async def aclose(self) -> None:
         with self._lock:
             channels, self._channels = self._channels, {}
         for channel in channels.values():
             await channel.close()
 
 
-def _seconds(timeout):
+def _seconds(timeout: float | tuple[float | None, ...] | None) -> float | None:
     if isinstance(timeout, tuple):       # (connect, read): a call has one budget
         timeout = max(t for t in timeout if t is not None) if any(timeout) else None
     return timeout
 
 
-def _never_connected(error):
+def _never_connected(error: grpc.RpcError) -> bool:
     """Whether the call failed before any connection to the address was made.
 
     Only then was nothing sent, and only then may the next approved address
@@ -288,7 +307,7 @@ def _never_connected(error):
             and 'failed to connect to all addresses' in (error.details() or ''))
 
 
-def _failed(error, url):
+def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     code = error.code()
     if code == grpc.StatusCode.UNAVAILABLE:
         raise TransportError(error)
@@ -311,7 +330,9 @@ class GrpcBackend(HttpBackend):
     committed next to the contract (ADR-025).
     """
 
-    def __init__(self, service, *args, lock=None, base_url=None, **kwargs):
+    def __init__(self, service: ServiceSpec | type[Any], *args: Any,
+                 lock: Mapping[str, Any] | str | os.PathLike[str] | None = None,
+                 base_url: str | None = None, **kwargs: Any) -> None:
         config = kwargs.get('config')
         url = base_url
         if url is None and config is not None:
@@ -320,7 +341,10 @@ class GrpcBackend(HttpBackend):
             raise ConfigurationError(
                 f'a gRPC backend needs a grpcs:// or grpc:// URL, not {url!r}')
         self.grpc_url = url.rstrip('/')
-        super().__init__(*args, base_url=http_equivalent(self.grpc_url), **kwargs)
+        # Any positional argument after ``service`` lands on HttpBackend's
+        # ``base_url`` as well, and raises TypeError at runtime.
+        super().__init__(*args, base_url=http_equivalent(self.grpc_url),  # type: ignore[misc]
+                         **kwargs)
         if self.security_profile.require_https and not self.grpc_url.startswith('grpcs://'):
             # Said here, in gRPC's words: the check every request makes
             # would only speak of an 'http' URL nobody wrote.
@@ -349,15 +373,17 @@ class GrpcBackend(HttpBackend):
 
     # --- one call through the policy ---
 
-    def _url(self, rpc):
+    def _url(self, rpc: str) -> str:
         return f'{self.base_url.rstrip("/")}{self.protobuf.path(rpc)}'
 
-    def _prepare(self, resource, operation, message, verb, idempotent, key=None):
+    def _prepare(self, resource: ResourceSpec, operation: str | tuple[str, str], message: Any,
+                 verb: str, idempotent: bool,
+                 key: str | None = None) -> tuple[str, str, dict[str, Any]]:
         rpc = self.protobuf.rpc_for(resource, operation)
         headers = idempotency_headers(key, idempotent)
         return rpc, self._url(rpc), {'data': message.SerializeToString(), 'headers': headers}
 
-    def _answer(self, rpc, response):
+    def _answer(self, rpc: str, response: Any) -> Any:
         if 400 <= response.status_code:
             raise self._api_error(response, rpc)
         _, _, _, response_name = self.protobuf.methods[rpc]
@@ -365,7 +391,8 @@ class GrpcBackend(HttpBackend):
         _warn_if_deprecated(response)
         return self.protobuf.message(response_name).FromString(response.content)
 
-    def _call(self, resource, operation, message, verb, idempotent=False, key=None):
+    def _call(self, resource: ResourceSpec, operation: str | tuple[str, str], message: Any,
+              verb: str, idempotent: bool = False, key: str | None = None) -> Any:
         rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key)
         try:
             response = self._request_with_retry(verb, url, **kwargs)
@@ -373,10 +400,12 @@ class GrpcBackend(HttpBackend):
             raise
         return self._answer(rpc, response)
 
-    async def _acall(self, resource, operation, message, verb, idempotent=False, key=None):
+    async def _acall(self, resource: ResourceSpec, operation: str | tuple[str, str],
+                     message: Any, verb: str, idempotent: bool = False,
+                     key: str | None = None) -> Any:
         rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key)
 
-        async def perform(effect):
+        async def perform(effect: Effect) -> Any:
             if isinstance(effect, Sleep):
                 await asyncio.sleep(effect.seconds)
                 return None
@@ -386,9 +415,10 @@ class GrpcBackend(HttpBackend):
 
     # --- the requests ---
 
-    def _list_request(self, resource, filters, ordering):
+    def _list_request(self, resource: ResourceSpec, filters: Mapping[str, Any] | None,
+                      ordering: Sequence[str] | None) -> dict[str, Any]:
         declared = filter_parameters(resource)
-        values = {}
+        values: dict[str, Any] = {}
         for name, value in encode_filters(dict(filters or {}), repeat=True).items():
             if name == 'search':
                 values['search'] = value
@@ -406,7 +436,9 @@ class GrpcBackend(HttpBackend):
             values['ordering'] = list(ordering)
         return values
 
-    def _pages(self, model, filters, limit, offset, ordering, fetch):
+    def _pages(self, model: type[Any], filters: Mapping[str, Any] | None, limit: int | None,
+               offset: int | None, ordering: Sequence[str] | None,
+               fetch: object) -> tuple[ResourceSpec, dict[str, Any]] | None:
         resource = model.resource
         try:
             base = self._list_request(resource, filters, ordering)
@@ -414,12 +446,16 @@ class GrpcBackend(HttpBackend):
             return None
         return resource, base
 
-    def list(self, model, filters=None, limit=None, offset=None, ordering=None):
+    def list(self, model: type[Any], filters: Mapping[str, Any] | None = None,
+             limit: int | None = None, offset: int | None = None,
+             ordering: Sequence[str] | None = None) -> dict[str, Any]:
         prepared = self._pages(model, filters, limit, offset, ordering, None)
         if prepared is None:
             return {'results': [], 'count': 0}
         resource, base = prepared
-        results, total, position = [], None, offset or 0
+        results: list[Any] = []
+        total = None
+        position = offset or 0
         while True:
             message = self.protobuf.to_message(f'List{resource.name}Request', dict(
                 base, offset=position,
@@ -435,12 +471,16 @@ class GrpcBackend(HttpBackend):
                 break
         return {'results': results, 'count': total}
 
-    async def alist(self, model, filters=None, limit=None, offset=None, ordering=None):
+    async def alist(self, model: type[Any], filters: Mapping[str, Any] | None = None,
+                    limit: int | None = None, offset: int | None = None,
+                    ordering: Sequence[str] | None = None) -> dict[str, Any]:
         prepared = self._pages(model, filters, limit, offset, ordering, None)
         if prepared is None:
             return {'results': [], 'count': 0}
         resource, base = prepared
-        results, total, position = [], None, offset or 0
+        results: list[Any] = []
+        total = None
+        position = offset or 0
         while True:
             message = self.protobuf.to_message(f'List{resource.name}Request', dict(
                 base, offset=position,
@@ -454,26 +494,27 @@ class GrpcBackend(HttpBackend):
                 break
         return {'results': results, 'count': total}
 
-    def count(self, model, filters=None):
+    def count(self, model: type[Any], filters: Mapping[str, Any] | None = None) -> int:
         return self.list(model, filters=filters, limit=0)['count']
 
-    def _key(self, resource, pk):
+    def _key(self, resource: ResourceSpec, pk: Any) -> dict[str, Any]:
         return {'pk': pk}
 
-    def _record(self, model, message):
+    def _record(self, model: type[Any], message: Any) -> Any:
         return model(**self.protobuf.record_values(model.resource, message))
 
-    def get(self, model, remote_id):
+    def get(self, model: type[Any], remote_id: Any) -> Any:
         r = model.resource
         message = self.protobuf.to_message(f'Get{r.name}Request', self._key(r, remote_id))
         return self._record(model, self._call(r, 'get', message, 'GET'))
 
-    async def aget(self, model, remote_id):
+    async def aget(self, model: type[Any], remote_id: Any) -> Any:
         r = model.resource
         message = self.protobuf.to_message(f'Get{r.name}Request', self._key(r, remote_id))
         return self._record(model, await self._acall(r, 'get', message, 'GET'))
 
-    def _write(self, resource, name, data, **extra):
+    def _write(self, resource: ResourceSpec, name: str, data: Mapping[str, Any],
+               **extra: Any) -> Any:
         from ..handler import to_wire
         wire = {key: to_wire(resource.field(key), value) for key, value in data.items()}
         message = self.protobuf.to_message(name, extra)
@@ -481,51 +522,54 @@ class GrpcBackend(HttpBackend):
         message.fields.extend(data)
         return message
 
-    def create(self, model, data, idempotency_key=None):
+    def create(self, model: type[Any], data: Mapping[str, Any],
+               idempotency_key: str | None = None) -> Any:
         r = model.resource
         message = self._write(r, f'Create{r.name}Request', data)
         return self._record(model, self._call(r, 'create', message, 'POST',
                                               key=idempotency_key))
 
-    async def acreate(self, model, data, idempotency_key=None):
+    async def acreate(self, model: type[Any], data: Mapping[str, Any],
+                      idempotency_key: str | None = None) -> Any:
         r = model.resource
         message = self._write(r, f'Create{r.name}Request', data)
         return self._record(model, await self._acall(r, 'create', message, 'POST',
                                                      key=idempotency_key))
 
-    def update(self, model, remote_id, data):
+    def update(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         r = model.resource
         message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=False)
         return self._record(model, self._call(r, 'update', message, 'PUT'))
 
-    def patch(self, model, remote_id, data):
+    def patch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         r = model.resource
         message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=True)
         return self._record(model, self._call(r, 'update', message, 'PATCH'))
 
-    async def aupdate(self, model, remote_id, data):
+    async def aupdate(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         r = model.resource
         message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=False)
         return self._record(model, await self._acall(r, 'update', message, 'PUT'))
 
-    async def apatch(self, model, remote_id, data):
+    async def apatch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         r = model.resource
         message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=True)
         return self._record(model, await self._acall(r, 'update', message, 'PATCH'))
 
-    def delete(self, model, remote_id, get_instance=False):
+    def delete(self, model: type[Any], remote_id: Any, get_instance: bool = False) -> bool:
         r = model.resource
         message = self.protobuf.to_message(f'Delete{r.name}Request', self._key(r, remote_id))
         self._call(r, 'delete', message, 'DELETE')
         return True
 
-    async def adelete(self, model, remote_id):
+    async def adelete(self, model: type[Any], remote_id: Any) -> bool:
         r = model.resource
         message = self.protobuf.to_message(f'Delete{r.name}Request', self._key(r, remote_id))
         await self._acall(r, 'delete', message, 'DELETE')
         return True
 
-    def _action_message(self, model, remote_id, action, params):
+    def _action_message(self, model: type[Any], remote_id: Any, action: ActionSpec,
+                        params: Mapping[str, Any]) -> Any:
         from ..handler import to_wire
         r = model.resource
         wire = {p.name: to_wire(p, params[p.name]) for p in action.params if p.name in params}
@@ -533,20 +577,22 @@ class GrpcBackend(HttpBackend):
             f'{"".join(x[:1].upper() + x[1:] for x in action.name.split("_"))}'
             f'{r.name}Request', dict(wire, pk=remote_id))
 
-    def _acted(self, model, action, message):
+    def _acted(self, model: type[Any], action: ActionSpec, message: Any) -> Any:
         if action.returns == 'nothing':
             return None
         if action.message is not None:
             return self.protobuf.from_message(message, action.message.fields)
         return self.protobuf.record_values(model.resource, message)
 
-    def act(self, model, remote_id, action, params, idempotency_key=None):
+    def act(self, model: type[Any], remote_id: Any, action: ActionSpec,
+            params: Mapping[str, Any], idempotency_key: str | None = None) -> Any:
         message = self._action_message(model, remote_id, action, params)
         answer = self._call(model.resource, ('act', action.name), message, 'POST',
                             idempotent=action.idempotent, key=idempotency_key)
         return self._acted(model, action, answer)
 
-    async def aact(self, model, remote_id, action, params, idempotency_key=None):
+    async def aact(self, model: type[Any], remote_id: Any, action: ActionSpec,
+                   params: Mapping[str, Any], idempotency_key: str | None = None) -> Any:
         message = self._action_message(model, remote_id, action, params)
         answer = await self._acall(model.resource, ('act', action.name), message, 'POST',
                                    idempotent=action.idempotent, key=idempotency_key)
@@ -554,13 +600,13 @@ class GrpcBackend(HttpBackend):
 
     # --- health, by the standard protocol ---
 
-    def _health_effect(self):
+    def _health_effect(self) -> tuple[str, dict[str, Any]]:
         from ..grpc_server import HEALTH_METHOD, health_messages
         request_class, _ = health_messages()
         return (f'{self.base_url.rstrip("/")}{HEALTH_METHOD}',
                 {'data': request_class(service=self.protobuf.service).SerializeToString()})
 
-    def _health_answer(self, response):
+    def _health_answer(self, response: Any) -> dict[str, Any]:
         from ..grpc_server import health_messages
         if response.status_code >= 400:
             raise self._api_error(response, 'grpc.health.v1.Health/Check')
@@ -569,14 +615,14 @@ class GrpcBackend(HttpBackend):
         return {'status': 'ok' if status == 1 else 'not serving',
                 'service': self.protobuf.spec.name, 'version': self.protobuf.spec.version}
 
-    def health(self):
+    def health(self) -> dict[str, Any]:
         url, kwargs = self._health_effect()
         return self._health_answer(self._request_with_retry('GET', url, **kwargs))
 
-    async def ahealth(self):
+    async def ahealth(self) -> dict[str, Any]:
         url, kwargs = self._health_effect()
 
-        async def perform(effect):
+        async def perform(effect: Effect) -> Any:
             if isinstance(effect, Sleep):
                 await asyncio.sleep(effect.seconds)
                 return None
@@ -584,19 +630,19 @@ class GrpcBackend(HttpBackend):
         return self._health_answer(await drive_async(self._policy('GET', url, **kwargs),
                                                      perform))
 
-    def request(self, method, url, **kwargs):
+    def request(self, method: str, url: str, **kwargs: Any) -> NoReturn:
         raise RemoteAPIError(
             'a gRPC backend has no raw requests: every call is a method of the contract',
             status_code=None)
 
-    def close(self):
+    def close(self) -> None:
         self.transport.close()
 
-    async def aclose(self):
+    async def aclose(self) -> None:
         await self.async_transport.aclose()
 
 
-def _typed(field, text):
+def _typed(field: FieldSpec, text: Any) -> Any:
     """A filter value back from its query-string text to what the message holds."""
     import datetime
 

@@ -12,9 +12,14 @@ pattern, a field inside a message. A validator per field would have to be
 written into every migration ``makemigrations`` makes for the model, and a
 second judge is how a client and a server end up disagreeing at an edge.
 """
+
+from __future__ import annotations
+
 import datetime
 import decimal
 import uuid
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
 
 try:
     from django.db import models
@@ -27,6 +32,9 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 
 from .handler import to_wire
 
+if TYPE_CHECKING:
+    from .contract import FieldSpec
+
 
 class ContractDecimalField(models.DecimalField):
     """A ``DecimalField`` without the precision a contract does not give.
@@ -37,12 +45,12 @@ class ContractDecimalField(models.DecimalField):
     judged, by the model.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault('max_digits', None)
         kwargs.setdefault('decimal_places', None)
         super().__init__(*args, **kwargs)
 
-    def check(self, **kwargs):
+    def check(self, **kwargs: Any) -> list[Any]:
         # Field's checks, not DecimalField's: those are about the column.
         return models.Field.check(self, **kwargs)
 
@@ -55,17 +63,17 @@ class ListDefault:
     warns, ``fields.E010``); a lambda could not be written into a migration.
     """
 
-    def __init__(self, items):
+    def __init__(self, items: Iterable[Any]) -> None:
         self.items = list(items)
 
-    def __call__(self):
+    def __call__(self) -> list[Any]:
         return list(self.items)
 
-    def __eq__(self, other):
+    def __eq__(self, other: object) -> bool:
         return isinstance(other, ListDefault) and other.items == self.items
 
 
-_KINDS = {
+_KINDS: dict[type, Any] = {
     bool: models.BooleanField,
     # Big: an int of the contract has no 32-bit limit, and an IntegerField's
     # form would refuse a key past two thousand million.
@@ -78,9 +86,9 @@ _KINDS = {
 }
 
 
-def django_field(spec):
+def django_field(spec: FieldSpec) -> Any:
     """The unbound Django field for one field of a contract."""
-    options = {
+    options: dict[str, Any] = {
         'null': spec.nullable or spec.pk,
         # A form may leave it empty when a create does not need it. A key the
         # service sets is read-only, so never required.

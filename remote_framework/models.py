@@ -7,10 +7,13 @@ app's ``models`` module, or a test collecting this one, does not warn for
 code that never asked for the old name.
 """
 
+from __future__ import annotations
+
 import warnings
+from typing import Any
 
 
-def __getattr__(name):
+def __getattr__(name: str) -> Any:
     if name.startswith('__'):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     from .django import models

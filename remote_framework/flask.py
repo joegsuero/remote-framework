@@ -34,8 +34,12 @@ accept. Authentication is not optional, as with the doors: ``authenticate=``,
 ``anonymous=True`` in so many words (ADR-023).
 """
 
+from __future__ import annotations
+
 import contextlib
 import threading
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from typing import TYPE_CHECKING, Any, cast
 
 try:
     from flask import Blueprint, current_app, g, jsonify, request
@@ -55,6 +59,19 @@ from .wsgi import (
     RemoteDeadlineMiddleware,
     RemoteSignatureMiddleware,
 )
+
+if TYPE_CHECKING:
+    from _typeshed.wsgi import WSGIApplication
+    from flask import Flask, Response
+
+    from .client import ServiceClient
+    from .inbound import Refusal
+    from .serving import Request
+
+    class ContractBlueprint(Blueprint):
+        """What :func:`contract_blueprint` returns: a blueprint that keeps its ``ContractApp``."""
+
+        contract_app: ContractApp
 
 #: Where the extension keeps its per-app state: ``app.extensions['remote_framework']``.
 EXTENSION = 'remote_framework'
@@ -83,8 +100,8 @@ class RemoteFramework:
     - :func:`install_error_handlers` runs, unless ``error_handlers=False``.
     """
 
-    def __init__(self, app=None, context=True, deadline=True, signatures=False,
-                 error_handlers=True):
+    def __init__(self, app: Flask | None = None, context: bool = True, deadline: bool = True,
+                 signatures: bool = False, error_handlers: bool = True) -> None:
         self.context = context
         self.deadline = deadline
         self.signatures = signatures
@@ -93,7 +110,7 @@ class RemoteFramework:
         if app is not None:
             self.init_app(app)
 
-    def init_app(self, app):
+    def init_app(self, app: Flask) -> Flask:
         """Install the library in ``app``. Raises on any setting it would have to ignore."""
         if EXTENSION in app.extensions:
             # Twice would wrap the middlewares twice: a signed request
@@ -101,7 +118,7 @@ class RemoteFramework:
             raise ConfigurationError(
                 f'RemoteFramework is already installed in {app.name!r}; install it once')
         _configure_from(app.config)
-        wrapped = app.wsgi_app
+        wrapped: WSGIApplication = app.wsgi_app
         if self.deadline:
             wrapped = RemoteDeadlineMiddleware(wrapped)
         if self.context:
@@ -110,17 +127,19 @@ class RemoteFramework:
             # Outermost: it reads the whole body to check it, and the context
             # middleware inside takes the key id it verified as the user.
             wrapped = RemoteSignatureMiddleware(wrapped)
-        app.wsgi_app = wrapped
+        # Flask's documented way to add WSGI middleware, though it types wsgi_app as a method.
+        app.wsgi_app = wrapped  # type: ignore[method-assign, assignment, unused-ignore]
         if self.error_handlers:
             install_error_handlers(app)
         app.extensions[EXTENSION] = _State()
         return app
 
-    def client(self, service, backend=None):
+    def client(self, service: Any, backend: Any = None) -> ServiceClient:
         """The generated client of ``service`` for the current app. See :func:`remote_client`."""
         return remote_client(service, backend=backend, app=self.app)
 
-    def override(self, service, backend, app=None):
+    def override(self, service: Any, backend: Any,
+                 app: Flask | None = None) -> contextlib.AbstractContextManager[Any]:
         """Within the block, the app's client of ``service`` uses ``backend``.
 
         For tests: ``with remote.override(Catalog, catalog_fake.backend(versioned=False)):``
@@ -129,12 +148,12 @@ class RemoteFramework:
         """
         return _state(app or self.app).override(service, backend)
 
-    def close_clients(self, app=None):
+    def close_clients(self, app: Flask | None = None) -> None:
         """Close every client this app opened. Call it when the process shuts down."""
         _state(app or self.app).close()
 
 
-def _configure_from(config):
+def _configure_from(config: Mapping[str, Any]) -> None:
     from . import config as settings
     source = settings.MappingSource(config, label='Flask app.config')
     found = source.read()
@@ -159,12 +178,12 @@ def _configure_from(config):
 class _State:
     """One app's clients, and the backends a test put in their place."""
 
-    def __init__(self):
-        self.clients = {}
-        self.overrides = {}
+    def __init__(self) -> None:
+        self.clients: dict[ServiceSpec, ServiceClient] = {}
+        self.overrides: dict[ServiceSpec, Any] = {}
         self.lock = threading.Lock()
 
-    def client(self, spec, service, backend):
+    def client(self, spec: ServiceSpec, service: Any, backend: Any) -> ServiceClient:
         from .client import backend_for
         from .client import client as make_client
         with self.lock:
@@ -181,7 +200,7 @@ class _State:
             return client
 
     @contextlib.contextmanager
-    def override(self, service, backend):
+    def override(self, service: Any, backend: Any) -> Iterator[Any]:
         spec = _spec(service)
         with self.lock:
             had, before = spec in self.overrides, self.overrides.get(spec)
@@ -195,7 +214,7 @@ class _State:
                 else:
                     self.overrides.pop(spec, None)
 
-    def close(self):
+    def close(self) -> None:
         with self.lock:
             clients, self.clients = list(self.clients.values()), {}
         for client in clients:
@@ -206,12 +225,14 @@ class _State:
                 close()
 
 
-def _spec(service):
+def _spec(service: Any) -> Any:
     return service if isinstance(service, ServiceSpec) else contract_of(service)
 
 
-def _state(app=None):
-    app = app if app is not None else current_app._get_current_object()
+def _state(app: Flask | None = None) -> _State:
+    if app is None:
+        # Flask types current_app as the app itself, not as the proxy it is.
+        app = current_app._get_current_object()  # type: ignore[attr-defined, unused-ignore]
     state = app.extensions.get(EXTENSION)
     if state is None:
         raise ConfigurationError(
@@ -222,7 +243,8 @@ def _state(app=None):
 
 # --- CALLING A CONTRACT FROM A VIEW ----------------------------------------------
 
-def remote_client(service, backend=None, app=None):
+def remote_client(service: Any, backend: Any = None,
+                  app: Flask | None = None) -> ServiceClient:
     """The generated client of ``service`` for the current app, synchronous.
 
     One per service and app, over the backend ``REMOTE_SERVICES[<name>]`` asks
@@ -236,8 +258,13 @@ def remote_client(service, backend=None, app=None):
 
 # --- SERVING A CONTRACT -------------------------------------------------------
 
-def contract_blueprint(service, stores, authenticate=None, before_request=None,
-                       anonymous=False, actions=None, hooks=None, idempotency=True, name=None):
+def contract_blueprint(service: Any, stores: Mapping[str, Any],
+                       authenticate: Callable[[Request], Any] | None = None,
+                       before_request: Iterable[Callable[[], Any]] | None = None,
+                       anonymous: bool = False,
+                       actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+                       hooks: Mapping[str, Any] | None = None, idempotency: Any = True,
+                       name: str | None = None) -> ContractBlueprint:
     """A ``Blueprint`` serving ``service`` over ``stores`` (resource name -> Store).
 
     Register it under any ``url_prefix``. Who the caller is, decided one of
@@ -279,7 +306,7 @@ def contract_blueprint(service, stores, authenticate=None, before_request=None,
                           __name__)
 
     @blueprint.before_request
-    def run_checks():
+    def run_checks() -> Any:
         # Not on the liveness route, which a probe that cannot authenticate
         # has to reach. The first check that answers refuses the request.
         if request.endpoint == f'{blueprint.name}.health':
@@ -293,12 +320,13 @@ def contract_blueprint(service, stores, authenticate=None, before_request=None,
     blueprint.add_url_rule(HEALTH_PATH, 'health', lambda: jsonify(app.health()),
                            methods=['GET'])
     blueprint.add_url_rule('/<path:path>', 'contract', _view(app), methods=_METHODS)
-    blueprint.contract_app = app
-    return blueprint
+    contract = cast('ContractBlueprint', blueprint)
+    contract.contract_app = app
+    return contract
 
 
-def _view(app):
-    def view(path):
+def _view(app: ContractApp) -> Callable[[str], Response]:
+    def view(path: str) -> Response:
         full = request.path
         routed = '/' + path
         # The blueprint's prefix, and the script root of a mounted app, are
@@ -325,7 +353,8 @@ def _view(app):
 
 # --- WHO IS CALLING --------------------------------------------------------------
 
-def signed(keys=None, max_age=None, nonce_store=None):
+def signed(keys: Any = None, max_age: float | None = None,
+           nonce_store: Any = None) -> Callable[[], tuple[Response, int] | None]:
     """A ``before_request`` function that requires the framework's HMAC signature.
 
     ``contract_blueprint(Inventory, stores, before_request=[signed()])``, or
@@ -341,7 +370,7 @@ def signed(keys=None, max_age=None, nonce_store=None):
     from .serving import signed as door_signed
     authenticate = door_signed(keys=keys, max_age=max_age, nonce_store=nonce_store)
 
-    def check():
+    def check() -> tuple[Response, int] | None:
         try:
             g.remote_caller = authenticate(ContractRequest(
                 method=request.method, path=request.path, root=request.script_root,
@@ -360,7 +389,7 @@ def signed(keys=None, max_age=None, nonce_store=None):
 
 # --- ANSWERING FOR ANOTHER SERVICE -------------------------------------------------
 
-def install_error_handlers(app):
+def install_error_handlers(app: Flask) -> Flask:
     """Answer the generated client's errors from the app's own views.
 
     A view that calls another service and lets its error escape gets a 500
@@ -374,8 +403,9 @@ def install_error_handlers(app):
     """
     from .inbound import remote_error_answer, remote_error_kinds
 
-    def handler(error):
-        status, body = remote_error_answer(error)
+    def handler(error: Exception) -> tuple[Response, int]:
+        # Registered only for the kinds remote_error_answer answers.
+        status, body = cast('Refusal', remote_error_answer(error))
         return jsonify(body), status
 
     for kind in remote_error_kinds():

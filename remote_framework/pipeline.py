@@ -18,11 +18,15 @@ What the policy reads from a response is the part ``requests`` and ``httpx``
 share: ``status_code``, ``headers``, ``is_redirect`` and ``url``.
 """
 
+from __future__ import annotations
+
 import logging
 import random
 import time
 import uuid
+from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urljoin, urlparse
 
 from .context import context_headers
@@ -38,6 +42,9 @@ from .exceptions import (
 from .logging import redact
 from .observability import DURATION_METRIC, RETRY_METRIC, Span, get_instrumentation
 from .resilience import CircuitOpen, service_key
+
+if TYPE_CHECKING:
+    from .security import IPAddress
 
 # The same logger name as before the split, so existing log configuration
 # and filters keep matching.
@@ -70,8 +77,10 @@ IDEMPOTENT_METHODS = frozenset(
 #: does (ADR-028).
 IDEMPOTENCY_KEY_HEADER = 'idempotency-key'
 
+_T = TypeVar('_T')
 
-def idempotency_headers(key=None, idempotent=False):
+
+def idempotency_headers(key: object = None, idempotent: bool = False) -> dict[str, str]:
     """The ``Idempotency-Key`` of one write: the caller's, a fresh one for an
     idempotent action, or none.
 
@@ -93,7 +102,7 @@ class TransportError(Exception):
     network failure.
     """
 
-    def __init__(self, original):
+    def __init__(self, original: BaseException) -> None:
         super().__init__(str(original))
         self.original = original
 
@@ -114,9 +123,9 @@ class Send:
 
     method: str
     url: str
-    approved: tuple
-    timeout: object
-    kwargs: dict = field(default_factory=dict)
+    approved: tuple[IPAddress, ...]
+    timeout: float | None
+    kwargs: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -126,7 +135,12 @@ class Sleep:
     seconds: float
 
 
-def drive(policy, perform):
+if TYPE_CHECKING:
+    #: What a policy yields, and a ``perform`` is handed.
+    Effect = Send | Sleep
+
+
+def drive(policy: Generator[Effect, Any, _T], perform: Callable[[Effect], Any]) -> _T:
     """Run ``policy`` to completion, performing each effect with ``perform``.
 
     ``perform(effect)`` returns what the policy receives back -- the response
@@ -149,7 +163,8 @@ def drive(policy, perform):
         return done.value
 
 
-async def drive_async(policy, perform):
+async def drive_async(policy: Generator[Effect, Any, _T],
+                      perform: Callable[[Effect], Awaitable[Any]]) -> _T:
     """:func:`~remote_framework.pipeline.drive`, awaiting each effect."""
     try:
         effect = next(policy)
@@ -164,9 +179,9 @@ async def drive_async(policy, perform):
         return done.value
 
 
-def perform_blocking(send):
+def perform_blocking(send: Callable[[Send], Any]) -> Callable[[Effect], Any]:
     """A ``perform`` for :func:`drive` that sleeps for real and sends with ``send``."""
-    def perform(effect):
+    def perform(effect: Effect) -> Any:
         if isinstance(effect, Sleep):
             time.sleep(effect.seconds)
             return None
@@ -184,7 +199,25 @@ class RequestPolicy:
     ``_setup_session_headers()``.
     """
 
-    def _send_effect(self, method, url, approved, kwargs):
+    # Declared, not set: the backend this is mixed into provides them.
+    config: Any
+    auth: Any
+    timeout: float | None
+    max_retries: int
+    max_redirects: int
+    retry_backoff: float
+    retry_backoff_max: float
+    circuit_breaker: Any
+    _url_validator: Any
+    propagate_trace: bool
+    propagate_deadline: bool
+    deadline_header: str
+
+    if TYPE_CHECKING:
+        def _setup_session_headers(self) -> None: ...
+
+    def _send_effect(self, method: str, url: str, approved: Iterable[IPAddress],
+                     kwargs: Mapping[str, Any]) -> Send:
         """The :class:`Send` for one hop, with the timeout clamped to the deadline.
 
         The socket timeout is the smaller of ``self.timeout`` and what is left
@@ -196,7 +229,7 @@ class RequestPolicy:
 
     # --- HEADERS AND REDIRECTS ---
 
-    def _ambient_headers(self, headers):
+    def _ambient_headers(self, headers: Mapping[str, str] | None) -> Mapping[str, str] | None:
         """Add what the current request context contributes to ``headers``.
 
         Recomputed for every hop and every retry: the deadline value is what is
@@ -218,7 +251,7 @@ class RequestPolicy:
             return headers
         return {**ambient, **(headers or {})}
 
-    def _send(self, method, url, **kwargs):
+    def _send(self, method: str, url: str, **kwargs: Any) -> Generator[Send, Any, Any]:
         """Send one request, following redirects only to validated destinations.
 
         `requests` follows redirects itself by default, and nothing revalidated
@@ -267,7 +300,8 @@ class RequestPolicy:
 
 
     @staticmethod
-    def _redirect_request(response, method, kwargs):
+    def _redirect_request(response: Any, method: str,
+                          kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         """Adjust method and body for the next hop of a redirect."""
         if response.status_code in _REDIRECT_TO_GET_STATUSES and method != 'HEAD':
             # 303 mandates it; 301 and 302 do it by convention, and `requests`
@@ -280,7 +314,7 @@ class RequestPolicy:
     # --- RETRIES ---
 
     @staticmethod
-    def is_retryable(method, headers=None):
+    def is_retryable(method: str, headers: Iterable[str] | None = None) -> bool:
         """Whether repeating ``method`` after a network failure is safe.
 
         A timeout says nothing about whether the server processed the request.
@@ -293,7 +327,7 @@ class RequestPolicy:
         return any(key.lower() == IDEMPOTENCY_KEY_HEADER
                    for key in (headers or {}))
 
-    def _retry_delay(self, attempt):
+    def _retry_delay(self, attempt: int) -> float:
         """Full-jitter exponential backoff, in seconds.
 
         The delay is drawn uniformly from ``[0, base]`` rather than being the
@@ -303,7 +337,7 @@ class RequestPolicy:
         base = min(self.retry_backoff * (2 ** attempt), self.retry_backoff_max)
         return random.uniform(0, base)
 
-    def _policy(self, method, url, **kwargs):
+    def _policy(self, method: str, url: str, **kwargs: Any) -> Generator[Effect, Any, Any]:
         """Send a request through the circuit breaker, retrying if allowed.
 
         A generator: it yields :class:`Send` and :class:`Sleep` and is driven
@@ -350,7 +384,8 @@ class RequestPolicy:
                 instrumentation.histogram(
                     DURATION_METRIC, time.monotonic() - started, attributes)
 
-    def _guarded_request(self, method, url, service, span, **kwargs):
+    def _guarded_request(self, method: str, url: str, service: str, span: Span,
+                         **kwargs: Any) -> Generator[Effect, Any, Any]:
         """The breaker gate and the retry budget, with the span kept honest."""
         # The deadline is checked before the gate, not after: a request that is
         # already too late must not consume the breaker's single half-open
@@ -390,7 +425,8 @@ class RequestPolicy:
 
         return response
 
-    def _attempt_with_retries(self, method, url, span=None, **kwargs):
+    def _attempt_with_retries(self, method: str, url: str, span: Span | None = None,
+                              **kwargs: Any) -> Generator[Effect, Any, Any]:
         """Execute request with retries and authentication handling."""
         span = span if span is not None else Span('unrecorded')
         # Whether this request may be repeated is decided from the headers the
@@ -488,7 +524,7 @@ class RequestPolicy:
                         self._out_of_budget_message(method, url, attempt, e)
                     ) from e
 
-    def _sleep_before_retry(self, attempt):
+    def _sleep_before_retry(self, attempt: int) -> Generator[Sleep, Any, bool]:
         """Back off before the next attempt.
 
         A generator, like everything that may wait. Returns ``False`` when the
@@ -505,7 +541,8 @@ class RequestPolicy:
         return True
 
     @staticmethod
-    def _out_of_budget_message(method, url, attempts, error):
+    def _out_of_budget_message(method: str, url: str, attempts: int,
+                               error: BaseException) -> str:
         """Why the retries stopped early. The transport error is still the type.
 
         Not a `DeadlineExceeded`: something *was* sent, so whether the server
@@ -516,7 +553,8 @@ class RequestPolicy:
                 f"attempt(s): {error}. Not retried again: the deadline leaves "
                 f"less time than the backoff would take.")
 
-    def _exhausted_message(self, method, url, attempts, error, retryable=False):
+    def _exhausted_message(self, method: str, url: str, attempts: int, error: BaseException,
+                           retryable: bool = False) -> str:
         if attempts == 1 and retryable:
             # One attempt because retries are off, not because of the method.
             # Telling someone their GET "is not idempotent" sends them looking

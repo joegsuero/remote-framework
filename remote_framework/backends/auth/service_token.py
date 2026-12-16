@@ -8,9 +8,17 @@ later, and the failure looks like the remote service rejecting a valid
 credential.
 """
 
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
 from ...tokens import DEFAULT_LEEWAY, TokenManager, build_source
 from .base import BaseAuth
 from .exceptions import AuthError
+
+if TYPE_CHECKING:
+    from ...tokens import TokenSource
 
 
 class ServiceTokenAuth(BaseAuth):
@@ -24,9 +32,10 @@ class ServiceTokenAuth(BaseAuth):
         REMOTE_MODEL_TOKEN_AUDIENCE = 'catalog'
     """
 
-    def __init__(self, source=None, token_file=None, audience=None,
-                 leeway=None, header='Authorization', scheme='Bearer',
-                 **kwargs):
+    def __init__(self, source: TokenSource | Callable[[], Any] | str | None = None,
+                 token_file: str | None = None, audience: str | None = None,
+                 leeway: float | None = None, header: str = 'Authorization',
+                 scheme: str = 'Bearer', **kwargs: Any) -> None:
         super().__init__(**kwargs)
 
         source = source or self.config.get('source')
@@ -59,7 +68,7 @@ class ServiceTokenAuth(BaseAuth):
         self.manager = TokenManager(built, audience=self.audience,
                                     leeway=leeway)
 
-    def get_headers(self):
+    def get_headers(self) -> dict[str, str]:
         """Nothing. The token belongs on the request, not on the session.
 
         ``_setup_session_headers`` runs once; a token put there would be the
@@ -69,12 +78,12 @@ class ServiceTokenAuth(BaseAuth):
         """
         return {}
 
-    def authenticate_request(self, request_kwargs):
+    def authenticate_request(self, request_kwargs: dict[str, Any]) -> None:
         token = self.manager.current()
         request_kwargs.setdefault('headers', {})
         request_kwargs['headers'][self.header] = f'{self.scheme} {token.value}'
 
-    def is_expired(self):
+    def is_expired(self) -> bool:
         """Always ``False``: expiry is the manager's business.
 
         Answering truthfully would make the backend call ``refresh_auth()``
@@ -84,7 +93,7 @@ class ServiceTokenAuth(BaseAuth):
         """
         return False
 
-    def refresh_auth(self):
+    def refresh_auth(self) -> None:
         """Drop the current token. Called when the callee answered 401.
 
         That answer is more authoritative than any expiry claim the token
@@ -93,7 +102,7 @@ class ServiceTokenAuth(BaseAuth):
         self.manager.invalidate()
 
 
-def _resolve(dotted_path):
+def _resolve(dotted_path: str) -> Any:
     """Import ``module.attribute`` from a dotted path."""
     import importlib
 

@@ -30,6 +30,8 @@ issuer's signature is the callee's business to check, and it has the key to do
 it; this side has neither the key nor a reason to.
 """
 
+from __future__ import annotations
+
 import base64
 import binascii
 import json
@@ -37,8 +39,18 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable, Iterable
+from typing import TYPE_CHECKING, Any
 
 from .exceptions import ConfigurationError, SecurityError
+
+if TYPE_CHECKING:
+    from typing import Protocol
+
+    class TokenSource(Protocol):
+        """Anything with a ``fetch()`` that returns the current token."""
+
+        def fetch(self) -> ServiceToken: ...
 
 logger = logging.getLogger('remote_framework.tokens')
 
@@ -48,13 +60,13 @@ logger = logging.getLogger('remote_framework.tokens')
 DEFAULT_LEEWAY = 30.0
 
 
-def _decode_segment(segment):
+def _decode_segment(segment: str) -> bytes:
     """Decode one base64url JWT segment into bytes."""
     padding = '=' * (-len(segment) % 4)
     return base64.urlsafe_b64decode(segment + padding)
 
 
-def claims_of(raw):
+def claims_of(raw: object) -> dict[str, Any] | None:
     """The claims a JWT carries, or ``None`` if ``raw`` is not one.
 
     No signature is checked and none can be: this reads the token this process
@@ -74,7 +86,7 @@ def claims_of(raw):
     return payload if isinstance(payload, dict) else None
 
 
-def _audience_values(claims):
+def _audience_values(claims: dict[str, Any]) -> tuple[str, ...]:
     """``aud`` as a tuple. The claim is a string or a list, per RFC 7519."""
     audience = claims.get('aud')
     if audience is None:
@@ -92,8 +104,16 @@ class ServiceToken:
     __slots__ = ('value', 'expires_at', 'not_before', 'audience', 'issuer',
                  'subject')
 
-    def __init__(self, value, expires_at=None, not_before=None, audience=(),
-                 issuer=None, subject=None):
+    value: str
+    expires_at: float | None
+    not_before: float | None
+    audience: tuple[str, ...]
+    issuer: str | None
+    subject: str | None
+
+    def __init__(self, value: str, expires_at: float | None = None,
+                 not_before: float | None = None, audience: Iterable[str] = (),
+                 issuer: str | None = None, subject: str | None = None) -> None:
         if not value:
             raise ConfigurationError('A service token cannot be empty.')
         self.value = value
@@ -104,7 +124,7 @@ class ServiceToken:
         self.subject = subject
 
     @classmethod
-    def parse(cls, raw, expires_at=None):
+    def parse(cls, raw: str, expires_at: float | None = None) -> ServiceToken:
         """Build a token, reading a JWT's claims when it is one.
 
         An explicit ``expires_at`` wins: an issuer that answered with
@@ -125,19 +145,20 @@ class ServiceToken:
 
     # --- LIFETIME ---
 
-    def expired(self, now=None):
+    def expired(self, now: float | None = None) -> bool:
         """Whether the token is past its expiry. Unknown expiry means no."""
         if self.expires_at is None:
             return False
         return (now if now is not None else time.time()) >= self.expires_at
 
-    def expires_within(self, leeway, now=None):
+    def expires_within(self, leeway: float, now: float | None = None) -> bool:
         """Whether the token is gone, or will be within ``leeway`` seconds."""
         if self.expires_at is None:
             return False
         return (now if now is not None else time.time()) + leeway >= self.expires_at
 
-    def not_yet_valid(self, now=None, leeway=DEFAULT_LEEWAY):
+    def not_yet_valid(self, now: float | None = None,
+                      leeway: float = DEFAULT_LEEWAY) -> bool:
         """Whether ``nbf`` puts this token in the future.
 
         The leeway is deliberate and one-directional: a token issued a moment
@@ -150,11 +171,11 @@ class ServiceToken:
 
     # --- AUDIENCE ---
 
-    def for_audience(self, audience):
+    def for_audience(self, audience: str) -> bool:
         """Whether this token was minted for ``audience``."""
         return audience in self.audience
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         # The value never appears here. A repr ends up in logs and in tracebacks.
         return (f'<ServiceToken audience={self.audience!r} '
                 f'expires_at={self.expires_at!r}>')
@@ -170,14 +191,15 @@ class CallableTokenSource:
     function that returns a string.
     """
 
-    def __init__(self, fetch, name='callable'):
+    def __init__(self, fetch: Callable[[], str | tuple[str, float | None] | ServiceToken],
+                 name: str = 'callable') -> None:
         if not callable(fetch):
             raise ConfigurationError(
                 'A token source must be callable, or a path to a token file.')
         self._fetch = fetch
         self.name = name
 
-    def fetch(self):
+    def fetch(self) -> ServiceToken:
         result = self._fetch()
         if isinstance(result, ServiceToken):
             return result
@@ -200,7 +222,7 @@ class FileTokenSource:
     the expired token forever.
     """
 
-    def __init__(self, path):
+    def __init__(self, path: str | os.PathLike[str]) -> None:
         self.path = os.fspath(path)
         if not os.path.isfile(self.path):
             raise ConfigurationError(
@@ -210,12 +232,15 @@ class FileTokenSource:
             )
         self.name = self.path
 
-    def fetch(self):
+    def fetch(self) -> ServiceToken:
         with open(self.path, encoding='utf-8') as handle:
             return ServiceToken.parse(handle.read())
 
 
-def build_source(source=None, token_file=None):
+def build_source(
+        source: TokenSource | Callable[[], str | tuple[str, float | None] | ServiceToken]
+        | None = None,
+        token_file: str | os.PathLike[str] | None = None) -> TokenSource | None:
     """Resolve the configured token source, or ``None`` when there is none."""
     if source is not None and token_file is not None:
         raise ConfigurationError(
@@ -234,16 +259,17 @@ def build_source(source=None, token_file=None):
 class TokenManager:
     """Holds the current token, and replaces it exactly once at a time."""
 
-    def __init__(self, source, audience=None, leeway=DEFAULT_LEEWAY,
-                 clock=None):
+    def __init__(self, source: TokenSource | None, audience: str | None = None,
+                 leeway: float = DEFAULT_LEEWAY,
+                 clock: Callable[[], float] | None = None) -> None:
         self.source = source
         self.audience = audience
         self.leeway = leeway
         self._clock = clock or time.time
         self._lock = threading.Lock()
-        self._token = None
+        self._token: ServiceToken | None = None
 
-    def current(self):
+    def current(self) -> ServiceToken:
         """The token to send now, fetching or replacing it as needed."""
         token = self._token
 
@@ -274,7 +300,7 @@ class TokenManager:
                 return self._checked(token)
             return self._checked(self._renew(fallback=None))
 
-    def invalidate(self):
+    def invalidate(self) -> None:
         """Forget the current token. The next request fetches a new one.
 
         For a 401: the callee has told us the credential is no good, which is
@@ -285,7 +311,7 @@ class TokenManager:
 
     # --- INTERNALS ---
 
-    def _renew(self, fallback):
+    def _renew(self, fallback: ServiceToken | None) -> ServiceToken:
         if self.source is None:
             raise ConfigurationError(
                 'No token source is configured, so there is no token to send.')
@@ -304,7 +330,7 @@ class TokenManager:
         self._token = token
         return token
 
-    def _checked(self, token):
+    def _checked(self, token: ServiceToken) -> ServiceToken:
         """Refuse to send a token that is not for this destination."""
         if token.not_yet_valid(self._clock(), self.leeway):
             raise SecurityError(

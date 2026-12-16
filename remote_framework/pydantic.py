@@ -33,7 +33,11 @@ A model whose input carries a field the contract does not know is refused, as
 the client refuses it, rather than dropped without a word.
 """
 
+from __future__ import annotations
+
 import typing
+from collections.abc import Sequence
+from typing import Any
 
 try:
     import pydantic
@@ -42,14 +46,14 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "remote_framework.pydantic needs Pydantic 2, which is not installed. Install the "
         "pydantic extra: pip install 'remote-framework[pydantic]'") from error
 
-from .contract import MessageSpec, ResourceSpec, contract_of
+from .contract import FieldSpec, MessageSpec, ResourceSpec, contract_of
 
 PURPOSES = ('read', 'create', 'update')
 
-_MODELS = {}
+_MODELS: dict[tuple[ResourceSpec | MessageSpec, str], type[pydantic.BaseModel]] = {}
 
 
-def model_of(declaration, purpose='read'):
+def model_of(declaration: Any, purpose: str = 'read') -> type[pydantic.BaseModel]:
     """The Pydantic model of a resource or a message, for ``purpose``.
 
     ``declaration`` is a ``Resource`` or a ``Message`` of a contract, a
@@ -72,7 +76,7 @@ def model_of(declaration, purpose='read'):
     return _MODELS[key]
 
 
-def _spec_of(declaration):
+def _spec_of(declaration: Any) -> ResourceSpec | MessageSpec:
     if isinstance(declaration, (ResourceSpec, MessageSpec)):
         return declaration
     resource = getattr(declaration, 'resource', None)
@@ -89,15 +93,15 @@ def _spec_of(declaration):
                         f'of a contract') from None
 
 
-def _message_model(spec):
+def _message_model(spec: MessageSpec) -> type[pydantic.BaseModel]:
     key = (spec, 'message')
     if key not in _MODELS:
         _MODELS[key] = _build(spec.name, spec.fields, 'create')
     return _MODELS[key]
 
 
-def _build(name, fields, purpose):
-    definitions = {spec.name: _definition(spec, purpose) for spec in fields}
+def _build(name: str, fields: Sequence[FieldSpec], purpose: str) -> type[pydantic.BaseModel]:
+    definitions: dict[str, Any] = {spec.name: _definition(spec, purpose) for spec in fields}
     config = pydantic.ConfigDict(
         from_attributes=True,
         # An answer is read, not judged: a field added by a newer service is
@@ -106,14 +110,14 @@ def _build(name, fields, purpose):
     return pydantic.create_model(name, __config__=config, **definitions)
 
 
-def _definition(spec, purpose):
+def _definition(spec: FieldSpec, purpose: str) -> tuple[Any, Any]:
     """``(annotation, FieldInfo)`` for one field of the contract."""
     annotation = _one(spec)
     if spec.many:
-        annotation = list[annotation]
+        annotation = list[annotation]  # type: ignore[valid-type]  # built for pydantic at runtime
     if spec.nullable:
         annotation = typing.Optional[annotation]
-    options = {}
+    options: dict[str, Any] = {}
     if spec.deprecated:
         options['deprecated'] = spec.deprecated
     if purpose == 'read':
@@ -133,13 +137,13 @@ def _definition(spec, purpose):
     return annotation, pydantic.Field(**options)
 
 
-def _one(spec):
+def _one(spec: FieldSpec) -> Any:
     """The annotation of one value of the field, constraints included."""
     if spec.message is not None:
         return _message_model(spec.message)
     if spec.choices:
         return typing.Literal[spec.choices]
-    constraints = {}
+    constraints: dict[str, Any] = {}
     for option in ('ge', 'gt', 'le', 'lt', 'min_length', 'max_length'):
         if getattr(spec, option) is not None:
             constraints[option] = getattr(spec, option)
