@@ -324,6 +324,18 @@ what they are.
 
 ### Changed
 
+- **Breaking for Django users: `remote_framework.RemoteModel` is the model
+  that needs no framework, and the Django model moved to
+  `remote_framework.django`** (ADR-032, the maintainer's decision). Change
+  `from remote_framework import RemoteModel` to
+  `from remote_framework.django import RemoteModel` in a Django project. A
+  class that still imports the old name and has a `Meta` or Django fields is
+  refused when it is declared, with that import in the message; one declared
+  with only `contract=` gives no signal and becomes the core model, which
+  queries and saves the same way but is no Django model (no forms, no admin).
+  `from remote_framework.models import RemoteModel` still gives the Django
+  model until 1.0, with a `DeprecationWarning`; importing the module alone,
+  as Django does when it loads apps, does not warn.
 - **The documentation, README and package description say what the library
   is: framework-agnostic.** They led with Django (first in every list, a
   "Django model" beside the servers in the hero) as if it were the framework
@@ -492,8 +504,8 @@ what they are.
 
 ### Added
 
-- **A `RemoteModel` that needs no web framework**,
-  `remote_framework.remote_model.RemoteModel` (ADR-032, proposed):
+- **A `RemoteModel` that needs no web framework**, now
+  `remote_framework.RemoteModel` (ADR-032):
   `class Stock(RemoteModel, contract=Inventory.Stock)` is a record of the
   declaration that saves and acts on itself in FastAPI, Flask or a script.
   `save()` sends only the fields that changed, as a `PATCH`, and nothing when
@@ -505,8 +517,7 @@ what they are.
   client's backend: `client(Inventory).Stock.get(pk).save()` works. They
   still equal a record of the declaration with the same values, and a pickle
   carries them as one. `fake()` used as a context attaches to these models
-  too. `from remote_framework import RemoteModel` is unchanged: it is still
-  the Django model.
+  too.
 - **Pydantic models generated from a contract**, `remote_framework.pydantic`
   (the `pydantic` extra): `model_of(Inventory.Stock)` for an answer,
   `purpose='create'` for what a create carries and `purpose='update'` for a

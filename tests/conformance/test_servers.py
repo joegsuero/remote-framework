@@ -27,8 +27,8 @@ from django.urls import include, path
 
 from remote_framework import Field, Message, Resource, action, service
 from remote_framework.asgi import asgi_app
+from remote_framework.django import RemoteModel
 from remote_framework.handler import InvalidInput, MemoryStore, ResourceHandler
-from remote_framework.models import RemoteModel
 from remote_framework.server import DjangoStore, serve
 from remote_framework.testing import fake
 from remote_framework.wsgi import wsgi_app

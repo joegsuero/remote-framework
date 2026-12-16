@@ -50,7 +50,6 @@ UNDOCUMENTED = {
     'remote_framework/backends/auth/token.py',
     'remote_framework/backends/base.py',
     'remote_framework/manager.py',
-    'remote_framework/models.py',
     'remote_framework/query.py',
     'remote_framework/utils/__init__.py',
 }

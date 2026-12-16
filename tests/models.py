@@ -3,7 +3,7 @@ Shared models and sample data for remote_framework tests.
 """
 from django.db import models
 
-from remote_framework.models import RemoteModel
+from remote_framework.django import RemoteModel
 
 
 class FakeProduct(RemoteModel):

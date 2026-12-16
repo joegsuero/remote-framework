@@ -135,7 +135,7 @@ with it.
 | *(none)* | any Python service | the contract, the client, a `RemoteModel` that saves itself, `wsgi_app`, `asgi_app`, `fake()`, `remote doctor` |
 | `fastapi` | a FastAPI service | `contract_router`, `remote_client`, `signed()` for `Depends` |
 | `pydantic` | a service validating with Pydantic | `model_of()`: Pydantic models generated from the contract |
-| `django` | a Django project | `RemoteModel`, its manager, the Django middlewares |
+| `django` | a Django project | the Django `RemoteModel` (`remote_framework.django`), its manager, the Django middlewares |
 | `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
 | `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
 | `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |
@@ -960,20 +960,21 @@ and `{"status": "ok"}`), for liveness and readiness probes. gRPC doors answer
 
 # Calling a service
 
-Three ways to call a service, all from the same contract:
+Four ways to call a service, all from the same contract:
 
 | | Use it when | Framework |
 |:--|:--|:--|
 | `client(Catalog)` | Any Python process: a FastAPI, Flask or Django service, a worker, a script | none |
 | `client(Catalog, asynchronous=True)` | Async code: FastAPI, Starlette, any asyncio program | none |
-| `class Product(RemoteModel, contract=Catalog.Product)` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
+| `class Product(RemoteModel, contract=Catalog.Product)` | Any Python process that wants records that save themselves | none |
+| The same, with `RemoteModel` from `remote_framework.django` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
 
 The client is the way to call a service; the Django model is an adapter on
 top of it for Django's own idioms. In FastAPI, `Depends(remote_client(Catalog))`
 hands a route its client; in Flask, `remote_client(Catalog)` from
 `remote_framework.flask` gives a view the app's client.
 
-All three check a query, a write and an action's parameters against the
+All four check a query, a write and an action's parameters against the
 contract **before** sending, and go through the same policy: retries,
 deadline, breaker, signing, TLS.
 
@@ -1083,7 +1084,7 @@ FastAPI, take one per request with `Depends(remote_client(Catalog))`.
 ## A Django model from the contract
 
 ```python
-from remote_framework.models import RemoteModel
+from remote_framework.django import RemoteModel
 
 class Stock(RemoteModel, contract=Inventory.Stock):
     class Meta:
@@ -1124,7 +1125,7 @@ do not publish a contract. Prefer `contract=` whenever there is one.
 ## A record that saves itself, without Django
 
 ```python
-from remote_framework.remote_model import RemoteModel
+from remote_framework import RemoteModel
 
 class Stock(RemoteModel, contract=Inventory.Stock):
     def free(self):
@@ -1167,8 +1168,10 @@ Know these before relying on it:
 - A field or an action named like a model attribute (`save`, `objects`,
   `pk`...) is refused when the class is declared. The client then answers
   plain records for that resource.
-- Until 1.0, `from remote_framework import RemoteModel` is still the Django
-  model. This one is imported from `remote_framework.remote_model`.
+- The Django model is `remote_framework.django.RemoteModel`. Its old address,
+  `remote_framework.models`, still works until 1.0 and warns. A class written
+  for the Django model but importing this one (a `Meta`, or Django fields) is
+  refused when it is declared, with the import to change.
 
 ### Pydantic models from the contract
 
@@ -2186,7 +2189,8 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
-| `remote_framework.models` | `RemoteModel` (`django` extra) |
+| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
+| `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
 | `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (WSGI) |
@@ -2260,7 +2264,8 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
 | Call from async code | `client(Service, asynchronous=True)`, `await ...aget()`, `async for` | [Calling](calling.md#async) |
-| A Django model of a remote resource | `class X(RemoteModel, contract=Service.Resource)` | [Calling](calling.md#a-django-model-from-the-contract) |
+| A record that saves itself | `class X(RemoteModel, contract=Service.Resource)`, `from remote_framework import RemoteModel` | [Calling](calling.md#a-record-that-saves-itself-without-django) |
+| A Django model of a remote resource | the same, `from remote_framework.django import RemoteModel` | [Calling](calling.md#a-django-model-from-the-contract) |
 | Bound the time of a request | `with deadline(seconds):` | [Calling](calling.md#deadlines) |
 | Calls in threads or Celery | `fan_out(...)`, `capture()` / `restore()` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
@@ -2288,6 +2293,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | `'<id>' is not among the callers the contract of <Resource>.<op> allows` | A 403: authenticated, not named | Add the caller to `callers=` if it should be allowed, which is a contract change; never use another service's key |
 | `callers names who may call some operations, not <op>` | A `callers={...}` mapping leaves an operation out | Name it, with the callers that may call it |
 | `... cannot be the remote model of ...` | A `RemoteModel(contract=...)` body contradicts the contract | Remove the field or attribute named; keep `Meta` and methods |
+| `... so it is a Django model, and remote_framework.RemoteModel is now ...` | A Django model (a `Meta` or Django fields) imports the model that needs no framework | `from remote_framework.django import RemoteModel` |
 
 ## Checking your work
 

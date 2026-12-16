@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="e50ad6c52e32d3422fa24c56c6b524b842df186b50887c3195880e2e7e79d6cb">
+<meta name="docs-source-digest" content="f95a14c6a304202be7c0d83f3a6839ec35bbb5ea4cbbd5fccbadf490ae139bf4">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -629,7 +629,7 @@ with it.</p>
 <tr>
 <td style="text-align: left;"><code>django</code></td>
 <td style="text-align: left;">a Django project</td>
-<td style="text-align: left;"><code>RemoteModel</code>, its manager, the Django middlewares</td>
+<td style="text-align: left;">the Django <code>RemoteModel</code> (<code>remote_framework.django</code>), its manager, the Django middlewares</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>server</code></td>
@@ -1640,7 +1640,7 @@ is per process; behind several workers pass a shared one
 <p>Every HTTP door answers <code>GET &lt;mount&gt;/_health</code> without authentication (<code>200</code>
 and <code>{"status": "ok"}</code>), for liveness and readiness probes. gRPC doors answer
 <code>grpc.health.v1.Health/Check</code>.</p></section><section class="doc" data-page="calling"><a class="raw" href="md/calling.md">Markdown</a><h1 id="calling">Calling a service</h1>
-<p>Three ways to call a service, all from the same contract:</p>
+<p>Four ways to call a service, all from the same contract:</p>
 <div class="scroll"><table>
 <thead>
 <tr>
@@ -1662,6 +1662,11 @@ and <code>{"status": "ok"}</code>), for liveness and readiness probes. gRPC door
 </tr>
 <tr>
 <td style="text-align: left;"><code>class Product(RemoteModel, contract=Catalog.Product)</code></td>
+<td style="text-align: left;">Any Python process that wants records that save themselves</td>
+<td style="text-align: left;">none</td>
+</tr>
+<tr>
+<td style="text-align: left;">The same, with <code>RemoteModel</code> from <code>remote_framework.django</code></td>
 <td style="text-align: left;">The calling service is a Django project and wants a model: forms, the admin</td>
 <td style="text-align: left;">Django (<code>django</code> extra)</td>
 </tr>
@@ -1671,7 +1676,7 @@ and <code>{"status": "ok"}</code>), for liveness and readiness probes. gRPC door
 top of it for Django&rsquo;s own idioms. In FastAPI, <code>Depends(remote_client(Catalog))</code>
 hands a route its client; in Flask, <code>remote_client(Catalog)</code> from
 <code>remote_framework.flask</code> gives a view the app&rsquo;s client.</p>
-<p>All three check a query, a write and an action&rsquo;s parameters against the
+<p>All four check a query, a write and an action&rsquo;s parameters against the
 contract <strong>before</strong> sending, and go through the same policy: retries,
 deadline, breaker, signing, TLS.</p>
 <h2 id="calling-configure-where-the-service-is">Configure where the service is</h2>
@@ -1761,7 +1766,7 @@ answer instead of running the write again. Actions declared
 synchronous call (<code>AsyncOnly</code>) instead of blocking the event loop. In
 FastAPI, take one per request with <code>Depends(remote_client(Catalog))</code>.</p>
 <h2 id="calling-a-django-model-from-the-contract">A Django model from the contract</h2>
-<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.models</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteModel</span>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.django</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteModel</span>
 
 <span class="k">class</span><span class="w"> </span><span class="nc">Stock</span><span class="p">(</span><span class="n">RemoteModel</span><span class="p">,</span> <span class="n">contract</span><span class="o">=</span><span class="n">Inventory</span><span class="o">.</span><span class="n">Stock</span><span class="p">):</span>
     <span class="k">class</span><span class="w"> </span><span class="nc">Meta</span><span class="p">:</span>
@@ -1797,7 +1802,7 @@ module is imported: it could only contradict the contract.</p>
 <code>remote_endpoint</code> and <code>pk_field</code>) still works over HTTP, for services that
 do not publish a contract. Prefer <code>contract=</code> whenever there is one.</p>
 <h2 id="calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</h2>
-<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.remote_model</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteModel</span>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteModel</span>
 
 <span class="k">class</span><span class="w"> </span><span class="nc">Stock</span><span class="p">(</span><span class="n">RemoteModel</span><span class="p">,</span> <span class="n">contract</span><span class="o">=</span><span class="n">Inventory</span><span class="o">.</span><span class="n">Stock</span><span class="p">):</span>
     <span class="k">def</span><span class="w"> </span><span class="nf">free</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
@@ -1838,8 +1843,10 @@ the same values, and a pickle carries them across as one.</p>
 <li>A field or an action named like a model attribute (<code>save</code>, <code>objects</code>,
   <code>pk</code>&hellip;) is refused when the class is declared. The client then answers
   plain records for that resource.</li>
-<li>Until 1.0, <code>from remote_framework import RemoteModel</code> is still the Django
-  model. This one is imported from <code>remote_framework.remote_model</code>.</li>
+<li>The Django model is <code>remote_framework.django.RemoteModel</code>. Its old address,
+  <code>remote_framework.models</code>, still works until 1.0 and warns. A class written
+  for the Django model but importing this one (a <code>Meta</code>, or Django fields) is
+  refused when it is declared, with the import to change.</li>
 </ul>
 <h3 id="calling-pydantic-models-from-the-contract">Pydantic models from the contract</h3>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">model_of</span>
@@ -3347,8 +3354,12 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <td style="text-align: left;"><code>fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)</code></td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>remote_framework.models</code></td>
-<td style="text-align: left;"><code>RemoteModel</code> (<code>django</code> extra)</td>
+<td style="text-align: left;"><code>remote_framework.django</code></td>
+<td style="text-align: left;"><code>RemoteModel</code>, <code>RemoteManager</code>: the Django model (<code>django</code> extra). <code>remote_framework.models</code> still gives the model until 1.0, with a <code>DeprecationWarning</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.pydantic</code></td>
+<td style="text-align: left;"><code>model_of(declaration, purpose='read')</code>, <code>purpose</code> one of <code>read</code>, <code>create</code>, <code>update</code> (<code>pydantic</code> extra)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.server</code></td>
@@ -3532,8 +3543,13 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;"><a href="#calling-async">Calling</a></td>
 </tr>
 <tr>
+<td style="text-align: left;">A record that saves itself</td>
+<td style="text-align: left;"><code>class X(RemoteModel, contract=Service.Resource)</code>, <code>from remote_framework import RemoteModel</code></td>
+<td style="text-align: left;"><a href="#calling-a-record-that-saves-itself-without-django">Calling</a></td>
+</tr>
+<tr>
 <td style="text-align: left;">A Django model of a remote resource</td>
-<td style="text-align: left;"><code>class X(RemoteModel, contract=Service.Resource)</code></td>
+<td style="text-align: left;">the same, <code>from remote_framework.django import RemoteModel</code></td>
 <td style="text-align: left;"><a href="#calling-a-django-model-from-the-contract">Calling</a></td>
 </tr>
 <tr>
@@ -3657,6 +3673,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;"><code>... cannot be the remote model of ...</code></td>
 <td style="text-align: left;">A <code>RemoteModel(contract=...)</code> body contradicts the contract</td>
 <td style="text-align: left;">Remove the field or attribute named; keep <code>Meta</code> and methods</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>... so it is a Django model, and remote_framework.RemoteModel is now ...</code></td>
+<td style="text-align: left;">A Django model (a <code>Meta</code> or Django fields) imports the model that needs no framework</td>
+<td style="text-align: left;"><code>from remote_framework.django import RemoteModel</code></td>
 </tr>
 </tbody>
 </table></div>

@@ -3,7 +3,7 @@ import responses
 from django.db import models
 from django.test import override_settings
 
-from remote_framework.models import RemoteModel
+from remote_framework.django import RemoteModel
 from tests.models import FakeProduct, RemoteUser
 
 BASE = 'https://catalog.test/api'

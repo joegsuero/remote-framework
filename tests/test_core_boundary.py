@@ -103,7 +103,10 @@ NOT_YET_CORE = {
 #: Modules that are Django by nature and will live in the Django adapter.
 DJANGO = {
     'remote_framework.manager',      # a models.Manager
-    'remote_framework.models',       # a models.Model
+    'remote_framework.django',       # the Django adapter's package
+    'remote_framework.django.models',  # a models.Model
+    # The Django model's old address, which warns until 1.0 (ADR-032).
+    'remote_framework.models',
     'remote_framework.model_fields',  # the Django field of each contract field
     'remote_framework.mixins',       # a DRF ViewSet mixin
     'remote_framework.server',       # serve(): DRF views over querysets

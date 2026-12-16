@@ -1,19 +1,20 @@
 # Calling a service
 
-Three ways to call a service, all from the same contract:
+Four ways to call a service, all from the same contract:
 
 | | Use it when | Framework |
 |:--|:--|:--|
 | `client(Catalog)` | Any Python process: a FastAPI, Flask or Django service, a worker, a script | none |
 | `client(Catalog, asynchronous=True)` | Async code: FastAPI, Starlette, any asyncio program | none |
-| `class Product(RemoteModel, contract=Catalog.Product)` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
+| `class Product(RemoteModel, contract=Catalog.Product)` | Any Python process that wants records that save themselves | none |
+| The same, with `RemoteModel` from `remote_framework.django` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
 
 The client is the way to call a service; the Django model is an adapter on
 top of it for Django's own idioms. In FastAPI, `Depends(remote_client(Catalog))`
 hands a route its client; in Flask, `remote_client(Catalog)` from
 `remote_framework.flask` gives a view the app's client.
 
-All three check a query, a write and an action's parameters against the
+All four check a query, a write and an action's parameters against the
 contract **before** sending, and go through the same policy: retries,
 deadline, breaker, signing, TLS.
 
@@ -123,7 +124,7 @@ FastAPI, take one per request with `Depends(remote_client(Catalog))`.
 ## A Django model from the contract
 
 ```python
-from remote_framework.models import RemoteModel
+from remote_framework.django import RemoteModel
 
 class Stock(RemoteModel, contract=Inventory.Stock):
     class Meta:
@@ -164,7 +165,7 @@ do not publish a contract. Prefer `contract=` whenever there is one.
 ## A record that saves itself, without Django
 
 ```python
-from remote_framework.remote_model import RemoteModel
+from remote_framework import RemoteModel
 
 class Stock(RemoteModel, contract=Inventory.Stock):
     def free(self):
@@ -207,8 +208,10 @@ Know these before relying on it:
 - A field or an action named like a model attribute (`save`, `objects`,
   `pk`...) is refused when the class is declared. The client then answers
   plain records for that resource.
-- Until 1.0, `from remote_framework import RemoteModel` is still the Django
-  model. This one is imported from `remote_framework.remote_model`.
+- The Django model is `remote_framework.django.RemoteModel`. Its old address,
+  `remote_framework.models`, still works until 1.0 and warns. A class written
+  for the Django model but importing this one (a `Meta`, or Django fields) is
+  refused when it is declared, with the import to change.
 
 ### Pydantic models from the contract
 

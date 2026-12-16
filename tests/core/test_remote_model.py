@@ -99,6 +99,24 @@ class TestDeclaring:
         assert existencia.libre() == 10
         assert repr(existencia) == "<Existencia sku='eje-8'>"
 
+    def test_it_is_the_package_remote_model(self):
+        import remote_framework
+
+        assert remote_framework.RemoteModel is RemoteModel
+
+    @pytest.mark.parametrize('body', [
+        {'Meta': type('Meta', (), {'managed': False})},
+        {'nombre': type('CharField', (), {'contribute_to_class': lambda *a: None})()},
+    ], ids=['a Meta', 'a Django field'])
+    def test_a_body_written_for_the_django_model_says_where_it_went(self, body):
+        # Until ADR-032 remote_framework.RemoteModel was the Django model; code
+        # written for it must fail at the class, naming the import to change.
+        with pytest.raises(TypeError, match='from remote_framework.django import RemoteModel'):
+            type('Producto', (RemoteModel,), dict(body))
+        with pytest.raises(TypeError, match='from remote_framework.django import RemoteModel'):
+            RemoteModel.__class__('Producto', (RemoteModel,), dict(body),
+                                  contract=Almacen.Existencia)
+
     def test_contract_takes_a_resource_declared_in_a_service(self):
         class Suelta(Resource):
             id: int = Field(pk=True)

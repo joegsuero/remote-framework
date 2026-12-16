@@ -2,7 +2,7 @@
 
 ::
 
-    from remote_framework.remote_model import RemoteModel
+    from remote_framework import RemoteModel
 
     class Existencia(RemoteModel, contract=Inventario.Existencia):
         def libre(self):                       # methods of your own
@@ -32,8 +32,9 @@ What a model adds to a plain record of the declaration:
 - ``asave()``, ``adelete()``, ``arefresh()`` and ``a<action>()``, awaited, on an
   asynchronous backend.
 
-``remote_framework.models.RemoteModel`` is the Django adapter, for forms and
-the admin. This one needs no framework at all.
+``remote_framework.RemoteModel`` is this one, and needs no framework at all.
+The Django adapter, for forms and the admin, is
+``remote_framework.django.RemoteModel`` (ADR-032).
 """
 
 import copy
@@ -135,6 +136,25 @@ def _awaited_action_method(name):
     return act
 
 
+def _refuse_django_body(name, attrs):
+    """Stop a Django model written against ``remote_framework.RemoteModel``.
+
+    Until ADR-032 that name was the Django model. A class body with a ``Meta``
+    or a Django field means code written for it: without this it would become
+    a plain base, or a model with no admin and no forms, and fail somewhere
+    far from the import that has to change.
+    """
+    django_fields = sorted(attr for attr, value in attrs.items()
+                           if hasattr(value, 'contribute_to_class'))
+    if 'Meta' not in attrs and not django_fields:
+        return
+    found = f'Django fields ({", ".join(django_fields)})' if django_fields else 'a Meta'
+    raise TypeError(
+        f'{name} has {found}, so it is a Django model, and '
+        'remote_framework.RemoteModel is now the model that needs no framework. '
+        'Import the Django one with "from remote_framework.django import RemoteModel".')
+
+
 class RemoteModelMeta(type):
     """The metaclass of :class:`RemoteModel`: ``contract=`` becomes the model.
 
@@ -145,6 +165,7 @@ class RemoteModelMeta(type):
     """
 
     def __new__(mcs, name, bases, attrs, contract=None, _binding=None):
+        _refuse_django_body(name, attrs)
         inherited = next((base.resource for base in bases
                           if isinstance(base, RemoteModelMeta) and base.resource is not None),
                          None)
