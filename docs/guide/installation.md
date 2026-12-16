@@ -24,6 +24,7 @@ with it.
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |
 | `otel` | services sending telemetry | the OpenTelemetry sink |
 | `aws` | services reading AWS Secrets Manager | `AWSSecret` |
+| `toml` | services on Python 3.9 or 3.10 reading a `remote.toml` | `tomli`, for `FileSource`; 3.11 and later read TOML themselves |
 
 Combine them as usual:
 

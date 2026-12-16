@@ -94,6 +94,9 @@ otel = ["opentelemetry-api>=1.20"]
 aws = ["boto3>=1.26"]
 # Nonces and idempotency keys shared by every worker (remote_framework.redis).
 redis = ["redis>=5.0"]
+# Read settings from a TOML file (remote_framework.config.FileSource). Python
+# 3.11 and later read TOML themselves; before it, tomli does.
+toml = ["tomli>=1.1; python_version < '3.11'"]
 test = [
     "pytest>=7.0",
     "pytest-django>=4.5.2",

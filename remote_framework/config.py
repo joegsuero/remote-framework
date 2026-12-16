@@ -4,8 +4,10 @@ The core of the library must not require Django. This module exposes a single
 ``SETTINGS`` object that resolves values in this order:
 
 1. Django's ``settings`` module, when Django is installed *and* configured.
-2. The agnostic defaults declared on :class:`RemoteSettings`.
-3. The ``default`` passed to :meth:`get_value`.
+2. What :func:`configure` set, from its sources: a TOML file, the
+   environment, Flask's ``app.config``, keyword arguments (ADR-033).
+3. The agnostic defaults declared on :class:`RemoteSettings`.
+4. The ``default`` passed to :meth:`get_value`.
 
 Resolution happens on every access, not at import time, so importing
 ``remote_framework`` before ``django.setup()`` -- or changing settings inside a
@@ -15,7 +17,7 @@ test with ``override_settings`` -- behaves as a caller would expect.
 import typing as t
 
 from .exceptions import ConfigurationError
-from .secret import reveal
+from .secret import EnvSecret, FileSecret, reveal
 
 _UNSET = object()
 
@@ -161,6 +163,9 @@ class RemoteSettings:
         left requests unsigned without a word, while a misspelt key in
         ``REMOTE_SERVICES`` was already an error (HALLAZGOS H-01).
         """
+        #: {setting name: label of the source that set it}, filled by
+        #: configure(). Lower-case, so it is never taken for a setting.
+        self._origins = {}
         for key, value in kwargs.items():
             check_setting_name(key)
             setattr(self, key, value)
@@ -183,6 +188,14 @@ class RemoteSettings:
         if hasattr(self, setting_name):
             return getattr(self, setting_name)
         return default
+
+    def origin(self, setting_name):
+        """The label of the source that set ``setting_name``, or ``None``."""
+        return self._origins.get(setting_name)
+
+    def sources(self):
+        """The label of every source a value came from, in the order read."""
+        return list(dict.fromkeys(self._origins.values()))
 
 
 #: Settings the library reads with a default given where they are read, so
@@ -219,19 +232,28 @@ def check_setting_name(name):
 AGNOSTIC_SETTINGS = RemoteSettings()
 
 
-def configure(from_env=False, environ=None, **settings):
+def configure(*sources, from_env=False, environ=None, **settings):
     """Configure the library in a process without Django settings.
 
     FastAPI, Flask, a worker, a script::
 
+        configure(FileSource('remote.toml'), from_env=True)
         configure(REMOTE_MODEL_SECURITY_PROFILE='internal',
                   REMOTE_SERVICES={'catalogo': {'url': ..., 'signing_key': ...}})
 
-    ``from_env=True`` reads first every setting present in the environment
-    (``environ``, by default ``os.environ``) -- see :func:`settings_from_env`
-    -- and the keyword arguments win over it. Unknown names and bad
-    ``REMOTE_SERVICES`` sections are refused here, at startup, rather than on
-    the first request. Values are added to what is configured already.
+    Each positional argument is a :class:`Source`, read once, here. Later
+    ones win over earlier ones; ``from_env=True`` reads the environment
+    (``environ``, by default ``os.environ``) after them, and the keyword
+    arguments win over everything -- the usual order of a file, the
+    environment and the code. A setting is replaced whole: a
+    ``REMOTE_SERVICES`` from the environment replaces the file's, it is not
+    merged into it.
+
+    Every source is read, and every name and ``REMOTE_SERVICES`` section
+    checked, before anything is set: a misspelt name in the environment
+    refuses to start rather than leaving half a configuration in force. Values
+    are added to what is configured already, and each remembers which source
+    set it, which is what ``remote doctor`` reports.
 
     With Django settings configured this refuses: Django's settings are read
     first, so values given here would be shadowed by any it also defines.
@@ -240,22 +262,54 @@ def configure(from_env=False, environ=None, **settings):
         raise ConfigurationError(
             'Django settings are configured in this process, and they are read '
             'before anything configure() sets: put these in settings.py instead.')
-    values = settings_from_env(environ) if from_env else {}
-    values.update(settings)
-    for name in values:
-        check_setting_name(name)
+    for source in sources:
+        if not callable(getattr(source, 'read', None)):
+            raise TypeError(
+                f'configure() takes sources as positional arguments -- '
+                f'FileSource, EnvironmentSource, or an object with read() -- '
+                f'and settings as keyword arguments; got '
+                f'{type(source).__name__}.')
+    chain = list(sources)
+    if from_env:
+        chain.append(EnvironmentSource(environ))
+    if settings:
+        chain.append(_Arguments(settings))
+
+    values, origins = {}, {}
+    for source in chain:
+        label = source_label(source)
+        found = source.read()
+        if not isinstance(found, dict):
+            raise ConfigurationError(
+                f'{label}: read() returned {type(found).__name__}, not a dict '
+                f'of {{setting name: value}}.')
+        for name in found:
+            try:
+                check_setting_name(name)
+            except ConfigurationError as error:
+                raise ConfigurationError(_from(label, error)) from None
+        values.update(found)
+        origins.update(dict.fromkeys(found, label))
+
     services = values.get('REMOTE_SERVICES')
     if services is not None:
+        label = origins['REMOTE_SERVICES']
         if not isinstance(services, dict):
-            raise ConfigurationError(
+            raise ConfigurationError(_from(label, (
                 f'REMOTE_SERVICES must be a dict of {{service name: settings}}, '
-                f'not {type(services).__name__}')
+                f'not {type(services).__name__}')))
         problems = [p for name, section in services.items()
                     for p in service_section_problems(name, section)]
         if problems:
-            raise ConfigurationError('; '.join(problems))
+            raise ConfigurationError(_from(label, '; '.join(problems)))
     for name, value in values.items():
         setattr(AGNOSTIC_SETTINGS, name, value)
+    AGNOSTIC_SETTINGS._origins.update(origins)
+
+
+def _from(label, error):
+    """An error, prefixed with the source it came from unless that is the call itself."""
+    return str(error) if label == _Arguments.label else f'{label}: {error}'
 
 
 def settings_from_env(environ=None):
@@ -297,6 +351,209 @@ def settings_from_env(environ=None):
     return found
 
 
+# --- WHERE SETTINGS COME FROM (ADR-033) ---------------------------------------
+
+class Source:
+    """A place settings are read from: a file, the environment, a mapping.
+
+    :func:`configure` calls :meth:`read` once, at startup, and checks what it
+    returns before setting anything. A value is not looked up again on every
+    request: a setting that changes under a running process is a process
+    whose behaviour nobody can reproduce. Secrets are the exception, and they
+    already have their own mechanism (:mod:`remote_framework.secret`).
+
+    Subclass it for a store of your own -- Consul, a parameter service --
+    and return ``{setting name: value}`` from :meth:`read`, with the names the
+    library reads (``REMOTE_MODEL_TIMEOUT``, ``REMOTE_SERVICES``). Any object
+    with a ``read()`` and a ``label`` will do.
+    """
+
+    #: Names the source in ``remote doctor`` and in errors. Never a value.
+    label = 'source'
+
+    def read(self):
+        """``{setting name: value}``. Called once, by :func:`configure`."""
+        raise NotImplementedError
+
+    def __repr__(self):
+        return f'<{type(self).__name__} {self.label}>'
+
+
+def source_label(source):
+    """What a source is called in a report or an error."""
+    return getattr(source, 'label', None) or type(source).__name__
+
+
+class _Arguments(Source):
+    """The keyword arguments of a :func:`configure` call."""
+
+    label = 'configure()'
+
+    def __init__(self, values):
+        self.values = dict(values)
+
+    def read(self):
+        return dict(self.values)
+
+
+class EnvironmentSource(Source):
+    """Every setting present in the environment, under its own name.
+
+    Parsed as :func:`settings_from_env` describes. A misspelt variable cannot
+    be caught -- the environment holds everything else too -- so ``remote
+    doctor --env`` is how to see what was read.
+    """
+
+    label = 'environment'
+
+    def __init__(self, environ=None):
+        self.environ = environ
+
+    def read(self):
+        return settings_from_env(self.environ)
+
+
+class MappingSource(Source):
+    """The library's settings out of a mapping that holds others too.
+
+    Flask's ``app.config`` is the case: every ``REMOTE_MODEL_*`` key and
+    ``REMOTE_SERVICES`` are taken, everything else is the application's.
+    """
+
+    def __init__(self, mapping, label='mapping'):
+        self.mapping = mapping
+        self.label = label
+
+    def read(self):
+        return {name: value for name, value in self.mapping.items()
+                if name == 'REMOTE_SERVICES' or name.startswith('REMOTE_MODEL_')}
+
+
+class FileSource(Source):
+    """Settings from a TOML file: ``remote.toml``, or ``pyproject.toml``.
+
+    Keys are the settings' own names, at the top of the file -- or under
+    ``[tool.remote_framework]`` when the file is a ``pyproject.toml``::
+
+        REMOTE_MODEL_SECURITY_PROFILE = "internal"
+
+        [REMOTE_SERVICES.catalogo]
+        url = "https://catalogo.internal/api"
+        signing_key = { env = "CATALOGO_SIGNING_KEY" }
+
+    A file is committed, so a secret in it is in the repository. Where the
+    library expects one -- a signing key, a token, a password, a Redis URL --
+    ``{ env = "NAME" }`` and ``{ file = "/path" }`` are written as references
+    (:class:`~remote_framework.secret.EnvSecret`, ``FileSecret``) and read the
+    way any reference is. Vault and AWS references are built in Python, with
+    :func:`configure`.
+
+    Reading TOML needs Python 3.11, or ``tomli`` before it
+    (``pip install "remote-framework[toml]"``).
+    """
+
+    def __init__(self, path):
+        import os
+        self.path = os.fspath(path)
+        self.label = self.path
+
+    def read(self):
+        import os
+        toml = _toml_reader(self.path)
+        try:
+            with open(self.path, 'rb') as handle:
+                data = toml.load(handle)
+        except FileNotFoundError:
+            raise ConfigurationError(
+                f'{self.path}: no such file (working directory {os.getcwd()}). '
+                f'Starting on the defaults instead would run with whatever '
+                f'security profile and services the defaults say.') from None
+        except OSError as error:
+            raise ConfigurationError(f'{self.path}: could not be read ({error}).') from None
+        except ValueError as error:  # tomllib.TOMLDecodeError
+            raise ConfigurationError(f'{self.path} is not valid TOML: {error}') from None
+        if os.path.basename(self.path) == 'pyproject.toml':
+            tool = data.get('tool')
+            data = tool.get('remote_framework') if isinstance(tool, dict) else None
+            if not isinstance(data, dict):
+                raise ConfigurationError(
+                    f'{self.path} has no [tool.remote_framework] table: in a '
+                    f'pyproject.toml the settings go under it, so that they '
+                    f'cannot be confused with another tool\'s.')
+        return {name: _references(name, value, f'{self.label}: {name}')
+                for name, value in data.items()}
+
+
+def _toml_reader(path):
+    try:
+        import tomllib
+    except ImportError:  # Python < 3.11
+        try:
+            import tomli as tomllib
+        except ImportError:
+            raise ConfigurationError(
+                f'Reading {path} needs Python 3.11 or later, or the tomli '
+                f'package: pip install "remote-framework[toml]".') from None
+    return tomllib
+
+
+#: Settings that hold key material: a value, or for REMOTE_MODEL_SIGNING_KEYS
+#: a mapping of them. ``remote doctor`` audits these; a TOML file may write
+#: them as references.
+SECRET_SETTINGS = (
+    'REMOTE_MODEL_SIGNING_KEY',
+    'REMOTE_MODEL_SIGNING_KEYS',
+    'REMOTE_MODEL_API_TOKEN',
+    'REMOTE_MODEL_BASIC_PASSWORD',
+    'REMOTE_MODEL_JWT_SECRET_KEY',
+    'REMOTE_MODEL_OAUTH_CLIENT_SECRET',
+)
+
+#: Keys of REMOTE_MODEL_AUTH_CONFIG that are credentials, not options.
+SECRET_AUTH_KEYS = ('token', 'password', 'secret_key', 'client_secret',
+                    'access_token', 'refresh_token')
+
+_REFERENCE_KINDS = {'env': EnvSecret, 'file': FileSecret}
+
+
+def _references(name, value, where):
+    """``value`` with every ``{env = ...}``/``{file = ...}`` where a secret goes made a reference.
+
+    Only there. ``{env = "X"}`` anywhere else is left as the table it is, so a
+    key id or a service that happens to be called ``env`` is never read as a
+    pointer to a variable.
+    """
+    if name == 'REMOTE_MODEL_SIGNING_KEYS' and isinstance(value, dict):
+        return {key: _secret(item, f"{where}['{key}']") for key, item in value.items()}
+    if name in SECRET_SETTINGS or name == 'REMOTE_MODEL_REDIS_URL':
+        return _secret(value, where)
+    if name == 'REMOTE_MODEL_AUTH_CONFIG' and isinstance(value, dict):
+        return {key: _secret(item, f"{where}['{key}']") if key in SECRET_AUTH_KEYS else item
+                for key, item in value.items()}
+    if name == 'REMOTE_SERVICES' and isinstance(value, dict):
+        return {service: ({key: _references(setting_name(key), item,
+                                            f'{where}.{service}.{key}')
+                           for key, item in section.items()}
+                          if isinstance(section, dict) else section)
+                for service, section in value.items()}
+    return value
+
+
+def _secret(value, where):
+    if not isinstance(value, dict):
+        return value
+    if len(value) == 1:
+        (kind, target), = value.items()
+        if kind in _REFERENCE_KINDS and isinstance(target, str) and target:
+            return _REFERENCE_KINDS[kind](target)
+    # Keys only: a mistyped reference may well hold the secret itself.
+    raise ConfigurationError(
+        f'{where}: a secret is written as {{ env = "VARIABLE" }} or '
+        f'{{ file = "/path" }}, or as a plain string; this is a table with the '
+        f'keys {sorted(value)}. Vault and AWS references are built in Python, '
+        f'with configure().')
+
+
 def _get_django_settings():
     """Return Django's configured settings object, or ``None`` when unavailable."""
     try:
@@ -312,6 +569,10 @@ def _get_django_settings():
         return None
 
     return django_settings
+
+
+#: How :meth:`LazySettings.origin` names a value read from Django's settings.
+DJANGO_LABEL = 'Django settings'
 
 
 class LazySettings:
@@ -333,6 +594,24 @@ class LazySettings:
             if value is not _UNSET:
                 return value
         return AGNOSTIC_SETTINGS.get_raw(setting_name, default)
+
+    def origin(self, setting_name):
+        """Where the value in force came from, for ``remote doctor``.
+
+        ``'Django settings'``, the label of the source :func:`configure` read
+        it from (a file's path, ``'environment'``, ``'configure()'``), or
+        ``None`` when it is the library's default.
+        """
+        django_settings = _get_django_settings()
+        if django_settings is not None:
+            if getattr(django_settings, setting_name, _UNSET) is not _UNSET:
+                return DJANGO_LABEL
+        return AGNOSTIC_SETTINGS.origin(setting_name)
+
+    def sources(self):
+        """The label of every source a value in force came from, in the order read."""
+        found = [DJANGO_LABEL] if _get_django_settings() is not None else []
+        return found + AGNOSTIC_SETTINGS.sources()
 
     def __getattr__(self, name: str) -> t.Any:
         if name.startswith('_'):
@@ -479,6 +758,13 @@ class ServiceSettings:
     def overrides(self, setting_name_):
         """Whether the section itself sets ``setting_name_``."""
         return setting_name_ in self._values
+
+    def origin(self, setting_name_):
+        """Where the value came from: wherever REMOTE_SERVICES did, for the section's."""
+        find = getattr(self.base, 'origin', None)
+        if find is None:
+            return None
+        return find('REMOTE_SERVICES' if setting_name_ in self._values else setting_name_)
 
     def __getattr__(self, name):
         if name.startswith('_'):

@@ -324,6 +324,8 @@ what they are.
 
 ### Changed
 
+- The Flask adapter reads `app.config` through `MappingSource`, so its
+  settings report `Flask app.config` as their origin.
 - **Breaking for Django users: `remote_framework.RemoteModel` is the model
   that needs no framework, and the Django model moved to
   `remote_framework.django`** (ADR-032, the maintainer's decision). Change
@@ -504,6 +506,23 @@ what they are.
 
 ### Added
 
+- **Configuration from sources, for services without Django** (ADR-033,
+  proposed). `configure(FileSource('remote.toml'), from_env=True, **settings)`
+  applies a TOML file (`[tool.remote_framework]` in `pyproject.toml`), the
+  environment and keyword arguments in that order, the last one winning;
+  everything is checked before anything is set, so a misspelt name in any
+  source leaves nothing half applied. `EnvironmentSource`, `MappingSource`
+  and a `Source` base for a project's own. In a file, a secret is a
+  reference, `{ env = "NAME" }` or `{ file = "/path" }`, converted only where
+  a secret belongs. `settings.origin(name)` and `settings.sources()` say where
+  each value came from. TOML needs `tomllib` (Python 3.11+) or the new `toml`
+  extra. Django's `settings.py` is read first, as before.
+- **`remote doctor` without Django**: `--config FILE` (repeatable), `--env`
+  and `--app MODULE[:FUNCTION]` configure the library as the service's
+  startup would and audit that. They cannot be combined with `--settings`. A
+  secret that came from the environment is no longer reported as written into
+  the settings, one written in a file is named with the file, and the summary
+  lists the sources.
 - **A `RemoteModel` that needs no web framework**, now
   `remote_framework.RemoteModel` (ADR-032):
   `class Stock(RemoteModel, contract=Inventory.Stock)` is a record of the

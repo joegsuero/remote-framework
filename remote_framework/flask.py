@@ -136,8 +136,8 @@ class RemoteFramework:
 
 def _configure_from(config):
     from . import config as settings
-    found = {name: value for name, value in config.items()
-             if name == 'REMOTE_SERVICES' or name.startswith('REMOTE_MODEL_')}
+    source = settings.MappingSource(config, label='Flask app.config')
+    found = source.read()
     if not found:
         return
     # The library's settings are process-wide, as Django's are. A second app
@@ -153,7 +153,7 @@ def _configure_from(config):
             f'already configured in this process, by configure() or another Flask app. '
             f'The settings are process-wide, so one of the two would silently lose: give '
             f'them the same value, or run the apps in separate processes.')
-    settings.configure(**found)
+    settings.configure(source)
 
 
 class _State:

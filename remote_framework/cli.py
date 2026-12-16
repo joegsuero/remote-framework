@@ -5,11 +5,16 @@ a contract's schema, and ``contract diff`` fails on a breaking change. The
 roadmap adds ``inspect``, which is why this is a dispatcher and not a single
 script.
 
-``doctor`` reads a Django settings module, so it needs one: ``--settings``, or
-``DJANGO_SETTINGS_MODULE`` in the environment. With neither it still runs,
-against the library's own defaults, and says so -- that is useful for checking
-what a bare install would do, and misleading if you thought you were auditing
-your project, so the header always names which one it read.
+``doctor`` audits the configuration a process would start with, so it has to
+build it first. A Django project names its settings module: ``--settings``,
+or ``DJANGO_SETTINGS_MODULE`` in the environment. Any other process names
+what its own startup reads (ADR-033): ``--config remote.toml`` and ``--env``
+for the sources ``configure()`` would read, or ``--app package.module`` to
+import the module that calls ``configure()`` -- and with ``:name``, call the
+function or app factory that does. With none of these it still runs, against
+the library's own defaults, and says so -- that is useful for checking what a
+bare install would do, and misleading if you thought you were auditing your
+project, so the header always names what it read.
 """
 
 import argparse
@@ -61,6 +66,18 @@ def _build_parser():
     audit.add_argument(
         '--settings', metavar='MODULE',
         help='Django settings module (default: $DJANGO_SETTINGS_MODULE)')
+    audit.add_argument(
+        '--config', metavar='FILE', action='append', default=[],
+        help='a TOML file of settings -- remote.toml, or a pyproject.toml with '
+             '[tool.remote_framework]; repeat it to layer files, later ones win')
+    audit.add_argument(
+        '--env', action='store_true', dest='from_env',
+        help='read the settings present in the environment, after any --config, '
+             'as configure(from_env=True) does')
+    audit.add_argument(
+        '--app', metavar='MODULE[:NAME]',
+        help='import the module whose startup calls configure(); with :NAME, '
+             'also call that function or app factory with no arguments')
     audit.add_argument(
         '--online', action='store_true',
         help='allow DNS: resolve the base URL and classify its addresses')
@@ -151,7 +168,17 @@ def _build_parser():
 
 
 def _doctor_command(args):
-    error = _setup_django(args.settings)
+    without_django = bool(args.config or args.from_env or args.app)
+    if without_django and args.settings:
+        print('--settings audits a Django settings module; --config, --env and '
+              '--app build a configuration without Django. A process has one or '
+              'the other: configure() refuses to run where Django settings are '
+              'configured.', file=sys.stderr)
+        return 2
+    if without_django:
+        error = _configure_without_django(args.config, args.from_env, args.app)
+    else:
+        error = _setup_django(args.settings)
     if error:
         print(error, file=sys.stderr)
         return 2
@@ -400,6 +427,50 @@ def _write(text):
         print(text.encode(encoding, 'replace').decode(encoding))
 
 
+def _configure_without_django(files, from_env, app):
+    """Build the configuration a FastAPI, Flask or plain process starts with.
+
+    Returns an error string, or ``None``. Files first, then the environment,
+    then the application's own startup, which is the order a service calling
+    ``configure(FileSource(...), from_env=True)`` at import time reads them
+    in, and the one in which a later value wins.
+    """
+    from .config import FileSource, configure
+    from .exceptions import ConfigurationError
+
+    try:
+        if files or from_env:
+            configure(*[FileSource(path) for path in files], from_env=from_env)
+    except ConfigurationError as error:
+        return f'The configuration was refused, as it would be at startup: {error}'
+    if app:
+        return _import_app(app)
+    return None
+
+
+def _import_app(target):
+    """Import ``module[:name]`` and call ``name``, so its configure() runs."""
+    _make_working_directory_importable()
+    module_name, _, attribute = target.partition(':')
+    try:
+        module = importlib.import_module(module_name)
+    except Exception as e:  # its own startup failed: that is what to report
+        return (f"Could not import '{module_name}': {type(e).__name__}: {e}. "
+                f'A service that cannot import cannot start either.')
+    if not attribute:
+        return None
+    found = getattr(module, attribute, None)
+    if not callable(found):
+        return (f"'{module_name}' has no function '{attribute}'. --app takes "
+                f'module:function, the function that configures the library or '
+                f'builds the app, called with no arguments.')
+    try:
+        found()
+    except Exception as e:
+        return f"{target}() failed: {type(e).__name__}: {e}"
+    return None
+
+
 def _setup_django(settings_module=None):
     """Configure Django when there is something to configure.
 
@@ -510,11 +581,19 @@ def _render_summary(summary, paint):
         ('token', summary['token']),
         ('signing', summary['signing']),
         ('secrets', summary['secrets']),
-        ('settings', 'django' if summary['django'] == 'configured'
-         else 'library defaults (no Django settings module)'),
+        ('settings', _describe_sources(summary)),
         ('dns', 'resolved' if summary['online'] else 'not used (offline)'),
     ]
     return [f'  {paint(label.ljust(9), _DIM)} {value}' for label, value in rows]
+
+
+def _describe_sources(summary):
+    sources = summary.get('sources') or []
+    if summary['django'] == 'configured' and not sources:
+        return 'django'
+    if sources:
+        return ', '.join(sources)
+    return 'library defaults (no Django settings module, nothing configured)'
 
 
 def _render_finding(finding, paint):

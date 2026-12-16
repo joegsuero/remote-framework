@@ -192,6 +192,9 @@ class TestRendering:
 
         assert 'library defaults' in render(doctor.Report([], 1, summary))
 
+        summary['sources'] = ['remote.toml', 'environment']
+        assert 'remote.toml, environment' in render(doctor.Report([], 1, summary))
+
     def test_output_survives_a_console_that_cannot_encode_it(self,
                                                               monkeypatch):
         # A Windows console is cp1252, and a finding quotes hostnames and
@@ -263,6 +266,165 @@ class TestAsAProcess:
 
         assert self.run(tmp_path, body).returncode == 0
         assert self.run(tmp_path, body, '--strict').returncode == 1
+
+
+
+REMOTE_TOML = """
+REMOTE_MODEL_SECURITY_PROFILE = "public"
+REMOTE_MODEL_BASE_URL = "https://catalog.example.com/api/v1"
+REMOTE_MODEL_ALLOWED_HOSTS = ["catalog.example.com"]
+REMOTE_MODEL_AUTH_METHOD = "token"
+REMOTE_MODEL_DEADLINE = 5.0
+"""
+
+
+class TestWithoutDjango:
+    """``--config``, ``--env`` and ``--app``: what a FastAPI or Flask service starts with.
+
+    Run as processes, with no DJANGO_SETTINGS_MODULE, because that is the
+    only way to have no Django settings at all: this test run has them.
+    """
+
+    @staticmethod
+    def run(tmp_path, *args, env=None):
+        child = _child_env()
+        child.update(env or {})
+        return subprocess.run(
+            [sys.executable, '-m', 'remote_framework', 'doctor', '--no-color', *args],
+            capture_output=True, text=True, cwd=str(tmp_path), env=child, timeout=60)
+
+    def test_a_toml_file_is_audited_and_named(self, tmp_path):
+        (tmp_path / 'remote.toml').write_text(REMOTE_TOML, encoding='utf-8')
+        result = self.run(tmp_path, '--config', 'remote.toml')
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert 'catalog.example.com' in result.stdout
+        assert 'settings  remote.toml' in result.stdout
+
+    def test_a_critical_finding_in_the_file_exits_one(self, tmp_path):
+        (tmp_path / 'remote.toml').write_text(
+            REMOTE_TOML + 'REMOTE_MODEL_TLS_VERIFY = false\n', encoding='utf-8')
+
+        result = self.run(tmp_path, '--config', 'remote.toml')
+        assert result.returncode == 1
+        assert 'tls.verify-off' in result.stdout
+
+    def test_a_pyproject_table_is_read(self, tmp_path):
+        (tmp_path / 'pyproject.toml').write_text(
+            '[project]\nname = "svc"\n\n[tool.remote_framework]\n' + REMOTE_TOML,
+            encoding='utf-8')
+
+        result = self.run(tmp_path, '--config', 'pyproject.toml')
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    def test_the_environment_wins_over_the_file(self, tmp_path):
+        (tmp_path / 'remote.toml').write_text(REMOTE_TOML, encoding='utf-8')
+        result = self.run(tmp_path, '--config', 'remote.toml', '--env',
+                          env={'REMOTE_MODEL_TLS_VERIFY': 'false'})
+
+        assert result.returncode == 1
+        assert 'tls.verify-off' in result.stdout
+        assert 'settings  remote.toml, environment' in result.stdout
+
+    def test_a_misspelt_setting_is_a_usage_error_naming_the_file(self, tmp_path):
+        (tmp_path / 'remote.toml').write_text('REMOTE_MODEL_TIMEUOT = 3\n', encoding='utf-8')
+        result = self.run(tmp_path, '--config', 'remote.toml')
+
+        assert result.returncode == 2
+        assert 'remote.toml' in result.stderr
+        assert 'REMOTE_MODEL_TIMEOUT' in result.stderr
+
+    def test_a_secret_written_into_the_file_is_named_with_the_file(self, tmp_path):
+        (tmp_path / 'remote.toml').write_text(
+            REMOTE_TOML + 'REMOTE_MODEL_SIGNING_KEY = "' + 'k' * 40 + '"\n'
+            'REMOTE_MODEL_SIGNING_KEY_ID = "orders"\n', encoding='utf-8')
+        result = self.run(tmp_path, '--config', 'remote.toml', '--json')
+        literal = [f for f in json.loads(result.stdout)['findings']
+                   if f['code'] == 'secret.literal']
+
+        assert 'REMOTE_MODEL_SIGNING_KEY (in remote.toml)' in literal[0]['summary']
+        assert 'k' * 40 not in result.stdout
+
+    def test_a_reference_in_the_file_is_read_not_reported(self, tmp_path):
+        (tmp_path / 'remote.toml').write_text(
+            REMOTE_TOML + 'REMOTE_MODEL_SIGNING_KEY = { env = "ORDERS_KEY" }\n'
+            'REMOTE_MODEL_SIGNING_KEY_ID = "orders"\n', encoding='utf-8')
+        result = self.run(tmp_path, '--config', 'remote.toml', '--json',
+                          env={'ORDERS_KEY': 'k' * 40})
+        report = json.loads(result.stdout)
+
+        assert 'secret.literal' not in [f['code'] for f in report['findings']]
+        assert report['summary']['secrets'] == '1 referenced (env)'
+
+    def test_an_app_module_that_configures_at_import(self, tmp_path):
+        (tmp_path / 'svc.py').write_text(textwrap.dedent("""
+            from remote_framework import configure
+            configure(REMOTE_MODEL_SECURITY_PROFILE='public',
+                      REMOTE_MODEL_BASE_URL='http://catalog.example.com/api')
+            """), encoding='utf-8')
+        result = self.run(tmp_path, '--app', 'svc')
+
+        assert result.returncode == 1
+        assert 'base-url.plain-http' in result.stdout
+        assert 'settings  configure()' in result.stdout
+
+    def test_an_app_factory_is_called_after_the_files(self, tmp_path):
+        (tmp_path / 'remote.toml').write_text(REMOTE_TOML, encoding='utf-8')
+        (tmp_path / 'svc.py').write_text(textwrap.dedent("""
+            from remote_framework import configure
+
+            def create_app():
+                configure(REMOTE_MODEL_TLS_VERIFY=False)
+            """), encoding='utf-8')
+
+        # Imported but not called: nothing configured beyond the file.
+        assert self.run(tmp_path, '--config', 'remote.toml', '--app', 'svc').returncode == 0
+        result = self.run(tmp_path, '--config', 'remote.toml', '--app', 'svc:create_app')
+        assert result.returncode == 1
+        assert 'tls.verify-off' in result.stdout
+        assert 'settings  remote.toml, configure()' in result.stdout
+
+    def test_an_app_that_cannot_import_is_a_usage_error(self, tmp_path):
+        (tmp_path / 'svc.py').write_text('raise RuntimeError("no database")\n',
+                                         encoding='utf-8')
+        result = self.run(tmp_path, '--app', 'svc')
+
+        assert result.returncode == 2
+        assert 'no database' in result.stderr
+
+    def test_a_name_that_is_not_a_function_is_a_usage_error(self, tmp_path):
+        (tmp_path / 'svc.py').write_text('app = 3\n', encoding='utf-8')
+        result = self.run(tmp_path, '--app', 'svc:create_app')
+
+        assert result.returncode == 2
+        assert 'create_app' in result.stderr
+
+    def test_django_settings_and_a_configuration_without_django_are_exclusive(
+            self, tmp_path):
+        (tmp_path / 'remote.toml').write_text(REMOTE_TOML, encoding='utf-8')
+        settings_module(tmp_path, CLEAN_SETTINGS)
+        result = self.run(tmp_path, '--settings', 'projsettings', '--config', 'remote.toml')
+
+        assert result.returncode == 2
+        assert 'one or the other' in result.stderr
+
+    def test_a_flask_factory_is_audited_from_its_app_config(self, tmp_path):
+        pytest.importorskip('flask')
+        (tmp_path / 'svc.py').write_text(textwrap.dedent("""
+            import flask
+            from remote_framework.flask import RemoteFramework
+
+            def create_app():
+                app = flask.Flask('svc')
+                app.config.update(REMOTE_MODEL_TLS_VERIFY=False)
+                RemoteFramework(app)
+                return app
+            """), encoding='utf-8')
+        result = self.run(tmp_path, '--app', 'svc:create_app')
+
+        assert result.returncode == 1
+        assert 'tls.verify-off' in result.stdout
+        assert 'settings  Flask app.config' in result.stdout
 
 
 CONTRACT = """
