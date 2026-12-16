@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="3670fd40203c2af73ee61952e9db1029fa9c72c46aa2fe2e3b666daca2843b31">
+<meta name="docs-source-digest" content="e50ad6c52e32d3422fa24c56c6b524b842df186b50887c3195880e2e7e79d6cb">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -425,7 +425,7 @@ pre,.scroll{overflow-x:auto}
   <aside class="side" aria-label="Contents">
     <label for="find" class="sr">Filter the contents</label>
     <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
-    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask-or-any-wsgi-server">Flask, or any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-mock_remote_model-is-on-its-way-out">mock_remote_model is on its way out</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
+    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-mock_remote_model-is-on-its-way-out">mock_remote_model is on its way out</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
   </aside>
   <main>
     <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
@@ -614,12 +614,17 @@ with it.</p>
 <tr>
 <td style="text-align: left;"><em>(none)</em></td>
 <td style="text-align: left;">any Python service</td>
-<td style="text-align: left;">the contract, the client, <code>wsgi_app</code>, <code>asgi_app</code>, <code>fake()</code>, <code>remote doctor</code></td>
+<td style="text-align: left;">the contract, the client, a <code>RemoteModel</code> that saves itself, <code>wsgi_app</code>, <code>asgi_app</code>, <code>fake()</code>, <code>remote doctor</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>fastapi</code></td>
 <td style="text-align: left;">a FastAPI service</td>
 <td style="text-align: left;"><code>contract_router</code>, <code>remote_client</code>, <code>signed()</code> for <code>Depends</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>pydantic</code></td>
+<td style="text-align: left;">a service validating with Pydantic</td>
+<td style="text-align: left;"><code>model_of()</code>: Pydantic models generated from the contract</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>django</code></td>
@@ -1186,8 +1191,13 @@ uses; nothing about the contract or its callers changes with it.</p>
 <td style="text-align: left;"><code>remote_framework.fastapi</code> (<code>fastapi</code> extra)</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>contract_blueprint(service, stores, ...)</code></td>
+<td style="text-align: left;">Flask</td>
+<td style="text-align: left;"><code>remote_framework.flask</code> (<code>flask</code> extra)</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>wsgi_app(service, stores, ...)</code></td>
-<td style="text-align: left;">Flask, or any WSGI app or server</td>
+<td style="text-align: left;">Any WSGI app or server</td>
 <td style="text-align: left;"><code>remote_framework.wsgi</code> (core)</td>
 </tr>
 <tr>
@@ -1241,6 +1251,58 @@ uses; nothing about the contract or its callers changes with it.</p>
 <p>A door checks what it can <strong>when it is built</strong>: a missing store, a missing
 action, a column that cannot hold what the contract says. Every problem is
 reported at once, before the first request.</p>
+<h3 id="serving-the-same-pieces-in-every-framework">The same pieces in every framework</h3>
+<p>Whichever framework a service uses, it gets the same five pieces, built on
+the same rules:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;">FastAPI</th>
+<th style="text-align: left;">Flask</th>
+<th style="text-align: left;">Django</th>
+<th style="text-align: left;">Any ASGI or WSGI app</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Serve a contract</td>
+<td style="text-align: left;"><code>contract_router</code></td>
+<td style="text-align: left;"><code>contract_blueprint</code></td>
+<td style="text-align: left;"><code>serve</code></td>
+<td style="text-align: left;"><code>asgi_app</code>, <code>wsgi_app</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Call a service</td>
+<td style="text-align: left;"><code>Depends(remote_client(Catalog))</code></td>
+<td style="text-align: left;"><code>remote_client(Catalog)</code></td>
+<td style="text-align: left;"><code>RemoteModel(contract=...)</code>, <code>client(Catalog)</code></td>
+<td style="text-align: left;"><code>client(Catalog)</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Deadline, context and signature on your own routes</td>
+<td style="text-align: left;">the <code>remote_framework.asgi</code> middlewares</td>
+<td style="text-align: left;"><code>RemoteFramework(app)</code></td>
+<td style="text-align: left;">the <code>remote_framework.middleware</code> middlewares</td>
+<td style="text-align: left;">the <code>asgi</code> or <code>wsgi</code> middlewares</td>
+</tr>
+<tr>
+<td style="text-align: left;">Another service&rsquo;s errors answered with the right status</td>
+<td style="text-align: left;"><code>install_error_handlers(app)</code></td>
+<td style="text-align: left;"><code>RemoteFramework(app)</code></td>
+<td style="text-align: left;">not yet</td>
+<td style="text-align: left;">not yet</td>
+</tr>
+<tr>
+<td style="text-align: left;">A fake in place of a service, in tests</td>
+<td style="text-align: left;"><code>remote_client(..., backend=...)</code></td>
+<td style="text-align: left;"><code>remote.override(...)</code></td>
+<td style="text-align: left;"><code>with fake(Catalog):</code></td>
+<td style="text-align: left;"><code>fake(Catalog).backend()</code></td>
+</tr>
+</tbody>
+</table></div>
+<p><a href="#testing-testing-your-own-service">Testing</a> shows the last row.</p>
 <h2 id="serving-fastapi">FastAPI</h2>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">fastapi</span><span class="w"> </span><span class="kn">import</span> <span class="n">Depends</span><span class="p">,</span> <span class="n">FastAPI</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">configure</span>
@@ -1263,21 +1325,51 @@ describes them. A route of yours calls another service through
 <code>Depends(remote_client(Catalog))</code>, and <code>install_error_handlers(app)</code> turns
 another service&rsquo;s errors into the right status in your own routes
 (<a href="#calling-errors">Calling</a>).</p>
-<h2 id="serving-flask-or-any-wsgi-server">Flask, or any WSGI server</h2>
+<h2 id="serving-flask">Flask</h2>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">flask</span><span class="w"> </span><span class="kn">import</span> <span class="n">Flask</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.flask</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteFramework</span><span class="p">,</span> <span class="n">contract_blueprint</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.secret</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnvSecret</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.serving</span><span class="w"> </span><span class="kn">import</span> <span class="n">signed</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.wsgi</span><span class="w"> </span><span class="kn">import</span> <span class="n">wsgi_app</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">werkzeug.middleware.dispatcher</span><span class="w"> </span><span class="kn">import</span> <span class="n">DispatcherMiddleware</span>
 
-<span class="n">flask_app</span> <span class="o">=</span> <span class="n">Flask</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
-<span class="n">flask_app</span><span class="o">.</span><span class="n">wsgi_app</span> <span class="o">=</span> <span class="n">DispatcherMiddleware</span><span class="p">(</span><span class="n">flask_app</span><span class="o">.</span><span class="n">wsgi_app</span><span class="p">,</span> <span class="p">{</span>
-    <span class="s2">"/api"</span><span class="p">:</span> <span class="n">wsgi_app</span><span class="p">(</span><span class="n">Orders</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="n">orders_store</span><span class="p">},</span> <span class="n">authenticate</span><span class="o">=</span><span class="n">signed</span><span class="p">(),</span>
-                     <span class="n">hooks</span><span class="o">=</span><span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"create"</span><span class="p">:</span> <span class="n">place_order</span><span class="p">}},</span>
-                     <span class="n">actions</span><span class="o">=</span><span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"cancel"</span><span class="p">:</span> <span class="n">cancel</span><span class="p">}}),</span>
-<span class="p">})</span>
+<span class="n">app</span> <span class="o">=</span> <span class="n">Flask</span><span class="p">(</span><span class="vm">__name__</span><span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">config</span><span class="p">[</span><span class="s2">"REMOTE_MODEL_SIGNING_KEYS"</span><span class="p">]</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"shop"</span><span class="p">:</span> <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"SHOP_TO_ORDERS_KEY"</span><span class="p">)}</span>
+<span class="n">RemoteFramework</span><span class="p">(</span><span class="n">app</span><span class="p">)</span>
+
+<span class="n">app</span><span class="o">.</span><span class="n">register_blueprint</span><span class="p">(</span>
+    <span class="n">contract_blueprint</span><span class="p">(</span><span class="n">Orders</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="n">orders_store</span><span class="p">},</span> <span class="n">authenticate</span><span class="o">=</span><span class="n">signed</span><span class="p">(),</span>
+                       <span class="n">hooks</span><span class="o">=</span><span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"create"</span><span class="p">:</span> <span class="n">place_order</span><span class="p">}},</span>
+                       <span class="n">actions</span><span class="o">=</span><span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"cancel"</span><span class="p">:</span> <span class="n">cancel</span><span class="p">}}),</span>
+    <span class="n">url_prefix</span><span class="o">=</span><span class="s2">"/api"</span><span class="p">,</span>
+<span class="p">)</span>
 </code></pre></div>
 
-<p><code>asgi_app</code> is the same for an ASGI application:
+<p><code>RemoteFramework(app)</code> is the extension, once per app (or
+<code>remote.init_app(app)</code> in an application factory). It configures the library
+from every <code>REMOTE_MODEL_*</code> key and <code>REMOTE_SERVICES</code> in <code>app.config</code>,
+refusing a misspelt one; wraps <code>app.wsgi_app</code> in the deadline and context
+middlewares, and the signature one with <code>signatures=True</code>
+(<a href="#serving-your-own-routes-the-middlewares">below</a>); and answers another service&rsquo;s
+errors in your own views (<a href="#calling-errors">Calling</a>). Each part can be
+turned off: <code>context=False</code>, <code>deadline=False</code>, <code>error_handlers=False</code>. The
+settings are process-wide, as Django&rsquo;s are, so two apps in one process that
+give the same setting different values are refused.</p>
+<p>The blueprint authenticates in one of three ways, and one has to be chosen:
+<code>authenticate=</code> as for any door, <code>before_request=[...]</code> with Flask functions
+that return a response to refuse a caller (<code>remote_framework.flask.signed()</code>
+is one; whoever a function leaves in <code>g.remote_caller</code> is the caller), or
+<code>anonymous=True</code>. <code>&lt;prefix&gt;/_health</code> answers without authentication, for a
+probe.</p>
+<h2 id="serving-any-wsgi-server">Any WSGI server</h2>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.serving</span><span class="w"> </span><span class="kn">import</span> <span class="n">signed</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.wsgi</span><span class="w"> </span><span class="kn">import</span> <span class="n">wsgi_app</span>
+
+<span class="n">application</span> <span class="o">=</span> <span class="n">wsgi_app</span><span class="p">(</span><span class="n">Orders</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="n">orders_store</span><span class="p">},</span> <span class="n">authenticate</span><span class="o">=</span><span class="n">signed</span><span class="p">(),</span>
+                       <span class="n">actions</span><span class="o">=</span><span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"cancel"</span><span class="p">:</span> <span class="n">cancel</span><span class="p">}})</span>
+</code></pre></div>
+
+<p>Serve <code>application</code> with gunicorn or any WSGI server, or mount it beside an
+app with werkzeug&rsquo;s <code>DispatcherMiddleware</code>. <code>asgi_app</code> is the same for an
+ASGI application:
 <code>app.mount("/api", asgi_app(Catalog, {"Product": store}, authenticate=signed()))</code>.</p>
 <h2 id="serving-django">Django</h2>
 <div class="hl"><pre><span></span><code><span class="c1"># urls.py</span>
@@ -1303,6 +1395,91 @@ authenticated by <code>RemoteSignatureMiddleware</code>:</p>
 for a field the contract says is never null, a column shorter than the
 contract&rsquo;s <code>max_length</code>, a field with no column. Every problem is one line of
 one <code>ImproperlyConfigured</code>.</p>
+<h2 id="serving-your-own-routes-the-middlewares">Your own routes: the middlewares</h2>
+<p>A door applies the deadline, the request context and the signature check to
+the contract&rsquo;s routes. The routes your app writes itself get the same three
+from a middleware, with the same rules and the same settings in every
+framework:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Middleware</th>
+<th style="text-align: left;">What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>RemoteSignatureMiddleware</code></td>
+<td style="text-align: left;">Refuses a request that is not signed, is stale or was seen before (<code>401</code>), for the paths <code>REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES</code> names (default: every path). The key id that signed is the request&rsquo;s <code>current_caller()</code>. Refuses to start without <code>REMOTE_MODEL_SIGNING_KEYS</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>RemoteContextMiddleware</code></td>
+<td style="text-align: left;">Adopts the correlation id (or makes one) and echoes it back, continues the caller&rsquo;s trace, and fills the <a href="#calling-request-context">request context</a> that the calls your route makes carry on</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>RemoteDeadlineMiddleware</code></td>
+<td style="text-align: left;">Runs the request under the tighter of the caller&rsquo;s <code>X-Request-Deadline-Ms</code> and <code>REMOTE_MODEL_DEADLINE</code>, so the calls your route makes get what is left</td>
+</tr>
+</tbody>
+</table></div>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Framework</th>
+<th style="text-align: left;">Import</th>
+<th style="text-align: left;">Install</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Any ASGI app: FastAPI, Starlette, Litestar, Quart</td>
+<td style="text-align: left;"><code>remote_framework.asgi</code></td>
+<td style="text-align: left;"><code>app.add_middleware(RemoteContextMiddleware)</code>, or <code>app = RemoteContextMiddleware(app)</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Flask</td>
+<td style="text-align: left;"><code>remote_framework.flask</code></td>
+<td style="text-align: left;"><code>RemoteFramework(app)</code> installs the deadline and context middlewares, and the signature one with <code>signatures=True</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Any WSGI app: Bottle, Pyramid, Flask by hand</td>
+<td style="text-align: left;"><code>remote_framework.wsgi</code></td>
+<td style="text-align: left;"><code>app.wsgi_app = RemoteContextMiddleware(app.wsgi_app)</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Django</td>
+<td style="text-align: left;"><code>remote_framework.middleware</code></td>
+<td style="text-align: left;"><code>MIDDLEWARE = ["remote_framework.middleware.RemoteContextMiddleware", ...]</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Put the signature middleware outermost, because it reads the body to check
+it (and hands the same bytes on), then the context, then the deadline. With
+Starlette&rsquo;s and FastAPI&rsquo;s <code>add_middleware</code>, the last one added is the
+outermost:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.asgi</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">RemoteContextMiddleware</span><span class="p">,</span>
+    <span class="n">RemoteDeadlineMiddleware</span><span class="p">,</span>
+    <span class="n">RemoteSignatureMiddleware</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">RemoteDeadlineMiddleware</span><span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">RemoteContextMiddleware</span><span class="p">)</span>
+<span class="n">app</span><span class="o">.</span><span class="n">add_middleware</span><span class="p">(</span><span class="n">RemoteSignatureMiddleware</span><span class="p">)</span>      <span class="c1"># outermost</span>
+</code></pre></div>
+
+<p>A route reads who signed with <code>current_caller()</code> from
+<code>remote_framework.context</code>, in any framework. The key id is also left where
+each framework keeps such things: <code>request.state.remote_caller</code> in Starlette
+and FastAPI, <code>request.environ["remote.signed_by"]</code> in a WSGI app, and
+<code>request.signed_by</code> in Django. A door or a <code>contract_router</code> mounted behind
+the signature middleware takes that caller instead of checking the signature a
+second time, which would find the nonce already spent and refuse the request
+as a replay.</p>
+<p>Without the identity headers trusted, the context&rsquo;s user is the key id that
+signed, as in a door. To read the user or the tenant from wherever your app
+keeps them, subclass <code>RemoteContextMiddleware</code> and override <code>get_user_id</code>,
+<code>get_tenant</code> or <code>get_backend_overrides</code>.</p>
 <h2 id="serving-grpc">gRPC</h2>
 <p>The same contract over gRPC, with no <code>protoc</code> and no generated code: the
 messages are built from the contract in memory. Field numbers come from a
@@ -1430,8 +1607,12 @@ against (<a href="#contracts-who-may-call">Who may call</a>):</p>
 <td style="text-align: left;">What <code>authenticate</code> returned, if it is a string: the key id, with <code>signed()</code></td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>wsgi_app</code>, <code>asgi_app</code> behind <code>RemoteSignatureMiddleware</code></td>
+<td style="text-align: left;">The key id the middleware verified (<a href="#serving-your-own-routes-the-middlewares">Your own routes</a>)</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>contract_router</code> (FastAPI)</td>
-<td style="text-align: left;"><code>request.state.remote_caller</code>, which <code>signed()</code> sets; a dependency of your own can set it too</td>
+<td style="text-align: left;"><code>request.state.remote_caller</code>, which <code>signed()</code> and the ASGI <code>RemoteSignatureMiddleware</code> set; a dependency of your own can set it too</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>serve()</code> (Django)</td>
@@ -1488,7 +1669,8 @@ and <code>{"status": "ok"}</code>), for liveness and readiness probes. gRPC door
 </table></div>
 <p>The client is the way to call a service; the Django model is an adapter on
 top of it for Django&rsquo;s own idioms. In FastAPI, <code>Depends(remote_client(Catalog))</code>
-hands a route its client.</p>
+hands a route its client; in Flask, <code>remote_client(Catalog)</code> from
+<code>remote_framework.flask</code> gives a view the app&rsquo;s client.</p>
 <p>All three check a query, a write and an action&rsquo;s parameters against the
 contract <strong>before</strong> sending, and go through the same policy: retries,
 deadline, breaker, signing, TLS.</p>
@@ -1614,6 +1796,67 @@ module is imported: it could only contradict the contract.</p>
 <p>A <strong>hand-written</strong> <code>RemoteModel</code> (fields declared by hand, plus
 <code>remote_endpoint</code> and <code>pk_field</code>) still works over HTTP, for services that
 do not publish a contract. Prefer <code>contract=</code> whenever there is one.</p>
+<h2 id="calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</h2>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.remote_model</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteModel</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Stock</span><span class="p">(</span><span class="n">RemoteModel</span><span class="p">,</span> <span class="n">contract</span><span class="o">=</span><span class="n">Inventory</span><span class="o">.</span><span class="n">Stock</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">free</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="k">return</span> <span class="bp">self</span><span class="o">.</span><span class="n">quantity</span> <span class="o">-</span> <span class="bp">self</span><span class="o">.</span><span class="n">reserved</span>
+
+<span class="n">stock</span> <span class="o">=</span> <span class="n">Stock</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">pk</span><span class="o">=</span><span class="s2">"TRN-1"</span><span class="p">)</span>       <span class="c1"># the same queryset as the client</span>
+<span class="n">stock</span><span class="o">.</span><span class="n">quantity</span> <span class="o">=</span> <span class="mi">10</span>
+<span class="n">stock</span><span class="o">.</span><span class="n">save</span><span class="p">()</span>                                <span class="c1"># PATCH {"quantity": 10}: only what changed</span>
+<span class="n">stock</span><span class="o">.</span><span class="n">reserve</span><span class="p">(</span><span class="n">quantity</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>                   <span class="c1"># an action is a method; the record is updated</span>
+<span class="n">stock</span><span class="o">.</span><span class="n">refresh</span><span class="p">()</span>                             <span class="c1"># read again, dropping unsaved changes</span>
+<span class="n">stock</span><span class="o">.</span><span class="n">delete</span><span class="p">()</span>
+
+<span class="n">new</span> <span class="o">=</span> <span class="n">Stock</span><span class="p">(</span><span class="n">sku</span><span class="o">=</span><span class="s2">"TRN-9"</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
+<span class="n">new</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">idempotency_key</span><span class="o">=</span><span class="s2">"stock-trn-9"</span><span class="p">)</span>     <span class="c1"># a create, with the fields it was given</span>
+</code></pre></div>
+
+<p>This <code>RemoteModel</code> needs no web framework: it works the same in a FastAPI,
+Flask or plain Python service. A model is a record of its contract
+(<code>isinstance(stock, Inventory.Stock)</code> is true), with what saving needs on top:
+<code>save()</code>/<code>asave()</code>, <code>delete()</code>/<code>adelete()</code>, <code>refresh()</code>/<code>arefresh()</code>, each
+action as a method and as its awaited <code>a...</code> form, <code>changed_fields</code> and
+<code>objects</code>. Its service is configured in <code>REMOTE_SERVICES</code>, as for the client.</p>
+<p>The records the generated client answers save themselves the same way:
+<code>client(Inventory).Stock.get("TRN-1").save()</code> sends what changed on that
+client&rsquo;s backend. They are still equal to a record of the declaration with
+the same values, and a pickle carries them across as one.</p>
+<p>Know these before relying on it:</p>
+<ul>
+<li><code>save()</code> sends only the fields that changed since the record was read or
+  last saved, so a change someone else made meanwhile to another field
+  survives. A list changed in place counts as a change.</li>
+<li>A changed read-only field is refused rather than dropped, and a value the
+  contract rules out never leaves: both raise <code>RemoteValidationError</code>.</li>
+<li>An action that answers the record refuses to run over unsaved changes,
+  which its answer would overwrite: save first or <code>refresh()</code>.</li>
+<li>After <code>delete()</code> the record stays in memory as a new one: a key the
+  service assigned is forgotten, and <code>save()</code> creates it again.</li>
+<li>A field or an action named like a model attribute (<code>save</code>, <code>objects</code>,
+  <code>pk</code>&hellip;) is refused when the class is declared. The client then answers
+  plain records for that resource.</li>
+<li>Until 1.0, <code>from remote_framework import RemoteModel</code> is still the Django
+  model. This one is imported from <code>remote_framework.remote_model</code>.</li>
+</ul>
+<h3 id="calling-pydantic-models-from-the-contract">Pydantic models from the contract</h3>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.pydantic</span><span class="w"> </span><span class="kn">import</span> <span class="n">model_of</span>
+
+<span class="n">StockOut</span> <span class="o">=</span> <span class="n">model_of</span><span class="p">(</span><span class="n">Inventory</span><span class="o">.</span><span class="n">Stock</span><span class="p">)</span>                      <span class="c1"># every field, as an answer carries them</span>
+<span class="n">StockIn</span> <span class="o">=</span> <span class="n">model_of</span><span class="p">(</span><span class="n">Inventory</span><span class="o">.</span><span class="n">Stock</span><span class="p">,</span> <span class="n">purpose</span><span class="o">=</span><span class="s2">"create"</span><span class="p">)</span>     <span class="c1"># the writable fields</span>
+<span class="n">StockPatch</span> <span class="o">=</span> <span class="n">model_of</span><span class="p">(</span><span class="n">Inventory</span><span class="o">.</span><span class="n">Stock</span><span class="p">,</span> <span class="n">purpose</span><span class="o">=</span><span class="s2">"update"</span><span class="p">)</span>  <span class="c1"># all optional</span>
+
+<span class="nd">@app</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"/stock/</span><span class="si">{sku}</span><span class="s2">"</span><span class="p">,</span> <span class="n">response_model</span><span class="o">=</span><span class="n">StockOut</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">show</span><span class="p">(</span><span class="n">sku</span><span class="p">:</span> <span class="nb">str</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">Stock</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">pk</span><span class="o">=</span><span class="n">sku</span><span class="p">)</span>                      <span class="c1"># a record validates as it is</span>
+</code></pre></div>
+
+<p>Each model carries what the contract says of a field: its type, whether it
+may be null, its choices, bounds, lengths, pattern and default. A field the
+contract does not know is refused in input, as the client refuses it. Send an
+update with <code>model_dump(exclude_unset=True)</code>. Needs the <code>pydantic</code> extra.</p>
 <h2 id="calling-errors">Errors</h2>
 <p>Failures are typed by what you can conclude from them:</p>
 <div class="scroll"><table>
@@ -1675,7 +1918,11 @@ kept on an exception are redacted by key: a value under <code>token</code> or
 
 <p>Inside a door&rsquo;s hook or action you do not need to catch these: another
 service&rsquo;s error escaping it becomes the right status for your caller. In
-your own FastAPI routes, <code>install_error_handlers(app)</code> does the same.</p>
+your own FastAPI routes, <code>install_error_handlers(app)</code> does the same, and in
+Flask views so does <code>RemoteFramework(app)</code> (or <code>install_error_handlers(app)</code>
+from <code>remote_framework.flask</code>), with the same statuses: the other service&rsquo;s
+400, 404 and 409 as they were, 503 or 504 when it is down or out of time,
+502 for anything else.</p>
 <h2 id="calling-deadlines">Deadlines</h2>
 <p>A timeout is per hop; a deadline is one budget for the whole operation.</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">deadline</span>
@@ -1689,8 +1936,9 @@ your own FastAPI routes, <code>install_error_handlers(app)</code> does the same.
 refuses to send once spent (<code>DeadlineExceeded</code>), and travels to the callee as
 <code>X-Request-Deadline-Ms</code>. Nesting only ever shrinks it; <code>deadline(None)</code> opts
 out for work that outlives the request. A door adopts the caller&rsquo;s deadline;
-in Django add <code>RemoteDeadlineMiddleware</code> and set <code>REMOTE_MODEL_DEADLINE</code> as
-the local ceiling.</p>
+for your own routes add <code>RemoteDeadlineMiddleware</code>, in any framework
+(<a href="#serving-your-own-routes-the-middlewares">Serving</a>), and set
+<code>REMOTE_MODEL_DEADLINE</code> as the local ceiling.</p>
 <h2 id="calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</h2>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.concurrency</span><span class="w"> </span><span class="kn">import</span> <span class="n">capture</span><span class="p">,</span> <span class="n">fan_out</span><span class="p">,</span> <span class="n">restore</span>
 
@@ -1716,7 +1964,8 @@ Credentials never travel this way.</p>
     <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">customer</span><span class="o">=</span><span class="mi">7</span><span class="p">)</span>     <span class="c1"># sends X-Tenant-Id, X-User-Id, X-Correlation-Id</span>
 </code></pre></div>
 
-<p>In Django, <code>RemoteContextMiddleware</code> fills it from the request. An inbound
+<p>For your own routes, <code>RemoteContextMiddleware</code> fills it from the request, in
+any framework (<a href="#serving-your-own-routes-the-middlewares">Serving</a>). An inbound
 identity header is never believed unless <code>REMOTE_MODEL_TRUST_IDENTITY_HEADERS
 = True</code>, which is right only behind a gateway that strips and re-sets those
 headers.</p></section><section class="doc" data-page="testing"><a class="raw" href="md/testing.md">Markdown</a><h1 id="testing">Testing</h1>
@@ -1847,6 +2096,30 @@ other services through their fakes:</p>
         <span class="k">assert</span> <span class="n">inventory</span><span class="o">.</span><span class="n">client</span><span class="p">()</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"TRN-1"</span><span class="p">)</span><span class="o">.</span><span class="n">reserved</span> <span class="o">==</span> <span class="mi">1</span>
 </code></pre></div>
 
+<p>The clients a framework hands your code take a fake&rsquo;s backend in place of
+the real one, without touching the code under test:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Framework</th>
+<th style="text-align: left;">Put the fake in place</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">FastAPI</td>
+<td style="text-align: left;"><code>remote_client(Catalog, backend=catalog.async_backend(versioned=False))</code>, or FastAPI&rsquo;s <code>app.dependency_overrides</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Flask</td>
+<td style="text-align: left;"><code>with remote.override(Catalog, catalog.backend(versioned=False)):</code>, where <code>remote</code> is the app&rsquo;s <code>RemoteFramework</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Django</td>
+<td style="text-align: left;"><code>with fake(Catalog):</code> attaches to every <code>RemoteModel</code> of the service</td>
+</tr>
+</tbody>
+</table></div>
 <p>A store you write yourself should pass <code>tests/conformance/</code> from the
 library&rsquo;s repository, which every built-in server, store and fake passes.</p>
 <h2 id="testing-mock_remote_model-is-on-its-way-out"><code>mock_remote_model</code> is on its way out</h2>
@@ -3087,11 +3360,11 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.wsgi</code></td>
-<td style="text-align: left;"><code>wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)</code></td>
+<td style="text-align: left;"><code>wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)</code>; <code>RemoteSignatureMiddleware</code>, <code>RemoteContextMiddleware</code>, <code>RemoteDeadlineMiddleware</code> (WSGI)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.asgi</code></td>
-<td style="text-align: left;"><code>asgi_app(...)</code>, the same arguments</td>
+<td style="text-align: left;"><code>asgi_app(...)</code>, the same arguments; <code>RemoteSignatureMiddleware</code>, <code>RemoteContextMiddleware</code>, <code>RemoteDeadlineMiddleware</code> (ASGI)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.grpc_server</code></td>
@@ -3215,13 +3488,23 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 </tr>
 <tr>
 <td style="text-align: left;">Serve from Flask</td>
-<td style="text-align: left;"><code>wsgi_app(Service, stores, authenticate=signed(), ...)</code> under <code>DispatcherMiddleware</code></td>
-<td style="text-align: left;"><a href="#serving-flask-or-any-wsgi-server">Serving</a></td>
+<td style="text-align: left;"><code>RemoteFramework(app)</code>, then <code>app.register_blueprint(contract_blueprint(Service, stores, authenticate=signed(), ...))</code></td>
+<td style="text-align: left;"><a href="#serving-flask">Serving</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Serve from any WSGI server</td>
+<td style="text-align: left;"><code>wsgi_app(Service, stores, authenticate=signed(), ...)</code></td>
+<td style="text-align: left;"><a href="#serving-any-wsgi-server">Serving</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Serve from Django</td>
 <td style="text-align: left;"><code>include(serve(Service, Resource=queryset))</code> + <code>RemoteSignatureMiddleware</code></td>
 <td style="text-align: left;"><a href="#serving-django">Serving</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Signature, context and deadline on your own routes</td>
+<td style="text-align: left;"><code>RemoteSignatureMiddleware</code>, <code>RemoteContextMiddleware</code>, <code>RemoteDeadlineMiddleware</code> from <code>remote_framework.asgi</code>, <code>.wsgi</code> or <code>.middleware</code> (Django)</td>
+<td style="text-align: left;"><a href="#serving-your-own-routes-the-middlewares">Serving</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Serve over gRPC</td>
