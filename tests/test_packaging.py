@@ -176,13 +176,15 @@ def test_every_public_name_is_visible_to_a_type_checker():
     assert set(django_package.__all__) <= django
 
 
-def test_every_module_but_two_defers_its_annotations():
+def test_every_module_but_three_defers_its_annotations():
     # Python 3.9 is supported, and `X | None` in an evaluated annotation is a
-    # TypeError there. config.py and fastapi.py are the exceptions, because
-    # their annotations are read at runtime (RemoteSettings' types by the
-    # environment parser, endpoint signatures by FastAPI), and are written in
-    # a form 3.9 evaluates.
-    evaluated = {'remote_framework/config.py', 'remote_framework/fastapi.py'}
+    # TypeError there. config.py, fastapi.py and the conformance contract are
+    # the exceptions, because their annotations are read at runtime
+    # (RemoteSettings' types by the environment parser, endpoint signatures by
+    # FastAPI, the fields of a contract by `@service`), and are written in a
+    # form 3.9 evaluates.
+    evaluated = {'remote_framework/config.py', 'remote_framework/fastapi.py',
+                 'remote_framework/conformance/_catalog.py'}
     missing = []
     for path in sorted((PROJECT_ROOT / 'remote_framework').rglob('*.py')):
         relative = path.relative_to(PROJECT_ROOT).as_posix()

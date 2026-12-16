@@ -42,7 +42,9 @@ what a write requires and how big a page is; the server is a framework-free
 `ResourceHandler` over a `Store` (`handler.py`), served by DRF, ASGI
 (`asgi.py`) or WSGI (`wsgi.py`); `testing.fake()` serves it from memory; and
 `client.client()` is the typed client, without Django.
-`tests/conformance/` is the exam every server, store and fake passes.
+`tests/conformance/` is the exam every server, store and fake passes; its
+battery is the public `remote_framework.conformance` kit (ADR-036), which the
+rows there inherit, so a new test goes in the kit, not in the row file.
 
 The wiki and `docs/` are in Spanish; the code, its comments and the commit
 messages are in English.
@@ -77,8 +79,8 @@ python -m build --wheel
 - **Every function is annotated, and `mypy` must pass** (ADR-034, the
   maintainer's decision of 2026-12-16). Every module starts with
   `from __future__ import annotations`, because Python 3.9 is supported;
-  `config.py` and `fastapi.py` are the exceptions, since their annotations are
-  read at runtime, and are written in a form 3.9 evaluates (`t.Optional`).
+  `config.py`, `fastapi.py` and `conformance/_catalog.py` are the exceptions,
+  since their annotations are read at runtime, and are written in a form 3.9 evaluates (`t.Optional`).
   A `# type: ignore` names its error code and says why. A public name added
   to `remote_framework/__init__.py` goes in its `TYPE_CHECKING` block too, or
   users' type checkers read it as `Any` (`tests/test_packaging.py` checks).

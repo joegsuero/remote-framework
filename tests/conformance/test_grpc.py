@@ -6,8 +6,8 @@ same contract and rows served by the gRPC door over memory and over a
 SQLAlchemy table, reached by the gRPC backend. The plan's acceptance test is
 exactly this: changing the transport changes no result.
 
-The queries are those of ``test_servers.py``, written for the generated
-client; every one has to come back identical, value for value.
+The queries are the public suite's (``remote_framework.conformance``),
+written for the generated client; every one has to come back identical, value for value.
 """
 import datetime
 from decimal import Decimal
@@ -19,6 +19,14 @@ pytest.importorskip('grpc')
 from remote_framework.backends.grpc_backend import GrpcBackend  # noqa: E402
 from remote_framework.binding.protobuf import make_lock  # noqa: E402
 from remote_framework.client import client  # noqa: E402
+from remote_framework.conformance import (  # noqa: E402
+    ACTIONS,
+    PRODUCTO,
+    Catalogo,
+    Direccion,
+    rows,
+)
+from remote_framework.conformance._catalog import UTC  # noqa: E402
 from remote_framework.exceptions import (  # noqa: E402
     InvalidFilter,
     RemoteNotFound,
@@ -28,14 +36,7 @@ from remote_framework.grpc_server import grpc_server  # noqa: E402
 from remote_framework.handler import MemoryStore  # noqa: E402
 from remote_framework.resilience import NullCircuitBreaker  # noqa: E402
 from remote_framework.testing import fake  # noqa: E402
-from tests.conformance.test_servers import (  # noqa: E402
-    ACTIONS,
-    PRODUCTO,
-    UTC,
-    Catalogo,
-    rows,
-    sqlalchemy_store,
-)
+from tests.conformance.test_servers import sqlalchemy_store  # noqa: E402
 
 LOCK = make_lock(Catalogo)
 
@@ -123,7 +124,6 @@ def test_grpc_writes_what_http_writes(pair):
 def test_a_message_travels_the_same_on_both(pair):
     # ADR-030: a nested protobuf message on one side, a JSON object on the
     # other, the same Direccion instance out of both.
-    from tests.conformance.test_servers import Direccion
     answers = []
     for c in pair:
         created = c.Producto.create(sku='M-1', nombre='Grapa', precio=Decimal('0.2'),
@@ -138,7 +138,6 @@ def test_a_message_travels_the_same_on_both(pair):
 
 
 def test_an_action_answers_a_message_the_same_on_both(pair):
-    from tests.conformance.test_servers import Direccion
     answers = [(c.Producto.destino(1), c.Producto.destino(2)) for c in pair]
     assert answers[0] == answers[1] == (Direccion(calle='Mayor 1', cp='28001'),
                                         Direccion(calle='Recogida en tienda'))
@@ -244,7 +243,6 @@ def declared_over_grpc(request, settings):
 
 
 def read_and_act():
-    from tests.conformance.test_servers import Direccion
     one = Declarado.objects.get(pk=1)
     created = Declarado.objects.create(
         sku='M-1', nombre='Grapa', precio=Decimal('0.2'),
