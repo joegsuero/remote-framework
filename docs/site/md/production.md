@@ -197,28 +197,32 @@ gunicorn "orders.app:app" -w 4 -b 0.0.0.0:8000                           # Flask
 gunicorn catalog.wsgi -w 4 -b 0.0.0.0:8000                              # Django
 ```
 
-Configure once, at import time, before the first request. Plain settings
-can come from the environment; build the service sections in code, so that
-secrets stay references rather than literal values in a JSON variable:
+Configure once, at import time, before the first request. Keep what is the
+same in every environment in a committed file, with secrets as references,
+and let the environment override the rest:
+
+```toml
+# remote.toml
+REMOTE_MODEL_SECURITY_PROFILE = "internal"
+
+[REMOTE_SERVICES.inventory]
+url = "https://inventory.internal/api"
+signing_key = { env = "ORDERS_TO_INVENTORY_KEY" }
+signing_key_id = "orders"
+```
 
 ```python
-import os
 from remote_framework import configure
-from remote_framework.secret import EnvSecret
+from remote_framework.config import FileSource
 
-configure(
-    from_env=True,           # REMOTE_MODEL_SECURITY_PROFILE, REMOTE_MODEL_TIMEOUT, ...
-    REMOTE_SERVICES={
-        "inventory": {"url": os.environ["INVENTORY_URL"],
-                      "signing_key": EnvSecret("ORDERS_TO_INVENTORY_KEY"),
-                      "signing_key_id": "orders"},
-    },
-)
+configure(FileSource("remote.toml"), from_env=True)   # the file, then the environment
 ```
 
 `from_env=True` reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (`REMOTE_SERVICES` too); keyword
-arguments win over it.
+arguments win over both. Vault and AWS references are built in Python and
+passed as keyword arguments. Any object with a `read()` returning
+`{setting name: value}` is a source too, for a store of your own.
 
 A gRPC door is a separate port: start `grpc_server(...)` in its own process,
 or in the same process next to the HTTP server, and stop it on shutdown
@@ -291,24 +295,17 @@ pytest                                                       # your tests, with 
 remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog
 remote contract lock --check contracts.catalog:Catalog       # if you serve gRPC
 remote doctor --settings myproject.settings --strict --no-read-secrets   # a Django project
+remote doctor --config remote.toml --env --strict --no-read-secrets      # FastAPI, Flask, any other
 ```
 
 `remote doctor` audits the configuration and exits 1 on a critical finding
 (`--strict`: on warnings too). It never prints key material, and makes no
-network call unless you pass `--online`. Any other service audits the
-configuration it builds at startup:
-
-```python
-# check_config.py
-import sys
-from remote_framework import configure, doctor
-
-configure(from_env=True)                   # the same call the service makes
-report = doctor.run(read_secrets=False)
-for finding in report.findings:
-    print(f"{finding.level:9} {finding.code}: {finding.summary}")
-sys.exit(1 if report.failed(strict=True) else 0)
-```
+network call unless you pass `--online`. Without Django, `--config` and
+`--env` read what `configure()` would, in the same order; when the
+configuration is built in code, `--app orders.app` imports the module that
+calls `configure()`, and `--app orders.app:create_app` also calls the app
+factory -- a Flask factory's `app.config` included. The report's `settings`
+line names every source it read.
 
 ## Deploying a contract change
 

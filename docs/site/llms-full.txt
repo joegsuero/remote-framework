@@ -144,6 +144,7 @@ with it.
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |
 | `otel` | services sending telemetry | the OpenTelemetry sink |
 | `aws` | services reading AWS Secrets Manager | `AWSSecret` |
+| `toml` | services on Python 3.9 or 3.10 reading a `remote.toml` | `tomli`, for `FileSource`; 3.11 and later read TOML themselves |
 
 Combine them as usual:
 
@@ -1007,6 +1008,33 @@ leaves out comes from the global settings. A misspelt key is an error, not a
 silent fallback. `configure(from_env=True)` reads every setting from an
 environment variable of the same name.
 
+The same settings can live in a file, which is what most services without
+Django want: `remote.toml`, or `[tool.remote_framework]` in `pyproject.toml`.
+
+```toml
+# remote.toml
+REMOTE_MODEL_SECURITY_PROFILE = "internal"
+
+[REMOTE_SERVICES.catalog]
+url = "https://catalog.internal/api"
+signing_key = { env = "SHOP_TO_CATALOG_KEY" }   # a reference, never the key
+signing_key_id = "shop"
+```
+
+```python
+from remote_framework import configure
+from remote_framework.config import FileSource
+
+configure(FileSource("remote.toml"), from_env=True)
+```
+
+Later sources win: the file, then the environment, then keyword arguments.
+A setting is replaced whole, so a `REMOTE_SERVICES` in the environment
+replaces the file's. Where a secret goes, `{ env = "NAME" }` and
+`{ file = "/path" }` are references, read the way `EnvSecret` and
+`FileSecret` are. TOML needs Python 3.11, or the `toml` extra before it.
+`remote doctor --config remote.toml --env` audits exactly what this reads.
+
 **The URL picks the transport**: `http://` or `https://` is HTTP, `grpc://`
 or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
 `grpc` extra and the contract's committed lock file.
@@ -1721,28 +1749,32 @@ gunicorn "orders.app:app" -w 4 -b 0.0.0.0:8000                           # Flask
 gunicorn catalog.wsgi -w 4 -b 0.0.0.0:8000                              # Django
 ```
 
-Configure once, at import time, before the first request. Plain settings
-can come from the environment; build the service sections in code, so that
-secrets stay references rather than literal values in a JSON variable:
+Configure once, at import time, before the first request. Keep what is the
+same in every environment in a committed file, with secrets as references,
+and let the environment override the rest:
+
+```toml
+# remote.toml
+REMOTE_MODEL_SECURITY_PROFILE = "internal"
+
+[REMOTE_SERVICES.inventory]
+url = "https://inventory.internal/api"
+signing_key = { env = "ORDERS_TO_INVENTORY_KEY" }
+signing_key_id = "orders"
+```
 
 ```python
-import os
 from remote_framework import configure
-from remote_framework.secret import EnvSecret
+from remote_framework.config import FileSource
 
-configure(
-    from_env=True,           # REMOTE_MODEL_SECURITY_PROFILE, REMOTE_MODEL_TIMEOUT, ...
-    REMOTE_SERVICES={
-        "inventory": {"url": os.environ["INVENTORY_URL"],
-                      "signing_key": EnvSecret("ORDERS_TO_INVENTORY_KEY"),
-                      "signing_key_id": "orders"},
-    },
-)
+configure(FileSource("remote.toml"), from_env=True)   # the file, then the environment
 ```
 
 `from_env=True` reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (`REMOTE_SERVICES` too); keyword
-arguments win over it.
+arguments win over both. Vault and AWS references are built in Python and
+passed as keyword arguments. Any object with a `read()` returning
+`{setting name: value}` is a source too, for a store of your own.
 
 A gRPC door is a separate port: start `grpc_server(...)` in its own process,
 or in the same process next to the HTTP server, and stop it on shutdown
@@ -1815,24 +1847,17 @@ pytest                                                       # your tests, with 
 remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog
 remote contract lock --check contracts.catalog:Catalog       # if you serve gRPC
 remote doctor --settings myproject.settings --strict --no-read-secrets   # a Django project
+remote doctor --config remote.toml --env --strict --no-read-secrets      # FastAPI, Flask, any other
 ```
 
 `remote doctor` audits the configuration and exits 1 on a critical finding
 (`--strict`: on warnings too). It never prints key material, and makes no
-network call unless you pass `--online`. Any other service audits the
-configuration it builds at startup:
-
-```python
-# check_config.py
-import sys
-from remote_framework import configure, doctor
-
-configure(from_env=True)                   # the same call the service makes
-report = doctor.run(read_secrets=False)
-for finding in report.findings:
-    print(f"{finding.level:9} {finding.code}: {finding.summary}")
-sys.exit(1 if report.failed(strict=True) else 0)
-```
+network call unless you pass `--online`. Without Django, `--config` and
+`--env` read what `configure()` would, in the same order; when the
+configuration is built in code, `--app orders.app` imports the module that
+calls `configure()`, and `--app orders.app:create_app` also calls the app
+factory -- a Flask factory's `app.config` included. The report's `settings`
+line names every source it read.
 
 ## Deploying a contract change
 
@@ -2044,8 +2069,9 @@ A contract has its own rules for change, independent of the library's version:
 
 ## Settings
 
-Set with `remote_framework.configure(...)`, or read from the environment by
-their names (`configure(from_env=True)`); in a Django project, read from its
+Set with `remote_framework.configure(...)`, read from a TOML file
+(`configure(FileSource("remote.toml"))`) or from the environment by their
+names (`configure(from_env=True)`); in a Django project, read from its
 `settings.py` instead. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 `REMOTE_SERVICES`, in lower case without the `REMOTE_MODEL_` prefix.
@@ -2141,7 +2167,7 @@ The `remote` command is installed with the package (also
 
 | Command | What it does | Exit codes |
 |:--|:--|:--|
-| `remote doctor [--settings MODULE] [--strict] [--json] [--online] [--no-read-secrets]` | Audits the configuration and reports what is unsafe, missing, or quietly doing nothing | `1` on a critical finding (with `--strict`, on a warning too) |
+| `remote doctor [--settings MODULE \| --config FILE --env --app MODULE[:NAME]] [--strict] [--json] [--online] [--no-read-secrets]` | Audits the configuration and reports what is unsafe, missing, or quietly doing nothing | `1` on a critical finding (with `--strict`, on a warning too) |
 | `remote export --openapi TARGET [-o FILE]` | Writes the contract as OpenAPI 3.1 JSON, byte-stable | |
 | `remote export --proto TARGET [-o FILE]` | Writes a `.proto` for gRPC clients in other languages; needs the lock | |
 | `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
@@ -2200,6 +2226,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
+| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)` |
 | `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |
@@ -2301,6 +2328,8 @@ index of every page, or `llms-full.txt` for all of them in one file.
 - If you changed a contract: `remote contract diff <committed json>
   <module:Class>` must not report a breaking change within the version,
   and `remote contract lock --check` must pass when gRPC is served.
-- If you changed configuration: `remote doctor --strict` (Django), or the
-  `doctor.run()` script in [Production](production.md#ci-gates).
+- If you changed configuration: `remote doctor --strict` (Django),
+  `remote doctor --config remote.toml --env --strict` (a file), or
+  `remote doctor --app module:create_app --strict` (configured in code); see
+  [Production](production.md#ci-gates).
 - Report what you ran and what it said, including what you could not run.

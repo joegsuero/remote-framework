@@ -406,6 +406,14 @@ jobs:
           code=$?
           set -e
           test "$code" = "1"   # no base URL configured: critical, as above
+          # ADR-033: a service without Django audits the file it starts from.
+          cat > /tmp/core-remote.toml <<'TOML'
+          REMOTE_MODEL_BASE_URL = "https://catalog.example.com/api/v1"
+          REMOTE_MODEL_ALLOWED_HOSTS = ["catalog.example.com"]
+          REMOTE_MODEL_AUTH_METHOD = "token"
+          REMOTE_MODEL_DEADLINE = 5.0
+          TOML
+          /tmp/core/bin/remote doctor --config /tmp/core-remote.toml
 
       - name: The installed command exports a contract, reads it back, and gates a breaking change
         # The console script, unlike `python -m`, does not put the working

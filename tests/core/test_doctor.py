@@ -718,6 +718,36 @@ class TestSecrets:
             django(DEBUG=True), REMOTE_MODEL_SECURITY_PROFILE='dev',
             REMOTE_MODEL_SIGNING_KEY=STRONG_KEY)
 
+    def test_a_secret_read_from_the_environment_is_not_written_anywhere(self):
+        settings = Settings(REMOTE_MODEL_BASE_URL='https://catalog.test/api/v1',
+                            REMOTE_MODEL_SIGNING_KEY=STRONG_KEY)
+        settings._origins['REMOTE_MODEL_SIGNING_KEY'] = 'environment'
+
+        assert 'secret.literal' not in doctor.run(settings=settings, django=django()).codes()
+
+    def test_a_literal_secret_in_a_file_names_the_file(self):
+        settings = Settings(REMOTE_MODEL_BASE_URL='https://catalog.test/api/v1',
+                            REMOTE_MODEL_SIGNING_KEYS={'billing': STRONG_KEY},
+                            REMOTE_SERVICES={'catalogo': {'url': 'https://c.test/api',
+                                                          'signing_key': STRONG_KEY}})
+        settings._origins.update({'REMOTE_MODEL_SIGNING_KEYS': 'remote.toml',
+                                  'REMOTE_SERVICES': 'conf/services.toml'})
+        result = doctor.run(settings=settings, django=django())
+        literal = [f for f in result.findings if f.code == 'secret.literal']
+
+        assert "REMOTE_MODEL_SIGNING_KEYS['billing'] (in remote.toml)" in literal[0].summary
+        # The section's key came with REMOTE_SERVICES, from the other file.
+        assert any('(in conf/services.toml)' in f.summary for f in literal)
+        assert '{ env = "VARIABLE" }' in literal[0].fix
+
+    def test_the_summary_lists_the_sources_read(self):
+        settings = Settings(REMOTE_MODEL_BASE_URL='https://catalog.test/api/v1')
+        settings._origins.update({'REMOTE_MODEL_BASE_URL': 'remote.toml',
+                                  'REMOTE_MODEL_TIMEOUT': 'environment'})
+
+        assert doctor.run(settings=settings, django=None).summary['sources'] == [
+            'remote.toml', 'environment']
+
     def test_a_reference_is_not_a_literal(self, monkeypatch):
         monkeypatch.setenv('ORDERS_SIGNING_KEY', STRONG_KEY)
         result = report(REMOTE_MODEL_SIGNING_KEY=EnvSecret('ORDERS_SIGNING_KEY'))

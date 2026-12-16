@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="f95a14c6a304202be7c0d83f3a6839ec35bbb5ea4cbbd5fccbadf490ae139bf4">
+<meta name="docs-source-digest" content="f7f2ff1a73e035e8dbe46e9766802945de2aa60237d6eb269054948d2402d921">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -670,6 +670,11 @@ with it.</p>
 <td style="text-align: left;"><code>aws</code></td>
 <td style="text-align: left;">services reading AWS Secrets Manager</td>
 <td style="text-align: left;"><code>AWSSecret</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>toml</code></td>
+<td style="text-align: left;">services on Python 3.9 or 3.10 reading a <code>remote.toml</code></td>
+<td style="text-align: left;"><code>tomli</code>, for <code>FileSource</code>; 3.11 and later read TOML themselves</td>
 </tr>
 </tbody>
 </table></div>
@@ -1704,6 +1709,29 @@ without the <code>REMOTE_MODEL_</code> prefix, plus <code>url</code> and <code>p
 leaves out comes from the global settings. A misspelt key is an error, not a
 silent fallback. <code>configure(from_env=True)</code> reads every setting from an
 environment variable of the same name.</p>
+<p>The same settings can live in a file, which is what most services without
+Django want: <code>remote.toml</code>, or <code>[tool.remote_framework]</code> in <code>pyproject.toml</code>.</p>
+<div class="hl"><pre><span></span><code><span class="c1"># remote.toml</span>
+<span class="n">REMOTE_MODEL_SECURITY_PROFILE</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"internal"</span>
+
+<span class="k">[REMOTE_SERVICES.catalog]</span>
+<span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://catalog.internal/api"</span>
+<span class="n">signing_key</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">env</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"SHOP_TO_CATALOG_KEY"</span><span class="w"> </span><span class="p">}</span><span class="w">   </span><span class="c1"># a reference, never the key</span>
+<span class="n">signing_key_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"shop"</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">configure</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">FileSource</span>
+
+<span class="n">configure</span><span class="p">(</span><span class="n">FileSource</span><span class="p">(</span><span class="s2">"remote.toml"</span><span class="p">),</span> <span class="n">from_env</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</code></pre></div>
+
+<p>Later sources win: the file, then the environment, then keyword arguments.
+A setting is replaced whole, so a <code>REMOTE_SERVICES</code> in the environment
+replaces the file&rsquo;s. Where a secret goes, <code>{ env = "NAME" }</code> and
+<code>{ file = "/path" }</code> are references, read the way <code>EnvSecret</code> and
+<code>FileSecret</code> are. TOML needs Python 3.11, or the <code>toml</code> extra before it.
+<code>remote doctor --config remote.toml --env</code> audits exactly what this reads.</p>
 <p><strong>The URL picks the transport</strong>: <code>http://</code> or <code>https://</code> is HTTP, <code>grpc://</code>
 or <code>grpcs://</code> is gRPC. Nothing else in your code changes; gRPC needs the
 <code>grpc</code> extra and the contract&rsquo;s committed lock file.</p>
@@ -2493,26 +2521,29 @@ gunicorn<span class="w"> </span><span class="s2">"orders.app:app"</span><span cl
 gunicorn<span class="w"> </span>catalog.wsgi<span class="w"> </span>-w<span class="w"> </span><span class="m">4</span><span class="w"> </span>-b<span class="w"> </span><span class="m">0</span>.0.0.0:8000<span class="w">                              </span><span class="c1"># Django</span>
 </code></pre></div>
 
-<p>Configure once, at import time, before the first request. Plain settings
-can come from the environment; build the service sections in code, so that
-secrets stay references rather than literal values in a JSON variable:</p>
-<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">configure</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.secret</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnvSecret</span>
+<p>Configure once, at import time, before the first request. Keep what is the
+same in every environment in a committed file, with secrets as references,
+and let the environment override the rest:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># remote.toml</span>
+<span class="n">REMOTE_MODEL_SECURITY_PROFILE</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"internal"</span>
 
-<span class="n">configure</span><span class="p">(</span>
-    <span class="n">from_env</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>           <span class="c1"># REMOTE_MODEL_SECURITY_PROFILE, REMOTE_MODEL_TIMEOUT, ...</span>
-    <span class="n">REMOTE_SERVICES</span><span class="o">=</span><span class="p">{</span>
-        <span class="s2">"inventory"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"url"</span><span class="p">:</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"INVENTORY_URL"</span><span class="p">],</span>
-                      <span class="s2">"signing_key"</span><span class="p">:</span> <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"ORDERS_TO_INVENTORY_KEY"</span><span class="p">),</span>
-                      <span class="s2">"signing_key_id"</span><span class="p">:</span> <span class="s2">"orders"</span><span class="p">},</span>
-    <span class="p">},</span>
-<span class="p">)</span>
+<span class="k">[REMOTE_SERVICES.inventory]</span>
+<span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"https://inventory.internal/api"</span>
+<span class="n">signing_key</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">env</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"ORDERS_TO_INVENTORY_KEY"</span><span class="w"> </span><span class="p">}</span>
+<span class="n">signing_key_id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"orders"</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">configure</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.config</span><span class="w"> </span><span class="kn">import</span> <span class="n">FileSource</span>
+
+<span class="n">configure</span><span class="p">(</span><span class="n">FileSource</span><span class="p">(</span><span class="s2">"remote.toml"</span><span class="p">),</span> <span class="n">from_env</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>   <span class="c1"># the file, then the environment</span>
 </code></pre></div>
 
 <p><code>from_env=True</code> reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (<code>REMOTE_SERVICES</code> too); keyword
-arguments win over it.</p>
+arguments win over both. Vault and AWS references are built in Python and
+passed as keyword arguments. Any object with a <code>read()</code> returning
+<code>{setting name: value}</code> is a source too, for a store of your own.</p>
 <p>A gRPC door is a separate port: start <code>grpc_server(...)</code> in its own process,
 or in the same process next to the HTTP server, and stop it on shutdown
 (<code>server.stop(grace)</code>). Each process gets its own connection pools and
@@ -2591,23 +2622,17 @@ the application&rsquo;s own records, add the same rule to a handler:</p>
 remote<span class="w"> </span>contract<span class="w"> </span>diff<span class="w"> </span>contracts/catalog.v1.json<span class="w"> </span>contracts.catalog:Catalog
 remote<span class="w"> </span>contract<span class="w"> </span>lock<span class="w"> </span>--check<span class="w"> </span>contracts.catalog:Catalog<span class="w">       </span><span class="c1"># if you serve gRPC</span>
 remote<span class="w"> </span>doctor<span class="w"> </span>--settings<span class="w"> </span>myproject.settings<span class="w"> </span>--strict<span class="w"> </span>--no-read-secrets<span class="w">   </span><span class="c1"># a Django project</span>
+remote<span class="w"> </span>doctor<span class="w"> </span>--config<span class="w"> </span>remote.toml<span class="w"> </span>--env<span class="w"> </span>--strict<span class="w"> </span>--no-read-secrets<span class="w">      </span><span class="c1"># FastAPI, Flask, any other</span>
 </code></pre></div>
 
 <p><code>remote doctor</code> audits the configuration and exits 1 on a critical finding
 (<code>--strict</code>: on warnings too). It never prints key material, and makes no
-network call unless you pass <code>--online</code>. Any other service audits the
-configuration it builds at startup:</p>
-<div class="hl"><pre><span></span><code><span class="c1"># check_config.py</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">configure</span><span class="p">,</span> <span class="n">doctor</span>
-
-<span class="n">configure</span><span class="p">(</span><span class="n">from_env</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>                   <span class="c1"># the same call the service makes</span>
-<span class="n">report</span> <span class="o">=</span> <span class="n">doctor</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">read_secrets</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
-<span class="k">for</span> <span class="n">finding</span> <span class="ow">in</span> <span class="n">report</span><span class="o">.</span><span class="n">findings</span><span class="p">:</span>
-    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">finding</span><span class="o">.</span><span class="n">level</span><span class="si">:</span><span class="s2">9</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">finding</span><span class="o">.</span><span class="n">code</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">finding</span><span class="o">.</span><span class="n">summary</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-<span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">(</span><span class="mi">1</span> <span class="k">if</span> <span class="n">report</span><span class="o">.</span><span class="n">failed</span><span class="p">(</span><span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span> <span class="k">else</span> <span class="mi">0</span><span class="p">)</span>
-</code></pre></div>
-
+network call unless you pass <code>--online</code>. Without Django, <code>--config</code> and
+<code>--env</code> read what <code>configure()</code> would, in the same order; when the
+configuration is built in code, <code>--app orders.app</code> imports the module that
+calls <code>configure()</code>, and <code>--app orders.app:create_app</code> also calls the app
+factory &ndash; a Flask factory&rsquo;s <code>app.config</code> included. The report&rsquo;s <code>settings</code>
+line names every source it read.</p>
 <h2 id="production-deploying-a-contract-change">Deploying a contract change</h2>
 <ul>
 <li><strong>Additive change</strong> (a new field, action or lookup): deploy the server
@@ -2907,8 +2932,9 @@ with confidence:</p>
 <p>A contract has its own rules for change, independent of the library&rsquo;s version:
 <a href="#evolving-contracts">Evolving contracts</a>.</p></section><section class="doc" data-page="reference"><a class="raw" href="md/reference.md">Markdown</a><h1 id="reference">Reference</h1>
 <h2 id="reference-settings">Settings</h2>
-<p>Set with <code>remote_framework.configure(...)</code>, or read from the environment by
-their names (<code>configure(from_env=True)</code>); in a Django project, read from its
+<p>Set with <code>remote_framework.configure(...)</code>, read from a TOML file
+(<code>configure(FileSource("remote.toml"))</code>) or from the environment by their
+names (<code>configure(from_env=True)</code>); in a Django project, read from its
 <code>settings.py</code> instead. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 <code>REMOTE_SERVICES</code>, in lower case without the <code>REMOTE_MODEL_</code> prefix.</p>
@@ -3217,7 +3243,7 @@ service with no section refuses to build instead of falling back to
 </thead>
 <tbody>
 <tr>
-<td style="text-align: left;"><code>remote doctor [--settings MODULE] [--strict] [--json] [--online] [--no-read-secrets]</code></td>
+<td style="text-align: left;"><code>remote doctor [--settings MODULE \| --config FILE --env --app MODULE[:NAME]] [--strict] [--json] [--online] [--no-read-secrets]</code></td>
 <td style="text-align: left;">Audits the configuration and reports what is unsafe, missing, or quietly doing nothing</td>
 <td style="text-align: left;"><code>1</code> on a critical finding (with <code>--strict</code>, on a warning too)</td>
 </tr>
@@ -3396,6 +3422,10 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <tr>
 <td style="text-align: left;"><code>remote_framework.secret</code></td>
 <td style="text-align: left;"><code>EnvSecret</code>, <code>FileSecret</code>, <code>VaultSecret</code>, <code>AWSSecret</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.config</code></td>
+<td style="text-align: left;"><code>FileSource(path)</code>, <code>EnvironmentSource(environ=None)</code>, <code>MappingSource(mapping, label)</code>, <code>Source</code> (subclass it for a store of your own), <code>settings_from_env(environ=None)</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.signing</code></td>
@@ -3687,8 +3717,10 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <li>If you changed a contract: <code>remote contract diff &lt;committed json&gt;
   &lt;module:Class&gt;</code> must not report a breaking change within the version,
   and <code>remote contract lock --check</code> must pass when gRPC is served.</li>
-<li>If you changed configuration: <code>remote doctor --strict</code> (Django), or the
-  <code>doctor.run()</code> script in <a href="#production-ci-gates">Production</a>.</li>
+<li>If you changed configuration: <code>remote doctor --strict</code> (Django),
+  <code>remote doctor --config remote.toml --env --strict</code> (a file), or
+  <code>remote doctor --app module:create_app --strict</code> (configured in code); see
+  <a href="#production-ci-gates">Production</a>.</li>
 <li>Report what you ran and what it said, including what you could not run.</li>
 </ul></section>
   </main>

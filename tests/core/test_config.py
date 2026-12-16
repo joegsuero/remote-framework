@@ -174,3 +174,256 @@ class TestConfigure:
         from remote_framework.config import settings_from_env
         with pytest.raises(ConfigurationError, match='REMOTE_MODEL_PIN_ADDRESS'):
             settings_from_env({'REMOTE_MODEL_PIN_ADDRESS': 'perhaps'})
+
+
+# --- SOURCES (ADR-033) -------------------------------------------------------
+
+REMOTE_TOML = '''
+REMOTE_MODEL_SECURITY_PROFILE = "internal"
+REMOTE_MODEL_TIMEOUT = 4
+
+[REMOTE_SERVICES.catalogo]
+url = "https://catalogo.internal/api"
+signing_key = { env = "CATALOGO_SIGNING_KEY" }
+
+[REMOTE_SERVICES.pedidos]
+url = "https://pedidos.internal/api"
+signing_key = { file = "/run/secrets/pedidos" }
+'''
+
+
+def write(tmp_path, text, name='remote.toml'):
+    path = tmp_path / name
+    path.write_text(text, encoding='utf-8')
+    return path
+
+
+class TestFileSource:
+    def test_a_remote_toml_holds_the_settings_at_its_top(self, tmp_path):
+        from remote_framework.config import FileSource
+        values = FileSource(write(tmp_path, REMOTE_TOML)).read()
+
+        assert values['REMOTE_MODEL_SECURITY_PROFILE'] == 'internal'
+        assert values['REMOTE_MODEL_TIMEOUT'] == 4
+        assert values['REMOTE_SERVICES']['catalogo']['url'] == 'https://catalogo.internal/api'
+
+    def test_a_pyproject_holds_them_under_its_own_table(self, tmp_path):
+        from remote_framework.config import FileSource
+        path = write(tmp_path, '[project]\nname = "x"\n\n[tool.remote_framework]\n'
+                               'REMOTE_MODEL_TIMEOUT = 7\n', name='pyproject.toml')
+
+        assert FileSource(path).read() == {'REMOTE_MODEL_TIMEOUT': 7}
+
+    def test_a_pyproject_without_the_table_is_an_error_not_the_defaults(self, tmp_path):
+        from remote_framework.config import FileSource
+        path = write(tmp_path, '[project]\nname = "x"\n', name='pyproject.toml')
+
+        with pytest.raises(ConfigurationError, match=r'\[tool.remote_framework\]'):
+            FileSource(path).read()
+
+    def test_a_missing_file_is_an_error_naming_where_it_looked(self, tmp_path):
+        from remote_framework.config import FileSource
+        with pytest.raises(ConfigurationError, match='no such file'):
+            FileSource(tmp_path / 'remote.toml').read()
+
+    def test_a_file_that_is_not_toml_is_an_error_naming_it(self, tmp_path):
+        from remote_framework.config import FileSource
+        path = write(tmp_path, 'REMOTE_MODEL_TIMEOUT = = 3\n')
+
+        with pytest.raises(ConfigurationError, match='not valid TOML'):
+            FileSource(path).read()
+
+    def test_where_a_secret_goes_env_and_file_tables_are_references(self, tmp_path):
+        from remote_framework.config import FileSource
+        from remote_framework.secret import FileSecret
+        services = FileSource(write(tmp_path, REMOTE_TOML)).read()['REMOTE_SERVICES']
+
+        assert repr(services['catalogo']['signing_key']) == repr(
+            EnvSecret('CATALOGO_SIGNING_KEY'))
+        assert isinstance(services['pedidos']['signing_key'], FileSecret)
+
+    def test_every_place_a_secret_goes_takes_a_reference(self, tmp_path):
+        from remote_framework.config import FileSource
+        from remote_framework.secret import is_ref
+        values = FileSource(write(tmp_path, '''
+            REMOTE_MODEL_SIGNING_KEY = { env = "A" }
+            REMOTE_MODEL_REDIS_URL = { env = "REDIS_URL" }
+            REMOTE_MODEL_SIGNING_KEYS = { billing = { env = "B" }, orders = "literal" }
+            REMOTE_MODEL_AUTH_CONFIG = { token = { file = "/t" }, token_name = "Bearer" }
+            ''')).read()
+
+        assert is_ref(values['REMOTE_MODEL_SIGNING_KEY'])
+        assert is_ref(values['REMOTE_MODEL_REDIS_URL'])
+        assert is_ref(values['REMOTE_MODEL_SIGNING_KEYS']['billing'])
+        assert values['REMOTE_MODEL_SIGNING_KEYS']['orders'] == 'literal'
+        assert is_ref(values['REMOTE_MODEL_AUTH_CONFIG']['token'])
+        assert values['REMOTE_MODEL_AUTH_CONFIG']['token_name'] == 'Bearer'
+
+    def test_an_env_table_anywhere_else_stays_a_table(self, tmp_path):
+        # A key id called 'env' is a key id, not a pointer to a variable: read
+        # as one, the service would verify with the value of $literal-secret.
+        from remote_framework.config import FileSource
+        values = FileSource(write(tmp_path, '''
+            REMOTE_MODEL_SIGNING_KEY_ID = { env = "KEY_ID" }
+            REMOTE_MODEL_SIGNING_KEYS = { env = "literal-secret" }
+            [REMOTE_SERVICES.env]
+            url = "https://env.internal/api"
+            ''')).read()
+
+        # Nor is a setting that is no secret: its value is what was written.
+        assert values['REMOTE_MODEL_SIGNING_KEY_ID'] == {'env': 'KEY_ID'}
+        assert values['REMOTE_MODEL_SIGNING_KEYS'] == {'env': 'literal-secret'}
+        assert values['REMOTE_SERVICES'] == {'env': {'url': 'https://env.internal/api'}}
+
+    def test_a_table_that_is_not_a_reference_is_refused_without_its_value(self, tmp_path):
+        from remote_framework.config import FileSource
+        path = write(tmp_path, 'REMOTE_MODEL_SIGNING_KEY = { evn = "the-key-itself" }\n')
+
+        with pytest.raises(ConfigurationError) as error:
+            FileSource(path).read()
+        assert "['evn']" in str(error.value)
+        assert 'the-key-itself' not in str(error.value)
+
+    def test_without_tomllib_or_tomli_the_error_says_what_to_install(
+            self, tmp_path, monkeypatch):
+        import sys
+
+        from remote_framework.config import FileSource
+        monkeypatch.setitem(sys.modules, 'tomllib', None)
+        monkeypatch.setitem(sys.modules, 'tomli', None)
+
+        with pytest.raises(ConfigurationError, match=r'remote-framework\[toml\]'):
+            FileSource(write(tmp_path, REMOTE_TOML)).read()
+
+
+class TestConfigureFromSources:
+    def test_the_file_then_the_environment_then_the_arguments(self, without_django, tmp_path):
+        from remote_framework import configure
+        from remote_framework.config import FileSource
+        configure(FileSource(write(tmp_path, REMOTE_TOML)), from_env=True,
+                  environ={'REMOTE_MODEL_TIMEOUT': '9', 'REMOTE_MODEL_DEADLINE': '2'},
+                  REMOTE_MODEL_DEADLINE=1.5)
+        get = without_django.SETTINGS.get_value
+
+        assert get('REMOTE_MODEL_SECURITY_PROFILE') == 'internal'
+        assert get('REMOTE_MODEL_TIMEOUT') == 9
+        assert get('REMOTE_MODEL_DEADLINE') == 1.5
+
+    def test_each_value_remembers_where_it_came_from(self, without_django, tmp_path):
+        from remote_framework import configure
+        from remote_framework.config import FileSource
+        path = write(tmp_path, REMOTE_TOML)
+        configure(FileSource(path), from_env=True,
+                  environ={'REMOTE_MODEL_TIMEOUT': '9'}, REMOTE_MODEL_DEADLINE=1.5)
+        settings = without_django.SETTINGS
+
+        assert settings.origin('REMOTE_MODEL_SECURITY_PROFILE') == str(path)
+        assert settings.origin('REMOTE_MODEL_TIMEOUT') == 'environment'
+        assert settings.origin('REMOTE_MODEL_DEADLINE') == 'configure()'
+        assert settings.origin('REMOTE_MODEL_MAX_RETRIES') is None
+        assert settings.sources() == [str(path), 'environment', 'configure()']
+
+    def test_a_section_reports_the_origin_of_remote_services(self, without_django, tmp_path):
+        from remote_framework import configure
+        from remote_framework.config import FileSource
+        path = write(tmp_path, REMOTE_TOML)
+        configure(FileSource(path), REMOTE_MODEL_TIMEOUT=2)
+        section = without_django.service_settings('catalogo')
+
+        assert section.origin('REMOTE_MODEL_SIGNING_KEY') == str(path)
+        assert section.origin('REMOTE_MODEL_TIMEOUT') == 'configure()'
+
+    def test_two_services_from_one_file_never_sign_with_each_others_key(
+            self, without_django, tmp_path, monkeypatch):
+        from remote_framework import configure
+        from remote_framework.config import FileSource
+        monkeypatch.setenv('CATALOGO_SIGNING_KEY', 'catalogo-key')
+        key = tmp_path / 'pedidos'
+        key.write_text('pedidos-key', encoding='utf-8')
+        configure(FileSource(write(tmp_path, REMOTE_TOML.replace(
+            '/run/secrets/pedidos', key.as_posix()))))
+
+        assert without_django.service_settings('catalogo').get_value(
+            'REMOTE_MODEL_SIGNING_KEY') == 'catalogo-key'
+        assert without_django.service_settings('pedidos').get_value(
+            'REMOTE_MODEL_SIGNING_KEY') == 'pedidos-key'
+
+    def test_a_bad_value_in_a_later_source_sets_nothing_from_any(self, without_django, tmp_path):
+        from remote_framework import configure
+        from remote_framework.config import FileSource
+        with pytest.raises(ConfigurationError, match='REMOTE_MODEL_TIMEOUT in the environment'):
+            configure(FileSource(write(tmp_path, REMOTE_TOML)), from_env=True,
+                      environ={'REMOTE_MODEL_TIMEOUT': 'soon'})
+        assert without_django.SETTINGS.get_value('REMOTE_MODEL_SECURITY_PROFILE') == 'public'
+
+    def test_a_misspelt_name_in_a_file_names_the_file(self, without_django, tmp_path):
+        from remote_framework import configure
+        from remote_framework.config import FileSource
+        path = write(tmp_path, 'REMOTE_MODEL_SIGNNG_KEY = "k"\n')
+
+        with pytest.raises(ConfigurationError) as error:
+            configure(FileSource(path))
+        assert str(path) in str(error.value)
+        assert 'did you mean REMOTE_MODEL_SIGNING_KEY' in str(error.value)
+
+    def test_a_bad_section_names_the_source_it_came_from(self, without_django):
+        from remote_framework import configure
+        with pytest.raises(ConfigurationError, match="environment: .*'signing_kye'"):
+            configure(from_env=True, environ={
+                'REMOTE_SERVICES': '{"catalogo": {"signing_kye": "k"}}'})
+
+    def test_a_setting_is_replaced_whole_not_merged(self, without_django, tmp_path):
+        from remote_framework import configure
+        from remote_framework.config import FileSource
+        configure(FileSource(write(tmp_path, REMOTE_TOML)), from_env=True, environ={
+            'REMOTE_SERVICES': '{"inventario": {"url": "https://inventario/api"}}'})
+
+        assert set(without_django.SETTINGS.get_value('REMOTE_SERVICES')) == {'inventario'}
+
+    def test_a_source_of_ones_own_is_any_object_with_read(self, without_django):
+        from remote_framework import configure
+        from remote_framework.config import Source
+
+        class Consul(Source):
+            label = 'consul'
+
+            def read(self):
+                return {'REMOTE_MODEL_TIMEOUT': 3}
+
+        configure(Consul())
+
+        assert without_django.SETTINGS.get_value('REMOTE_MODEL_TIMEOUT') == 3
+        assert without_django.SETTINGS.origin('REMOTE_MODEL_TIMEOUT') == 'consul'
+
+    def test_a_source_that_does_not_return_a_dict_is_refused(self, without_django):
+        from remote_framework import configure
+        from remote_framework.config import Source
+
+        class Broken(Source):
+            label = 'broken'
+
+            def read(self):
+                return [('REMOTE_MODEL_TIMEOUT', 3)]
+
+        with pytest.raises(ConfigurationError, match='broken: read'):
+            configure(Broken())
+
+    def test_a_dict_passed_by_position_is_a_type_error_not_a_source(self, without_django):
+        from remote_framework import configure
+        with pytest.raises(TypeError, match='keyword arguments'):
+            configure({'REMOTE_MODEL_TIMEOUT': 3})
+
+    def test_a_mapping_source_takes_only_the_librarys_settings(self):
+        from remote_framework.config import MappingSource
+        source = MappingSource({'REMOTE_MODEL_TIMEOUT': 3, 'SECRET_KEY': 'flask',
+                                'REMOTE_SERVICES': {}}, label='Flask app.config')
+
+        assert source.read() == {'REMOTE_MODEL_TIMEOUT': 3, 'REMOTE_SERVICES': {}}
+        assert repr(source) == '<MappingSource Flask app.config>'
+
+    def test_under_django_a_value_comes_from_its_settings(self, settings):
+        from remote_framework.config import SETTINGS
+        settings.REMOTE_MODEL_TIMEOUT = 8
+
+        assert SETTINGS.origin('REMOTE_MODEL_TIMEOUT') == 'Django settings'
+        assert SETTINGS.sources()[0] == 'Django settings'

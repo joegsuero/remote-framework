@@ -253,6 +253,8 @@ class TestTheExtension:
         assert config.SETTINGS.get_value('REMOTE_MODEL_SECURITY_PROFILE') == 'internal'
         assert config.service_settings('taller').get_value('REMOTE_MODEL_BASE_URL') == \
             'http://taller/api'
+        # What remote doctor reports as where the values came from.
+        assert config.SETTINGS.origin('REMOTE_MODEL_SECURITY_PROFILE') == 'Flask app.config'
 
     def test_a_misspelt_setting_is_refused_rather_than_ignored(self, without_django):
         app = flask.Flask(__name__)

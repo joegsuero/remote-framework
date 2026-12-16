@@ -47,6 +47,33 @@ leaves out comes from the global settings. A misspelt key is an error, not a
 silent fallback. `configure(from_env=True)` reads every setting from an
 environment variable of the same name.
 
+The same settings can live in a file, which is what most services without
+Django want: `remote.toml`, or `[tool.remote_framework]` in `pyproject.toml`.
+
+```toml
+# remote.toml
+REMOTE_MODEL_SECURITY_PROFILE = "internal"
+
+[REMOTE_SERVICES.catalog]
+url = "https://catalog.internal/api"
+signing_key = { env = "SHOP_TO_CATALOG_KEY" }   # a reference, never the key
+signing_key_id = "shop"
+```
+
+```python
+from remote_framework import configure
+from remote_framework.config import FileSource
+
+configure(FileSource("remote.toml"), from_env=True)
+```
+
+Later sources win: the file, then the environment, then keyword arguments.
+A setting is replaced whole, so a `REMOTE_SERVICES` in the environment
+replaces the file's. Where a secret goes, `{ env = "NAME" }` and
+`{ file = "/path" }` are references, read the way `EnvSecret` and
+`FileSecret` are. TOML needs Python 3.11, or the `toml` extra before it.
+`remote doctor --config remote.toml --env` audits exactly what this reads.
+
 **The URL picks the transport**: `http://` or `https://` is HTTP, `grpc://`
 or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
 `grpc` extra and the contract's committed lock file.

@@ -33,6 +33,9 @@ from urllib.parse import urlparse
 
 from .config import (
     CREDENTIAL_KEYS,
+    DJANGO_LABEL,
+    SECRET_AUTH_KEYS,
+    SECRET_SETTINGS,
     SETTINGS,
     ServiceSettings,
     _get_django_settings,
@@ -75,21 +78,6 @@ PLACEHOLDER_SECRETS = frozenset({
     'secret', 'changeme', 'change-me', 'password', 'test', 'testing',
     'key', 'signing-key', 'your-secret-here', 'todo', 'xxx',
 })
-
-#: Settings that hold key material, as a value or as a mapping of them.
-SECRET_SETTINGS = (
-    'REMOTE_MODEL_SIGNING_KEY',
-    'REMOTE_MODEL_SIGNING_KEYS',
-    'REMOTE_MODEL_API_TOKEN',
-    'REMOTE_MODEL_BASIC_PASSWORD',
-    'REMOTE_MODEL_JWT_SECRET_KEY',
-    'REMOTE_MODEL_OAUTH_CLIENT_SECRET',
-)
-
-#: Keys of REMOTE_MODEL_AUTH_CONFIG that are credentials, not options.
-SECRET_AUTH_KEYS = ('token', 'password', 'secret_key', 'client_secret',
-                    'access_token', 'refresh_token')
-
 
 class Finding:
     """One thing worth saying about the configuration.
@@ -242,6 +230,16 @@ class Audit:
             host = f'{host}:{parsed.port}'
         return parsed._replace(
             netloc=f'{parsed.username}:***@{host}').geturl()
+
+    def origin(self, name):
+        """Where the value of ``name`` came from, if the settings can say."""
+        find = getattr(self.settings, 'origin', None)
+        return find(name) if find is not None else None
+
+    def sources(self):
+        """Every source the settings were read from, if the settings can say."""
+        find = getattr(self.settings, 'sources', None)
+        return list(find()) if find is not None else []
 
     def secret_settings(self):
         """``(label, value)`` for every place a secret is configured.
@@ -1136,8 +1134,17 @@ def _plural(count, one, many):
 def secrets_written_into_settings(audit):
     if audit.profile_name == 'dev':
         return
-    literal = [label for label, value in audit.secret_settings()
-               if not is_ref(value)]
+    literal = []
+    for label, value in audit.secret_settings():
+        if is_ref(value):
+            continue
+        origin = audit.origin(label.partition('[')[0])
+        # The environment is where a secret is meant to come from: a value
+        # read from it is EnvSecret's case, not one written into a file.
+        if origin == 'environment':
+            continue
+        named = origin not in (None, DJANGO_LABEL, 'configure()')
+        literal.append(f'{label} (in {origin})' if named else label)
     if not literal:
         return
     yield Finding(
@@ -1148,7 +1155,8 @@ def secrets_written_into_settings(audit):
         'built from it, and in the memory of everyone who ever read it -- '
         'with no expiry and no record of who looked.',
         'Point the setting at where the secret lives: EnvSecret, FileSecret, '
-        'VaultSecret or AWSSecret, from remote_framework.secret.')
+        'VaultSecret or AWSSecret, from remote_framework.secret. In a TOML '
+        'file, write { env = "VARIABLE" } or { file = "/path" }.')
 
 
 @check
@@ -1681,6 +1689,7 @@ def describe(audit):
                     else 'none'),
         'secrets': _describe_secrets(audit),
         'django': 'configured' if audit.django is not None else 'not configured',
+        'sources': audit.sources(),
         'online': audit.online,
     }
 

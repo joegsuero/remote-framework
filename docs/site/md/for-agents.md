@@ -87,6 +87,8 @@ index of every page, or `llms-full.txt` for all of them in one file.
 - If you changed a contract: `remote contract diff <committed json>
   <module:Class>` must not report a breaking change within the version,
   and `remote contract lock --check` must pass when gRPC is served.
-- If you changed configuration: `remote doctor --strict` (Django), or the
-  `doctor.run()` script in [Production](production.md#ci-gates).
+- If you changed configuration: `remote doctor --strict` (Django),
+  `remote doctor --config remote.toml --env --strict` (a file), or
+  `remote doctor --app module:create_app --strict` (configured in code); see
+  [Production](production.md#ci-gates).
 - Report what you ran and what it said, including what you could not run.
