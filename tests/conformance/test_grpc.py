@@ -219,7 +219,7 @@ def test_grpc_awaits_what_http_awaits(pair):
 
 # --- a RemoteModel declared from the contract (ADR-031) -------------------------
 
-from remote_framework.models import RemoteModel  # noqa: E402
+from remote_framework.django import RemoteModel  # noqa: E402
 
 
 class Declarado(RemoteModel, contract=Catalogo.Producto):

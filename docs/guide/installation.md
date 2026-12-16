@@ -12,9 +12,10 @@ with it.
 
 | Extra | Install it on | What it adds |
 |:--|:--|:--|
-| *(none)* | any Python service | the contract, the client, `wsgi_app`, `asgi_app`, `fake()`, `remote doctor` |
+| *(none)* | any Python service | the contract, the client, a `RemoteModel` that saves itself, `wsgi_app`, `asgi_app`, `fake()`, `remote doctor` |
 | `fastapi` | a FastAPI service | `contract_router`, `remote_client`, `signed()` for `Depends` |
-| `django` | a Django project | `RemoteModel`, its manager, the Django middlewares |
+| `pydantic` | a service validating with Pydantic | `model_of()`: Pydantic models generated from the contract |
+| `django` | a Django project | the Django `RemoteModel` (`remote_framework.django`), its manager, the Django middlewares |
 | `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
 | `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
 | `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |

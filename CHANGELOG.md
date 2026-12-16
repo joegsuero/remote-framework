@@ -21,9 +21,10 @@ what they are.
 - **Calling an action on a record of the generated client no longer loses
   the write in silence.** A record is an instance of the declared resource,
   so `record.cancel()` ran the declaration's `...` body: it returned `None`
-  and sent nothing. It now raises a `TypeError` that says to call
-  `client.Order.cancel(<pk>, ...)`, or the action of a
-  `RemoteModel(contract=...)` instance, which does send it.
+  and sent nothing. A record the client answers now sends it (see the
+  framework-free `RemoteModel` below); a record built by hand from the
+  declaration raises a `TypeError` that says to call
+  `client.Order.cancel(<pk>, ...)` or to use a `RemoteModel(contract=...)`.
 - **A configured nonce store protects every door, not only Django's
   middleware.** `REMOTE_MODEL_SIGNATURE_NONCE_STORE` was read by
   `RemoteSignatureMiddleware` alone: `signed()` for the WSGI, ASGI, FastAPI and
@@ -323,6 +324,18 @@ what they are.
 
 ### Changed
 
+- **Breaking for Django users: `remote_framework.RemoteModel` is the model
+  that needs no framework, and the Django model moved to
+  `remote_framework.django`** (ADR-032, the maintainer's decision). Change
+  `from remote_framework import RemoteModel` to
+  `from remote_framework.django import RemoteModel` in a Django project. A
+  class that still imports the old name and has a `Meta` or Django fields is
+  refused when it is declared, with that import in the message; one declared
+  with only `contract=` gives no signal and becomes the core model, which
+  queries and saves the same way but is no Django model (no forms, no admin).
+  `from remote_framework.models import RemoteModel` still gives the Django
+  model until 1.0, with a `DeprecationWarning`; importing the module alone,
+  as Django does when it loads apps, does not warn.
 - **The documentation, README and package description say what the library
   is: framework-agnostic.** They led with Django (first in every list, a
   "Django model" beside the servers in the hero) as if it were the framework
@@ -491,6 +504,26 @@ what they are.
 
 ### Added
 
+- **A `RemoteModel` that needs no web framework**, now
+  `remote_framework.RemoteModel` (ADR-032):
+  `class Stock(RemoteModel, contract=Inventory.Stock)` is a record of the
+  declaration that saves and acts on itself in FastAPI, Flask or a script.
+  `save()` sends only the fields that changed, as a `PATCH`, and nothing when
+  none did, so a change someone else made meanwhile survives; a new record is
+  created with the fields it was given. `delete()`, `refresh()`, every action
+  as a method, and the awaited `asave()`, `adelete()`, `arefresh()` and
+  `a<action>()`. A changed read-only field is refused instead of dropped.
+  **The records `client()` answers are now such models**, bound to that
+  client's backend: `client(Inventory).Stock.get(pk).save()` works. They
+  still equal a record of the declaration with the same values, and a pickle
+  carries them as one. `fake()` used as a context attaches to these models
+  too.
+- **Pydantic models generated from a contract**, `remote_framework.pydantic`
+  (the `pydantic` extra): `model_of(Inventory.Stock)` for an answer,
+  `purpose='create'` for what a create carries and `purpose='update'` for a
+  `PATCH`, with the contract's types, nullability, choices, bounds, lengths,
+  patterns and defaults. A record validates as it is, so the model works as
+  a FastAPI `response_model`.
 - **The signature, context and deadline middlewares for any ASGI or WSGI
   app**: `RemoteSignatureMiddleware`, `RemoteContextMiddleware` and
   `RemoteDeadlineMiddleware` in `remote_framework.asgi` (FastAPI, Starlette,

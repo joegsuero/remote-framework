@@ -99,12 +99,12 @@ from django.db import models  # noqa: E402
 from django.test.utils import isolate_apps  # noqa: E402
 
 from remote_framework import Field, Message, Resource, action, service  # noqa: E402
+from remote_framework.django import RemoteModel  # noqa: E402
 from remote_framework.exceptions import (  # noqa: E402
     ConfigurationError,
     InvalidFilter,
     RemoteValidationError,
 )
-from remote_framework.models import RemoteModel  # noqa: E402
 from remote_framework.testing import fake  # noqa: E402
 
 UTC = datetime.timezone.utc
@@ -443,3 +443,31 @@ class TestWrittenByHand:
 
         with pytest.raises(Exception, match='written by hand, which speaks HTTP'):
             PorGrpc.objects.get_backend()
+
+
+class TestTheOldAddress:
+    def test_importing_the_module_alone_does_not_warn(self):
+        # Django imports an app's models module on setup; that is not a use
+        # of the old name.
+        import importlib
+        import warnings
+
+        import remote_framework.models as old
+
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            importlib.reload(old)
+
+    def test_the_old_name_is_the_django_model_and_says_where_it_went(self):
+        with pytest.warns(DeprecationWarning,
+                          match='from remote_framework.django import RemoteModel') as caught:
+            from remote_framework.models import RemoteModel as Old
+
+        assert Old is RemoteModel
+        assert caught[0].filename == __file__
+
+    def test_a_name_it_never_had_is_still_an_attribute_error(self):
+        import remote_framework.models as old
+
+        with pytest.raises(AttributeError):
+            getattr(old, "NoSuchThing")  # noqa: B009

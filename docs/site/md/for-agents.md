@@ -50,7 +50,8 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
 | Call from async code | `client(Service, asynchronous=True)`, `await ...aget()`, `async for` | [Calling](calling.md#async) |
-| A Django model of a remote resource | `class X(RemoteModel, contract=Service.Resource)` | [Calling](calling.md#a-django-model-from-the-contract) |
+| A record that saves itself | `class X(RemoteModel, contract=Service.Resource)`, `from remote_framework import RemoteModel` | [Calling](calling.md#a-record-that-saves-itself-without-django) |
+| A Django model of a remote resource | the same, `from remote_framework.django import RemoteModel` | [Calling](calling.md#a-django-model-from-the-contract) |
 | Bound the time of a request | `with deadline(seconds):` | [Calling](calling.md#deadlines) |
 | Calls in threads or Celery | `fan_out(...)`, `capture()` / `restore()` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
@@ -78,6 +79,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | `'<id>' is not among the callers the contract of <Resource>.<op> allows` | A 403: authenticated, not named | Add the caller to `callers=` if it should be allowed, which is a contract change; never use another service's key |
 | `callers names who may call some operations, not <op>` | A `callers={...}` mapping leaves an operation out | Name it, with the callers that may call it |
 | `... cannot be the remote model of ...` | A `RemoteModel(contract=...)` body contradicts the contract | Remove the field or attribute named; keep `Meta` and methods |
+| `... so it is a Django model, and remote_framework.RemoteModel is now ...` | A Django model (a `Meta` or Django fields) imports the model that needs no framework | `from remote_framework.django import RemoteModel` |
 
 ## Checking your work
 

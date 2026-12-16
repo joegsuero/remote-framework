@@ -1,19 +1,20 @@
 # Calling a service
 
-Three ways to call a service, all from the same contract:
+Four ways to call a service, all from the same contract:
 
 | | Use it when | Framework |
 |:--|:--|:--|
 | `client(Catalog)` | Any Python process: a FastAPI, Flask or Django service, a worker, a script | none |
 | `client(Catalog, asynchronous=True)` | Async code: FastAPI, Starlette, any asyncio program | none |
-| `class Product(RemoteModel, contract=Catalog.Product)` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
+| `class Product(RemoteModel, contract=Catalog.Product)` | Any Python process that wants records that save themselves | none |
+| The same, with `RemoteModel` from `remote_framework.django` | The calling service is a Django project and wants a model: forms, the admin | Django (`django` extra) |
 
 The client is the way to call a service; the Django model is an adapter on
 top of it for Django's own idioms. In FastAPI, `Depends(remote_client(Catalog))`
 hands a route its client; in Flask, `remote_client(Catalog)` from
 `remote_framework.flask` gives a view the app's client.
 
-All three check a query, a write and an action's parameters against the
+All four check a query, a write and an action's parameters against the
 contract **before** sending, and go through the same policy: retries,
 deadline, breaker, signing, TLS.
 
@@ -123,7 +124,7 @@ FastAPI, take one per request with `Depends(remote_client(Catalog))`.
 ## A Django model from the contract
 
 ```python
-from remote_framework.models import RemoteModel
+from remote_framework.django import RemoteModel
 
 class Stock(RemoteModel, contract=Inventory.Stock):
     class Meta:
@@ -160,6 +161,76 @@ Know these before relying on it:
 A **hand-written** `RemoteModel` (fields declared by hand, plus
 `remote_endpoint` and `pk_field`) still works over HTTP, for services that
 do not publish a contract. Prefer `contract=` whenever there is one.
+
+## A record that saves itself, without Django
+
+```python
+from remote_framework import RemoteModel
+
+class Stock(RemoteModel, contract=Inventory.Stock):
+    def free(self):
+        return self.quantity - self.reserved
+
+stock = Stock.objects.get(pk="TRN-1")       # the same queryset as the client
+stock.quantity = 10
+stock.save()                                # PATCH {"quantity": 10}: only what changed
+stock.reserve(quantity=2)                   # an action is a method; the record is updated
+stock.refresh()                             # read again, dropping unsaved changes
+stock.delete()
+
+new = Stock(sku="TRN-9", quantity=3)
+new.save(idempotency_key="stock-trn-9")     # a create, with the fields it was given
+```
+
+This `RemoteModel` needs no web framework: it works the same in a FastAPI,
+Flask or plain Python service. A model is a record of its contract
+(`isinstance(stock, Inventory.Stock)` is true), with what saving needs on top:
+`save()`/`asave()`, `delete()`/`adelete()`, `refresh()`/`arefresh()`, each
+action as a method and as its awaited `a...` form, `changed_fields` and
+`objects`. Its service is configured in `REMOTE_SERVICES`, as for the client.
+
+The records the generated client answers save themselves the same way:
+`client(Inventory).Stock.get("TRN-1").save()` sends what changed on that
+client's backend. They are still equal to a record of the declaration with
+the same values, and a pickle carries them across as one.
+
+Know these before relying on it:
+
+- `save()` sends only the fields that changed since the record was read or
+  last saved, so a change someone else made meanwhile to another field
+  survives. A list changed in place counts as a change.
+- A changed read-only field is refused rather than dropped, and a value the
+  contract rules out never leaves: both raise `RemoteValidationError`.
+- An action that answers the record refuses to run over unsaved changes,
+  which its answer would overwrite: save first or `refresh()`.
+- After `delete()` the record stays in memory as a new one: a key the
+  service assigned is forgotten, and `save()` creates it again.
+- A field or an action named like a model attribute (`save`, `objects`,
+  `pk`...) is refused when the class is declared. The client then answers
+  plain records for that resource.
+- The Django model is `remote_framework.django.RemoteModel`. Its old address,
+  `remote_framework.models`, still works until 1.0 and warns. A class written
+  for the Django model but importing this one (a `Meta`, or Django fields) is
+  refused when it is declared, with the import to change.
+
+### Pydantic models from the contract
+
+```python
+from remote_framework.pydantic import model_of
+
+StockOut = model_of(Inventory.Stock)                      # every field, as an answer carries them
+StockIn = model_of(Inventory.Stock, purpose="create")     # the writable fields
+StockPatch = model_of(Inventory.Stock, purpose="update")  # all optional
+
+@app.get("/stock/{sku}", response_model=StockOut)
+def show(sku: str):
+    return Stock.objects.get(pk=sku)                      # a record validates as it is
+```
+
+Each model carries what the contract says of a field: its type, whether it
+may be null, its choices, bounds, lengths, pattern and default. A field the
+contract does not know is refused in input, as the client refuses it. Send an
+update with `model_dump(exclude_unset=True)`. Needs the `pydantic` extra.
 
 ## Errors
 

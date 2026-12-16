@@ -6,8 +6,8 @@ import pytest
 from django.db import models
 
 from remote_framework import Field, Resource, service
+from remote_framework.django import RemoteModel
 from remote_framework.exceptions import RemoteAPIError
-from remote_framework.models import RemoteModel
 from remote_framework.testing import fake
 
 

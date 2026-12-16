@@ -81,6 +81,8 @@ sqlalchemy = ["SQLAlchemy>=2.0"]
 fastapi = ["fastapi>=0.100", "httpcore[asyncio]>=1.0"]
 # Serve and call contracts from a Flask app (remote_framework.flask).
 flask = ["flask>=2.2"]
+# Pydantic models generated from a contract (remote_framework.pydantic).
+pydantic = ["pydantic>=2.7"]
 # Serve and call contracts over gRPC (remote_framework.grpc_server and the gRPC
 # backend), with messages built from the contract in memory: no protoc.
 grpc = ["grpcio>=1.60", "protobuf>=5.26"]
@@ -119,6 +121,9 @@ test = [
     "httpx>=0.24",
     # The WSGI middlewares, in a real Flask app.
     "flask>=2.2",
+    # The models of remote_framework.pydantic. FastAPI brings it too; named
+    # here so the tests do not depend on that.
+    "pydantic>=2.7",
     # gRPC: the door, the backend, and protoc (in grpcio-tools) to check that
     # an exported .proto compiles, as openapi-spec-validator checks OpenAPI.
     "grpcio>=1.60",

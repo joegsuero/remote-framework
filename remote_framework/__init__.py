@@ -84,7 +84,9 @@ def __getattr__(name):
         from .config import configure
         return configure
     if name in ('RemoteModel',):
-        from .models import RemoteModel
+        # The model that needs no framework (ADR-032); the Django one is
+        # remote_framework.django.RemoteModel.
+        from .remote_model import RemoteModel
         return RemoteModel
     if name in ('RemoteManager',):
         from .manager import RemoteManager
