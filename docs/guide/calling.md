@@ -161,6 +161,74 @@ A **hand-written** `RemoteModel` (fields declared by hand, plus
 `remote_endpoint` and `pk_field`) still works over HTTP, for services that
 do not publish a contract. Prefer `contract=` whenever there is one.
 
+## A record that saves itself, without Django
+
+```python
+from remote_framework.remote_model import RemoteModel
+
+class Stock(RemoteModel, contract=Inventory.Stock):
+    def free(self):
+        return self.quantity - self.reserved
+
+stock = Stock.objects.get(pk="TRN-1")       # the same queryset as the client
+stock.quantity = 10
+stock.save()                                # PATCH {"quantity": 10}: only what changed
+stock.reserve(quantity=2)                   # an action is a method; the record is updated
+stock.refresh()                             # read again, dropping unsaved changes
+stock.delete()
+
+new = Stock(sku="TRN-9", quantity=3)
+new.save(idempotency_key="stock-trn-9")     # a create, with the fields it was given
+```
+
+This `RemoteModel` needs no web framework: it works the same in a FastAPI,
+Flask or plain Python service. A model is a record of its contract
+(`isinstance(stock, Inventory.Stock)` is true), with what saving needs on top:
+`save()`/`asave()`, `delete()`/`adelete()`, `refresh()`/`arefresh()`, each
+action as a method and as its awaited `a...` form, `changed_fields` and
+`objects`. Its service is configured in `REMOTE_SERVICES`, as for the client.
+
+The records the generated client answers save themselves the same way:
+`client(Inventory).Stock.get("TRN-1").save()` sends what changed on that
+client's backend. They are still equal to a record of the declaration with
+the same values, and a pickle carries them across as one.
+
+Know these before relying on it:
+
+- `save()` sends only the fields that changed since the record was read or
+  last saved, so a change someone else made meanwhile to another field
+  survives. A list changed in place counts as a change.
+- A changed read-only field is refused rather than dropped, and a value the
+  contract rules out never leaves: both raise `RemoteValidationError`.
+- An action that answers the record refuses to run over unsaved changes,
+  which its answer would overwrite: save first or `refresh()`.
+- After `delete()` the record stays in memory as a new one: a key the
+  service assigned is forgotten, and `save()` creates it again.
+- A field or an action named like a model attribute (`save`, `objects`,
+  `pk`...) is refused when the class is declared. The client then answers
+  plain records for that resource.
+- Until 1.0, `from remote_framework import RemoteModel` is still the Django
+  model. This one is imported from `remote_framework.remote_model`.
+
+### Pydantic models from the contract
+
+```python
+from remote_framework.pydantic import model_of
+
+StockOut = model_of(Inventory.Stock)                      # every field, as an answer carries them
+StockIn = model_of(Inventory.Stock, purpose="create")     # the writable fields
+StockPatch = model_of(Inventory.Stock, purpose="update")  # all optional
+
+@app.get("/stock/{sku}", response_model=StockOut)
+def show(sku: str):
+    return Stock.objects.get(pk=sku)                      # a record validates as it is
+```
+
+Each model carries what the contract says of a field: its type, whether it
+may be null, its choices, bounds, lengths, pattern and default. A field the
+contract does not know is refused in input, as the client refuses it. Send an
+update with `model_dump(exclude_unset=True)`. Needs the `pydantic` extra.
+
 ## Errors
 
 Failures are typed by what you can conclude from them:

@@ -11,7 +11,13 @@
 
 Nothing is generated as code: the records are instances of the resource the
 contract declares (``Catalogo.Producto``), so an editor and a type checker
-know their fields from the declaration itself.
+know their fields from the declaration itself. They are also records of a
+:class:`~remote_framework.remote_model.RemoteModel` bound to this client, so
+they save and act on themselves (ADR-032)::
+
+    producto = catalogo.Producto.get(7)
+    producto.precio = Decimal('2.75')
+    producto.save()                          # PATCH {"precio": "2.75"}
 
 Three things a hand-written ``RemoteModel`` cannot do:
 
@@ -466,10 +472,15 @@ class ServiceClient:
         self.spec = spec
         self.backend = backend
         self._resources = {}
+        from .remote_model import bound_model
         for resource in spec.resources:
-            declaration = declarations.get(resource.name) or _record_class(resource)
-            self._resources[resource.name] = ResourceClient(
-                _ResourceModel(spec, resource, declaration), backend)
+            declaration = declarations.get(resource.name)
+            # Records that save and act on themselves (ADR-032): a model of
+            # the declaration bound to this client's backend.
+            model = bound_model(spec, resource, declaration, backend)
+            adapter = (model.objects._adapter if model is not None else
+                       _ResourceModel(spec, resource, declaration or _record_class(resource)))
+            self._resources[resource.name] = ResourceClient(adapter, backend)
 
     def ping(self):
         """Ask the service whether it is up: its ``/_health`` answer, or the

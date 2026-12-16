@@ -132,12 +132,21 @@ class TestActions:
         assert keyed.path == '/v1/productos/1/rebajar/' and 'Idempotency-Key' in keyed.headers
         assert 'Idempotency-Key' not in plain.headers
 
-    def test_an_action_called_on_a_record_says_how_instead_of_doing_nothing(
+    def test_an_action_called_on_a_record_of_the_client_is_sent(self, catalogo, remote):
+        # ADR-032: a record of the client is a RemoteModel bound to its
+        # backend, so the declared method acts on it instead of running `...`.
+        record = remote.Producto.get(1)
+
+        assert record.rebajar(porcentaje=10) is record
+        assert record.precio == Decimal('8.991')
+        assert remote.Producto.get(1).precio == Decimal('8.991')
+
+    def test_an_action_called_on_a_plain_record_says_how_instead_of_doing_nothing(
             self, catalogo, remote):
-        # A record is an instance of the declaration, so it has the method.
+        # A record built from the declaration is not bound to any service.
         # Its body is `...`: run, it returned None and sent nothing, and the
         # write the caller thought it made was lost without a word.
-        record = remote.Producto.get(1)
+        record = Catalogo.Producto(**remote.Producto.get(1).as_dict())
         before = len(catalogo.calls)
 
         with pytest.raises(TypeError, match=r'client\.Producto\.rebajar\(<pk>, \.\.\.\)'):

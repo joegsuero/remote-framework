@@ -610,25 +610,31 @@ class Fake:
 
 
 def _models_of(service_name):
-    """The RemoteModels declaring ``remote_service = service_name``, when Django is loaded."""
+    """The models of ``service_name``: every framework-free RemoteModel declared
+    with ``contract=`` for it (ADR-032), and, when Django is loaded, the Django
+    RemoteModels declaring ``remote_service = service_name``."""
     import sys
+
+    from .remote_model import declared_models
+    models = declared_models(service_name)
     apps = sys.modules.get('django.apps')
     if apps is None or not apps.apps.ready:
-        return []
+        return models
     # Every registered model, not get_models(): a RemoteModel's app need not
     # be in INSTALLED_APPS, since it has no table.
-    return [model for app_models in apps.apps.all_models.values()
-            for model in app_models.values()
-            if getattr(model, 'remote_service', None) == service_name]
+    return models + [model for app_models in apps.apps.all_models.values()
+                     for model in app_models.values()
+                     if getattr(model, 'remote_service', None) == service_name]
 
 
 def fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True,
          caller=None):
     """A fake of ``service``: its contract, served from memory, in process.
 
-    Used as a context manager, it attaches to every ``RemoteModel`` declaring
-    ``remote_service`` equal to the service's name; :meth:`Fake.attach` points
-    any other model at it. ``seed`` maps a resource name to its records;
+    Used as a context manager, it attaches to every ``RemoteModel`` of the
+    service: those declared with ``contract=`` one of its resources, and the
+    Django ones declaring ``remote_service`` equal to its name.
+    :meth:`Fake.attach` points any other model at it. ``seed`` maps a resource name to its records;
     ``generate`` maps a resource name to ``{field: callable}`` for read-only
     fields the server fills in (a creation date). ``actions`` maps a resource
     name to ``{action: implementation}``, as a server takes them. Repeats of

@@ -1,0 +1,546 @@
+"""``RemoteModel`` without Django: a record of a contract that saves itself.
+
+::
+
+    from remote_framework.remote_model import RemoteModel
+
+    class Existencia(RemoteModel, contract=Inventario.Existencia):
+        def libre(self):                       # methods of your own
+            return self.cantidad - self.reservada
+
+    existencia = Existencia.objects.get(pk='eje-8')
+    existencia.cantidad = 12
+    existencia.save()                          # PATCH {"cantidad": 12}, and nothing else
+    existencia.reservar(cantidad=2)            # the contract's action, on the record
+    existencia.refresh()
+    Existencia(sku='eje-9', cantidad=3).save()   # a create
+
+The model is also the declaration: ``Existencia`` subclasses
+``Inventario.Existencia``, so ``isinstance(existencia, Inventario.Existencia)``
+holds and an editor knows its fields from the annotations the contract was
+declared with. Nothing is generated as code. :func:`~remote_framework.client.client`
+answers records of a model built the same way, bound to its backend, so a
+record it returns saves itself too (ADR-032).
+
+What a model adds to a plain record of the declaration:
+
+- ``objects``: the generated client's queryset, which refuses before the
+  request a filter, an ordering or an operation the contract does not declare.
+- ``save()`` sends what changed since the record was read: a PATCH of those
+  fields only, or no request at all. A record built in code is created.
+- ``delete()``, ``refresh()``, and a method per action of the contract.
+- ``asave()``, ``adelete()``, ``arefresh()`` and ``a<action>()``, awaited, on an
+  asynchronous backend.
+
+``remote_framework.models.RemoteModel`` is the Django adapter, for forms and
+the admin. This one needs no framework at all.
+"""
+
+import copy
+import threading
+import weakref
+
+from .client import ContractQuerySet, ResourceClient, _ResourceModel
+from .contract import Resource, ServiceSpec, contract_of
+from .exceptions import (
+    ConfigurationError,
+    MultipleObjectsReturned,
+    ObjectDoesNotExist,
+    RemoteValidationError,
+)
+
+#: What a model has of its own. A field or an action of the contract under one
+#: of these names would hide it, or be hidden by it, so the model refuses the
+#: contract rather than guess which one ``record.save`` means.
+MODEL_NAMES = frozenset({
+    'objects', 'save', 'asave', 'delete', 'adelete', 'refresh', 'arefresh', 'pk',
+    'as_dict', 'changed_fields', 'resource', 'remote_contract', 'DoesNotExist',
+    'MultipleObjectsReturned',
+})
+
+#: The models declared with ``contract=``, for ``with fake(Inventario):`` to
+#: find, as it finds Django's in the app registry. Weak: a model defined in a
+#: test goes when the test does. Models that client() builds are not here:
+#: they are bound to the backend they were built with.
+_DECLARED = weakref.WeakSet()
+
+
+def declared_models(service_name):
+    """The models declared with ``contract=`` for the service ``service_name``."""
+    return [model for model in list(_DECLARED)
+            if _service_spec(model.remote_contract).name == service_name]
+
+
+def _service_spec(contract):
+    return contract if isinstance(contract, ServiceSpec) else contract_of(contract)
+
+
+def _name_problems(resource):
+    """Why ``resource`` cannot be a model: names that collide with the model's own."""
+    fields = {spec.name for spec in resource.fields}
+    actions = [spec.name for spec in resource.actions]
+    problems = [f'{name}: a field with the name of a model attribute'
+                for name in sorted(fields & MODEL_NAMES)]
+    problems += [f'{name}: an action with the name of a model attribute'
+                 for name in actions if name in MODEL_NAMES]
+    for name in actions:
+        awaited = 'a' + name
+        if awaited in fields or awaited in actions or awaited in MODEL_NAMES:
+            problems.append(f'{name}: its awaited form, {awaited}(), is already a name '
+                            f'of the resource or of the model')
+    return problems
+
+
+def _body_problems(attrs, resource):
+    """Attributes of the class body that the contract decides."""
+    taken = {spec.name: 'a field of the contract' for spec in resource.fields}
+    for spec in resource.actions:
+        taken[spec.name] = taken['a' + spec.name] = 'an action of the contract'
+    for name in ('objects', 'resource', 'remote_contract', 'DoesNotExist'):
+        taken[name] = 'set from the contract'
+    return [f'{name}: {why}; the model takes it from {resource.name}, so a value here '
+            f'could only contradict it' for name, why in taken.items() if name in attrs]
+
+
+def _declared(name, contract):
+    """``(service class, resource spec, declaration)`` for ``contract=``."""
+    if not (isinstance(contract, type) and issubclass(contract, Resource)
+            and '__remote_contract__' in contract.__dict__):
+        raise TypeError(
+            f'{name}: contract= takes a Resource of a service, such as '
+            f'Inventario.Existencia, not {contract!r}')
+    service_class = contract.__dict__.get('__remote_service__')
+    if service_class is None:
+        raise TypeError(
+            f'{name}: {contract.__name__} is not declared inside a @service class. A '
+            f'remote model needs its service: the name picks the REMOTE_SERVICES '
+            f'section and the version is part of the URL')
+    return service_class, contract_of(contract), contract
+
+
+def _action_method(name):
+    def act(self, idempotency_key=None, **params):
+        return self._act(name, params, idempotency_key)
+    act.__name__ = act.__qualname__ = name
+    act.__doc__ = (f"Run the contract's action {name!r} on this record: the record after "
+                   f"it (this one, updated), the message it answers, or None.")
+    return act
+
+
+def _awaited_action_method(name):
+    async def act(self, idempotency_key=None, **params):
+        return await self._aact(name, params, idempotency_key)
+    act.__name__ = act.__qualname__ = 'a' + name
+    act.__doc__ = f':meth:`{name}`, awaited.'
+    return act
+
+
+class RemoteModelMeta(type):
+    """The metaclass of :class:`RemoteModel`: ``contract=`` becomes the model.
+
+    The declaration joins the bases, so the model is one of its records; each
+    action becomes a method that calls the service; and the model gets its
+    own ``objects``. A class without ``contract=`` whose bases carry none is a
+    plain base of models, for methods several models share.
+    """
+
+    def __new__(mcs, name, bases, attrs, contract=None, _binding=None):
+        inherited = next((base.resource for base in bases
+                          if isinstance(base, RemoteModelMeta) and base.resource is not None),
+                         None)
+        backend = None
+        if contract is not None or _binding is not None:
+            if inherited is not None:
+                raise TypeError(f'{name}: its base is already a model of {inherited.name}; '
+                                f'a model has one contract')
+            if _binding is not None:
+                service, resource, declaration, backend = _binding
+            else:
+                service, resource, declaration = _declared(name, contract)
+            problems = _body_problems(attrs, resource) + _name_problems(resource)
+            if problems:
+                raise ConfigurationError(
+                    f'{name} cannot be a model of {resource.name}:\n'
+                    + '\n'.join(f'  - {problem}' for problem in problems))
+            attrs = dict(attrs)
+            for spec in resource.actions:
+                attrs[spec.name] = _action_method(spec.name)
+                attrs['a' + spec.name] = _awaited_action_method(spec.name)
+            attrs.update(resource=resource, remote_contract=service)
+            if declaration is not None:
+                # After the given bases: their methods (RemoteModel's save,
+                # __init__ and __eq__ among them) win over the declaration's.
+                bases = bases + (declaration,)
+        cls = super().__new__(mcs, name, bases, attrs)
+        if cls.resource is not None:
+            # Each model its own, so that catching Existencia.DoesNotExist
+            # does not catch Pedido's, as with Django's models.
+            cls.DoesNotExist = type('DoesNotExist', (cls.DoesNotExist,), {
+                '__module__': cls.__module__, '__qualname__': f'{cls.__qualname__}.DoesNotExist'})
+            cls.objects = RecordManager(cls, backend)
+            if _binding is None:
+                _DECLARED.add(cls)
+        return cls
+
+    def __init__(cls, name, bases, attrs, contract=None, _binding=None):
+        super().__init__(name, bases, attrs)
+
+
+class RecordManager:
+    """``Model.objects``: where a model's queries start, and where its backend lives.
+
+    The backend is the one ``REMOTE_SERVICES[<service name>]`` asks for, built
+    on first use as :func:`~remote_framework.client.client` builds it, or the
+    one the model was bound to. :meth:`set_backend` replaces it until undone;
+    :meth:`remote_framework.testing.Fake.attach` uses it.
+    """
+
+    def __init__(self, model, backend=None):
+        self.model = model
+        self._bound = backend
+        self._backend_override = None
+        self._built = None
+        self._lock = threading.Lock()
+        self._adapter = _ResourceModel(_service_spec(model.remote_contract), model.resource,
+                                       model._loaded)
+        # What ContractQuerySet raises for get(pk=...) with nothing there.
+        self._adapter.DoesNotExist = model.DoesNotExist
+
+    def set_backend(self, backend):
+        """Send the model's requests to ``backend``; ``None`` goes back to its own."""
+        self._backend_override = backend
+
+    @property
+    def backend(self):
+        """The backend the model's requests go through now."""
+        if self._backend_override is not None:
+            return self._backend_override
+        if self._bound is not None:
+            return self._bound
+        with self._lock:
+            if self._built is None:
+                from .client import backend_for
+                self._built = backend_for(self.model.remote_contract)
+            return self._built
+
+    def get_queryset(self):
+        """A fresh queryset over the model's resource."""
+        return ContractQuerySet(self._adapter, backend=self.backend)
+
+    def all(self):
+        return self.get_queryset()
+
+    def create(self, idempotency_key=None, **values):
+        """A record the service creates from ``values``, as ``Model(**values).save()``.
+
+        ``idempotency_key`` makes it safe to send again (ADR-028).
+        """
+        return self._resource_client().create(idempotency_key=idempotency_key, **values)
+
+    async def acreate(self, idempotency_key=None, **values):
+        return await self._resource_client().acreate(idempotency_key=idempotency_key, **values)
+
+    def _resource_client(self):
+        return ResourceClient(self._adapter, self.backend)
+
+    def __getattr__(self, name):
+        # filter, exclude, get, order_by, search, count, first...: the queryset's.
+        if name.startswith('_'):
+            raise AttributeError(name)
+        return getattr(self.get_queryset(), name)
+
+    def __repr__(self):
+        return f'<RecordManager of {self.model.__name__}>'
+
+
+def _starting_value(spec):
+    """What a field of a record built in code holds until it is given a value."""
+    if spec.has_default:
+        value = spec.default
+    elif spec.has_initial:
+        value = spec.initial
+    else:
+        return None
+    # A list default is kept as a tuple in the contract; a record holds a
+    # list, its own, as one read from the service does.
+    return list(value) if spec.many and isinstance(value, tuple) else copy.deepcopy(value)
+
+
+class RemoteModel(metaclass=RemoteModelMeta):
+    """A record of a contract's resource that reads, saves and acts on itself.
+
+    Declared with the resource it is a record of::
+
+        class Existencia(RemoteModel, contract=Inventario.Existencia):
+            pass
+
+    The fields, the key, the actions and the service (whose name picks the
+    ``REMOTE_SERVICES`` section) all come from the contract; the class body
+    holds only what is yours. See the module's documentation.
+    """
+
+    #: The ``ResourceSpec`` the model is a record of.
+    resource = None
+    #: The ``@service`` class the resource is declared in (a ``ServiceSpec``
+    #: for a contract read from OpenAPI, which has no class).
+    remote_contract = None
+    DoesNotExist = ObjectDoesNotExist
+    MultipleObjectsReturned = MultipleObjectsReturned
+
+    def __init_subclass__(cls, **kwargs):
+        # Not the declaration's __init_subclass__: Resource's would read the
+        # model as a new declaration, of a resource with no fields of its own.
+        pass
+
+    def __new__(cls, *args, **values):
+        if cls.resource is None:
+            raise TypeError(f'{cls.__name__} is not a model of any resource; declare one '
+                            f'with class Existencia(RemoteModel, contract=Inventario.Existencia)')
+        return object.__new__(cls)
+
+    def __init__(self, *args, **values):
+        """A new record, not yet in the service, with the given field values.
+
+        Fields not given hold their contract default, the value the service
+        starts them at, or ``None``. ``save()`` creates it.
+        """
+        if args:
+            raise TypeError(f'{type(self).__name__} takes its fields by name')
+        resource = type(self).resource
+        names = [spec.name for spec in resource.fields]
+        unknown = sorted(set(values) - set(names))
+        if unknown:
+            raise TypeError(f"{type(self).__name__} has no field {', '.join(unknown)}; "
+                            f"its fields are {', '.join(names)}")
+        for spec in resource.fields:
+            setattr(self, spec.name,
+                    values[spec.name] if spec.name in values else _starting_value(spec))
+        self._remember(saved=False, given=values)
+
+    @classmethod
+    def _loaded(cls, **values):
+        """A record as the service answered it: every field, already in its type."""
+        record = cls.__new__(cls)
+        for spec in cls.resource.fields:
+            setattr(record, spec.name, values.get(spec.name))
+        record._remember(saved=True)
+        return record
+
+    def _remember(self, saved, given=()):
+        """Take the values held now as what the service has (``saved``) or not."""
+        self._remote_saved = saved
+        # Given to a record built in code: sent on create even when equal to
+        # the starting value, since the caller said it.
+        self._remote_given = frozenset(given)
+        self._remote_read = {spec.name: copy.deepcopy(getattr(self, spec.name))
+                             for spec in type(self).resource.fields}
+
+    # --- what a record is ---------------------------------------------------
+
+    @property
+    def pk(self):
+        """The value of the contract's key."""
+        return getattr(self, type(self).resource.pk.name)
+
+    def as_dict(self):
+        """The record's values, by field name."""
+        return {spec.name: getattr(self, spec.name) for spec in type(self).resource.fields}
+
+    @property
+    def changed_fields(self):
+        """The fields ``save()`` would send, in the contract's order.
+
+        Those changed since the record was read or last saved -- compared by
+        value, so a list changed in place counts -- and, on a record built in
+        code, those it was given.
+        """
+        read = self._remote_read
+        return tuple(spec.name for spec in type(self).resource.fields
+                     if spec.name in self._remote_given
+                     or getattr(self, spec.name) != read[spec.name])
+
+    def __eq__(self, other):
+        # By resource and values, whichever class holds them: a record from
+        # client() equals one of the declaration built in a test with the same
+        # values. Python asks the subclass first, so this runs on either side.
+        if isinstance(other, RemoteModel):
+            theirs = type(other).resource
+        elif isinstance(other, Resource):
+            theirs = type(other).__dict__.get('__remote_contract__')
+        else:
+            return NotImplemented
+        if theirs != type(self).resource:
+            return False
+        return other.as_dict() == self.as_dict()
+
+    __hash__ = None   # mutable, like a model instance
+
+    def __repr__(self):
+        # The key only: a record can hold anything, and reprs end up in logs.
+        return f'<{type(self).__name__} {type(self).resource.pk.name}={self.pk!r}>'
+
+    def __copy__(self):
+        twin = object.__new__(type(self))
+        twin.__dict__.update(self.__dict__)
+        return twin
+
+    def __deepcopy__(self, memo):
+        twin = object.__new__(type(self))
+        memo[id(self)] = twin
+        twin.__dict__.update(copy.deepcopy(self.__dict__, memo))
+        return twin
+
+    def __reduce__(self):
+        # A model client() builds lives only in that client, so it cannot be
+        # found by name when unpickled; a record of it crosses a queue (Celery
+        # pickles) as a record of the declaration, as it did before ADR-032.
+        cls = type(self)
+        if cls in _DECLARED:
+            return object.__reduce__(self)
+        declaration = next((base for base in cls.__mro__
+                            if '__remote_contract__' in base.__dict__), None)
+        if declaration is None:
+            raise TypeError(f'a {cls.__name__} record of a contract read from OpenAPI has no '
+                            f'class to be unpickled as; send record.as_dict()')
+        return (_record_of, (declaration, self.as_dict()))
+
+    # --- writing ------------------------------------------------------------
+
+    def save(self, idempotency_key=None):
+        """Send the record to the service: created if new, else its changes, as a PATCH.
+
+        Only :attr:`changed_fields` travel, so a field another caller changed
+        meanwhile is not overwritten with what this record read; nothing
+        changed, no request. The record then holds what the service answered.
+        ``idempotency_key`` makes a create safe to send again (ADR-028); a
+        PATCH of the same values leaves the same record, so needs none.
+        """
+        client = self._client()
+        if self._remote_saved:
+            changes = self._to_send()
+            if not changes:
+                return
+            record = client.update(self._key('save'), **changes)
+        else:
+            record = client.create(idempotency_key=idempotency_key, **self._to_send())
+        self._adopt(record)
+
+    async def asave(self, idempotency_key=None):
+        """:meth:`save`, awaited."""
+        client = self._client()
+        if self._remote_saved:
+            changes = self._to_send()
+            if not changes:
+                return
+            record = await client.aupdate(self._key('save'), **changes)
+        else:
+            record = await client.acreate(idempotency_key=idempotency_key, **self._to_send())
+        self._adopt(record)
+
+    def delete(self):
+        """Delete the record in the service. It stays here, as a new record."""
+        # The key first: a record without one fails here, configured or not.
+        key = self._key('delete')
+        self._client().delete(key)
+        self._forget()
+
+    async def adelete(self):
+        key = self._key('delete')
+        await self._client().adelete(key)
+        self._forget()
+
+    def refresh(self):
+        """Read the record again from the service, dropping any unsaved change."""
+        key = self._key('refresh')
+        self._adopt(self._client().get(key))
+
+    async def arefresh(self):
+        key = self._key('refresh')
+        self._adopt(await self._client().aget(key))
+
+    def _act(self, name, params, idempotency_key):
+        spec, key = self._ready_to(name), self._key(name)
+        return self._acted(spec, self._client().act(
+            name, key, idempotency_key=idempotency_key, **params))
+
+    async def _aact(self, name, params, idempotency_key):
+        spec, key = self._ready_to(name), self._key(name)
+        return self._acted(spec, await self._client().aact(
+            name, key, idempotency_key=idempotency_key, **params))
+
+    def _ready_to(self, name):
+        spec = type(self).resource.action(name)
+        changed = self.changed_fields
+        if spec.returns == 'record' and changed:
+            # The answer is the record as the service holds it after the
+            # action, and adopting it would drop the change without a word.
+            raise ValueError(
+                f"{type(self).__name__}.{name}() answers the record as the service holds "
+                f"it, which would replace the unsaved change to {', '.join(changed)}: "
+                f"save() first, or refresh() to drop the change")
+        return spec
+
+    def _acted(self, spec, answer):
+        if spec.returns != 'record' or answer is None:
+            return answer
+        self._adopt(answer)
+        return self
+
+    def _client(self):
+        return type(self).objects._resource_client()
+
+    def _key(self, operation):
+        pk = self.pk
+        if pk is None:
+            raise ValueError(f"{type(self).__name__}.{operation}() needs the record's key, "
+                             f"and this one has none yet: save() it first")
+        return pk
+
+    def _to_send(self):
+        """The changed fields and their values, or the refusal of a read-only one."""
+        resource = type(self).resource
+        changed = self.changed_fields
+        frozen = [name for name in changed if resource.field(name).read_only]
+        if frozen:
+            # The service ignores a read-only field in a write; sending the
+            # rest would report success for a change that never happened.
+            raise RemoteValidationError(
+                f"{resource.name}: not sent, {', '.join(frozen)} "
+                f"{'is' if len(frozen) == 1 else 'are'} set by the service and a write "
+                f"cannot change {'it' if len(frozen) == 1 else 'them'}. Undo the "
+                f"assignment, or refresh() to read the service's value",
+                response_data={name: ['read-only'] for name in frozen})
+        return {name: getattr(self, name) for name in changed}
+
+    def _adopt(self, record):
+        for spec in type(self).resource.fields:
+            setattr(self, spec.name, getattr(record, spec.name))
+        self._remember(saved=True)
+
+    def _forget(self):
+        resource = type(self).resource
+        if resource.pk.read_only:
+            # The service gave the key, and a create would give another.
+            setattr(self, resource.pk.name, None)
+        self._remember(saved=False,
+                       given=[spec.name for spec in resource.fields if not spec.read_only])
+
+
+def _record_of(declaration, values):
+    return declaration(**values)
+
+
+def bound_model(service, resource, declaration, backend):
+    """The model ``client()`` answers records of, bound to ``backend``; ``None``
+    when a name of the resource collides with one of the model's, which leaves
+    that client's records plain, as they were before ADR-032."""
+    if _name_problems(resource):
+        return None
+    contract = declaration.__dict__.get('__remote_service__') if declaration else None
+    return RemoteModelMeta(resource.name, (RemoteModel,), {
+        '__module__': __name__, '__qualname__': resource.name,
+        '__doc__': f'A record of {resource.name}, read through the generated client.',
+    }, _binding=(contract or service, resource, declaration, backend))
+
+
+__all__ = ['MODEL_NAMES', 'RecordManager', 'RemoteModel', 'declared_models']
