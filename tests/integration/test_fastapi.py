@@ -6,6 +6,9 @@ import pytest
 pytest.importorskip('fastapi')
 pytest.importorskip('httpx')
 
+# Run by the FastAPI job of CI, against each FastAPI it tests (ADR-035).
+pytestmark = pytest.mark.fastapi
+
 from fastapi import Depends, FastAPI, Header, HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from openapi_spec_validator import validate  # noqa: E402

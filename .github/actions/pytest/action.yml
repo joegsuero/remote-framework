@@ -1,0 +1,86 @@
+name: Run the suite, and say what failed
+description: >-
+  Runs pytest on the tests a job owns, and when it fails writes the failures
+  to the job summary and, on a pull request, as a comment. Shared by the
+  Django, FastAPI and Flask jobs of ci.yml (ADR-035), so the three report a
+  failure the same way.
+
+inputs:
+  label:
+    description: What the job tests, as the summary and the comment name it.
+    required: true
+  markers:
+    description: The pytest marker expression that picks the job's tests.
+    required: true
+  args:
+    description: Further pytest arguments, separated by spaces (coverage flags).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Test
+      shell: bash
+      env:
+        LABEL: ${{ inputs.label }}
+        MARKERS: ${{ inputs.markers }}
+        ARGS: ${{ inputs.args }}
+        GH_TOKEN: ${{ github.token }}
+        # Empty unless the run is for a pull request: then there is somewhere
+        # to comment.
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        log="$RUNNER_TEMP/pytest.log"
+        status=0
+        # `pipefail` because the exit code that matters is pytest's, not
+        # `tee`'s. `--timeout-method=thread` dumps every thread's stack, which
+        # is the only way to find out where a job that hangs was hanging.
+        # `-rfs` lists the skips too: a framework the job failed to install
+        # turns its tests into skips, and that should be visible in the log.
+        # A marker expression that selects nothing exits 5, which fails the
+        # job: a job that tests nothing is not a green one.
+        set -o pipefail
+        # shellcheck disable=SC2086  # ARGS is a list of words on purpose
+        pytest -rfs --timeout=120 --timeout-method=thread -m "$MARKERS" $ARGS \
+          | tee "$log" || status=$?
+        set +o pipefail
+        if [ "$status" -eq 0 ]; then
+          exit 0
+        fi
+
+        # The run log lives on a host that is not reachable from everywhere,
+        # and the check annotations only ever say "exit code 1" -- which is
+        # how a matrix failure ends up undiagnosable from a bad network. The
+        # job summary comes back through the API like any other field.
+        {
+          echo "### $LABEL"
+          echo
+          echo '```'
+          sed -n '/short test summary info/,$p' "$log"
+          echo '```'
+          echo
+          echo '<details><summary>The last 200 lines</summary>'
+          echo
+          echo '```'
+          tail -n 200 "$log"
+          echo '```'
+          echo
+          echo '</details>'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        # The job summary is only readable through the web UI. A comment comes
+        # back through the plain REST API. A comment that cannot be posted (a
+        # fork's read-only token) must not hide pytest's own failure.
+        if [ -n "$PR_NUMBER" ]; then
+          {
+            echo "**$LABEL failed**"
+            echo
+            echo '```'
+            sed -n '/short test summary info/,$p' "$log" | head -60
+            echo '```'
+          } > "$RUNNER_TEMP/comment.md"
+          gh pr comment "$PR_NUMBER" --body-file "$RUNNER_TEMP/comment.md" \
+            || echo "::warning::could not comment on the pull request"
+        fi
+        exit "$status"

@@ -14,7 +14,14 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
-  test:
+  # One job per web framework (ADR-035), so a failure says which framework it
+  # is in, and each one is tested against the versions its extra promises
+  # rather than only the newest that `pip` happened to pick. The tests are
+  # split by pytest marker: `-m fastapi` and `-m flask` here, everything else
+  # in the Django job. A test that needs FastAPI or Flask but was not marked
+  # still runs, in the Django job, which installs both: nothing is lost by a
+  # missing mark, it only shows up under the wrong name.
+  django:
     name: py${{ matrix.python-version }} / Django ${{ matrix.django-version }}
     # ubuntu-latest no longer carries Python 3.9 (end of life since October
     # 2025), and requires-python still promises it: that job runs on the last
@@ -87,61 +94,21 @@ jobs:
           python -m pip install "Django~=${{ matrix.django-version }}.0"
           python -c "import django; print('Django', django.get_version())"
 
-      - name: Test
-        # Kept in a file so the next step can report what failed. `pipefail`
-        # because the exit code that matters is pytest's, not `tee`'s.
-        run: |
-          set -o pipefail
-          # `--timeout-method=thread` dumps every thread's stack, which is
-          # the only way to find out where a job that hangs was hanging.
-          pytest -rf --timeout=120 --timeout-method=thread --cov=remote_framework --cov-report=term-missing --cov-report=xml | tee /tmp/pytest.log
-
-      - name: Say what failed, in the job summary
-        # The run log lives on a host that is not reachable from everywhere,
-        # and the check annotations only ever say "exit code 1" -- which is
-        # how a matrix failure ends up undiagnosable from a bad network. The
-        # job summary comes back through the API like any other field.
-        if: failure()
-        run: |
-          {
-            echo "### py${{ matrix.python-version }} / Django ${{ matrix.django-version }}"
-            echo
-            echo '```'
-            sed -n '/short test summary info/,$p' /tmp/pytest.log
-            echo '```'
-            echo
-            echo '<details><summary>The last 200 lines</summary>'
-            echo
-            echo '```'
-            tail -n 200 /tmp/pytest.log
-            echo '```'
-            echo
-            echo '</details>'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: And say it on the pull request
-        # The job summary is only readable through the web UI. A comment comes
-        # back through the plain REST API, which is the difference between a
-        # matrix failure that can be diagnosed from anywhere and one that
-        # cannot.
-        if: failure() && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          {
-            echo "**py${{ matrix.python-version }} / Django ${{ matrix.django-version }} failed**"
-            echo
-            echo '```'
-            sed -n '/short test summary info/,$p' /tmp/pytest.log | head -60
-            echo '```'
-          } > /tmp/comment.md
-          gh pr comment "${{ github.event.pull_request.number }}" --body-file /tmp/comment.md
+      # The core, Django, DRF, ASGI and WSGI doors, gRPC, the stores and the
+      # fake: everything the FastAPI and Flask jobs do not own.
+      - uses: ./.github/actions/pytest
+        with:
+          label: py${{ matrix.python-version }} / Django ${{ matrix.django-version }}
+          markers: not fastapi and not flask
+          args: --cov=remote_framework --cov-report=term-missing --cov-report=xml
 
       - name: Upload coverage
         if: matrix.python-version == '3.12' && matrix.django-version == '5.2'
         # A coverage artefact is a convenience, not a check. When the account's
         # artifact storage quota is full the upload fails, and a green suite
-        # was reported as a failed build because of it.
+        # was reported as a failed build because of it. Since ADR-035 it
+        # covers what this job runs: the FastAPI and Flask adapters are
+        # exercised in their own jobs, which upload no coverage.
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
@@ -149,6 +116,140 @@ jobs:
           path: coverage.xml
           # Nobody reads last month's coverage, and storage is finite.
           retention-days: 7
+
+  fastapi:
+    name: py${{ matrix.python-version }} / FastAPI ${{ matrix.fastapi }}
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-22.04' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The floor the `fastapi` extra declares (fastapi>=0.100), on the
+          # oldest Python. Its Starlette (0.27) builds its TestClient with
+          # httpx's `app=` argument, which httpx 0.28 removed: that pin is the
+          # test client's, not the adapter's, which does not use httpx.
+          - fastapi: "0.100"
+            python-version: "3.9"
+            requirements: fastapi~=0.100.0 httpx<0.28
+          # The last FastAPI on Starlette 0.x.
+          - fastapi: "0.115"
+            python-version: "3.12"
+            requirements: fastapi~=0.115.0
+          # The newest, which needs Python 3.11 or later: on the oldest and
+          # the newest Python it supports.
+          - fastapi: latest
+            python-version: "3.11"
+            requirements: fastapi
+          - fastapi: latest
+            python-version: "3.13"
+            requirements: fastapi
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      # Django is installed too: tests/conftest.py and pytest-django set up
+      # Django settings for the whole suite. That FastAPI needs no Django is
+      # proved by the package job, on a bare wheel, not here.
+      - name: Install, with FastAPI pinned in the same resolution
+        env:
+          REQUIREMENTS: ${{ matrix.requirements }}
+        run: |
+          python -m pip install --upgrade pip
+          # shellcheck disable=SC2086  # a list of requirements on purpose
+          python -m pip install --upgrade -e ".[server,jwt,test]" $REQUIREMENTS
+
+      - name: Say which FastAPI this is, and refuse another
+        env:
+          EXPECTED: ${{ matrix.fastapi }}
+        run: |
+          python - <<'PY'
+          import os
+          from importlib.metadata import version
+
+          found = {name: version(name) for name in ("fastapi", "starlette", "httpx", "pydantic")}
+          print(found)
+          expected = os.environ["EXPECTED"]
+          if expected != "latest" and not found["fastapi"].startswith(expected + "."):
+              raise SystemExit(f"asked for FastAPI {expected}, installed {found['fastapi']}")
+          PY
+
+      - uses: ./.github/actions/pytest
+        with:
+          label: py${{ matrix.python-version }} / FastAPI ${{ matrix.fastapi }}
+          markers: fastapi
+
+  flask:
+    name: py${{ matrix.python-version }} / Flask ${{ matrix.flask }}
+    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-22.04' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Flask pins Werkzeug only from below, so an old Flask alone resolves
+          # to a Werkzeug it cannot import (2.2 needs `werkzeug.urls.url_quote`,
+          # gone in 3.0). Each line pins the Werkzeug released with its Flask,
+          # as an application on that Flask already has.
+          - flask: "2.2"
+            python-version: "3.9"
+            requirements: flask~=2.2.0 werkzeug~=2.2.0
+          - flask: "2.3"
+            python-version: "3.11"
+            requirements: flask~=2.3.0 werkzeug~=2.3.0
+          - flask: "3.0"
+            python-version: "3.12"
+            requirements: flask~=3.0.0 werkzeug~=3.0.0
+          - flask: "3.1"
+            python-version: "3.9"
+            requirements: flask~=3.1.0
+          - flask: "3.1"
+            python-version: "3.13"
+            requirements: flask~=3.1.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      # Django is installed too, for the same reason as in the FastAPI job.
+      - name: Install, with Flask pinned in the same resolution
+        env:
+          REQUIREMENTS: ${{ matrix.requirements }}
+        run: |
+          python -m pip install --upgrade pip
+          # shellcheck disable=SC2086  # a list of requirements on purpose
+          python -m pip install --upgrade -e ".[server,jwt,test]" $REQUIREMENTS
+
+      - name: Say which Flask this is, and refuse another
+        env:
+          EXPECTED: ${{ matrix.flask }}
+        run: |
+          python - <<'PY'
+          import os
+          from importlib.metadata import version
+
+          found = {name: version(name) for name in ("flask", "werkzeug")}
+          print(found)
+          expected = os.environ["EXPECTED"]
+          if not found["flask"].startswith(expected + "."):
+              raise SystemExit(f"asked for Flask {expected}, installed {found['flask']}")
+          PY
+
+      - uses: ./.github/actions/pytest
+        with:
+          label: py${{ matrix.python-version }} / Flask ${{ matrix.flask }}
+          markers: flask
 
   lint:
     name: ruff

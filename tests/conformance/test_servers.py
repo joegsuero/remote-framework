@@ -272,7 +272,13 @@ SERVERS = {
 }
 
 
-@pytest.fixture(params=sorted(SERVERS))
+def _by_framework(name):
+    """The FastAPI servers run in CI's FastAPI job, the rest in the Django one (ADR-035)."""
+    marks = [pytest.mark.fastapi] if name.startswith('fastapi+') else []
+    return pytest.param(name, marks=marks, id=name)
+
+
+@pytest.fixture(params=[_by_framework(name) for name in sorted(SERVERS)])
 def server(request, db, settings):
     settings.USE_TZ = True
     if request.param == FAKE:

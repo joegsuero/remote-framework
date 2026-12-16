@@ -54,6 +54,9 @@ def check_an_app_route(client):
     assert unsigned.status_code == 401 and 'not signed' in unsigned.json()['detail']
 
 
+# Starlette is what FastAPI is built on, and moves with it: the FastAPI job
+# runs this against the Starlette each FastAPI it tests brings (ADR-035).
+@pytest.mark.fastapi
 class TestStarlette:
     @pytest.fixture(autouse=True)
     def signing_keys(self):
@@ -74,6 +77,7 @@ class TestStarlette:
         check_an_app_route(TestClient(app))
 
 
+@pytest.mark.fastapi
 class TestFastAPI:
     @pytest.fixture(autouse=True)
     def signing_keys(self):
@@ -125,6 +129,7 @@ class TestFastAPI:
         assert client.get('/api/v1/piezas/').status_code == 401
 
 
+@pytest.mark.flask
 class TestFlask:
     @pytest.fixture(autouse=True)
     def signing_keys(self):

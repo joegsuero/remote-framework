@@ -172,6 +172,15 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+# CI runs each web framework in a job of its own, against every version of it
+# the extras promise (ADR-035): `-m fastapi`, `-m flask`, and the rest with
+# `-m "not fastapi and not flask"`. Strict, so a misspelt marker fails the
+# collection instead of quietly moving a test out of every job.
+markers = [
+    "fastapi: needs FastAPI or Starlette; run by the FastAPI job of CI",
+    "flask: needs Flask; run by the Flask job of CI",
+]
+addopts = ["--strict-markers"]
 
 [tool.mypy]
 # ADR-034. The package promises Python 3.9, but mypy 2 refuses to target it.
