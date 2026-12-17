@@ -570,21 +570,6 @@ class HttpBackend(RequestPolicy, BaseBackend):
         except Exception:
             return response.text
 
-    @staticmethod
-    def _retry_after_seconds(response: Any) -> float | None:
-        """The server's own `Retry-After`, in seconds, when it sent one.
-
-        Only the delta-seconds form is read; an HTTP-date needs clock
-        agreement this library has no way to check.
-        """
-        raw = response.headers.get('retry-after')
-        if not raw:
-            return None
-        try:
-            return max(0.0, float(raw.strip()))
-        except (TypeError, ValueError):
-            return None
-
     def _api_error(self, response: Any, operation: str) -> RemoteAPIError:
         """Build the most specific exception for an error response."""
         status = response.status_code

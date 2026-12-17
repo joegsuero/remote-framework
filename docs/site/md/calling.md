@@ -131,6 +131,17 @@ Every server this library generates answers a repeated key with the first
 answer instead of running the write again. Actions declared
 `@action(idempotent=True)` get a key automatically.
 
+A repeat that reaches the server while the first request is still running
+waits for it there. If the server's wait runs out it answers `409` with
+`Retry-After`, and a keyed write is asked again after it, within
+`REMOTE_MODEL_MAX_RETRIES` and the deadline. Give a write's `timeout` room
+for the slowest service behind it: a timeout shorter than the work turns one
+request into several copies queued for the same answer.
+
+Inside a hook, a step the hook undoes on failure takes
+`attempt_key(step)`, not a key derived from the record
+([Serving: keys for the steps a hook undoes](serving.md#keys-for-the-steps-a-hook-undoes)).
+
 ### Async
 
 ```python

@@ -6,17 +6,20 @@ lives, so every door has it; these tests drive the handler and the stores
 directly, and ``tests/conformance`` drives the doors.
 """
 import threading
+import time
 from decimal import Decimal
 
 import pytest
+from django.test import override_settings
 
-from remote_framework import Field, Resource, action, contract_of
+from remote_framework import Field, Resource, action, contract_of, deadline
 from remote_framework.handler import (
     InvalidInput,
     KeyInUse,
     KeyReused,
     MemoryStore,
     ResourceHandler,
+    attempt_key,
 )
 from remote_framework.idempotency import (
     DjangoCacheIdempotencyStore,
@@ -130,31 +133,6 @@ class TestAFailureKeepsNothing:
         assert served.act('TRN-1', 'reservar', {'cantidad': 3},
                           idempotency_key='k')['reservada'] == 3
 
-    def test_a_request_still_running_holds_its_key(self):
-        entered, release = threading.Event(), threading.Event()
-
-        def slow(record, cantidad):
-            entered.set()
-            release.wait(5)
-            return {'reservada': record['reservada'] + cantidad}
-
-        served = ResourceHandler(RESOURCE, MemoryStore(RESOURCE, [
-            {'sku': 'TRN-1', 'cantidad': 10, 'reservada': 0}]), actions={'reservar': slow},
-            idempotency=MemoryIdempotencyStore())
-        first = threading.Thread(target=served.act, args=('TRN-1', 'reservar', {'cantidad': 1}),
-                                 kwargs={'idempotency_key': 'k'})
-        first.start()
-        entered.wait(5)
-        try:
-            with pytest.raises(KeyInUse) as caught:
-                served.act('TRN-1', 'reservar', {'cantidad': 1}, idempotency_key='k')
-            assert caught.value.status == 409
-        finally:
-            release.set()
-            first.join(5)
-        assert served.act('TRN-1', 'reservar', {'cantidad': 1},
-                          idempotency_key='k')['reservada'] == 1
-
     def test_an_answer_that_cannot_be_kept_does_not_fail_the_write(self, caplog):
         # The write happened: failing now would make the client retry it.
         class Forgetful(MemoryIdempotencyStore):
@@ -165,6 +143,115 @@ class TestAFailureKeepsNothing:
         assert served.act('TRN-1', 'reservar', {'cantidad': 1},
                           idempotency_key='k')['reservada'] == 1
         assert 'could not be kept' in caplog.text
+
+
+def slow_handler(wait=None, fail=False):
+    """A handler whose reservation blocks until released, and the events to drive it."""
+    entered, release = threading.Event(), threading.Event()
+    runs = []
+
+    def slow(record, cantidad):
+        runs.append(cantidad)
+        entered.set()
+        release.wait(5)
+        if fail:
+            raise InvalidInput({'cantidad': ['payment refused']})
+        return {'reservada': record['reservada'] + cantidad}
+
+    served = ResourceHandler(RESOURCE, MemoryStore(RESOURCE, [
+        {'sku': 'TRN-1', 'cantidad': 10, 'reservada': 0}]), actions={'reservar': slow},
+        idempotency=MemoryIdempotencyStore())
+    served.idempotency_wait = wait
+    return served, entered, release, runs
+
+
+def in_background(served):
+    """The first request, still running when the test sends its repeat."""
+    outcome = {}
+
+    def first():
+        try:
+            outcome['answer'] = served.act('TRN-1', 'reservar', {'cantidad': 1},
+                                           idempotency_key='k')
+        except Exception as error:
+            outcome['error'] = error
+    thread = threading.Thread(target=first)
+    thread.start()
+    return thread, outcome
+
+
+class TestARepeatWhileTheFirstRuns:
+    """HALLAZGOS_PRODUCCION P-10: a client that timed out retries with its key
+    while the first request is still running. A 409 then left a charge with no
+    order the user could see; the repeat now waits for the first answer (ADR-037)."""
+
+    def test_the_repeat_waits_and_gets_the_first_answer_without_running_again(self):
+        served, entered, release, runs = slow_handler(wait=5)
+        thread, outcome = in_background(served)
+        entered.wait(5)
+        threading.Timer(0.2, release.set).start()
+
+        again = served.act('TRN-1', 'reservar', {'cantidad': 1}, idempotency_key='k')
+
+        thread.join(5)
+        assert again == outcome['answer'] and again['reservada'] == 1
+        assert runs == [1]
+
+    def test_the_repeat_runs_itself_when_the_first_fails_while_it_waits(self):
+        # A failure keeps nothing: the key is free again, and the repeat is
+        # served as a request that never had a first copy would be.
+        served, entered, release, runs = slow_handler(wait=5, fail=True)
+        thread, outcome = in_background(served)
+        entered.wait(5)
+        threading.Timer(0.2, release.set).start()
+
+        with pytest.raises(InvalidInput, match='payment refused'):
+            served.act('TRN-1', 'reservar', {'cantidad': 1}, idempotency_key='k')
+        thread.join(5)
+        assert runs == [1, 1]
+        assert isinstance(outcome['error'], InvalidInput)
+
+    def test_once_the_wait_runs_out_it_is_a_409_that_says_when_to_ask_again(self):
+        served, entered, release, _ = slow_handler(wait=0.1)
+        thread, _ = in_background(served)
+        entered.wait(5)
+        try:
+            with pytest.raises(KeyInUse) as caught:
+                served.act('TRN-1', 'reservar', {'cantidad': 1}, idempotency_key='k')
+            assert caught.value.status == 409
+            assert caught.value.retry_after == 1
+        finally:
+            release.set()
+            thread.join(5)
+        assert served.act('TRN-1', 'reservar', {'cantidad': 1},
+                          idempotency_key='k')['reservada'] == 1
+
+    def test_the_wait_never_outlives_the_callers_deadline(self):
+        served, entered, release, _ = slow_handler(wait=30)
+        thread, _ = in_background(served)
+        entered.wait(5)
+        started = time.monotonic()
+        try:
+            with deadline(0.3), pytest.raises(KeyInUse):
+                served.act('TRN-1', 'reservar', {'cantidad': 1}, idempotency_key='k')
+            assert time.monotonic() - started < 2
+        finally:
+            release.set()
+            thread.join(5)
+
+    def test_a_wait_of_zero_answers_at_once(self):
+        served, entered, release, _ = slow_handler()
+        thread, _ = in_background(served)
+        entered.wait(5)
+        started = time.monotonic()
+        try:
+            with override_settings(REMOTE_MODEL_IDEMPOTENCY_WAIT=0), \
+                    pytest.raises(KeyInUse):
+                served.act('TRN-1', 'reservar', {'cantidad': 1}, idempotency_key='k')
+            assert time.monotonic() - started < 1
+        finally:
+            release.set()
+            thread.join(5)
 
 
 class Clock:
@@ -249,3 +336,158 @@ class TestADoorsOption:
     def test_anything_else_has_to_be_a_store(self):
         with pytest.raises(TypeError, match='begin'):
             store_for('redis://cache')
+
+
+class Pedido(Resource, operations=['get', 'create']):
+    id: int = Field(pk=True)
+    sku: str = Field()
+    cantidad: int = Field(ge=1)
+
+
+PEDIDO = contract_of(Pedido)
+
+
+class Almacen(Resource, operations=['get']):
+    sku: str = Field(pk=True, read_only=False)
+    cantidad: int = Field(ge=0)
+    reservada: int = Field(read_only=True, initial=0)
+
+    @action()
+    def reservar(self, cantidad: int) -> 'Almacen': ...  # noqa: F821 -- read by name
+
+    @action()
+    def liberar(self, cantidad: int) -> 'Almacen': ...  # noqa: F821 -- read by name
+
+
+ALMACEN = contract_of(Almacen)
+
+
+class Saga:
+    """An order whose create reserves stock in another handler, then charges;
+    a refused charge releases the reservation. The inventory keeps answers by
+    key, as a real one behind HTTP does."""
+
+    def __init__(self, key_for):
+        self.inventory = ResourceHandler(
+            ALMACEN, MemoryStore(ALMACEN, [{'sku': 'TRN-1', 'cantidad': 10, 'reservada': 0}]),
+            actions={'reservar': reservar, 'liberar': lambda record, cantidad: {
+                'reservada': record['reservada'] - cantidad}},
+            idempotency=MemoryIdempotencyStore())
+        self.charge_fails = True
+        self.key_for = key_for
+
+        def al_crear(values):
+            self.inventory.act(values['sku'], 'reservar', {'cantidad': values['cantidad']},
+                               idempotency_key=self.key_for('reservar'))
+            try:
+                if self.charge_fails:
+                    raise InvalidInput({'pago': ['tarjeta rechazada']})
+                yield values
+            except BaseException:
+                self.inventory.act(values['sku'], 'liberar', {'cantidad': values['cantidad']},
+                                   idempotency_key=self.key_for('liberar'))
+                raise
+
+        self.orders = ResourceHandler(PEDIDO, MemoryStore(PEDIDO), hooks={'create': al_crear},
+                                      idempotency=MemoryIdempotencyStore())
+
+    def order(self):
+        return self.orders.create({'sku': 'TRN-1', 'cantidad': 4}, idempotency_key='pedido-1')
+
+    def reserved(self):
+        return self.inventory.get('TRN-1')['reservada']
+
+
+class TestAStepAHookUndoes:
+    """HALLAZGOS_PRODUCCION P-12: a create that failed and was compensated,
+    repeated under its key, got back the released reservation's answer and
+    confirmed an order with no stock (ADR-037)."""
+
+    def test_a_key_derived_from_the_order_confirms_the_repeat_without_stock(self):
+        # Why attempt_key exists: this is the trap, kept as a test so that the
+        # guide's warning stays true.
+        saga = Saga(lambda step: f'pedido-1-{step}')
+        with pytest.raises(InvalidInput):
+            saga.order()
+        saga.charge_fails = False
+        saga.order()
+        assert saga.reserved() == 0
+
+    def test_attempt_key_makes_the_repeat_reserve_again(self):
+        saga = Saga(attempt_key)
+        with pytest.raises(InvalidInput):
+            saga.order()
+        assert saga.reserved() == 0
+        saga.charge_fails = False
+
+        saga.order()
+
+        assert saga.reserved() == 4
+
+    def test_a_repeat_of_a_write_that_succeeded_does_not_run_its_steps_again(self):
+        saga = Saga(attempt_key)
+        saga.charge_fails = False
+        assert saga.order() == saga.order()
+        assert saga.reserved() == 4
+
+
+class TestAttemptKey:
+    def test_it_is_the_same_within_one_run_and_new_on_the_next(self):
+        seen = []
+
+        def remember(record, cantidad):
+            seen.append(attempt_key('paso'))
+            return {'reservada': record['reservada'] + cantidad}
+        served = ResourceHandler(RESOURCE, MemoryStore(RESOURCE, [
+            {'sku': 'TRN-1', 'cantidad': 10, 'reservada': 0}]), actions={'reservar': remember})
+
+        served.act('TRN-1', 'reservar', {'cantidad': 1})
+        served.act('TRN-1', 'reservar', {'cantidad': 1})
+
+        assert len(set(seen)) == 2 and all(key.endswith('-paso') for key in seen)
+
+    def test_it_stays_the_same_when_a_conflict_runs_the_action_again(self):
+        # The cycle re-runs the action on a fresh record (ADR-024); a step it
+        # already took must be answered, not taken twice.
+        seen = []
+
+        class Racing(MemoryStore):
+            lost = False
+
+            def update(self, pk, values, expected=None):
+                if expected and not Racing.lost:
+                    Racing.lost = True
+                    super().update(pk, {'cantidad': 9})
+                return super().update(pk, values, expected)
+
+        def remember(record, cantidad):
+            seen.append(attempt_key('paso'))
+            return {'reservada': record['reservada'] + cantidad}
+        served = ResourceHandler(RESOURCE, Racing(RESOURCE, [
+            {'sku': 'TRN-1', 'cantidad': 10, 'reservada': 0}]), actions={'reservar': remember})
+
+        served.act('TRN-1', 'reservar', {'cantidad': 1})
+
+        assert len(seen) == 2 and seen[0] == seen[1]
+
+    def test_two_steps_of_one_run_get_two_keys(self):
+        keys = []
+
+        def two(record, cantidad):
+            keys.extend([attempt_key('a'), attempt_key('b')])
+        served = ResourceHandler(RESOURCE, MemoryStore(RESOURCE, [
+            {'sku': 'TRN-1', 'cantidad': 10, 'reservada': 0}]), actions={'reservar': two})
+        served.act('TRN-1', 'reservar', {'cantidad': 1})
+        assert keys[0] != keys[1]
+
+    def test_outside_a_write_it_says_where_it_belongs(self):
+        with pytest.raises(RuntimeError, match='from a hook or an action'):
+            attempt_key('paso')
+
+    def test_it_needs_the_name_of_the_step(self):
+        with pytest.raises(TypeError, match='name of the step'):
+            attempt_key('')
+
+    def test_it_is_public(self):
+        import remote_framework
+        assert remote_framework.attempt_key is attempt_key

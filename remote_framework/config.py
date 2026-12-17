@@ -103,6 +103,10 @@ class RemoteSettings:
     #: The default is per-process, which behind several workers runs a retried
     #: write again; use ``remote_framework.redis.RedisIdempotencyStore`` there.
     REMOTE_MODEL_IDEMPOTENCY_STORE: t.Optional[str] = None
+    #: Seconds a repeat of a write waits for the request still running under
+    #: its ``Idempotency-Key``, never past its own deadline, before answering
+    #: 409 with ``Retry-After`` (ADR-037). 0 answers at once.
+    REMOTE_MODEL_IDEMPOTENCY_WAIT: float = 10.0
     #: Query parameters, beyond the built-in ones (``token``, ``api_key``,
     #: ``signature``, ``sig``, ``code`` ...), whose values are masked wherever
     #: the library logs a URL or puts one in an exception.

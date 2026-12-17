@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import contextvars
 import copy
 import datetime
 import decimal
@@ -29,6 +30,7 @@ import itertools
 import json
 import logging
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -58,6 +60,10 @@ class HandlerError(Exception):
     """Something a server answers with an error status. ``status`` is the HTTP one."""
 
     status: int = 500
+
+    #: Seconds after which the same request may succeed, sent as ``Retry-After``
+    #: by every HTTP door; ``None`` for a refusal that waiting does not change.
+    retry_after: float | None = None
 
 
 class NotFound(HandlerError):
@@ -103,9 +109,16 @@ class Conflict(HandlerError):
 
 
 class KeyInUse(HandlerError):
-    """A 409: a request with this ``Idempotency-Key`` is still running (ADR-028)."""
+    """A 409: a request with this ``Idempotency-Key`` is still running (ADR-028).
+
+    Only once the server has waited for that request as long as it may (ADR-037).
+    It carries ``Retry-After``, which is what tells a client this 409, unlike a
+    :class:`Conflict`, goes away by itself: the client's retry policy repeats a
+    keyed request on it, and gets the first request's answer.
+    """
 
     status = 409
+    retry_after = 1.0
 
 
 class KeyReused(HandlerError):
@@ -398,6 +411,58 @@ def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
     raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook yielded twice')
 
 
+#: The write being served right now: one id per run of it (ADR-037).
+_ATTEMPT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    'remote_framework_attempt', default=None)
+
+
+@contextlib.contextmanager
+def _attempt() -> Iterator[None]:
+    """A fresh attempt id for one run of a write, for :func:`attempt_key`."""
+    token = _ATTEMPT.set(uuid.uuid4().hex)
+    try:
+        yield
+    finally:
+        _ATTEMPT.reset(token)
+
+
+def attempt_key(step: str) -> str:
+    """An ``Idempotency-Key`` for one step of the write being served, this attempt.
+
+    For a step a hook **undoes** when the write fails -- a reservation it
+    releases, a charge it refunds (ADR-037, P-12)::
+
+        def al_crear(values):
+            inventory.Stock.reserve(sku, quantity=2,
+                                    idempotency_key=attempt_key(f'reserve-{sku}'))
+            try:
+                yield values
+            except BaseException:
+                inventory.Stock.release(sku, quantity=2,
+                                        idempotency_key=attempt_key(f'release-{sku}'))
+                raise
+
+    The same within one run of the write -- so a step repeated after a
+    network failure, or an action run again after a conflict, is answered
+    once -- and new on the next run. That is the point: a key derived from
+    the record (``f'{order}-reserve'``) would make a repeat of a write that
+    failed and was compensated get back the *first* reservation's answer,
+    which was already released, and confirm an order with no stock behind
+    it. For a step that is kept when the write fails, a key derived from
+    the record is the right one, since the repeat must find it done.
+
+    Raises :class:`RuntimeError` outside a write a server is running.
+    """
+    if not isinstance(step, str) or not step:
+        raise TypeError('attempt_key() takes the name of the step, such as "reserve-SKU-1", '
+                        'so that two steps of one write never share a key')
+    attempt = _ATTEMPT.get()
+    if attempt is None:
+        raise RuntimeError('attempt_key() names a step of the write a server is running, '
+                           'and none is running here. Call it from a hook or an action.')
+    return f'{attempt}-{step}'
+
+
 class DependencyFailed(HandlerError):
     """A service this one calls failed while serving the request: 502, 503 or 504."""
 
@@ -495,6 +560,11 @@ class ResourceHandler:
     #: How many times an action is run again after a :class:`Conflict` before
     #: the caller gets the 409. ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES``.
     conflict_retries: int | None = None
+
+    #: How long, in seconds, a repeat waits for the request that holds its
+    #: ``Idempotency-Key`` before answering 409 (ADR-037), never longer than
+    #: the request's own deadline. ``REMOTE_MODEL_IDEMPOTENCY_WAIT``.
+    idempotency_wait: float | None = None
 
     def __init__(self, resource: ResourceSpec, store: Store,
                  actions: Mapping[str, Callable[..., Any]] | None = None,
@@ -615,9 +685,10 @@ class ResourceHandler:
             return self._out(record)
         # With a hook, a read-decide-write like an action's: the hook decides
         # on the record it was shown, and the write holds only if it still is.
-        return self._out(self._cycle(
-            pk, 'update', lambda record, write: _hooked(
-                hook, (dict(record), dict(values)), write)))
+        with _attempt():
+            return self._out(self._cycle(
+                pk, 'update', lambda record, write: _hooked(
+                    hook, (dict(record), dict(values)), write)))
 
     def delete(self, pk_text: Any) -> None:
         self._authorize('delete')
@@ -634,7 +705,8 @@ class ResourceHandler:
         def remove(_: Any) -> None:
             if not self.store.delete(pk):
                 raise NotFound(self._not_found())
-        _hooked(hook, (dict(record),), remove)
+        with _attempt():
+            _hooked(hook, (dict(record),), remove)
 
     def act(self, pk_text: Any, name: str, body: Any, idempotency_key: str | None = None,
             caller: str | None = None) -> Any:
@@ -720,7 +792,8 @@ class ResourceHandler:
         repeat runs again, as a request that never arrived would.
         """
         if key is None or self.idempotency is None:
-            return run()
+            with _attempt():
+                return run()
         if not isinstance(key, str) or not 1 <= len(key) <= 255 \
                 or not key.isascii() or not key.isprintable():
             raise InvalidInput({'Idempotency-Key': [
@@ -733,6 +806,8 @@ class ResourceHandler:
         fingerprint = hashlib.sha256(json.dumps(
             body, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()
         state, answer = self.idempotency.begin(scoped, fingerprint)
+        if state == 'running':
+            state, answer = self._await_answer(scoped, fingerprint)
         if state == 'done':
             return answer
         if state == 'running':
@@ -742,7 +817,8 @@ class ResourceHandler:
             raise KeyReused('This Idempotency-Key was sent with a different request. '
                             'Each request takes a key of its own.')
         try:
-            result = run()
+            with _attempt():
+                result = run()
         except BaseException:
             self.idempotency.abandon(scoped)
             raise
@@ -756,6 +832,46 @@ class ResourceHandler:
                              'be kept; a repeat after its lease runs again',
                              self.resource.name)
         return result
+
+    def _await_answer(self, scoped: str, fingerprint: str) -> tuple[str, Any]:
+        """Wait for the request that holds ``scoped`` to answer (ADR-037, P-10).
+
+        A repeat that arrives while the first request is still running is
+        almost always the same client after a timeout: the first one is about
+        to finish. Refusing it with a 409 handed the client an error while
+        the work went on to completion -- a charge with no order behind it,
+        in the production system. Waiting turns that repeat into the answer.
+        The wait ends at the request's own deadline, so it never outlives
+        the caller's patience, and at ``REMOTE_MODEL_IDEMPOTENCY_WAIT``, so a
+        request stuck for minutes does not pin every repeat's thread with it.
+
+        ``('done', answer)``; ``('new', None)`` if the first request failed
+        and let the key go, so this one now runs; or still ``('running', None)``.
+        """
+        from .deadlines import remaining_time
+        patience = self._idempotency_wait()
+        remaining = remaining_time()
+        if remaining is not None:
+            patience = min(patience, remaining)
+        if patience <= 0:
+            return 'running', None
+        give_up = time.monotonic() + patience
+        pause = 0.02
+        while True:
+            left = give_up - time.monotonic()
+            if left <= 0:
+                return 'running', None
+            time.sleep(min(pause, left))
+            pause = min(pause * 2, 0.25)
+            state, answer = self.idempotency.begin(scoped, fingerprint)
+            if state != 'running':
+                return state, answer
+
+    def _idempotency_wait(self) -> float:
+        if self.idempotency_wait is not None:
+            return max(0.0, float(self.idempotency_wait))
+        from .config import SETTINGS
+        return max(0.0, float(SETTINGS.get_value('REMOTE_MODEL_IDEMPOTENCY_WAIT', 10.0)))
 
     def _cycle(self, pk: Any, what: str,  # type: ignore[return]  # itertools.count() never ends
                decide: Callable[[_Record, _Write], _Record]) -> _Record:
@@ -1113,5 +1229,6 @@ class MemoryStore(Store):
             return [copy.deepcopy(r) for r in self._records]
 
 
-__all__ = ['ContractViolation', 'HandlerError', 'InvalidInput', 'MemoryStore',
-           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'to_wire']
+__all__ = ['ContractViolation', 'HandlerError', 'InvalidInput', 'KeyInUse', 'KeyReused',
+           'MemoryStore',
+           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'attempt_key', 'to_wire']

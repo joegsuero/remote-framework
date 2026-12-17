@@ -18,6 +18,25 @@ what they are.
 
 ### Fixed
 
+- **A retry of a keyed write that times out no longer leaves the work done
+  and the caller with an error** (HALLAZGOS_PRODUCCION P-10, ADR-037). A repeat
+  that reached the server while the first request was still running was
+  answered `409` (`KeyInUse`), which the client did not retry: the first
+  request went on to authorize a charge for an order the user never saw. The
+  server now waits for the first request's answer, up to the repeat's own
+  deadline and `REMOTE_MODEL_IDEMPOTENCY_WAIT` (10 s), and answers with it; if
+  the first fails meanwhile, the repeat runs. A `409` that remains carries
+  `Retry-After: 1` at every HTTP door, and the client asks again after it,
+  within `REMOTE_MODEL_MAX_RETRIES` and the deadline. A `409` without
+  `Retry-After` is a conflict and is still not retried.
+- **A repeat of a write that failed and was compensated no longer confirms it
+  with nothing behind it** (P-12, ADR-037). The guide showed a hook reserving
+  with a key derived from the order; when the charge failed and the hook
+  released the reservation, the repeat got the released reservation's answer
+  and the order was confirmed without stock. `remote_framework.attempt_key(step)`
+  gives a step a key that is the same within one run of the write and new on
+  the next, and the guide says which steps take it.
+
 - **Calling an action on a record of the generated client no longer loses
   the write in silence.** A record is an instance of the declared resource,
   so `record.cancel()` ran the declaration's `...` body: it returned `None`
