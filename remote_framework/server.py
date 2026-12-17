@@ -86,10 +86,12 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     Store,
     deprecation_headers,
     from_json,
+    take_steps,
     to_wire,
 )
 from .idempotency import store_for
 from .openapi import collection_path
+from .serving import refusal_headers
 
 if TYPE_CHECKING:
     from .binding.rest import Query
@@ -168,17 +170,29 @@ def serve(service: Any,
         if collection:
             patterns.append(path(route, viewset.as_view(collection),
                                  name=f'{name}-collection'))
-
         item = {method: action for method, action, operation in (
             ('get', 'retrieve', 'get'), ('put', 'update', 'update'),
             ('patch', 'partial_update', 'update'), ('delete', 'destroy', 'delete'))
             if operation in resource.operations}
+        # Before the item: Django matches on the path alone, and a text key
+        # would otherwise take the action's name for a record's (ADR-043).
+        # Any other method is the item's, with the action's name as its key,
+        # as the ASGI and WSGI doors serve it: only POST runs the action.
+        for act in resource.actions:
+            if act.on_collection:
+                patterns.append(path(
+                    f'{route}{act.name}/',
+                    viewset.as_view({**item, 'post': 'act_on_collection'}),
+                    {'action_name': act.name, resource.pk.name: act.name},
+                    name=f'{name}-{act.name}'))
         if item:
             pk = resource.pk
             patterns.append(path(
                 f'{route}<{_PATH_CONVERTERS[pk.type]}:{pk.name}>/',
                 viewset.as_view(item), name=f'{name}-item'))
         for act in resource.actions:
+            if act.on_collection:
+                continue
             pk = resource.pk
             patterns.append(path(
                 f'{route}<{_PATH_CONVERTERS[pk.type]}:{pk.name}>/{act.name}/',
@@ -441,13 +455,40 @@ class DjangoStore(Store):
         instance = self._one(pk)
         return None if instance is None else self._record(instance)
 
+    #: What :func:`~remote_framework.handler.with_the_write` asks runs inside
+    #: one ``transaction.atomic()`` with the write (P-09, ADR-044).
+    runs_steps_with_the_write = True
+
+    def _with_steps(self, write: Callable[[], Any],
+                    record_of: Callable[[Any], dict[str, Any] | None]) -> Any:
+        """``write()``, and in its transaction each step on ``record_of(result)``."""
+        steps = take_steps()
+        if not steps:
+            return write()
+        from django.db import connections, transaction
+        db = self.queryset.db
+        with transaction.atomic(using=db):
+            result = write()
+            record = record_of(result)
+            if record is not None:
+                for step in steps:
+                    step(record, connections[db])
+        return result
+
     def create(self, values: dict[str, Any]) -> dict[str, Any]:
-        instance = self.model(**self._column_values(values))
-        self._save(instance)
-        return self._record(instance)
+        def write() -> dict[str, Any]:
+            instance = self.model(**self._column_values(values))
+            self._save(instance)
+            return self._record(instance)
+        return cast('dict[str, Any]', self._with_steps(write, lambda record: record))
 
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        return cast('dict[str, Any] | None', self._with_steps(
+            lambda: self._update(pk, values, expected), lambda record: record))
+
+    def _update(self, pk: Any, values: dict[str, Any],
+                expected: dict[str, Any] | None) -> dict[str, Any] | None:
         if expected:
             return self._update_if_unchanged(pk, values, expected)
         instance = self._one(pk)
@@ -489,11 +530,17 @@ class DjangoStore(Store):
         return self.get(pk)
 
     def delete(self, pk: Any) -> bool:
-        instance = self._one(pk)
-        if instance is None:
-            return False
-        instance.delete()
-        return True
+        before: list[dict[str, Any]] = []
+
+        def write() -> bool:
+            instance = self._one(pk)
+            if instance is None:
+                return False
+            # As it was, for the steps: after delete() it has no key.
+            before.append(self._record(instance))
+            instance.delete()
+            return True
+        return bool(self._with_steps(write, lambda deleted: before[0] if deleted else None))
 
     # builtins.list: in this class `list` is the method.
     def check(self, values: dict[str, Any],
@@ -590,13 +637,20 @@ class _ContractViewSet(viewsets.ViewSet):
                                            **_once(request))
         return Response(status=204) if result is None else Response(result)
 
+    def act_on_collection(self, request: Any, action_name: str, **kwargs: Any) -> Any:
+        result = self.contract_handler.act(None, action_name,
+                                           request.data if request.body else None,
+                                           **_once(request))
+        return Response(status=204) if result is None else Response(result)
+
     def handle_exception(self, exc: Exception) -> Any:
         if isinstance(exc, (InvalidInput, QueryRefused)):
             return Response(exc.errors, status=400)
         if isinstance(exc, NotFound):
             return Response({'detail': str(exc)}, status=404)
         if isinstance(exc, HandlerError):
-            return Response({'detail': str(exc)}, status=exc.status)
+            return Response({'detail': str(exc)}, status=exc.status,
+                            headers=dict(refusal_headers(exc)))
         return super().handle_exception(exc)
 
 

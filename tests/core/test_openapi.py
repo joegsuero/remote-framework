@@ -927,6 +927,31 @@ class TestEachRuleIsChecked:
         assert the_problem(edited(add)).endswith(
             'names no field and lookup of this resource')
 
+    def test_a_query_parameter_without_a_name_is_reported(self):
+        # It used to reach str.startswith as None: an AttributeError, with
+        # no word of which document or which parameter (ADR-034).
+        def add(document):
+            listing(document).append({'in': 'query', 'schema': {'type': 'string'}})
+
+        assert the_problem(edited(add)) == (
+            'GET /v1/productos/: a query parameter has no name, and OpenAPI '
+            'requires one; nothing can be filtered by it')
+
+    @pytest.mark.parametrize('name', [5, ''])
+    def test_a_name_that_is_not_text_is_reported(self, name):
+        def add(document):
+            listing(document).append({'name': name, 'in': 'query',
+                                      'schema': {'type': 'string'}})
+
+        assert 'a query parameter has no name' in the_problem(edited(add))
+
+    def test_a_parameter_that_is_not_an_object_is_reported(self):
+        def add(document):
+            listing(document).append('precio__lt')
+
+        assert the_problem(edited(add)) == (
+            'GET /v1/productos/ parameter: expected an object')
+
     def test_an_ordering_one_way_only_is_refused(self):
         def one_way(document):
             parameter(document, 'ordering')['schema']['items']['enum'].remove(

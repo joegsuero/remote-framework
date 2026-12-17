@@ -355,6 +355,10 @@ BOUNDS = ('ge', 'gt', 'le', 'lt')
 #: Every option that narrows what a field's value may be, beyond its type.
 CONSTRAINTS = BOUNDS + ('min_length', 'max_length', 'pattern')
 
+#: How many items a list may hold: a field option apart from CONSTRAINTS,
+#: which bound each item. A list of messages takes them too (P-22).
+ITEM_COUNTS = ('min_items', 'max_items')
+
 #: The types a bound applies to.
 NUMBER_TYPES = (int, float, decimal.Decimal)
 
@@ -400,6 +404,26 @@ def constraint_problem(field: FieldSpec, value: Any) -> str | None:
     if field.lt is not None and not value < field.lt:
         return f'not less than {field.lt} (lt)'
     return None
+
+
+def count_problem(field: FieldSpec, count: int) -> str | None:
+    """Why a list of ``count`` items breaks the field's ``min_items`` or
+    ``max_items``, or ``None``.
+
+    Like :func:`constraint_problem`, the one judge: the handler, the check
+    of an answer and the client ask it the same question.
+    """
+    if field.min_items is not None and count < field.min_items:
+        return (f'a list of {count} {_items(count)}, fewer than its min_items '
+                f'of {field.min_items}')
+    if field.max_items is not None and count > field.max_items:
+        return (f'a list of {count} {_items(count)}, more than its max_items '
+                f'of {field.max_items}')
+    return None
+
+
+def _items(count: int) -> str:
+    return 'item' if count == 1 else 'items'
 
 
 def _is_value_of(field_type: Any, value: object) -> bool:
@@ -518,6 +542,11 @@ class FieldSpec:
     #: field's role implies" -- read-only for the primary key, whose identity
     #: the server assigns unless the contract says otherwise (ADR-011).
     read_only: bool | None = None
+    #: Taken on a write, never answered: a password, a token. No answer, no
+    #: kept idempotent answer and no filter ever carries it back, and an
+    #: idempotency fingerprint of a body that holds one is keyed with the
+    #: service's secret or not kept at all (ADR-039).
+    write_only: bool = False
     #: What a create that omits the field stores, or :data:`NO_DEFAULT`.
     default: Any = NO_DEFAULT
     #: The only values the field may hold, when it is an enumeration
@@ -550,6 +579,10 @@ class FieldSpec:
     #: A default is what a client may leave out; this is what no client
     #: sends, and the server starts the field at (ADR-027).
     initial: Any = NO_DEFAULT
+    #: The fewest and the most items a list may hold; ``None`` for no limit.
+    #: Only on a list, of values or of messages (P-22, ADR-043).
+    min_items: int | None = None
+    max_items: int | None = None
 
     def __post_init__(self) -> None:
         if self.read_only is None:
@@ -613,7 +646,10 @@ class FieldSpec:
         problems += _flag_problems(name, nullable=self.nullable, pk=self.pk,
                                    searchable=self.searchable,
                                    orderable=self.orderable,
-                                   read_only=self.read_only, many=self.many)
+                                   read_only=self.read_only, many=self.many,
+                                   write_only=self.write_only)
+        problems += self._write_only_problems()
+        problems += self._count_problems()
 
         if isinstance(self.type, MessageSpec):
             return problems + self._message_problems()
@@ -660,6 +696,25 @@ class FieldSpec:
             problems += self._initial_problems(type_name)
         return problems
 
+    def _write_only_problems(self) -> list[str]:
+        """What a field nobody reads back cannot also be (ADR-039)."""
+        if self.write_only is not True:
+            return []
+        name = self.name
+        problems: list[str] = []
+        if self.pk is True:
+            problems.append(f"{name}: a primary key is how a record is named back to "
+                            f"its client, so it cannot be write-only")
+        if self.read_only is True:
+            problems.append(f"{name}: read-only and write-only at once is a field no "
+                            f"write carries and no answer shows")
+        if (_is_collection(self.lookups) and self.lookups) or self.searchable is True \
+                or self.orderable is True:
+            problems.append(f"{name}: a write-only field can be neither filtered, "
+                            f"searched nor ordered by: each answer would tell its "
+                            f"value apart, one guess at a time")
+        return problems
+
     def _message_problems(self) -> list[str]:
         """What a field holding a message cannot be (ADR-030)."""
         name, message = self.name, self.type.name
@@ -676,7 +731,9 @@ class FieldSpec:
         given = [option for option in CONSTRAINTS if getattr(self, option) is not None]
         if given:
             problems.append(f"{name}: {', '.join(given)} constrain a value of {message}'s "
-                            f"own fields; declare them there")
+                            f"own fields; declare them there"
+                            + ("; for how many items the list holds, use min_items "
+                               "and max_items" if self.many is True else ""))
         if self.ref is not None:
             problems.append(f"{name}: a reference holds a key, and a {message} is a "
                             f"structure; declare ref= on the field of it that holds one")
@@ -705,8 +762,11 @@ class FieldSpec:
             if value is None:
                 continue
             if self.type is not str:
+                items = option.replace('length', 'items')
                 problems.append(f"{name}: {option} only applies to str, "
-                                f"not {type_name}")
+                                f"not {type_name}"
+                                + (f"; for how many items the list holds, use "
+                                   f"{items}" if self.many is True else ""))
             elif isinstance(value, bool) or not isinstance(value, int) or value < 1:
                 problems.append(f"{name}: {option} must be a positive "
                                 f"integer, not {value!r}")
@@ -841,6 +901,41 @@ class FieldSpec:
         if self.choices:
             problems.append(f"{name}: a reference takes any key its resource has, "
                             f"not a fixed list of values")
+        return problems
+
+    def _count_problems(self) -> list[str]:
+        """``min_items`` and ``max_items``: only on a list, and coherent."""
+        name = self.name
+        given = [option for option in ITEM_COUNTS if getattr(self, option) is not None]
+        if not given:
+            return []
+        if self.many is not True:
+            return [f"{name}: {' and '.join(given)} only apply to a list; a single "
+                    f"value has no items to count"]
+        problems: list[str] = []
+        for option in given:
+            value = getattr(self, option)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                problems.append(f"{name}: {option} must be a whole number of items, "
+                                f"0 or more, not {value!r}")
+        if problems:
+            return problems
+        if self.max_items == 0:
+            problems.append(f"{name}: max_items of 0 leaves a list that is always "
+                            f"empty; drop the field instead")
+        if self.min_items is not None and self.max_items is not None \
+                and self.min_items > self.max_items:
+            problems.append(f"{name}: min_items ({self.min_items}) is more than "
+                            f"max_items ({self.max_items}): no list could be stored")
+        if problems:
+            return problems
+        for what, value in (('default', self.default), ('initial value', self.initial)):
+            if value is NO_DEFAULT or not isinstance(value, tuple):
+                continue
+            problem = count_problem(self, len(value))
+            if problem:
+                problems.append(f"{name}: the {what} is {problem}, so it could "
+                                f"never be stored")
         return problems
 
     def _many_problems(self) -> list[str]:
@@ -995,6 +1090,9 @@ def _message_field_problems(fields: Sequence[FieldSpec]) -> list[str]:
         if field.has_initial:
             problems.append(f"{field.name}: initial= is for a read-only field of a "
                             f"resource")
+        if field.write_only:
+            problems.append(f"{field.name}: a message is answered whole; make the "
+                            f"field that holds it write-only instead")
     names = [f.name for f in fields]
     problems += [f"field {n!r} is declared more than once"
                  for n in sorted({n for n in names if names.count(n) > 1})]
@@ -1003,7 +1101,8 @@ def _message_field_problems(fields: Sequence[FieldSpec]) -> list[str]:
 
 @dataclass(frozen=True)
 class ActionSpec:
-    """An operation on one record that is not CRUD: ``POST .../{pk}/<name>/``.
+    """An operation that is not CRUD: on one record, ``POST .../{pk}/<name>/``,
+    or on the collection, ``POST .../<name>/`` (``on='collection'``, ADR-043).
 
     ``params`` are the body, as fields (``read_only`` and ``pk`` never apply).
     ``returns`` is ``'record'`` -- the record, as it stands after the action --,
@@ -1017,10 +1116,19 @@ class ActionSpec:
     idempotent: bool = False
     #: The identities that may call it, or ``None`` for whoever the door admits.
     callers: Sequence[str] | None = None
+    #: ``'record'``: it runs on one record, named by its key. ``'collection'``:
+    #: on none, as a verb of the resource as a whole -- a quote for a cart, a
+    #: check against the catalogue (P-23).
+    on: str = 'record'
 
     def __post_init__(self) -> None:
         params = tuple(self.params) if _is_collection(self.params) else None
         problems: list[str] = []
+        if self.on not in ACTION_TARGETS:
+            problems.append(f"on is 'record' or 'collection', not {self.on!r}")
+        elif self.on == 'collection' and self.returns == 'record':
+            problems.append('an action on the collection has no record to answer '
+                            'with: it returns a Message, or None')
         if self.callers is not None:
             caller_problems = _names_problems(self.name, self.callers)
             problems += caller_problems
@@ -1055,9 +1163,18 @@ class ActionSpec:
         """The :class:`MessageSpec` it answers with, or ``None``."""
         return self.returns if isinstance(self.returns, MessageSpec) else None
 
+    @property
+    def on_collection(self) -> bool:
+        """Whether it runs on the collection, with no record and no key."""
+        return self.on == 'collection'
+
+
+#: What an action runs on.
+ACTION_TARGETS = ('record', 'collection')
+
 
 def action(_function: object = None, *, idempotent: bool = False,
-           callers: Sequence[str] | None = None) -> Callable[[_F], _F]:
+           callers: Sequence[str] | None = None, on: str = 'record') -> Callable[[_F], _F]:
     """Mark a method of a resource as an action of the contract::
 
         class Pedido(Resource, operations=['list', 'get']):
@@ -1072,6 +1189,13 @@ def action(_function: object = None, *, idempotent: bool = False,
 
     ``callers`` names the identities that may call it (``['backoffice']``),
     over the resource's own ``callers=`` -- see :class:`Resource`.
+
+    ``on='collection'`` declares a verb of the resource as a whole, with no
+    record and no key: ``POST /v1/pedidos/cotizar/``. Its implementation is
+    called with the parameters alone, and it answers a Message or nothing::
+
+        @action(on='collection')
+        def cotizar(self, lineas: list[Linea]) -> Cotizacion: ...
     """
     if _function is not None:
         raise TypeError('@action takes its options as keywords: @action() or '
@@ -1094,7 +1218,7 @@ def action(_function: object = None, *, idempotent: bool = False,
                 f'RemoteModel(contract=...).')
         # A function attribute, read back by _actions_from_class.
         declared_only.__remote_action__ = {  # type: ignore[attr-defined]
-            'idempotent': idempotent, 'callers': callers}
+            'idempotent': idempotent, 'callers': callers, 'on': on}
         return cast(_F, declared_only)
     return mark
 
@@ -1421,17 +1545,30 @@ class Field:
     ``filterable=True`` allows ``exact`` and ``in``; any other lookup has to be
     named. Everything is keyword-only, so a misspelt option is a ``TypeError``
     on the line that has it rather than a capability quietly left off.
+
+    ``write_only=True`` is the opposite of ``read_only``: a write carries it,
+    and no answer ever does -- a password a create takes, hashed by its hook::
+
+        clave: str = Field(write_only=True, min_length=12)
+
+    ``min_items`` and ``max_items`` count the items of a list, which
+    ``min_length`` and ``max_length`` do not: on a ``list[str]`` those bound
+    each text. An order with no lines is refused by its contract::
+
+        lineas: list[Linea] = Field(min_items=1)
     """
 
     __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length',
                  'read_only', 'default', 'ref', 'deprecated', 'ge', 'gt', 'le',
-                 'lt', 'min_length', 'pattern', 'initial')
+                 'lt', 'min_length', 'pattern', 'initial', 'write_only',
+                 'min_items', 'max_items')
 
     _DEFAULTS = {'pk': False, 'filterable': False, 'searchable': False,
                  'orderable': False, 'max_length': None, 'read_only': None,
                  'default': NO_DEFAULT, 'ref': None, 'deprecated': None,
                  'ge': None, 'gt': None, 'le': None, 'lt': None,
-                 'min_length': None, 'pattern': None, 'initial': NO_DEFAULT}
+                 'min_length': None, 'pattern': None, 'initial': NO_DEFAULT,
+                 'write_only': False, 'min_items': None, 'max_items': None}
 
     def __init__(self, *, pk: bool = False, filterable: bool | Sequence[str] = False,
                  searchable: bool = False, orderable: bool = False,
@@ -1440,7 +1577,9 @@ class Field:
                  deprecated: str | None = None, ge: _Bound | None = None,
                  gt: _Bound | None = None, le: _Bound | None = None,
                  lt: _Bound | None = None, min_length: int | None = None,
-                 pattern: str | None = None, initial: Any = NO_DEFAULT) -> None:
+                 pattern: str | None = None, initial: Any = NO_DEFAULT,
+                 write_only: bool = False, min_items: int | None = None,
+                 max_items: int | None = None) -> None:
         # Stored as written and validated with the type, which is not known
         # until the resource that holds this field is complete.
         self.pk = pk
@@ -1456,6 +1595,9 @@ class Field:
         self.min_length = min_length
         self.pattern = pattern
         self.initial = initial
+        self.write_only = write_only
+        self.min_items = min_items
+        self.max_items = max_items
 
     def _given(self) -> set[str]:
         """The options this declaration sets, away from their defaults."""
@@ -1838,7 +1980,10 @@ def _field_from_declaration(cls: type, name: str, annotation: object,
                          ref=declared.ref, deprecated=declared.deprecated,
                          ge=declared.ge, gt=declared.gt, le=declared.le,
                          lt=declared.lt, min_length=declared.min_length,
-                         pattern=declared.pattern, initial=declared.initial)
+                         pattern=declared.pattern, initial=declared.initial,
+                         write_only=declared.write_only,
+                         min_items=declared.min_items,
+                         max_items=declared.max_items)
     except ContractError as error:
         return None, cast('list[str]', list(error.problems)) + problems
     if problems:
@@ -2019,7 +2164,8 @@ def _actions_from_class(cls: type[Resource]) -> tuple[tuple[ActionSpec, ...], li
         try:
             actions.append(ActionSpec(name=attr, params=tuple(params), returns=returns,
                                       idempotent=marked['idempotent'],
-                                      callers=marked.get('callers')))
+                                      callers=marked.get('callers'),
+                                      on=marked.get('on', 'record')))
         except ContractError as error:
             problems += [f'{attr}: {p}' for p in error.problems]
     return tuple(actions), problems

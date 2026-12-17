@@ -354,7 +354,8 @@ def _view(app: ContractApp) -> Callable[[str], Response]:
 # --- WHO IS CALLING --------------------------------------------------------------
 
 def signed(keys: Any = None, max_age: float | None = None,
-           nonce_store: Any = None) -> Callable[[], tuple[Response, int] | None]:
+           nonce_store: Any = None,
+           ) -> Callable[[], tuple[Response, int] | tuple[Response, int, list[tuple[str, str]]] | None]:
     """A ``before_request`` function that requires the framework's HMAC signature.
 
     ``contract_blueprint(Inventory, stores, before_request=[signed()])``, or
@@ -370,7 +371,7 @@ def signed(keys: Any = None, max_age: float | None = None,
     from .serving import signed as door_signed
     authenticate = door_signed(keys=keys, max_age=max_age, nonce_store=nonce_store)
 
-    def check() -> tuple[Response, int] | None:
+    def check() -> tuple[Response, int] | tuple[Response, int, list[tuple[str, str]]] | None:
         try:
             g.remote_caller = authenticate(ContractRequest(
                 method=request.method, path=request.path, root=request.script_root,
@@ -382,7 +383,8 @@ def signed(keys: Any = None, max_age: float | None = None,
         except SecurityError as error:
             return jsonify(detail=str(error)), 401
         except HandlerError as error:       # the shared nonce store did not answer
-            return jsonify(detail=str(error)), error.status
+            from .serving import refusal_headers
+            return jsonify(detail=str(error)), error.status, refusal_headers(error)
         return None
     return check
 
@@ -403,10 +405,10 @@ def install_error_handlers(app: Flask) -> Flask:
     """
     from .inbound import remote_error_answer, remote_error_kinds
 
-    def handler(error: Exception) -> tuple[Response, int]:
+    def handler(error: Exception) -> tuple[Response, int, list[tuple[str, str]]]:
         # Registered only for the kinds remote_error_answer answers.
-        status, body = cast('Refusal', remote_error_answer(error))
-        return jsonify(body), status
+        status, body, headers = cast('Refusal', remote_error_answer(error))
+        return jsonify(body), status, headers
 
     for kind in remote_error_kinds():
         app.register_error_handler(kind, handler)

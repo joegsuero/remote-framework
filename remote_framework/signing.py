@@ -24,6 +24,15 @@ would produce failures nobody can debug. The consequence is worth stating: a
 signing key authorises requests to whoever holds it, so a key belongs to
 exactly one pair of services. Sharing one key across three services lets any
 of them replay the others' traffic.
+
+**Who the request is for.** The identity headers (``X-User-Id``,
+``X-Tenant-Id``) are not in the signed material above: that string is the
+version every deployed verifier checks, and changing it would refuse every
+request between an upgraded caller and a service not yet upgraded. A signer
+that sends them adds ``X-Signature-Identity`` instead: an HMAC of those
+values, with the same key, bound to the request's nonce. A verifier that
+does not know the header ignores it; one that does believes the identity
+headers only when it matches (ADR-038, finding P-14).
 """
 
 from __future__ import annotations
@@ -35,11 +44,14 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Union, cast
 
 from .exceptions import ConfigurationError, SecurityError
 from .secret import SecretRef, is_ref, reveal
+
+#: One secret as settings hold it: the value, or a reference to it.
+Secret = Union[str, bytes, SecretRef]
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -48,6 +60,11 @@ if TYPE_CHECKING:
 
     class NonceStoreLike(Protocol):
         def add_if_new(self, nonce: str, ttl: float) -> bool: ...
+
+    class HeaderGetter(Protocol):
+        """Anything with ``get(name)``: a dict, or a case-insensitive lookup."""
+
+        def get(self, name: str, /) -> str | None: ...
 
 logger = logging.getLogger('remote_framework.signing')
 
@@ -58,6 +75,14 @@ SIGNATURE_HEADER = 'X-Signature'
 TIMESTAMP_HEADER = 'X-Signature-Timestamp'
 NONCE_HEADER = 'X-Signature-Nonce'
 KEY_ID_HEADER = 'X-Signature-Key-Id'
+#: Vouches for the identity headers a signed request carries (P-14).
+IDENTITY_HEADER = 'X-Signature-Identity'
+
+#: Version marker for what :data:`IDENTITY_HEADER` covers.
+IDENTITY_SCHEME = 'remote-framework-identity-v1'
+
+#: The identity headers a signer vouches for unless told otherwise.
+DEFAULT_IDENTITY_HEADERS = ('X-User-Id', 'X-Tenant-Id')
 
 #: How old a signature may be. Long enough for a slow request and a clock that
 #: disagrees by a few seconds; short enough that a captured request stops
@@ -118,6 +143,40 @@ def sign(secret: str | bytes, method: str, path: str, timestamp: int | str,
     ).hexdigest()
 
 
+def canonical_identity(nonce: str, values: tuple[str | None, ...]) -> bytes:
+    """What :data:`IDENTITY_HEADER` covers: the request's nonce and each value.
+
+    Positional, not by header name: a service that renames ``X-User-Id``
+    still vouches for its user in the first place. An absent header and an
+    empty one are the same value, as the server reads them. A header value
+    cannot hold a newline, so no two lists produce the same string.
+    """
+    return '\n'.join((IDENTITY_SCHEME, nonce, *(value or '' for value in values))
+                      ).encode('utf-8')
+
+
+def sign_identity(secret: str | bytes, nonce: str, values: tuple[str | None, ...]) -> str:
+    """The hex HMAC of :func:`canonical_identity`."""
+    return hmac.new(_secret_bytes(secret), canonical_identity(nonce, values),
+                    hashlib.sha256).hexdigest()
+
+
+def _lookup(headers: HeaderGetter, name: str) -> str | None:
+    """``headers[name]``, whatever its case: a plain dict here, a case-insensitive
+    lookup there (which has no ``items`` to search, and needs none)."""
+    value = headers.get(name)
+    if value is not None:
+        return value
+    items = getattr(headers, 'items', None)
+    if items is None:
+        return None
+    lowered = name.lower()
+    for key, found in items():
+        if str(key).lower() == lowered:
+            return cast(str, found)
+    return None
+
+
 def new_nonce() -> str:
     """A value that will not repeat. 128 bits, url-safe."""
     return base64.urlsafe_b64encode(os.urandom(16)).rstrip(b'=').decode()
@@ -136,7 +195,8 @@ class RequestSigner:
     """
 
     def __init__(self, secret: str | bytes | SecretRef, key_id: str | None = None,
-                 clock: Callable[[], float] | None = None) -> None:
+                 clock: Callable[[], float] | None = None,
+                 identity_headers: tuple[str, ...] = DEFAULT_IDENTITY_HEADERS) -> None:
         # Resolved once here so a missing or unreadable secret fails while the
         # backend is being built. The reference itself is what is kept: it is
         # resolved again per request, through its cache, so a rotated key is
@@ -148,6 +208,8 @@ class RequestSigner:
         self._secret = secret
         self.key_id = key_id
         self._clock = clock or time.time
+        #: The headers :data:`IDENTITY_HEADER` vouches for, user first.
+        self.identity_headers = tuple(identity_headers)
 
     @property
     def secret(self) -> str | bytes:
@@ -157,25 +219,36 @@ class RequestSigner:
         source = self._secret if is_ref(self._secret) else 'a literal secret'
         return f'<RequestSigner key_id={self.key_id!r} from {source}>'
 
-    def headers_for(self, method: str, path: str,
-                    body: bytes | str | None) -> dict[str, str]:
-        """The signature headers for one request."""
+    def headers_for(self, method: str, path: str, body: bytes | str | None,
+                    headers: HeaderGetter | None = None) -> dict[str, str]:
+        """The signature headers for one request.
+
+        ``headers`` are the ones the request already carries: when any of
+        :attr:`identity_headers` is among them, :data:`IDENTITY_HEADER`
+        vouches for them, so a service that believes this caller about its
+        user can tell the value is the one this caller sent (P-14).
+        """
         timestamp = int(self._clock())
         nonce = new_nonce()
-        headers = {
+        signed = {
             SIGNATURE_HEADER: f'v1={sign(self.secret, method, path, timestamp, nonce, body)}',
             TIMESTAMP_HEADER: str(timestamp),
             NONCE_HEADER: nonce,
         }
         if self.key_id:
-            headers[KEY_ID_HEADER] = self.key_id
-        return headers
+            signed[KEY_ID_HEADER] = self.key_id
+        if headers:
+            values = tuple(_lookup(headers, name) for name in self.identity_headers)
+            if any(values):
+                signed[IDENTITY_HEADER] = f'v1={sign_identity(self.secret, nonce, values)}'
+        return signed
 
     def __call__(self, request: PreparedRequest) -> PreparedRequest:
         # A prepared request always has a method, and its body is bytes or text.
         request.headers.update(self.headers_for(
             cast(str, request.method), request.path_url,
-            cast('bytes | str | None', request.body)))
+            cast('bytes | str | None', request.body),
+            cast('HeaderGetter', request.headers)))
         return request
 
 
@@ -252,12 +325,18 @@ class DjangoCacheNonceStore:
 # --- THE ANSWERING SIDE -----------------------------------------------------
 
 class SignatureVerifier:
-    """Checks an inbound signature, its age, and whether it is a repeat."""
+    """Checks an inbound signature, its age, and whether it is a repeat.
 
-    keys: Mapping[str | None, str | bytes | SecretRef]
+    A key id maps to one secret, or to a list of them while a key is being
+    rotated: ``{'shop': [new, old]}``. A signature made with any of them is
+    accepted, so the callers can move to the new secret one machine at a time
+    and the old one is dropped once none of them uses it.
+    """
+
+    keys: Mapping[str | None, Secret | Sequence[Secret]]
 
     def __init__(self,
-                 keys: Mapping[str | None, str | bytes | SecretRef] | str | bytes | SecretRef,
+                 keys: Mapping[str | None, Secret | Sequence[Secret]] | Secret,
                  max_age: float = DEFAULT_MAX_AGE,
                  future_tolerance: float = DEFAULT_FUTURE_TOLERANCE,
                  nonce_store: NonceStoreLike | None = None,
@@ -271,10 +350,21 @@ class SignatureVerifier:
         # Every key is read once now, so an unreadable one stops the service
         # at startup instead of refusing that caller's traffic at 3am. The
         # references are kept and resolved per request, for rotation.
-        for key_id, secret in keys.items():
-            if not reveal(secret):
+        for key_id, secrets in keys.items():
+            candidates = _candidates(secrets)
+            if not candidates:
                 raise ConfigurationError(
-                    f'The signing key for {key_id!r} is empty.')
+                    f'The signing keys for {key_id!r} are an empty list.')
+            for secret in candidates:
+                if not isinstance(secret, (str, bytes, SecretRef)):
+                    raise ConfigurationError(
+                        f'A signing key for {key_id!r} is a '
+                        f'{type(secret).__name__}: a key is a string, bytes '
+                        f'or a secret reference, or a list of those while it '
+                        f'is rotated.')
+                if not reveal(secret):
+                    raise ConfigurationError(
+                        f'The signing key for {key_id!r} is empty.')
         self.keys = keys
         self.max_age = max_age
         self.future_tolerance = future_tolerance
@@ -298,11 +388,12 @@ class SignatureVerifier:
                 'are all required.')
 
         key_id = headers.get(KEY_ID_HEADER)
-        secret = self._secret_for(key_id)
+        secrets = self._secrets_for(key_id)
         age = self._age_of(timestamp)
-        expected = sign(secret, method, path, timestamp, nonce, body)
 
-        if not hmac.compare_digest(f'v1={expected}', signature):
+        if not _any_matches(signature, (
+                f'v1={sign(secret, method, path, timestamp, nonce, body)}'
+                for secret in secrets)):
             # Constant time, and the message says nothing about how close it
             # was: a verifier that leaks that is an oracle.
             raise SecurityError('The request signature does not match.')
@@ -320,15 +411,42 @@ class SignatureVerifier:
                      key_id, age)
         return key_id
 
+    def vouches_for(self, headers: HeaderGetter,
+                    names: tuple[str, ...] = DEFAULT_IDENTITY_HEADERS) -> bool:
+        """Whether :data:`IDENTITY_HEADER` matches the identity headers ``names``.
+
+        For a request :meth:`verify` already accepted: same key, same nonce.
+        ``False`` when the header is missing or does not match, never an
+        exception: what it decides is whether the identity headers are
+        believed, and a request that is otherwise genuine is still served,
+        as its signer.
+        """
+        vouch = _lookup(headers, IDENTITY_HEADER)
+        nonce = _lookup(headers, NONCE_HEADER)
+        if not (vouch and nonce):
+            return False
+        try:
+            secrets = self._secrets_for(_lookup(headers, KEY_ID_HEADER))
+        except SecurityError:
+            return False
+        values = tuple(_lookup(headers, name) for name in names)
+        if _any_matches(vouch, (f'v1={sign_identity(secret, nonce, values)}'
+                                for secret in secrets)):
+            return True
+        logger.warning('The identity headers do not match %s: not believed.',
+                       IDENTITY_HEADER)
+        return False
+
     # --- INTERNALS ---
 
-    def _secret_for(self, key_id: str | None) -> str | bytes:
+    def _secrets_for(self, key_id: str | None) -> list[str | bytes]:
         try:
-            return reveal(self.keys[key_id])
+            configured = self.keys[key_id]
         except KeyError:
             raise SecurityError(
                 f"No signing key is configured for key id {key_id!r}."
             ) from None
+        return [reveal(secret) for secret in _candidates(configured)]
 
     def _age_of(self, timestamp: str) -> float:
         try:
@@ -348,3 +466,22 @@ class SignatureVerifier:
                 f'The signature is dated {-age:.0f}s in the future, beyond '
                 f'the {self.future_tolerance:.0f}s tolerated for clock drift.')
         return age
+
+
+def _candidates(secrets: Secret | Sequence[Secret]) -> list[Any]:
+    """The secrets a key id accepts: one, or each of a rotation list."""
+    if isinstance(secrets, (list, tuple)):
+        return list(secrets)
+    return [secrets]
+
+
+def _any_matches(given: str, expected: Iterable[str]) -> bool:
+    """Whether ``given`` is one of ``expected``, comparing against every one.
+
+    Each comparison is constant time and none is skipped after a match, so
+    how long the check takes does not say which secret signed.
+    """
+    matched = False
+    for candidate in expected:
+        matched = hmac.compare_digest(candidate, given) or matched
+    return matched

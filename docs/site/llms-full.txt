@@ -488,14 +488,19 @@ A field is an annotation, with a `Field(...)` for anything beyond its type.
 | `max_length=` | For text; the server refuses a longer value |
 | `ge=`, `gt=`, `le=`, `lt=` | Bounds, checked on every write, every answer, and by the client |
 | `min_length=`, `pattern=` | For text, the same way |
+| `min_items=`, `max_items=` | How many items a list may hold: `lines: list[Line] = Field(min_items=1)` refuses an order with no lines. `min_length` and the bounds apply to each item, these to the list |
 | `default=` | Used when a create leaves the field out. Makes it optional on create |
 | `read_only=True` | The server's to set; ignored in a write |
+| `write_only=True` | Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency |
 | `initial=` | Where a read-only field starts on create |
 | `ref="Customer"` / `ref="catalog.Product"` | Holds the key of another resource, of this service or another. It travels as the key, never as a nested record |
 | `deprecated="use price_net"` | The client warns once when it is used; `contract diff` refuses removing a field never deprecated |
 
 A field is **required on create** unless it is `Optional`, has a `default`,
-or is `read_only`. A plain class attribute is refused -- write
+or is `read_only`. A `write_only` field is missing from every answer, and a
+record the client reads back holds `None` in it; what the store keeps there
+is the server's own business, usually a hash written by a `create` hook
+(ADR-039). A plain class attribute is refused -- write
 `notes: Optional[str] = Field(default=None)`, not `= None` -- so a stray
 attribute is never taken for a default.
 
@@ -537,6 +542,21 @@ An action is served at `POST /<version>/<resource>s/{pk}/<action>/`, and the
 client calls it as `orders.Order.cancel(7, reason="...")`
 ([Calling](calling.md#actions)). How the server implements it is in
 [Serving](serving.md#actions).
+
+A verb of the resource as a whole, with no record to run on -- a quote for a
+cart, a check against the catalogue -- is declared `on="collection"`:
+
+```python
+@action(on="collection")
+def quote(self, lines: Annotated[list[Line], Field(min_items=1)]) -> Quote: ...
+```
+
+It is served at `POST /<version>/<resource>s/<action>/` and answers a
+`Message` or nothing, never the record, since there is none. Any other
+method on that path is the item's, with the action's name as its key: only
+`POST` runs it. Moving an action between the record and the collection is a
+breaking change for `contract diff`, because a client still calls it where
+it was.
 
 ## Who may call
 
@@ -886,11 +906,29 @@ message)` when it also changes the record.
 
 **An action never loses a concurrent write.** The changes are written only if
 the record is still what the implementation saw; otherwise the read, decide,
-write cycle runs again, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3)
-times, before a 409. Two reservations of the last unit cannot both succeed.
+write cycle runs again, after a short random wait that grows each time, up
+to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (20) times and for at most
+`REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` (2 seconds), never past the request's
+deadline, before a 409. Two reservations of the last unit cannot both
+succeed, and fifty orders for one item at once all get through: the losers
+of each race no longer collide again at once.
 Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
+
+An action on the collection (`@action(on="collection")`) has no record: its
+implementation receives only the parameters and returns the message, or
+`None`. A message parameter arrives as a mapping, as the record's fields do.
+
+```python
+def quote(lines):
+    return Quote(total=sum(price(line["product"]) * line["quantity"] for line in lines))
+```
+
+An implementation is a Python function, so it can read what it needs -- a
+store, another service through its client -- the same way on the fake and on
+every door; the contract does not limit what it sees, only what it is given
+and what it answers.
 
 ## Hooks
 
@@ -900,21 +938,149 @@ values to write. A generator hook **compensates**: what follows its `yield`
 runs after the write, and receives the exception if the write failed.
 
 ```python
+from remote_framework import attempt_key
+
 def place_order(values):
     product = catalog.Product.get(values["product"])
     inventory.Stock.reserve(product.sku, quantity=values["quantity"],
-                            idempotency_key=f"order-{values['request_id']}")
+                            idempotency_key=attempt_key(f"reserve-{product.sku}"))
     try:
         yield dict(values, total=product.price * values["quantity"])
     except Exception:
-        inventory.Stock.release(product.sku, quantity=values["quantity"])
+        inventory.Stock.release(product.sku, quantity=values["quantity"],
+                                idempotency_key=attempt_key(f"release-{product.sku}"))
         raise
 ```
 
-Another service's error escaping a hook or an action is answered for you:
-its 400 becomes this request's 400 with its errors by field, its 409 a 409; a
-service that is down or cut by the breaker gives a 503; out of time, a 504;
-anything else, a 502.
+### Keys for the steps a hook undoes
+
+A step the hook **undoes** when the write fails takes its key from
+`attempt_key(step)`: one key per run of the write, the same if that run
+repeats the step after a network error or runs an action again after a
+conflict, a new one on the next run. A key derived from the record
+(`f"order-{id}-reserve"`) is a trap there. The write fails and the hook
+releases the reservation; the caller repeats the write under its
+`Idempotency-Key`, the reservation under the old key is answered with the
+first, released one, and the order is confirmed with no stock behind it.
+
+A step that is **kept** when the write fails (a refund that already went
+out) takes `request_key(step)` instead, since its repeat must find it done:
+derived from the request's `Idempotency-Key` and its caller, it is the same
+when the client repeats the request, and new for another request. It is a
+digest; the client's key never appears in it. A request without a key cannot
+be told from a new one, so there it is the attempt's own key. Both raise
+`RuntimeError` outside a hook or an action.
+
+The code after the `yield` runs with a budget of its own,
+`REMOTE_MODEL_COMPENSATION_GRACE` seconds (5), instead of what was left of the
+request's deadline: a write that failed because the deadline ran out would
+otherwise have no time left to undo anything, and the reservation would stay
+held. Code that undoes a step outside a generator hook gets the same budget
+from `with remote_framework.compensating(): ...`.
+
+### What the hook knows of the write
+
+A generator hook gets the record as the store wrote it back from its
+`yield`, with the id the store gave it:
+
+```python
+from remote_framework import request_key
+
+def place_order(values):
+    charge = payments.Charge.create(amount=values["total"],
+                                    reference=request_key(),
+                                    idempotency_key=request_key("charge"))
+    order = yield dict(values, charge=charge.id)
+    payments.Charge.describe(charge.id, f"order {order['id']}")
+```
+
+`request_key()` names the order before it has an id: a charge whose order
+was never written can be found by it, and a repeat of the request finds the
+same charge.
+
+### Writes that go with the record
+
+What has to be written with the record or not at all -- the event of an
+outbox, a line in a ledger -- goes inside the store's own transaction with
+`with_the_write(step)`. The store runs `step(record, connection)` after its
+write and before it commits; if the step raises, neither is written.
+
+```python
+from remote_framework import with_the_write
+
+def place_order(values):
+    def event(order, connection):
+        connection.execute(outbox.insert().values(kind="order-placed",
+                                                  order=order["id"]))
+    with_the_write(event)
+    return values
+```
+
+- **The connection** is the store's: a SQLAlchemy `Connection` for
+  `SQLAlchemyStore`, Django's for `DjangoStore`, where the ORM is in the same
+  transaction anyway, `None` for `MemoryStore`.
+- **The record** is the one written; for a delete, the one removed.
+- **Ask before the write:** in a hook, before it returns or yields the
+  values; in an action, before it returns. Called after the write, it raises
+  `RuntimeError`.
+- **On a conflict** an action runs again, and asks again; the steps of the run
+  that lost never run.
+- **A store of your own** runs them by setting
+  `runs_steps_with_the_write = True` and calling
+  `remote_framework.handler.take_steps()` inside its transaction. A store that
+  does not is refused the write, with a `ConfigurationError`, rather than
+  write the record without its event.
+
+### Undos that outlive the process
+
+An undo written after the `yield` lives in the process running it: if the
+process dies between two steps, or the undo fails because the other service
+is down, the reservation stays held. `undo_later` records the undo, as data,
+**before** the step it undoes, and `remote reconcile` runs what was left:
+
+```python
+from remote_framework import attempt_key
+from remote_framework.saga import undo_step, undo_later
+
+@undo_step("release-stock",
+           still_needed=lambda order, **_: not Order.objects.filter(ref=order).exists())
+def release_stock(order, sku, quantity, key):
+    inventory.Stock.release(sku, quantity=quantity, idempotency_key=key)
+
+def place_order(values):
+    undo_later("release-stock", order=values["ref"], sku=values["sku"],
+               quantity=values["quantity"], key=attempt_key("release"))
+    inventory.Stock.reserve(values["sku"], quantity=values["quantity"],
+                            idempotency_key=attempt_key("reserve"))
+    yield values
+```
+
+- **The write is committed:** the records are forgotten.
+- **The hook or the write fails:** after the hook's own `except`, if it has
+  one, the recorded undos run, last first, with the same budget as the code
+  after the `yield`. Each one that succeeds is forgotten; one that fails stays
+  recorded, and the request still answers the write's own failure.
+- **The process dies, or an undo failed:** the record waits in the journal.
+  `remote reconcile`, run on a schedule, runs each record older than
+  `REMOTE_MODEL_UNDO_AFTER` seconds (300), but only after `still_needed`,
+  called with the same arguments, says so. The process may have died after
+  committing the write and before forgetting its records; releasing the stock
+  of an order that exists would sell what is not there.
+
+Because the undo is recorded before the step, it can run for a step that
+never happened: it must be safe then, as a release of nothing is. Give it a
+key, as above, so that two runs of it (the request's and reconcile's) release
+once. Do not also undo the same step by hand after the `yield`.
+
+`undo_later` refuses at once, before the step, a name no `@undo_step`
+registers and arguments that are not JSON; outside a hook it raises
+`RuntimeError`. The journal is `REMOTE_MODEL_UNDO_JOURNAL`: the default keeps
+records in the process, which covers an undo that failed but not a process
+that died; `remote_framework.redis.RedisUndoJournal` covers both
+([Production](production.md#undos-left-behind)).
+
+Another service's error escaping a hook or an action is answered for you
+([Another service's error](#another-services-error)).
 
 ## Authentication
 
@@ -953,9 +1119,54 @@ request's user, never its caller.
 Every door keeps the answer to a `create` or an action sent with an
 `Idempotency-Key`, and answers a repeat with it instead of running it again.
 The key is scoped by resource, operation, record and caller, and tied to the
-request body: the same key with a different body is refused. The default store
-is per process; behind several workers pass a shared one
+request body: the same key with a different body is refused (422). The default
+store is per process; behind several workers pass a shared one
 (`idempotency=DjangoCacheIdempotencyStore(...)`).
+
+A repeat that arrives while the first request is still running -- a client
+that timed out and retried -- **waits** for its answer, up to the repeat's own
+deadline and `REMOTE_MODEL_IDEMPOTENCY_WAIT` (10 seconds). If the first fails
+meanwhile, the repeat runs. If it is still running when the wait ends, the
+answer is `409` with `Retry-After: 1`, and the generated client asks again
+within its retry budget: a `409` with `Retry-After` is never a conflict.
+
+What ties a key to its body is kept beside the answer. Set
+`REMOTE_MODEL_IDEMPOTENCY_SECRET` (the same on every worker) and it is an
+HMAC under that secret; without it, a plain SHA-256 of the body, which
+whoever reads a shared store can test guesses against. So without the secret
+a request whose body carries a `write_only` field -- a password to
+`autenticar` -- is served but not remembered, and its repeat runs again;
+the log and `remote doctor` say so. Set the secret before the first keyed
+request: a repeat of a request kept before it was set is refused as
+another body (422). Answers never hold a write-only field.
+
+### Another service's error
+
+When a service this one calls fails inside a hook or an action, the caller
+gets `remote_framework.handler.DependencyFailed` or the error's own status:
+
+| The other service | This request answers |
+|:--|:--|
+| 400, errors by field | 400, the same errors by field |
+| 409 | 409, retry it |
+| Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it gave one |
+| Out of time | 504 |
+| Anything else (refused this service's credentials, a 404 the hook did not handle) | 502 |
+
+The answer is in this service's own words. What the other service said goes
+to this service's log, with the request's correlation id, and never into the
+answer: passed on hop by hop, it showed the public API every service behind
+it. Errors by field are the exception, since they name what the caller sent.
+Raise `DependencyFailed(503, "...")` yourself for a dependency the framework
+does not call for you.
+
+A 5xx that a dependency caused carries `X-Remote-Dependency: failed`
+(`x-remote-dependency` trailing metadata over gRPC), and so does a 503 from
+a shared store that is down. The breaker of a service calling this one does
+not count it: this service is up, and opening the circuit to it would cut
+the requests that do not touch the dependency too. A 5xx of this service's
+own counts as before. `install_error_handlers(app)` marks the same answers
+in your own FastAPI and Flask routes ([Calling](calling.md#errors)).
 
 ## Health
 
@@ -1036,11 +1247,31 @@ configure(FileSource("remote.toml"), from_env=True)
 ```
 
 Later sources win: the file, then the environment, then keyword arguments.
-A setting is replaced whole, so a `REMOTE_SERVICES` in the environment
-replaces the file's. Where a secret goes, `{ env = "NAME" }` and
+A setting is replaced whole, so a `REMOTE_SERVICES` in the environment, as
+JSON, replaces the file's. To change one key of one destination, and keep
+the rest, name it in the variable: `REMOTE_SERVICES__CATALOG__URL=https://catalog.prod/api`
+moves `catalog` and leaves its key, its timeouts and every other destination
+as the file has them. The name is matched without regard to case, with `_`
+for `-` (`ORDER_API` for `order-api`); a destination the file does not have,
+or a key no section takes, refuses to start. Where a secret goes, `{ env = "NAME" }` and
 `{ file = "/path" }` are references, read the way `EnvSecret` and
 `FileSecret` are. TOML needs Python 3.11, or the `toml` extra before it.
 `remote doctor --config remote.toml --env` audits exactly what this reads.
+
+In Django, `configure()` refuses, because Django's settings are read first.
+Load the same file into `settings.py` instead, where the settings would be
+written:
+
+```python
+# settings.py
+from remote_framework.django import load_settings
+
+load_settings("remote.toml", globals(), from_env=True)
+```
+
+It takes one path or a list (later files win), reads the environment last
+with `from_env=True`, `REMOTE_SERVICES__<NAME>__<KEY>` included, and checks
+every name before setting any. Lines below the call win over it.
 
 **The URL picks the transport**: `http://` or `https://` is HTTP, `grpc://`
 or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
@@ -1050,7 +1281,7 @@ or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
 
 ```python
 from decimal import Decimal
-from remote_framework.client import client
+from remote_framework import client
 
 catalog = client(Catalog)
 
@@ -1082,7 +1313,11 @@ request; a value it rules out raises `RemoteValidationError` with
 order = orders.Order.cancel(41, reason="customer asked")      # the record after it
 quote = orders.Order.quote(41)                                # a Quote message
 orders.Order.act("cancel", 41, reason="customer asked")      # the same, by name
+total = orders.Order.quote(lines=lines)                       # on the collection: no key
 ```
+
+An action on the collection takes no key; on a `RemoteModel` it is a method
+of the class, `Order.quote(lines=lines)`, and `await Order.aquote(...)`.
 
 ### Idempotency keys
 
@@ -1098,6 +1333,17 @@ orders.Order.create(customer=7, lines=lines, idempotency_key=f"checkout-{cart.id
 Every server this library generates answers a repeated key with the first
 answer instead of running the write again. Actions declared
 `@action(idempotent=True)` get a key automatically.
+
+A repeat that reaches the server while the first request is still running
+waits for it there. If the server's wait runs out it answers `409` with
+`Retry-After`, and a keyed write is asked again after it, within
+`REMOTE_MODEL_MAX_RETRIES` and the deadline. Give a write's `timeout` room
+for the slowest service behind it: a timeout shorter than the work turns one
+request into several copies queued for the same answer.
+
+Inside a hook, a step the hook undoes on failure takes
+`attempt_key(step)`, not a key derived from the record
+([Serving: keys for the steps a hook undoes](serving.md#keys-for-the-steps-a-hook-undoes)).
 
 ### Async
 
@@ -1234,7 +1480,8 @@ Failures are typed by what you can conclude from them:
 | The service answered | The service may never have answered |
 |:--|:--|
 | `RemoteAPIError` (base) | `RemoteConnectionError` (base) |
-| `RemoteValidationError` (400/422): `.error_dict` by field | `RemoteTimeout` |
+| `RemoteValidationError` (400/422): `.error_dict` by field, FastAPI's 422 included | `RemoteTimeout` |
+| | `UnresolvableHost`: nothing was sent |
 | `RemoteAuthenticationError` (401) | `CircuitOpen`: nothing was sent |
 | `RemotePermissionDenied` (403) | `DeadlineExceeded`: nothing was sent |
 | `RemoteNotFound` (404) | |
@@ -1243,7 +1490,11 @@ Failures are typed by what you can conclude from them:
 | `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
 
 A `RemoteAPIError` proves the request arrived; a `RemoteConnectionError`
-proves nothing, which is why writes are not retried after one. Error bodies
+proves nothing, which is why writes are not retried after one. The exception
+is `UnresolvableHost`: a name that does not resolve (a stopped container,
+a typo) means nothing left this process, so the call is retried whatever its
+method, counts for the breaker and is a 503 to your own caller. A name that
+resolves to an address the profile forbids is still a `SecurityError`. Error bodies
 kept on an exception are redacted by key: a value under `token` or
 `password` is masked.
 
@@ -1264,8 +1515,10 @@ service's error escaping it becomes the right status for your caller. In
 your own FastAPI routes, `install_error_handlers(app)` does the same, and in
 Flask views so does `RemoteFramework(app)` (or `install_error_handlers(app)`
 from `remote_framework.flask`), with the same statuses: the other service's
-400, 404 and 409 as they were, 503 or 504 when it is down or out of time,
-502 for anything else.
+400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
+or out of time, 502 for anything else. The answer is in your service's own
+words and the other service's text goes to your log, as at a door
+([Serving](serving.md#another-services-error)).
 
 ## Deadlines
 
@@ -1307,6 +1560,12 @@ The deadline, request context and trace live in context variables, which a
 `ThreadPoolExecutor`, Celery or RQ do not inherit. `fan_out` copies them into
 each thread; `capture()` and `restore()` carry them across a queue.
 Credentials never travel this way.
+
+`capture()` carries what is left of the request's deadline, which is right
+for work the request is waiting on. Work that outlives the request -- an
+email, a report -- would start with a budget already spent, so it leaves the
+deadline behind with `capture(deadline=False)`, or gets one of its own with
+`capture(deadline=300)`, counted from when the worker restores it.
 
 ## Request context
 
@@ -1576,7 +1835,7 @@ For **every service** that calls or serves a contract:
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live
-      in **Redis**: three settings. ([Shared stores](#shared-stores))
+      in **Redis**, with an idempotency secret: four settings. ([Shared stores](#shared-stores))
 - [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
       doctor` reports no `resilience.worst-case` warning you have not
       accepted. ([Resilience](#resilience))
@@ -1631,6 +1890,20 @@ whoever compromises one service sign requests to every other. `remote doctor`
 warns when one credential is inherited by several destinations. A rotated key
 takes effect within one secret re-read, without a restart.
 
+To rotate a key without a window in which one side refuses the other, the
+answering side accepts both for a while: a list holds every secret a key id
+may sign with, and a request signed with any of them is accepted.
+
+```python
+# 1. inventory accepts the new key and the old one
+REMOTE_MODEL_SIGNING_KEYS = {"orders": [EnvSecret("ORDERS_KEY_NEW"),
+                                        EnvSecret("ORDERS_KEY_OLD")]}
+# 2. orders signs with the new one; 3. inventory drops the old one
+```
+
+Each secret in the list is compared in constant time, every one of them,
+so how long a refusal takes does not say which secret came close.
+
 **mTLS and SPIFFE** prove the process holds a private key it never sent:
 
 ```python
@@ -1643,6 +1916,25 @@ REMOTE_MODEL_SPIFFE_TRUST_DOMAIN = "prod.example"     # check who answered, by S
 Paths are checked when the backend is built, and a rotated certificate is
 picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
 refused rather than half-checked, and certificate rotation needs a restart.
+
+**The end user, across a hop.** A gateway that authenticated a user and
+calls the next service signing with its own key sends the user in
+`X-User-Id`. The next service believes it only from callers you name, and
+only when the signature covers it:
+
+```python
+# orders, called by the gateway
+REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["gateway"]
+```
+
+The gateway's request context goes out as headers, and its signer adds
+`X-Signature-Identity`, an HMAC of them bound to the request's nonce. In
+orders, `current_context().user_id` is the user and `current_caller()` is
+still `gateway`, which is what a contract's `callers=` is checked against.
+Another caller naming a user, a header changed on the way, or a gateway on
+an older version that does not vouch for it, and the user is the caller, as
+before. `True` still believes anyone who reaches the service, and
+`remote doctor` warns about it.
 
 **Service tokens** are short-lived, audience-bound bearer tokens, for example
 a Kubernetes projected token:
@@ -1684,7 +1976,7 @@ Two things are remembered per process by default:
   a retry landing on another worker runs again.
 
 With one process this is fine. With gunicorn workers or replicas, share them
-in Redis: `pip install "remote-framework[redis]"`, then three settings.
+in Redis: `pip install "remote-framework[redis]"`, then four settings.
 
 ```python
 # settings.py, or settings_from_env() and the same names in the environment
@@ -1693,6 +1985,7 @@ from remote_framework.secret import EnvSecret
 REMOTE_MODEL_REDIS_URL = EnvSecret("REDIS_URL")     # rediss://:password@cache:6380/0
 REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.redis.RedisNonceStore"
 REMOTE_MODEL_IDEMPOTENCY_STORE = "remote_framework.redis.RedisIdempotencyStore"
+REMOTE_MODEL_IDEMPOTENCY_SECRET = EnvSecret("IDEMPOTENCY_SECRET")   # keys what is kept
 ```
 
 Every door reads them: `serve()`, `contract_router` and `signed()` in
@@ -1715,10 +2008,12 @@ What they guarantee:
 - A connection or a read that takes more than 2 seconds counts as down, so a
   hung Redis cannot hang every request.
 
-To share a Redis between services, give each its own prefix:
-`RedisNonceStore(prefix="orders:nonce:")`, passed to `signed(nonce_store=...)`
-and to a door's `idempotency=`. Both stores also take `url=` or an existing
-`client=`.
+Keys live under `REMOTE_MODEL_REDIS_PREFIX` (`remote_framework`), as
+`<prefix>:nonce:` and `<prefix>:idempotency:`. To share a Redis between
+services, or between staging and production, give each its own:
+`REMOTE_MODEL_REDIS_PREFIX = "orders-staging"` keeps the nonces and kept
+answers of one apart from the other's. A store built by hand takes `prefix=`
+too, and `url=` or an existing `client=`.
 
 `remote doctor` reports a Redis store with no URL or without the package as
 critical, a password written into the URL as a literal secret, and a
@@ -1728,6 +2023,29 @@ critical, a password written into the URL as a literal secret, and a
 configured: `remote_framework.signing.DjangoCacheNonceStore` and
 `remote_framework.idempotency.DjangoCacheIdempotencyStore`, named in the same
 two settings. Never over `LocMemCache`, which is per process too.
+
+## Undos left behind
+
+A serving hook that records its undos with `undo_later`
+([Undos that outlive the process](serving.md#undos-that-outlive-the-process))
+needs a journal every process writes to and a job that runs what is left:
+
+```python
+REMOTE_MODEL_UNDO_JOURNAL = "remote_framework.redis.RedisUndoJournal"   # <prefix>:undo
+REMOTE_MODEL_UNDO_AFTER = 300     # seconds a record waits before reconcile runs it
+```
+
+```bash
+# every few minutes, from cron or a Kubernetes CronJob, with the service's settings
+remote reconcile --import orders.undo_steps --settings orders.settings
+remote reconcile --import orders.undo_steps --config remote.toml --env --json
+```
+
+`--import` names the modules whose `@undo_step` functions it runs (repeat
+it). It prints how many were undone, not needed, failed and still waiting,
+and exits 1 when an undo failed, so an alert can watch it. `--dry-run` counts
+and runs nothing. A Redis that does not answer refuses the request before its
+first step, as the other shared stores do.
 
 ## Resilience
 
@@ -1739,12 +2057,16 @@ two settings. Never over `LocMemCache`, which is per process too.
 | `REMOTE_MODEL_DEADLINE` | `None` | The budget an inbound request may use here. Set it at the edge |
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before calls fail fast with `CircuitOpen` |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request |
-| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | Re-runs of an action that lost a race before a 409 |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `20` | Re-runs of an action that lost a race before a 409, each after a random, growing wait |
+| `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` | `2.0` | Seconds those re-runs may take, never past the deadline |
 
 With the defaults, one call can take two minutes (4 attempts of 30 s, plus
 backoff). `remote doctor` prints that worst case; wrap request handling in a
 `deadline(...)` so the whole chain shares one budget instead. Only transport
-failures and 5xx open the breaker: a 400 is the service working.
+failures and 5xx open the breaker: a 400 is the service working. A 5xx
+marked `X-Remote-Dependency: failed` does not either: the service answered,
+and what failed was one of its own dependencies
+([Serving](serving.md#another-services-error)).
 
 ## Running the processes
 
@@ -1779,7 +2101,12 @@ configure(FileSource("remote.toml"), from_env=True)   # the file, then the envir
 
 `from_env=True` reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (`REMOTE_SERVICES` too); keyword
-arguments win over both. Vault and AWS references are built in Python and
+arguments win over both. What changes between staging and production is
+usually where each service lives: `REMOTE_SERVICES__INVENTORY__URL` changes
+that one key and keeps the file's credentials and timeouts, so the
+deployments cannot drift apart on everything else. In Django,
+`load_settings("remote.toml", globals(), from_env=True)` in `settings.py`
+reads the same way. Vault and AWS references are built in Python and
 passed as keyword arguments. Any object with a `read()` returning
 `{setting name: value}` is a source too, for a store of your own.
 
@@ -1825,6 +2152,14 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 | `remote_framework.circuit.state_changes` | When a breaker opened or closed |
 | `remote_framework.circuit.state` | Whether it is open right now |
 
+Every door opens a **server span** for the request it serves (`SERVER`
+kind, a child of the caller's): the contract doors, the Django, ASGI and WSGI
+middlewares and gRPC. It is named after the route, never the id
+(`GET /v1/orders/{id}/`, `catalog.v1.Catalog/GetProduct`), carries the status
+and is an error only for a 5xx or a gRPC fault: a 404 is the service working.
+A service that only answers still shows up in the trace. The default sink,
+with no exporter, keeps the caller's trace as it came.
+
 Metric labels are low-cardinality (the path goes on the span, never on a
 metric), and query strings are recorded nowhere. A correlation id
 (`X-Correlation-Id`) is generated when the caller sent none and echoed back,
@@ -1865,6 +2200,14 @@ configuration is built in code, `--app orders.app` imports the module that
 calls `configure()`, and `--app orders.app:create_app` also calls the app
 factory -- a Flask factory's `app.config` included. The report's `settings`
 line names every source it read.
+
+It audits what the configuration is for. A service that calls others
+through `REMOTE_SERVICES` sections, and no `REMOTE_MODEL_BASE_URL`, is
+audited section by section, `grpc://` and `grpcs://` URLs included, and a
+finding every section shares is said once, naming them all. A service that
+only answers -- signing keys and nothing to call -- gets no finding about
+calling out. And a run that read no configuration at all says so first, as a
+warning, rather than reporting a missing base URL.
 
 ## Deploying a contract change
 
@@ -2079,7 +2422,10 @@ A contract has its own rules for change, independent of the library's version:
 Set with `remote_framework.configure(...)`, read from a TOML file
 (`configure(FileSource("remote.toml"))`) or from the environment by their
 names (`configure(from_env=True)`); in a Django project, read from its
-`settings.py` instead. A misspelt name is an error naming the
+`settings.py` instead, by hand or with
+`remote_framework.django.load_settings("remote.toml", globals(), from_env=True)`.
+`REMOTE_SERVICES__<NAME>__<KEY>` in the environment changes one key of one
+destination. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 `REMOTE_SERVICES`, in lower case without the `REMOTE_MODEL_` prefix.
 
@@ -2110,13 +2456,19 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_TOKEN_LEEWAY` | `30.0` | Seconds before expiry at which a token is replaced. |
 | `REMOTE_MODEL_SIGNING_KEY` | `None` | Shared secret used to sign outbound requests. A signing key authorises whoever holds it, so one key belongs to exactly one pair of services. |
 | `REMOTE_MODEL_SIGNING_KEY_ID` | `None` | Key id sent alongside the signature, so the callee can rotate keys and tell its callers apart. |
-| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret}. Required by RemoteSignatureMiddleware. |
+| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware. |
 | `REMOTE_MODEL_SIGNATURE_MAX_AGE` | `300.0` | How old an inbound signature may be, in seconds. |
 | `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Path prefixes that require a signature. Default: every path. |
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use ``remote_framework.redis.RedisNonceStore`` there. Every door reads it. |
 | `REMOTE_MODEL_IDEMPOTENCY_STORE` | `None` | Dotted path to the store a door's ``idempotency=True`` keeps answers in. The default is per-process, which behind several workers runs a retried write again; use ``remote_framework.redis.RedisIdempotencyStore`` there. |
+| `REMOTE_MODEL_IDEMPOTENCY_WAIT` | `10.0` | Seconds a repeat of a write waits for the request still running under its ``Idempotency-Key``, never past its own deadline, before answering 409 with ``Retry-After`` (ADR-037). 0 answers at once. |
+| `REMOTE_MODEL_IDEMPOTENCY_SECRET` | `None` | Key of the fingerprint that ties an ``Idempotency-Key`` to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value (ADR-039). A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it. |
+| `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |
+| `REMOTE_MODEL_UNDO_JOURNAL` | `None` | Dotted path to where the undos a hook records with ``undo_later`` wait (P-13, ADR-041). None keeps them in this process, which survives an undo that failed but not a process that died; name ``remote_framework.redis.RedisUndoJournal`` to survive both. |
+| `REMOTE_MODEL_UNDO_AFTER` | `300.0` | Seconds a recorded undo waits before ``remote reconcile`` runs it: a younger one may belong to a write still running in another process. |
 | `REMOTE_MODEL_REDACTED_QUERY_PARAMS` | `None` | Query parameters, beyond the built-in ones (``token``, ``api_key``, ``signature``, ``sig``, ``code`` ...), whose values are masked wherever the library logs a URL or puts one in an exception. |
 | `REMOTE_MODEL_REDIS_URL` | `None` | The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or ``unix://``. It usually carries a password, so prefer a secret reference. |
+| `REMOTE_MODEL_REDIS_PREFIX` | `'remote_framework'` | What every key the Redis stores write starts with, so two environments or two systems can share one Redis without reading each other's nonces and answers (HALLAZGOS_PRODUCCION P-21). |
 | `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of the exponential backoff between retries, in seconds. The actual delay is drawn uniformly from [0, base * 2**attempt] -- full jitter. |
 | `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30.0` | Ceiling for that base, in seconds. |
 | `REMOTE_MODEL_INSTRUMENTATION` | `None` | Dotted path to an Instrumentation subclass or factory. None keeps the default: trace context is propagated, spans and metrics are dropped. |
@@ -2125,10 +2477,11 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_TENANT_HEADER` | `'X-Tenant-Id'` | Header carrying the tenant to the callee. |
 | `REMOTE_MODEL_USER_HEADER` | `'X-User-Id'` | Header carrying the user id to the callee. |
 | `REMOTE_MODEL_CORRELATION_HEADER` | `'X-Correlation-Id'` | Header carrying the correlation id; also echoed on the response. |
-| `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Off by default: `X-User-Id: 1` is an impersonation primitive for any service that trusts it unverified. Only turn this on behind a gateway or mesh that strips and re-sets it. |
+| `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Off by default: `X-User-Id: 1` is an impersonation primitive for any service that trusts it unverified. `True` believes anyone who reaches the service: only behind a gateway or mesh that strips and re-sets it. A list of callers (`['gateway']`) believes only those, for requests they signed with the identity headers inside (P-14, ADR-038). |
 | `REMOTE_MODEL_BACKEND_CACHE_SIZE` | `32` | Differently-configured backends one model keeps alive at once. Each owns a connection pool, so this bounds a real resource. |
 | `REMOTE_MODEL_DEADLINE` | `None` | Budget in seconds for a whole inbound request, installed by ``RemoteDeadlineMiddleware``. None = no deadline unless the caller sets one. Doubles as the ceiling for an inbound deadline header: an upstream service can shrink this service's budget, never inflate it. |
-| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `20` | How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). Each run waits a random, growing moment first (P-15). |
+| `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` | `2.0` | Seconds a server keeps running again an action that keeps losing races for one record, before answering 409; never past the request's deadline (P-15). |
 | `REMOTE_MODEL_DEADLINE_HEADER` | `'X-Request-Deadline-Ms'` | Header carrying the remaining budget, in integer milliseconds. |
 | `REMOTE_MODEL_PROPAGATE_DEADLINE` | `True` | Send the remaining budget to the callee. Turn it off for services that reject unknown headers. |
 | `REMOTE_MODEL_CIRCUIT_BREAKER` | `True` | Stop calling a service that keeps failing, instead of paying the full timeout on every request while it is down. |
@@ -2179,6 +2532,7 @@ The `remote` command is installed with the package (also
 | `remote export --proto TARGET [-o FILE]` | Writes a `.proto` for gRPC clients in other languages; needs the lock | |
 | `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers | `1` with `--check` when missing or behind |
+| `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
 
 `TARGET` is the `@service` class as `module:Class`, imported from the working
 directory. `OLD` and `NEW` are each an exported `.json` or a `module:Class`.
@@ -2203,6 +2557,7 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | `RemoteUnavailable` | 502, 503, 504 |
 | `RemoteConnectionError` | The network failed: the service may never have seen the request |
 | `RemoteTimeout` | A timeout after sending: the service may have done the work |
+| `UnresolvableHost` | The service's name did not resolve: nothing was sent. A `RemoteConnectionError`, retried for any method and counted by the breaker |
 | `CircuitOpen` (`remote_framework.resilience`) | The service's breaker is open: nothing was sent |
 | `DeadlineExceeded` (`remote_framework.deadlines`, re-exported) | The deadline was spent: nothing was sent |
 | `ObjectDoesNotExist`, `MultipleObjectsReturned` | `.get()` found none or several |
@@ -2219,25 +2574,25 @@ is a 503: a shared store that did not answer, so the request was refused.
 
 | Import | What |
 |:--|:--|
-| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
+| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
-| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
+| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
 | `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (WSGI) |
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
-| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler` |
+| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
-| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)` |
+| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)`, `service_overrides_from_env(environ=None)` |
 | `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |
-| `remote_framework.concurrency` | `fan_out`, `capture`, `restore` |
+| `remote_framework.concurrency` | `fan_out`, `capture(deadline=True)`, `restore` |
 | `remote_framework.context` | `request_context`, `current_context`, `current_caller`, `calling_as` |
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
@@ -2296,12 +2651,14 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Serve over gRPC | `remote contract lock`, commit, then `grpc_server(...)` | [Serving](serving.md#grpc) |
 | Store in SQL | `SQLAlchemyStore(Service.Resource, table, engine)` | [Serving](serving.md#stores) |
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
+| An event written with the record (outbox) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
 | Call from async code | `client(Service, asynchronous=True)`, `await ...aget()`, `async for` | [Calling](calling.md#async) |
 | A record that saves itself | `class X(RemoteModel, contract=Service.Resource)`, `from remote_framework import RemoteModel` | [Calling](calling.md#a-record-that-saves-itself-without-django) |
 | A Django model of a remote resource | the same, `from remote_framework.django import RemoteModel` | [Calling](calling.md#a-django-model-from-the-contract) |
 | Bound the time of a request | `with deadline(seconds):` | [Calling](calling.md#deadlines) |
 | Calls in threads or Celery | `fan_out(...)`, `capture()` / `restore()` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
+| Deferred work that outlives the request | `capture(deadline=False)` or `capture(deadline=seconds)` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
 | Change a contract safely | `remote contract diff old.json module:Class` in CI | [Evolving contracts](evolving-contracts.md) |
 | Prepare a deploy | the checklist, then `remote doctor --strict` | [Production](production.md) |

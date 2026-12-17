@@ -38,6 +38,7 @@ from .exceptions import (
     RemoteConnectionError,
     RemoteTimeout,
     SecurityError,
+    UnresolvableHost,
 )
 from .logging import redact
 from .observability import DURATION_METRIC, RETRY_METRIC, Span, get_instrumentation
@@ -60,6 +61,21 @@ NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen,
 #: A response at or above this status counts as the service failing, not as the
 #: service correctly refusing. A 404 must never open a circuit.
 SERVER_ERROR_STATUS = 500
+
+
+def _dependency_failed(response: Any) -> bool:
+    """Whether the service said its 5xx is a dependency's, not its own (P-19).
+
+    ``X-Remote-Dependency: failed``, sent by every HTTP door of this
+    framework for a :class:`~remote_framework.handler.HandlerError` marked
+    ``dependency``. The value is compared, not just the presence, so a proxy
+    that echoes odd headers cannot switch the breaker off by accident.
+    """
+    headers = getattr(response, 'headers', None)
+    if headers is None:
+        return False
+    value = headers.get('X-Remote-Dependency') or headers.get('x-remote-dependency')
+    return isinstance(value, str) and value.strip().lower() == 'failed'
 
 #: Redirect statuses where the follow-up request must become a GET without a
 #: body, matching what browsers and `requests` do.
@@ -281,8 +297,15 @@ class RequestPolicy:
             # str(): requests gives a str, httpx a URL object.
             current = str(response.url)
             target = urljoin(current, location)
-            approved = self._url_validator.approve_redirect(
-                target, from_url=current)
+            try:
+                approved = self._url_validator.approve_redirect(
+                    target, from_url=current)
+            except UnresolvableHost as e:
+                # The first hop reached the server, so this is not the
+                # "nothing was sent" of an unresolvable first hop: it is
+                # retried like any other network failure, only when the
+                # request is safe to repeat.
+                raise TransportError(e) from e
             # A redirect's target is where presigned credentials travel.
             logger.debug("Redirect %d: %s %s -> %s",
                          hop + 1, method, redact(current), redact(target))
@@ -326,6 +349,21 @@ class RequestPolicy:
             return True
         return any(key.lower() == IDEMPOTENCY_KEY_HEADER
                    for key in (headers or {}))
+
+    @staticmethod
+    def _retry_after_seconds(response: Any) -> float | None:
+        """The server's own `Retry-After`, in seconds, when it sent one.
+
+        Only the delta-seconds form is read; an HTTP-date needs clock
+        agreement this library has no way to check.
+        """
+        raw = response.headers.get('retry-after')
+        if not raw:
+            return None
+        try:
+            return max(0.0, float(raw.strip()))
+        except (TypeError, ValueError):
+            return None
 
     def _retry_delay(self, attempt: int) -> float:
         """Full-jitter exponential backoff, in seconds.
@@ -414,7 +452,13 @@ class RequestPolicy:
 
         span.set_attribute('http.response.status_code', response.status_code)
 
-        if response.status_code >= SERVER_ERROR_STATUS:
+        if response.status_code >= SERVER_ERROR_STATUS and _dependency_failed(response):
+            # The service is up and says a dependency of its own failed -- its
+            # Redis, a service behind it. Counting that against it kept the
+            # circuit open after the dependency came back (P-19): it is
+            # neither a failure of this service nor a success.
+            self.circuit_breaker.release(service)
+        elif response.status_code >= SERVER_ERROR_STATUS:
             # A 5xx is the service failing. A 4xx is the service working and
             # saying no, and must not count -- otherwise one client sending bad
             # input takes a healthy service offline for everybody.
@@ -474,7 +518,40 @@ class RequestPolicy:
                     self._setup_session_headers()
                     continue  # Retry request, without consuming a network try
 
+                # 3. A keyed write whose first copy is still running (KeyInUse,
+                # ADR-037). The server waited for it as long as it could and
+                # says when to ask again: asking again gets the first copy's
+                # answer, where giving up hands the caller an error for work
+                # that goes on to complete -- the charge with no order behind
+                # it of HALLAZGOS_PRODUCCION P-10. A 409 without Retry-After is
+                # a Conflict, which waiting does not change, and is returned.
+                if response.status_code == 409 and attempt + 1 < network_attempts \
+                        and self._keyed(kwargs.get('headers')):
+                    wait = self._retry_after_seconds(response)
+                    if wait is not None and (yield from self._wait_for_key(wait)):
+                        attempt += 1
+                        span.set_attribute('http.request.resend_count', attempt)
+                        logger.info("%s %s: the first request with this Idempotency-Key "
+                                    "is still running; asking again in %.1fs",
+                                    method, redact(url), wait)
+                        continue
+
                 return response
+
+            except UnresolvableHost as e:
+                # The name did not resolve, so nothing was sent: a stopped
+                # service, whose name leaves DNS with its container
+                # (HALLAZGOS_PRODUCCION P-08). Asking again is safe for any
+                # method, since the server never saw the first try; the
+                # error that ends the tries is a RemoteConnectionError, which
+                # the breaker counts and a serving hook answers with a 503.
+                attempt += 1
+                span.set_attribute('http.request.resend_count', attempt)
+                logger.warning("%s %s: %s (attempt %d/%d)", method, redact(url),
+                               redact(str(e)), attempt, self.max_retries + 1)
+                if attempt > self.max_retries or \
+                        not (yield from self._sleep_before_retry(attempt)):
+                    raise
 
             except NON_RETRYABLE_EXCEPTIONS:
                 # A refused destination stays refused. Retrying a security
@@ -523,6 +600,20 @@ class RequestPolicy:
                     raise RemoteConnectionError(
                         self._out_of_budget_message(method, url, attempt, e)
                     ) from e
+
+    @staticmethod
+    def _keyed(headers: Iterable[str] | None) -> bool:
+        return any(key.lower() == IDEMPOTENCY_KEY_HEADER for key in (headers or {}))
+
+    def _wait_for_key(self, wait: float) -> Generator[Sleep, Any, bool]:
+        """Sleep the server's ``Retry-After``, capped; ``False`` when the
+        deadline leaves no room to ask again after it."""
+        wait = min(wait, self.retry_backoff_max)
+        remaining = remaining_time()
+        if remaining is not None and remaining <= wait:
+            return False
+        yield Sleep(wait)
+        return True
 
     def _sleep_before_retry(self, attempt: int) -> Generator[Sleep, Any, bool]:
         """Back off before the next attempt.

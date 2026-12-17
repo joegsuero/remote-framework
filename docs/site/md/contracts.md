@@ -115,14 +115,19 @@ A field is an annotation, with a `Field(...)` for anything beyond its type.
 | `max_length=` | For text; the server refuses a longer value |
 | `ge=`, `gt=`, `le=`, `lt=` | Bounds, checked on every write, every answer, and by the client |
 | `min_length=`, `pattern=` | For text, the same way |
+| `min_items=`, `max_items=` | How many items a list may hold: `lines: list[Line] = Field(min_items=1)` refuses an order with no lines. `min_length` and the bounds apply to each item, these to the list |
 | `default=` | Used when a create leaves the field out. Makes it optional on create |
 | `read_only=True` | The server's to set; ignored in a write |
+| `write_only=True` | Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency |
 | `initial=` | Where a read-only field starts on create |
 | `ref="Customer"` / `ref="catalog.Product"` | Holds the key of another resource, of this service or another. It travels as the key, never as a nested record |
 | `deprecated="use price_net"` | The client warns once when it is used; `contract diff` refuses removing a field never deprecated |
 
 A field is **required on create** unless it is `Optional`, has a `default`,
-or is `read_only`. A plain class attribute is refused -- write
+or is `read_only`. A `write_only` field is missing from every answer, and a
+record the client reads back holds `None` in it; what the store keeps there
+is the server's own business, usually a hash written by a `create` hook
+(ADR-039). A plain class attribute is refused -- write
 `notes: Optional[str] = Field(default=None)`, not `= None` -- so a stray
 attribute is never taken for a default.
 
@@ -164,6 +169,21 @@ An action is served at `POST /<version>/<resource>s/{pk}/<action>/`, and the
 client calls it as `orders.Order.cancel(7, reason="...")`
 ([Calling](calling.md#actions)). How the server implements it is in
 [Serving](serving.md#actions).
+
+A verb of the resource as a whole, with no record to run on -- a quote for a
+cart, a check against the catalogue -- is declared `on="collection"`:
+
+```python
+@action(on="collection")
+def quote(self, lines: Annotated[list[Line], Field(min_items=1)]) -> Quote: ...
+```
+
+It is served at `POST /<version>/<resource>s/<action>/` and answers a
+`Message` or nothing, never the record, since there is none. Any other
+method on that path is the item's, with the action's name as its key: only
+`POST` runs it. Moving an action between the record and the collection is a
+breaking change for `contract diff`, because a client still calls it where
+it was.
 
 ## Who may call
 

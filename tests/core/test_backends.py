@@ -1,6 +1,7 @@
 """Tests for MockBackend and backend utilities."""
 import pytest
 
+from remote_framework.backends.base import BaseBackend
 from remote_framework.testing import MockBackend
 
 
@@ -162,3 +163,46 @@ class TestMockBackendFilters:
             self.model, filters={'name__startswith': 'W'}
         )
         assert result['count'] == 2  # Widget, Whatchamacallit
+
+
+class Listing(BaseBackend):
+    """The smallest backend: list() answers what it is given, the rest is unused."""
+
+    def __init__(self, answer):
+        super().__init__(config=None, timeout=1, max_retries=0)
+        self.answer = answer
+        self.asked = []
+
+    def list(self, model, filters=None, limit=None, offset=None, ordering=None):
+        self.asked.append(filters)
+        return self.answer
+
+    def get(self, model, remote_id):
+        raise NotImplementedError
+
+    def create(self, model, data):
+        raise NotImplementedError
+
+    def update(self, model, remote_id, data):
+        raise NotImplementedError
+
+    def delete(self, model, remote_id, get_instance=False):
+        raise NotImplementedError
+
+
+class TestBaseBackendCount:
+    """BaseBackend.count(), the default every backend without its own inherits."""
+
+    def test_it_is_the_services_total_not_the_number_of_keys(self):
+        # len() of {'results', 'count'} is 2, whatever the service holds (ADR-034).
+        backend = Listing({'results': [{'id': 1}], 'count': 7})
+        assert backend.count(object, filters={'activo': True}) == 7
+        assert backend.asked == [{'activo': True}]
+
+    @pytest.mark.parametrize('rows', [0, 1, 2, 5])
+    def test_without_a_total_the_rows_are_counted(self, rows):
+        answer = {'results': [{'id': n} for n in range(rows)], 'count': None}
+        assert Listing(answer).count(object) == rows
+
+    def test_a_list_of_rows_is_counted(self):
+        assert Listing([{'id': 1}, {'id': 2}, {'id': 3}]).count(object) == 3

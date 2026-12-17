@@ -128,7 +128,8 @@ def _from_contract(name: str, attrs: dict[str, Any], contract: object) -> dict[s
     for spec in resource.fields:
         attrs[spec.name] = django_field(spec)
     for action in resource.actions:
-        attrs[action.name] = _action_method(action.name)
+        attrs[action.name] = (_collection_action_method(action.name) if action.on_collection
+                              else _action_method(action.name))
     if meta is None:
         meta = type('Meta', (), {})
     if not hasattr(meta, 'managed'):
@@ -156,6 +157,18 @@ def _action_method(name: str) -> Callable[..., Any]:
     act.__doc__ = (f'Run the contract\'s action {name!r} on this record; the '
                    f'record after it (this instance, updated), its answer, or None.')
     return act
+
+
+def _collection_action_method(name: str) -> classmethod[Any, Any, Any]:
+    def act(cls: type[RemoteModel], /, idempotency_key: str | None = None, **params: Any) -> Any:
+        from ..client import _keyed, acted, checked_action
+        spec = checked_action(cast('ResourceSpec', cls.resource), name, params)
+        return acted(cls, spec, cls._get_backend().act(
+            cls, None, spec, params, **_keyed(idempotency_key)))
+    act.__name__ = name
+    act.__doc__ = (f"Run the contract's action {name!r} on the collection, with no "
+                   f"record: the message it answers, or None.")
+    return classmethod(act)
 
 
 def _contract_values(resource: ResourceSpec, values: Mapping[str, Any]) -> dict[str, Any]:
@@ -263,8 +276,8 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
     @classmethod
     def _get_backend(cls) -> Any:
         """Gets cached backend instance from manager."""
-        # Any: the model calls act() and delete(get_instance=), which every
-        # backend has and BaseBackend does not declare.
+        # Any: the model calls act(), which every backend has and BaseBackend
+        # does not declare.
         return cls.objects.get_backend()
 
     def _get_serializable_data(self, update_fields: Collection[str] | None = None,
@@ -396,8 +409,12 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
         backend = self._get_backend()
 
         try:
-            deleted_data = backend.delete(
-                self.__class__, pk_value, get_instance=get_instance)
+            # get_instance= only when asked for: a backend written against
+            # BaseBackend before it declared the argument still deletes.
+            if get_instance:
+                deleted_data = backend.delete(self.__class__, pk_value, get_instance=True)
+            else:
+                deleted_data = backend.delete(self.__class__, pk_value)
 
             if deleted_data:
                 self._update_self_from_instance(deleted_data)

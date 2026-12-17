@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from .contract import constraint_problem
+from .contract import constraint_problem, count_problem
 
 if TYPE_CHECKING:
     from .contract import FieldSpec, MessageSpec, ResourceSpec
@@ -29,13 +29,20 @@ def record_problems(resource: ResourceSpec, record: object) -> list[str]:
     """Why ``record`` breaks ``resource``'s contract; empty when it does not.
 
     Fields the contract does not declare are not checked: the answer is open
-    to fields added later (ADR-005, rule 5).
+    to fields added later (ADR-005, rule 5). A write-only field is the one
+    declared field an answer leaves out (ADR-039).
     """
     if not isinstance(record, dict):
         return ['the record is not a JSON object']
 
     problems: list[str] = []
     for field in resource.fields:
+        if field.write_only:
+            # Taken on writes and never answered (ADR-039): one in an answer is
+            # a secret on its way out, not a value to check.
+            if field.name in record:
+                problems.append(f'{field.name}: write-only, and no answer carries it')
+            continue
         if field.name not in record:
             problems.append(f'{field.name}: missing, and every declared field '
                             f'is in every answer')
@@ -57,6 +64,9 @@ def value_problem(field: FieldSpec, value: Any) -> str | None:
     if field.many:
         if not isinstance(value, list):
             return 'not a list'
+        counted = count_problem(field, len(value))
+        if counted:
+            return counted
         for item in value:
             if item is None:
                 return 'a list holding null'

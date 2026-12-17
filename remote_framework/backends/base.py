@@ -83,8 +83,14 @@ class BaseBackend(ABC):
         return self.update(model, remote_id, data)
 
     @abstractmethod
-    def delete(self, model: type[Any], remote_id: Any) -> Any:
-        """Delete a remote object."""
+    def delete(self, model: type[Any], remote_id: Any, get_instance: bool = False) -> Any:
+        """Delete a remote object.
+
+        With ``get_instance``, ask the service for the deleted object and
+        return it; a backend that cannot may ignore it and return ``None``.
+        Django's ``RemoteModel.delete()`` passes it only when its caller did,
+        so a backend written before it was declared here still deletes.
+        """
         pass
 
     # --- BULK OPERATIONS ---
@@ -108,8 +114,18 @@ class BaseBackend(ABC):
     # --- QUERY OPERATIONS ---
 
     def count(self, model: type[Any], filters: Mapping[str, Any] | None = None) -> int:
-        """Return total count (default: list all and count)."""
-        return len(self.list(model, filters=filters))
+        """Return total count (default: list all and count).
+
+        ``list()`` answers ``{'results': [...], 'count': n}``: its ``len()`` is
+        the number of keys, 2, whatever the service holds. The service's total
+        is the answer; the rows are counted only when it gave none.
+        """
+        page = self.list(model, filters=filters)
+        if not isinstance(page, Mapping):
+            # A backend whose list() returns the rows themselves.
+            return len(page)
+        total = page.get('count')
+        return len(page.get('results') or ()) if total is None else int(total)
 
     def exists(self, model: type[Any], remote_id: Any) -> bool:
         """Check if an object exists by ID."""

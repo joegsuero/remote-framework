@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="4f6bbbc8ed54a1c8f4cbcac4e625b4498063ec36340d045b5d89e7d9843c332a">
+<meta name="docs-source-digest" content="39c8bda38221176f850f2449aa2b502b1949d62793c20e0326dd9fa08d7646e2">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -425,7 +425,7 @@ pre,.scroll{overflow-x:auto}
   <aside class="side" aria-label="Contents">
     <label for="find" class="sr">Filter the contents</label>
     <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
-    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-mock_remote_model-is-on-its-way-out">mock_remote_model is on its way out</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
+    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-mock_remote_model-is-on-its-way-out">mock_remote_model is on its way out</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
   </aside>
   <main>
     <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
@@ -1063,12 +1063,20 @@ not English: <code>Category</code> is at <code>/v1/categorys/</code>.</p>
 <td style="text-align: left;">For text, the same way</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>min_items=</code>, <code>max_items=</code></td>
+<td style="text-align: left;">How many items a list may hold: <code>lines: list[Line] = Field(min_items=1)</code> refuses an order with no lines. <code>min_length</code> and the bounds apply to each item, these to the list</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>default=</code></td>
 <td style="text-align: left;">Used when a create leaves the field out. Makes it optional on create</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>read_only=True</code></td>
 <td style="text-align: left;">The server&rsquo;s to set; ignored in a write</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>write_only=True</code></td>
+<td style="text-align: left;">Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>initial=</code></td>
@@ -1085,7 +1093,10 @@ not English: <code>Category</code> is at <code>/v1/categorys/</code>.</p>
 </tbody>
 </table></div>
 <p>A field is <strong>required on create</strong> unless it is <code>Optional</code>, has a <code>default</code>,
-or is <code>read_only</code>. A plain class attribute is refused &ndash; write
+or is <code>read_only</code>. A <code>write_only</code> field is missing from every answer, and a
+record the client reads back holds <code>None</code> in it; what the store keeps there
+is the server&rsquo;s own business, usually a hash written by a <code>create</code> hook
+(ADR-039). A plain class attribute is refused &ndash; write
 <code>notes: Optional[str] = Field(default=None)</code>, not <code>= None</code> &ndash; so a stray
 attribute is never taken for a default.</p>
 <h2 id="contracts-messages">Messages</h2>
@@ -1120,6 +1131,18 @@ ellipsis body: the contract declares, the server implements.</p>
 client calls it as <code>orders.Order.cancel(7, reason="...")</code>
 (<a href="#calling-actions">Calling</a>). How the server implements it is in
 <a href="#serving-actions">Serving</a>.</p>
+<p>A verb of the resource as a whole, with no record to run on &ndash; a quote for a
+cart, a check against the catalogue &ndash; is declared <code>on="collection"</code>:</p>
+<div class="hl"><pre><span></span><code><span class="nd">@action</span><span class="p">(</span><span class="n">on</span><span class="o">=</span><span class="s2">"collection"</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">quote</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">lines</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="n">Line</span><span class="p">],</span> <span class="n">Field</span><span class="p">(</span><span class="n">min_items</span><span class="o">=</span><span class="mi">1</span><span class="p">)])</span> <span class="o">-&gt;</span> <span class="n">Quote</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
+
+<p>It is served at <code>POST /&lt;version&gt;/&lt;resource&gt;s/&lt;action&gt;/</code> and answers a
+<code>Message</code> or nothing, never the record, since there is none. Any other
+method on that path is the item&rsquo;s, with the action&rsquo;s name as its key: only
+<code>POST</code> runs it. Moving an action between the record and the collection is a
+breaking change for <code>contract diff</code>, because a client still calls it where
+it was.</p>
 <h2 id="contracts-who-may-call">Who may call</h2>
 <p>Authentication says who a request is from; <code>callers=</code> says who may make it.
 Without it, a resource serves anyone its door admits. With it, every door
@@ -1564,31 +1587,160 @@ parameters, already validated, and returns what to change:</p>
 message)</code> when it also changes the record.</p>
 <p><strong>An action never loses a concurrent write.</strong> The changes are written only if
 the record is still what the implementation saw; otherwise the read, decide,
-write cycle runs again, up to <code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code> (3)
-times, before a 409. Two reservations of the last unit cannot both succeed.
+write cycle runs again, after a short random wait that grows each time, up
+to <code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code> (20) times and for at most
+<code>REMOTE_MODEL_ACTION_CONFLICT_PATIENCE</code> (2 seconds), never past the request&rsquo;s
+deadline, before a 409. Two reservations of the last unit cannot both
+succeed, and fifty orders for one item at once all get through: the losers
+of each race no longer collide again at once.
 Like a database transaction&rsquo;s body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.</p>
+<p>An action on the collection (<code>@action(on="collection")</code>) has no record: its
+implementation receives only the parameters and returns the message, or
+<code>None</code>. A message parameter arrives as a mapping, as the record&rsquo;s fields do.</p>
+<div class="hl"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">quote</span><span class="p">(</span><span class="n">lines</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">Quote</span><span class="p">(</span><span class="n">total</span><span class="o">=</span><span class="nb">sum</span><span class="p">(</span><span class="n">price</span><span class="p">(</span><span class="n">line</span><span class="p">[</span><span class="s2">"product"</span><span class="p">])</span> <span class="o">*</span> <span class="n">line</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">]</span> <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">lines</span><span class="p">))</span>
+</code></pre></div>
+
+<p>An implementation is a Python function, so it can read what it needs &ndash; a
+store, another service through its client &ndash; the same way on the fake and on
+every door; the contract does not limit what it sees, only what it is given
+and what it answers.</p>
 <h2 id="serving-hooks">Hooks</h2>
 <p>A hook runs after the contract has checked a write and before the store:
 <code>create(values)</code>, <code>update(record, changes)</code>, <code>delete(record)</code>. It returns the
 values to write. A generator hook <strong>compensates</strong>: what follows its <code>yield</code>
 runs after the write, and receives the exception if the write failed.</p>
-<div class="hl"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">attempt_key</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
     <span class="n">product</span> <span class="o">=</span> <span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">values</span><span class="p">[</span><span class="s2">"product"</span><span class="p">])</span>
     <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">reserve</span><span class="p">(</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">],</span>
-                            <span class="n">idempotency_key</span><span class="o">=</span><span class="sa">f</span><span class="s2">"order-</span><span class="si">{</span><span class="n">values</span><span class="p">[</span><span class="s1">'request_id'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+                            <span class="n">idempotency_key</span><span class="o">=</span><span class="n">attempt_key</span><span class="p">(</span><span class="sa">f</span><span class="s2">"reserve-</span><span class="si">{</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="si">}</span><span class="s2">"</span><span class="p">))</span>
     <span class="k">try</span><span class="p">:</span>
         <span class="k">yield</span> <span class="nb">dict</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">total</span><span class="o">=</span><span class="n">product</span><span class="o">.</span><span class="n">price</span> <span class="o">*</span> <span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">])</span>
     <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
-        <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">release</span><span class="p">(</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">])</span>
+        <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">release</span><span class="p">(</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">],</span>
+                                <span class="n">idempotency_key</span><span class="o">=</span><span class="n">attempt_key</span><span class="p">(</span><span class="sa">f</span><span class="s2">"release-</span><span class="si">{</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="si">}</span><span class="s2">"</span><span class="p">))</span>
         <span class="k">raise</span>
 </code></pre></div>
 
-<p>Another service&rsquo;s error escaping a hook or an action is answered for you:
-its 400 becomes this request&rsquo;s 400 with its errors by field, its 409 a 409; a
-service that is down or cut by the breaker gives a 503; out of time, a 504;
-anything else, a 502.</p>
+<h3 id="serving-keys-for-the-steps-a-hook-undoes">Keys for the steps a hook undoes</h3>
+<p>A step the hook <strong>undoes</strong> when the write fails takes its key from
+<code>attempt_key(step)</code>: one key per run of the write, the same if that run
+repeats the step after a network error or runs an action again after a
+conflict, a new one on the next run. A key derived from the record
+(<code>f"order-{id}-reserve"</code>) is a trap there. The write fails and the hook
+releases the reservation; the caller repeats the write under its
+<code>Idempotency-Key</code>, the reservation under the old key is answered with the
+first, released one, and the order is confirmed with no stock behind it.</p>
+<p>A step that is <strong>kept</strong> when the write fails (a refund that already went
+out) takes <code>request_key(step)</code> instead, since its repeat must find it done:
+derived from the request&rsquo;s <code>Idempotency-Key</code> and its caller, it is the same
+when the client repeats the request, and new for another request. It is a
+digest; the client&rsquo;s key never appears in it. A request without a key cannot
+be told from a new one, so there it is the attempt&rsquo;s own key. Both raise
+<code>RuntimeError</code> outside a hook or an action.</p>
+<p>The code after the <code>yield</code> runs with a budget of its own,
+<code>REMOTE_MODEL_COMPENSATION_GRACE</code> seconds (5), instead of what was left of the
+request&rsquo;s deadline: a write that failed because the deadline ran out would
+otherwise have no time left to undo anything, and the reservation would stay
+held. Code that undoes a step outside a generator hook gets the same budget
+from <code>with remote_framework.compensating(): ...</code>.</p>
+<h3 id="serving-what-the-hook-knows-of-the-write">What the hook knows of the write</h3>
+<p>A generator hook gets the record as the store wrote it back from its
+<code>yield</code>, with the id the store gave it:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">request_key</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+    <span class="n">charge</span> <span class="o">=</span> <span class="n">payments</span><span class="o">.</span><span class="n">Charge</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">amount</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"total"</span><span class="p">],</span>
+                                    <span class="n">reference</span><span class="o">=</span><span class="n">request_key</span><span class="p">(),</span>
+                                    <span class="n">idempotency_key</span><span class="o">=</span><span class="n">request_key</span><span class="p">(</span><span class="s2">"charge"</span><span class="p">))</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="k">yield</span> <span class="nb">dict</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">charge</span><span class="o">=</span><span class="n">charge</span><span class="o">.</span><span class="n">id</span><span class="p">)</span>
+    <span class="n">payments</span><span class="o">.</span><span class="n">Charge</span><span class="o">.</span><span class="n">describe</span><span class="p">(</span><span class="n">charge</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"order </span><span class="si">{</span><span class="n">order</span><span class="p">[</span><span class="s1">'id'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</code></pre></div>
+
+<p><code>request_key()</code> names the order before it has an id: a charge whose order
+was never written can be found by it, and a repeat of the request finds the
+same charge.</p>
+<h3 id="serving-writes-that-go-with-the-record">Writes that go with the record</h3>
+<p>What has to be written with the record or not at all &ndash; the event of an
+outbox, a line in a ledger &ndash; goes inside the store&rsquo;s own transaction with
+<code>with_the_write(step)</code>. The store runs <code>step(record, connection)</code> after its
+write and before it commits; if the step raises, neither is written.</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">with_the_write</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">event</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="n">connection</span><span class="p">):</span>
+        <span class="n">connection</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="n">outbox</span><span class="o">.</span><span class="n">insert</span><span class="p">()</span><span class="o">.</span><span class="n">values</span><span class="p">(</span><span class="n">kind</span><span class="o">=</span><span class="s2">"order-placed"</span><span class="p">,</span>
+                                                  <span class="n">order</span><span class="o">=</span><span class="n">order</span><span class="p">[</span><span class="s2">"id"</span><span class="p">]))</span>
+    <span class="n">with_the_write</span><span class="p">(</span><span class="n">event</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">values</span>
+</code></pre></div>
+
+<ul>
+<li><strong>The connection</strong> is the store&rsquo;s: a SQLAlchemy <code>Connection</code> for
+  <code>SQLAlchemyStore</code>, Django&rsquo;s for <code>DjangoStore</code>, where the ORM is in the same
+  transaction anyway, <code>None</code> for <code>MemoryStore</code>.</li>
+<li><strong>The record</strong> is the one written; for a delete, the one removed.</li>
+<li><strong>Ask before the write:</strong> in a hook, before it returns or yields the
+  values; in an action, before it returns. Called after the write, it raises
+  <code>RuntimeError</code>.</li>
+<li><strong>On a conflict</strong> an action runs again, and asks again; the steps of the run
+  that lost never run.</li>
+<li><strong>A store of your own</strong> runs them by setting
+  <code>runs_steps_with_the_write = True</code> and calling
+  <code>remote_framework.handler.take_steps()</code> inside its transaction. A store that
+  does not is refused the write, with a <code>ConfigurationError</code>, rather than
+  write the record without its event.</li>
+</ul>
+<h3 id="serving-undos-that-outlive-the-process">Undos that outlive the process</h3>
+<p>An undo written after the <code>yield</code> lives in the process running it: if the
+process dies between two steps, or the undo fails because the other service
+is down, the reservation stays held. <code>undo_later</code> records the undo, as data,
+<strong>before</strong> the step it undoes, and <code>remote reconcile</code> runs what was left:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">attempt_key</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.saga</span><span class="w"> </span><span class="kn">import</span> <span class="n">undo_step</span><span class="p">,</span> <span class="n">undo_later</span>
+
+<span class="nd">@undo_step</span><span class="p">(</span><span class="s2">"release-stock"</span><span class="p">,</span>
+           <span class="n">still_needed</span><span class="o">=</span><span class="k">lambda</span> <span class="n">order</span><span class="p">,</span> <span class="o">**</span><span class="n">_</span><span class="p">:</span> <span class="ow">not</span> <span class="n">Order</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">ref</span><span class="o">=</span><span class="n">order</span><span class="p">)</span><span class="o">.</span><span class="n">exists</span><span class="p">())</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">release_stock</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="n">sku</span><span class="p">,</span> <span class="n">quantity</span><span class="p">,</span> <span class="n">key</span><span class="p">):</span>
+    <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">release</span><span class="p">(</span><span class="n">sku</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="n">quantity</span><span class="p">,</span> <span class="n">idempotency_key</span><span class="o">=</span><span class="n">key</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+    <span class="n">undo_later</span><span class="p">(</span><span class="s2">"release-stock"</span><span class="p">,</span> <span class="n">order</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"ref"</span><span class="p">],</span> <span class="n">sku</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"sku"</span><span class="p">],</span>
+               <span class="n">quantity</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">],</span> <span class="n">key</span><span class="o">=</span><span class="n">attempt_key</span><span class="p">(</span><span class="s2">"release"</span><span class="p">))</span>
+    <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">reserve</span><span class="p">(</span><span class="n">values</span><span class="p">[</span><span class="s2">"sku"</span><span class="p">],</span> <span class="n">quantity</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">],</span>
+                            <span class="n">idempotency_key</span><span class="o">=</span><span class="n">attempt_key</span><span class="p">(</span><span class="s2">"reserve"</span><span class="p">))</span>
+    <span class="k">yield</span> <span class="n">values</span>
+</code></pre></div>
+
+<ul>
+<li><strong>The write is committed:</strong> the records are forgotten.</li>
+<li><strong>The hook or the write fails:</strong> after the hook&rsquo;s own <code>except</code>, if it has
+  one, the recorded undos run, last first, with the same budget as the code
+  after the <code>yield</code>. Each one that succeeds is forgotten; one that fails stays
+  recorded, and the request still answers the write&rsquo;s own failure.</li>
+<li><strong>The process dies, or an undo failed:</strong> the record waits in the journal.
+  <code>remote reconcile</code>, run on a schedule, runs each record older than
+  <code>REMOTE_MODEL_UNDO_AFTER</code> seconds (300), but only after <code>still_needed</code>,
+  called with the same arguments, says so. The process may have died after
+  committing the write and before forgetting its records; releasing the stock
+  of an order that exists would sell what is not there.</li>
+</ul>
+<p>Because the undo is recorded before the step, it can run for a step that
+never happened: it must be safe then, as a release of nothing is. Give it a
+key, as above, so that two runs of it (the request&rsquo;s and reconcile&rsquo;s) release
+once. Do not also undo the same step by hand after the <code>yield</code>.</p>
+<p><code>undo_later</code> refuses at once, before the step, a name no <code>@undo_step</code>
+registers and arguments that are not JSON; outside a hook it raises
+<code>RuntimeError</code>. The journal is <code>REMOTE_MODEL_UNDO_JOURNAL</code>: the default keeps
+records in the process, which covers an undo that failed but not a process
+that died; <code>remote_framework.redis.RedisUndoJournal</code> covers both
+(<a href="#production-undos-left-behind">Production</a>).</p>
+<p>Another service&rsquo;s error escaping a hook or an action is answered for you
+(<a href="#serving-another-services-error">Another service&rsquo;s error</a>).</p>
 <h2 id="serving-authentication">Authentication</h2>
 <p>A door does not start until it knows how to authenticate:</p>
 <ul>
@@ -1643,9 +1795,70 @@ request&rsquo;s user, never its caller.</p>
 <p>Every door keeps the answer to a <code>create</code> or an action sent with an
 <code>Idempotency-Key</code>, and answers a repeat with it instead of running it again.
 The key is scoped by resource, operation, record and caller, and tied to the
-request body: the same key with a different body is refused. The default store
-is per process; behind several workers pass a shared one
+request body: the same key with a different body is refused (422). The default
+store is per process; behind several workers pass a shared one
 (<code>idempotency=DjangoCacheIdempotencyStore(...)</code>).</p>
+<p>A repeat that arrives while the first request is still running &ndash; a client
+that timed out and retried &ndash; <strong>waits</strong> for its answer, up to the repeat&rsquo;s own
+deadline and <code>REMOTE_MODEL_IDEMPOTENCY_WAIT</code> (10 seconds). If the first fails
+meanwhile, the repeat runs. If it is still running when the wait ends, the
+answer is <code>409</code> with <code>Retry-After: 1</code>, and the generated client asks again
+within its retry budget: a <code>409</code> with <code>Retry-After</code> is never a conflict.</p>
+<p>What ties a key to its body is kept beside the answer. Set
+<code>REMOTE_MODEL_IDEMPOTENCY_SECRET</code> (the same on every worker) and it is an
+HMAC under that secret; without it, a plain SHA-256 of the body, which
+whoever reads a shared store can test guesses against. So without the secret
+a request whose body carries a <code>write_only</code> field &ndash; a password to
+<code>autenticar</code> &ndash; is served but not remembered, and its repeat runs again;
+the log and <code>remote doctor</code> say so. Set the secret before the first keyed
+request: a repeat of a request kept before it was set is refused as
+another body (422). Answers never hold a write-only field.</p>
+<h3 id="serving-another-services-error">Another service&rsquo;s error</h3>
+<p>When a service this one calls fails inside a hook or an action, the caller
+gets <code>remote_framework.handler.DependencyFailed</code> or the error&rsquo;s own status:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">The other service</th>
+<th style="text-align: left;">This request answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">400, errors by field</td>
+<td style="text-align: left;">400, the same errors by field</td>
+</tr>
+<tr>
+<td style="text-align: left;">409</td>
+<td style="text-align: left;">409, retry it</td>
+</tr>
+<tr>
+<td style="text-align: left;">Down, cut by the breaker, or a 503 of its own</td>
+<td style="text-align: left;">503, with <code>Retry-After</code> when it gave one</td>
+</tr>
+<tr>
+<td style="text-align: left;">Out of time</td>
+<td style="text-align: left;">504</td>
+</tr>
+<tr>
+<td style="text-align: left;">Anything else (refused this service&rsquo;s credentials, a 404 the hook did not handle)</td>
+<td style="text-align: left;">502</td>
+</tr>
+</tbody>
+</table></div>
+<p>The answer is in this service&rsquo;s own words. What the other service said goes
+to this service&rsquo;s log, with the request&rsquo;s correlation id, and never into the
+answer: passed on hop by hop, it showed the public API every service behind
+it. Errors by field are the exception, since they name what the caller sent.
+Raise <code>DependencyFailed(503, "...")</code> yourself for a dependency the framework
+does not call for you.</p>
+<p>A 5xx that a dependency caused carries <code>X-Remote-Dependency: failed</code>
+(<code>x-remote-dependency</code> trailing metadata over gRPC), and so does a 503 from
+a shared store that is down. The breaker of a service calling this one does
+not count it: this service is up, and opening the circuit to it would cut
+the requests that do not touch the dependency too. A 5xx of this service&rsquo;s
+own counts as before. <code>install_error_handlers(app)</code> marks the same answers
+in your own FastAPI and Flask routes (<a href="#calling-errors">Calling</a>).</p>
 <h2 id="serving-health">Health</h2>
 <p>Every HTTP door answers <code>GET &lt;mount&gt;/_health</code> without authentication (<code>200</code>
 and <code>{"status": "ok"}</code>), for liveness and readiness probes. gRPC doors answer
@@ -1732,17 +1945,34 @@ Django want: <code>remote.toml</code>, or <code>[tool.remote_framework]</code> i
 </code></pre></div>
 
 <p>Later sources win: the file, then the environment, then keyword arguments.
-A setting is replaced whole, so a <code>REMOTE_SERVICES</code> in the environment
-replaces the file&rsquo;s. Where a secret goes, <code>{ env = "NAME" }</code> and
+A setting is replaced whole, so a <code>REMOTE_SERVICES</code> in the environment, as
+JSON, replaces the file&rsquo;s. To change one key of one destination, and keep
+the rest, name it in the variable: <code>REMOTE_SERVICES__CATALOG__URL=https://catalog.prod/api</code>
+moves <code>catalog</code> and leaves its key, its timeouts and every other destination
+as the file has them. The name is matched without regard to case, with <code>_</code>
+for <code>-</code> (<code>ORDER_API</code> for <code>order-api</code>); a destination the file does not have,
+or a key no section takes, refuses to start. Where a secret goes, <code>{ env = "NAME" }</code> and
 <code>{ file = "/path" }</code> are references, read the way <code>EnvSecret</code> and
 <code>FileSecret</code> are. TOML needs Python 3.11, or the <code>toml</code> extra before it.
 <code>remote doctor --config remote.toml --env</code> audits exactly what this reads.</p>
+<p>In Django, <code>configure()</code> refuses, because Django&rsquo;s settings are read first.
+Load the same file into <code>settings.py</code> instead, where the settings would be
+written:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># settings.py</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.django</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_settings</span>
+
+<span class="n">load_settings</span><span class="p">(</span><span class="s2">"remote.toml"</span><span class="p">,</span> <span class="nb">globals</span><span class="p">(),</span> <span class="n">from_env</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</code></pre></div>
+
+<p>It takes one path or a list (later files win), reads the environment last
+with <code>from_env=True</code>, <code>REMOTE_SERVICES__&lt;NAME&gt;__&lt;KEY&gt;</code> included, and checks
+every name before setting any. Lines below the call win over it.</p>
 <p><strong>The URL picks the transport</strong>: <code>http://</code> or <code>https://</code> is HTTP, <code>grpc://</code>
 or <code>grpcs://</code> is gRPC. Nothing else in your code changes; gRPC needs the
 <code>grpc</code> extra and the contract&rsquo;s committed lock file.</p>
 <h2 id="calling-the-generated-client">The generated client</h2>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">decimal</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decimal</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.client</span><span class="w"> </span><span class="kn">import</span> <span class="n">client</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">client</span>
 
 <span class="n">catalog</span> <span class="o">=</span> <span class="n">client</span><span class="p">(</span><span class="n">Catalog</span><span class="p">)</span>
 
@@ -1771,8 +2001,11 @@ request; a value it rules out raises <code>RemoteValidationError</code> with
 <div class="hl"><pre><span></span><code><span class="n">order</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">cancel</span><span class="p">(</span><span class="mi">41</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s2">"customer asked"</span><span class="p">)</span>      <span class="c1"># the record after it</span>
 <span class="n">quote</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="mi">41</span><span class="p">)</span>                                <span class="c1"># a Quote message</span>
 <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">act</span><span class="p">(</span><span class="s2">"cancel"</span><span class="p">,</span> <span class="mi">41</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s2">"customer asked"</span><span class="p">)</span>      <span class="c1"># the same, by name</span>
+<span class="n">total</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="n">lines</span><span class="o">=</span><span class="n">lines</span><span class="p">)</span>                       <span class="c1"># on the collection: no key</span>
 </code></pre></div>
 
+<p>An action on the collection takes no key; on a <code>RemoteModel</code> it is a method
+of the class, <code>Order.quote(lines=lines)</code>, and <code>await Order.aquote(...)</code>.</p>
 <h3 id="calling-idempotency-keys">Idempotency keys</h3>
 <p><code>POST</code> and <code>PATCH</code> are not retried after a network error: the server may
 have done the work. Make a write safe to retry with a key derived from what
@@ -1784,6 +2017,15 @@ makes it one write:</p>
 <p>Every server this library generates answers a repeated key with the first
 answer instead of running the write again. Actions declared
 <code>@action(idempotent=True)</code> get a key automatically.</p>
+<p>A repeat that reaches the server while the first request is still running
+waits for it there. If the server&rsquo;s wait runs out it answers <code>409</code> with
+<code>Retry-After</code>, and a keyed write is asked again after it, within
+<code>REMOTE_MODEL_MAX_RETRIES</code> and the deadline. Give a write&rsquo;s <code>timeout</code> room
+for the slowest service behind it: a timeout shorter than the work turns one
+request into several copies queued for the same answer.</p>
+<p>Inside a hook, a step the hook undoes on failure takes
+<code>attempt_key(step)</code>, not a key derived from the record
+(<a href="#serving-keys-for-the-steps-a-hook-undoes">Serving: keys for the steps a hook undoes</a>).</p>
 <h3 id="calling-async">Async</h3>
 <div class="hl"><pre><span></span><code><span class="n">catalog</span> <span class="o">=</span> <span class="n">client</span><span class="p">(</span><span class="n">Catalog</span><span class="p">,</span> <span class="n">asynchronous</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
@@ -1912,8 +2154,12 @@ update with <code>model_dump(exclude_unset=True)</code>. Needs the <code>pydanti
 <td style="text-align: left;"><code>RemoteConnectionError</code> (base)</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>RemoteValidationError</code> (400/422): <code>.error_dict</code> by field</td>
+<td style="text-align: left;"><code>RemoteValidationError</code> (400/422): <code>.error_dict</code> by field, FastAPI&rsquo;s 422 included</td>
 <td style="text-align: left;"><code>RemoteTimeout</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"><code>UnresolvableHost</code>: nothing was sent</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>RemoteAuthenticationError</code> (401)</td>
@@ -1942,7 +2188,11 @@ update with <code>model_dump(exclude_unset=True)</code>. Needs the <code>pydanti
 </tbody>
 </table></div>
 <p>A <code>RemoteAPIError</code> proves the request arrived; a <code>RemoteConnectionError</code>
-proves nothing, which is why writes are not retried after one. Error bodies
+proves nothing, which is why writes are not retried after one. The exception
+is <code>UnresolvableHost</code>: a name that does not resolve (a stopped container,
+a typo) means nothing left this process, so the call is retried whatever its
+method, counts for the breaker and is a 503 to your own caller. A name that
+resolves to an address the profile forbids is still a <code>SecurityError</code>. Error bodies
 kept on an exception are redacted by key: a value under <code>token</code> or
 <code>password</code> is masked.</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteValidationError</span>
@@ -1961,8 +2211,10 @@ service&rsquo;s error escaping it becomes the right status for your caller. In
 your own FastAPI routes, <code>install_error_handlers(app)</code> does the same, and in
 Flask views so does <code>RemoteFramework(app)</code> (or <code>install_error_handlers(app)</code>
 from <code>remote_framework.flask</code>), with the same statuses: the other service&rsquo;s
-400, 404 and 409 as they were, 503 or 504 when it is down or out of time,
-502 for anything else.</p>
+400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
+or out of time, 502 for anything else. The answer is in your service&rsquo;s own
+words and the other service&rsquo;s text goes to your log, as at a door
+(<a href="#serving-another-services-error">Serving</a>).</p>
 <h2 id="calling-deadlines">Deadlines</h2>
 <p>A timeout is per hop; a deadline is one budget for the whole operation.</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">deadline</span>
@@ -1997,6 +2249,11 @@ for your own routes add <code>RemoteDeadlineMiddleware</code>, in any framework
 <code>ThreadPoolExecutor</code>, Celery or RQ do not inherit. <code>fan_out</code> copies them into
 each thread; <code>capture()</code> and <code>restore()</code> carry them across a queue.
 Credentials never travel this way.</p>
+<p><code>capture()</code> carries what is left of the request&rsquo;s deadline, which is right
+for work the request is waiting on. Work that outlives the request &ndash; an
+email, a report &ndash; would start with a budget already spent, so it leaves the
+deadline behind with <code>capture(deadline=False)</code>, or gets one of its own with
+<code>capture(deadline=300)</code>, counted from when the worker restores it.</p>
 <h2 id="calling-request-context">Request context</h2>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">request_context</span>
 
@@ -2275,7 +2532,7 @@ each item links to the section that explains it.</p>
 <li><span class="box"></span> No secret is written in settings or code: <code>EnvSecret</code>, <code>FileSecret</code>,
       <code>VaultSecret</code> or <code>AWSSecret</code>. (<a href="#production-secrets">Secrets</a>)</li>
 <li><span class="box"></span> With more than one worker or replica, nonces and idempotency keys live
-      in <strong>Redis</strong>: three settings. (<a href="#production-shared-stores">Shared stores</a>)</li>
+      in <strong>Redis</strong>, with an idempotency secret: four settings. (<a href="#production-shared-stores">Shared stores</a>)</li>
 <li><span class="box"></span> Timeouts, retries and deadlines fit the latency budget, and <code>remote
       doctor</code> reports no <code>resilience.worst-case</code> warning you have not
       accepted. (<a href="#production-resilience">Resilience</a>)</li>
@@ -2361,6 +2618,17 @@ that survives TLS terminating at an ingress.</p>
 whoever compromises one service sign requests to every other. <code>remote doctor</code>
 warns when one credential is inherited by several destinations. A rotated key
 takes effect within one secret re-read, without a restart.</p>
+<p>To rotate a key without a window in which one side refuses the other, the
+answering side accepts both for a while: a list holds every secret a key id
+may sign with, and a request signed with any of them is accepted.</p>
+<div class="hl"><pre><span></span><code><span class="c1"># 1. inventory accepts the new key and the old one</span>
+<span class="n">REMOTE_MODEL_SIGNING_KEYS</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"orders"</span><span class="p">:</span> <span class="p">[</span><span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"ORDERS_KEY_NEW"</span><span class="p">),</span>
+                                        <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"ORDERS_KEY_OLD"</span><span class="p">)]}</span>
+<span class="c1"># 2. orders signs with the new one; 3. inventory drops the old one</span>
+</code></pre></div>
+
+<p>Each secret in the list is compared in constant time, every one of them,
+so how long a refusal takes does not say which secret came close.</p>
 <p><strong>mTLS and SPIFFE</strong> prove the process holds a private key it never sent:</p>
 <div class="hl"><pre><span></span><code><span class="n">REMOTE_MODEL_TLS_CLIENT_CERT</span> <span class="o">=</span> <span class="s2">"/run/spiffe/svid.pem"</span>
 <span class="n">REMOTE_MODEL_TLS_CLIENT_KEY</span> <span class="o">=</span> <span class="s2">"/run/spiffe/svid.key"</span>
@@ -2371,6 +2639,22 @@ takes effect within one secret re-read, without a restart.</p>
 <p>Paths are checked when the backend is built, and a rotated certificate is
 picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
 refused rather than half-checked, and certificate rotation needs a restart.</p>
+<p><strong>The end user, across a hop.</strong> A gateway that authenticated a user and
+calls the next service signing with its own key sends the user in
+<code>X-User-Id</code>. The next service believes it only from callers you name, and
+only when the signature covers it:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># orders, called by the gateway</span>
+<span class="n">REMOTE_MODEL_TRUST_IDENTITY_HEADERS</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"gateway"</span><span class="p">]</span>
+</code></pre></div>
+
+<p>The gateway&rsquo;s request context goes out as headers, and its signer adds
+<code>X-Signature-Identity</code>, an HMAC of them bound to the request&rsquo;s nonce. In
+orders, <code>current_context().user_id</code> is the user and <code>current_caller()</code> is
+still <code>gateway</code>, which is what a contract&rsquo;s <code>callers=</code> is checked against.
+Another caller naming a user, a header changed on the way, or a gateway on
+an older version that does not vouch for it, and the user is the caller, as
+before. <code>True</code> still believes anyone who reaches the service, and
+<code>remote doctor</code> warns about it.</p>
 <p><strong>Service tokens</strong> are short-lived, audience-bound bearer tokens, for example
 a Kubernetes projected token:</p>
 <div class="hl"><pre><span></span><code><span class="n">REMOTE_MODEL_AUTH_METHOD</span> <span class="o">=</span> <span class="s2">"service_token"</span>
@@ -2429,13 +2713,14 @@ at once for an environment variable).</p>
   a retry landing on another worker runs again.</li>
 </ul>
 <p>With one process this is fine. With gunicorn workers or replicas, share them
-in Redis: <code>pip install "remote-framework[redis]"</code>, then three settings.</p>
+in Redis: <code>pip install "remote-framework[redis]"</code>, then four settings.</p>
 <div class="hl"><pre><span></span><code><span class="c1"># settings.py, or settings_from_env() and the same names in the environment</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.secret</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnvSecret</span>
 
 <span class="n">REMOTE_MODEL_REDIS_URL</span> <span class="o">=</span> <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"REDIS_URL"</span><span class="p">)</span>     <span class="c1"># rediss://:password@cache:6380/0</span>
 <span class="n">REMOTE_MODEL_SIGNATURE_NONCE_STORE</span> <span class="o">=</span> <span class="s2">"remote_framework.redis.RedisNonceStore"</span>
 <span class="n">REMOTE_MODEL_IDEMPOTENCY_STORE</span> <span class="o">=</span> <span class="s2">"remote_framework.redis.RedisIdempotencyStore"</span>
+<span class="n">REMOTE_MODEL_IDEMPOTENCY_SECRET</span> <span class="o">=</span> <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"IDEMPOTENCY_SECRET"</span><span class="p">)</span>   <span class="c1"># keys what is kept</span>
 </code></pre></div>
 
 <p>Every door reads them: <code>serve()</code>, <code>contract_router</code> and <code>signed()</code> in
@@ -2457,10 +2742,12 @@ from the environment.</p>
 <li>A connection or a read that takes more than 2 seconds counts as down, so a
   hung Redis cannot hang every request.</li>
 </ul>
-<p>To share a Redis between services, give each its own prefix:
-<code>RedisNonceStore(prefix="orders:nonce:")</code>, passed to <code>signed(nonce_store=...)</code>
-and to a door&rsquo;s <code>idempotency=</code>. Both stores also take <code>url=</code> or an existing
-<code>client=</code>.</p>
+<p>Keys live under <code>REMOTE_MODEL_REDIS_PREFIX</code> (<code>remote_framework</code>), as
+<code>&lt;prefix&gt;:nonce:</code> and <code>&lt;prefix&gt;:idempotency:</code>. To share a Redis between
+services, or between staging and production, give each its own:
+<code>REMOTE_MODEL_REDIS_PREFIX = "orders-staging"</code> keeps the nonces and kept
+answers of one apart from the other&rsquo;s. A store built by hand takes <code>prefix=</code>
+too, and <code>url=</code> or an existing <code>client=</code>.</p>
 <p><code>remote doctor</code> reports a Redis store with no URL or without the package as
 critical, a password written into the URL as a literal secret, and a
 <code>redis://</code> URL to another host as traffic in clear (use <code>rediss://</code>).</p>
@@ -2468,6 +2755,24 @@ critical, a password written into the URL as a literal secret, and a
 configured: <code>remote_framework.signing.DjangoCacheNonceStore</code> and
 <code>remote_framework.idempotency.DjangoCacheIdempotencyStore</code>, named in the same
 two settings. Never over <code>LocMemCache</code>, which is per process too.</p>
+<h2 id="production-undos-left-behind">Undos left behind</h2>
+<p>A serving hook that records its undos with <code>undo_later</code>
+(<a href="#serving-undos-that-outlive-the-process">Undos that outlive the process</a>)
+needs a journal every process writes to and a job that runs what is left:</p>
+<div class="hl"><pre><span></span><code><span class="n">REMOTE_MODEL_UNDO_JOURNAL</span> <span class="o">=</span> <span class="s2">"remote_framework.redis.RedisUndoJournal"</span>   <span class="c1"># &lt;prefix&gt;:undo</span>
+<span class="n">REMOTE_MODEL_UNDO_AFTER</span> <span class="o">=</span> <span class="mi">300</span>     <span class="c1"># seconds a record waits before reconcile runs it</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="c1"># every few minutes, from cron or a Kubernetes CronJob, with the service's settings</span>
+remote<span class="w"> </span>reconcile<span class="w"> </span>--import<span class="w"> </span>orders.undo_steps<span class="w"> </span>--settings<span class="w"> </span>orders.settings
+remote<span class="w"> </span>reconcile<span class="w"> </span>--import<span class="w"> </span>orders.undo_steps<span class="w"> </span>--config<span class="w"> </span>remote.toml<span class="w"> </span>--env<span class="w"> </span>--json
+</code></pre></div>
+
+<p><code>--import</code> names the modules whose <code>@undo_step</code> functions it runs (repeat
+it). It prints how many were undone, not needed, failed and still waiting,
+and exits 1 when an undo failed, so an alert can watch it. <code>--dry-run</code> counts
+and runs nothing. A Redis that does not answer refuses the request before its
+first step, as the other shared stores do.</p>
 <h2 id="production-resilience">Resilience</h2>
 <div class="scroll"><table>
 <thead>
@@ -2510,15 +2815,23 @@ two settings. Never over <code>LocMemCache</code>, which is per process too.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code></td>
-<td style="text-align: left;"><code>3</code></td>
-<td style="text-align: left;">Re-runs of an action that lost a race before a 409</td>
+<td style="text-align: left;"><code>20</code></td>
+<td style="text-align: left;">Re-runs of an action that lost a race before a 409, each after a random, growing wait</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_PATIENCE</code></td>
+<td style="text-align: left;"><code>2.0</code></td>
+<td style="text-align: left;">Seconds those re-runs may take, never past the deadline</td>
 </tr>
 </tbody>
 </table></div>
 <p>With the defaults, one call can take two minutes (4 attempts of 30 s, plus
 backoff). <code>remote doctor</code> prints that worst case; wrap request handling in a
 <code>deadline(...)</code> so the whole chain shares one budget instead. Only transport
-failures and 5xx open the breaker: a 400 is the service working.</p>
+failures and 5xx open the breaker: a 400 is the service working. A 5xx
+marked <code>X-Remote-Dependency: failed</code> does not either: the service answered,
+and what failed was one of its own dependencies
+(<a href="#serving-another-services-error">Serving</a>).</p>
 <h2 id="production-running-the-processes">Running the processes</h2>
 <p>The library has no server of its own; use your framework&rsquo;s:</p>
 <div class="hl"><pre><span></span><code>uvicorn<span class="w"> </span>inventory.app:app<span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--port<span class="w"> </span><span class="m">8000</span><span class="w"> </span>--workers<span class="w"> </span><span class="m">4</span><span class="w">         </span><span class="c1"># FastAPI, any ASGI app</span>
@@ -2546,7 +2859,12 @@ and let the environment override the rest:</p>
 
 <p><code>from_env=True</code> reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (<code>REMOTE_SERVICES</code> too); keyword
-arguments win over both. Vault and AWS references are built in Python and
+arguments win over both. What changes between staging and production is
+usually where each service lives: <code>REMOTE_SERVICES__INVENTORY__URL</code> changes
+that one key and keeps the file&rsquo;s credentials and timeouts, so the
+deployments cannot drift apart on everything else. In Django,
+<code>load_settings("remote.toml", globals(), from_env=True)</code> in <code>settings.py</code>
+reads the same way. Vault and AWS references are built in Python and
 passed as keyword arguments. Any object with a <code>read()</code> returning
 <code>{setting name: value}</code> is a source too, for a store of your own.</p>
 <p>A gRPC door is a separate port: start <code>grpc_server(...)</code> in its own process,
@@ -2603,6 +2921,13 @@ trace across services, even with no collector. To export spans and metrics:</p>
 </tr>
 </tbody>
 </table></div>
+<p>Every door opens a <strong>server span</strong> for the request it serves (<code>SERVER</code>
+kind, a child of the caller&rsquo;s): the contract doors, the Django, ASGI and WSGI
+middlewares and gRPC. It is named after the route, never the id
+(<code>GET /v1/orders/{id}/</code>, <code>catalog.v1.Catalog/GetProduct</code>), carries the status
+and is an error only for a 5xx or a gRPC fault: a 404 is the service working.
+A service that only answers still shows up in the trace. The default sink,
+with no exporter, keeps the caller&rsquo;s trace as it came.</p>
 <p>Metric labels are low-cardinality (the path goes on the span, never on a
 metric), and query strings are recorded nowhere. A correlation id
 (<code>X-Correlation-Id</code>) is generated when the caller sent none and echoed back,
@@ -2638,6 +2963,13 @@ configuration is built in code, <code>--app orders.app</code> imports the module
 calls <code>configure()</code>, and <code>--app orders.app:create_app</code> also calls the app
 factory &ndash; a Flask factory&rsquo;s <code>app.config</code> included. The report&rsquo;s <code>settings</code>
 line names every source it read.</p>
+<p>It audits what the configuration is for. A service that calls others
+through <code>REMOTE_SERVICES</code> sections, and no <code>REMOTE_MODEL_BASE_URL</code>, is
+audited section by section, <code>grpc://</code> and <code>grpcs://</code> URLs included, and a
+finding every section shares is said once, naming them all. A service that
+only answers &ndash; signing keys and nothing to call &ndash; gets no finding about
+calling out. And a run that read no configuration at all says so first, as a
+warning, rather than reporting a missing base URL.</p>
 <h2 id="production-deploying-a-contract-change">Deploying a contract change</h2>
 <ul>
 <li><strong>Additive change</strong> (a new field, action or lookup): deploy the server
@@ -2940,7 +3272,10 @@ with confidence:</p>
 <p>Set with <code>remote_framework.configure(...)</code>, read from a TOML file
 (<code>configure(FileSource("remote.toml"))</code>) or from the environment by their
 names (<code>configure(from_env=True)</code>); in a Django project, read from its
-<code>settings.py</code> instead. A misspelt name is an error naming the
+<code>settings.py</code> instead, by hand or with
+<code>remote_framework.django.load_settings("remote.toml", globals(), from_env=True)</code>.
+<code>REMOTE_SERVICES__&lt;NAME&gt;__&lt;KEY&gt;</code> in the environment changes one key of one
+destination. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 <code>REMOTE_SERVICES</code>, in lower case without the <code>REMOTE_MODEL_</code> prefix.</p>
 <!-- BEGIN settings: generated by docs/build.py from remote_framework/config.py; do not edit -->
@@ -3072,7 +3407,7 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_SIGNING_KEYS</code></td>
 <td style="text-align: left;"><code>None</code></td>
-<td style="text-align: left;">Answering side: {key id: secret}. Required by RemoteSignatureMiddleware.</td>
+<td style="text-align: left;">Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_SIGNATURE_MAX_AGE</code></td>
@@ -3095,6 +3430,31 @@ closest real one; it is never ignored. Each can also be set per service in
 <td style="text-align: left;">Dotted path to the store a door&rsquo;s <code>idempotency=True</code> keeps answers in. The default is per-process, which behind several workers runs a retried write again; use <code>remote_framework.redis.RedisIdempotencyStore</code> there.</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_WAIT</code></td>
+<td style="text-align: left;"><code>10.0</code></td>
+<td style="text-align: left;">Seconds a repeat of a write waits for the request still running under its <code>Idempotency-Key</code>, never past its own deadline, before answering 409 with <code>Retry-After</code> (ADR-037). 0 answers at once.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_SECRET</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">Key of the fingerprint that ties an <code>Idempotency-Key</code> to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value (ADR-039). A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_COMPENSATION_GRACE</code></td>
+<td style="text-align: left;"><code>5.0</code></td>
+<td style="text-align: left;">Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request&rsquo;s deadline: a serving hook&rsquo;s code after its <code>yield</code> when the write fails, and any block under <code>compensating()</code>. Bounded, so an undo against a dead service ends.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_UNDO_JOURNAL</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">Dotted path to where the undos a hook records with <code>undo_later</code> wait (P-13, ADR-041). None keeps them in this process, which survives an undo that failed but not a process that died; name <code>remote_framework.redis.RedisUndoJournal</code> to survive both.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_UNDO_AFTER</code></td>
+<td style="text-align: left;"><code>300.0</code></td>
+<td style="text-align: left;">Seconds a recorded undo waits before <code>remote reconcile</code> runs it: a younger one may belong to a write still running in another process.</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_REDACTED_QUERY_PARAMS</code></td>
 <td style="text-align: left;"><code>None</code></td>
 <td style="text-align: left;">Query parameters, beyond the built-in ones (<code>token</code>, <code>api_key</code>, <code>signature</code>, <code>sig</code>, <code>code</code> &hellip;), whose values are masked wherever the library logs a URL or puts one in an exception.</td>
@@ -3103,6 +3463,11 @@ closest real one; it is never ignored. Each can also be set per service in
 <td style="text-align: left;"><code>REMOTE_MODEL_REDIS_URL</code></td>
 <td style="text-align: left;"><code>None</code></td>
 <td style="text-align: left;">The Redis the shared stores use: <code>redis://</code>, <code>rediss://</code> (TLS) or <code>unix://</code>. It usually carries a password, so prefer a secret reference.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_REDIS_PREFIX</code></td>
+<td style="text-align: left;"><code>'remote_framework'</code></td>
+<td style="text-align: left;">What every key the Redis stores write starts with, so two environments or two systems can share one Redis without reading each other&rsquo;s nonces and answers (HALLAZGOS_PRODUCCION P-21).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_RETRY_BACKOFF</code></td>
@@ -3147,7 +3512,7 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_TRUST_IDENTITY_HEADERS</code></td>
 <td style="text-align: left;"><code>False</code></td>
-<td style="text-align: left;">Believe an inbound identity header. Off by default: <code>X-User-Id: 1</code> is an impersonation primitive for any service that trusts it unverified. Only turn this on behind a gateway or mesh that strips and re-sets it.</td>
+<td style="text-align: left;">Believe an inbound identity header. Off by default: <code>X-User-Id: 1</code> is an impersonation primitive for any service that trusts it unverified. <code>True</code> believes anyone who reaches the service: only behind a gateway or mesh that strips and re-sets it. A list of callers (<code>['gateway']</code>) believes only those, for requests they signed with the identity headers inside (P-14, ADR-038).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_BACKEND_CACHE_SIZE</code></td>
@@ -3161,8 +3526,13 @@ closest real one; it is never ignored. Each can also be set per service in
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code></td>
-<td style="text-align: left;"><code>3</code></td>
-<td style="text-align: left;">How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024).</td>
+<td style="text-align: left;"><code>20</code></td>
+<td style="text-align: left;">How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). Each run waits a random, growing moment first (P-15).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_PATIENCE</code></td>
+<td style="text-align: left;"><code>2.0</code></td>
+<td style="text-align: left;">Seconds a server keeps running again an action that keeps losing races for one record, before answering 409; never past the request&rsquo;s deadline (P-15).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_DEADLINE_HEADER</code></td>
@@ -3272,6 +3642,11 @@ service with no section refuses to build instead of falling back to
 <td style="text-align: left;">Writes or checks <code>&lt;name&gt;.&lt;version&gt;.lock.json</code>, the protobuf field numbers</td>
 <td style="text-align: left;"><code>1</code> with <code>--check</code> when missing or behind</td>
 </tr>
+<tr>
+<td style="text-align: left;"><code>remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]</code></td>
+<td style="text-align: left;">Runs the undos failed writes left recorded with <code>undo_later</code>, each only when its <code>still_needed</code> says so</td>
+<td style="text-align: left;"><code>1</code> when an undo failed</td>
+</tr>
 </tbody>
 </table></div>
 <p><code>TARGET</code> is the <code>@service</code> class as <code>module:Class</code>, imported from the working
@@ -3343,6 +3718,10 @@ directory. <code>OLD</code> and <code>NEW</code> are each an exported <code>.jso
 <td style="text-align: left;">A timeout after sending: the service may have done the work</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>UnresolvableHost</code></td>
+<td style="text-align: left;">The service&rsquo;s name did not resolve: nothing was sent. A <code>RemoteConnectionError</code>, retried for any method and counted by the breaker</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>CircuitOpen</code> (<code>remote_framework.resilience</code>)</td>
 <td style="text-align: left;">The service&rsquo;s breaker is open: nothing was sent</td>
 </tr>
@@ -3374,7 +3753,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>remote_framework</code></td>
-<td style="text-align: left;"><code>service</code>, <code>Resource</code>, <code>Message</code>, <code>Field</code>, <code>action</code>, <code>contract_of</code>, <code>configure</code>, <code>deadline</code>, <code>request_context</code>, <code>RemoteModel</code>, the exceptions</td>
+<td style="text-align: left;"><code>service</code>, <code>Resource</code>, <code>Message</code>, <code>Field</code>, <code>action</code>, <code>contract_of</code>, <code>configure</code>, <code>deadline</code>, <code>request_context</code>, <code>RemoteModel</code>, the exceptions; for hooks and actions, <code>attempt_key</code>, <code>request_key</code>, <code>with_the_write</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.client</code></td>
@@ -3386,7 +3765,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.django</code></td>
-<td style="text-align: left;"><code>RemoteModel</code>, <code>RemoteManager</code>: the Django model (<code>django</code> extra). <code>remote_framework.models</code> still gives the model until 1.0, with a <code>DeprecationWarning</code></td>
+<td style="text-align: left;"><code>RemoteModel</code>, <code>RemoteManager</code>: the Django model (<code>django</code> extra). <code>load_settings(paths, namespace, from_env=False)</code>: TOML files and the environment into <code>settings.py</code>. <code>remote_framework.models</code> still gives the model until 1.0, with a <code>DeprecationWarning</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.pydantic</code></td>
@@ -3414,7 +3793,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.handler</code></td>
-<td style="text-align: left;"><code>MemoryStore</code>, <code>Store</code>, <code>InvalidInput</code>, <code>ResourceHandler</code></td>
+<td style="text-align: left;"><code>MemoryStore</code>, <code>Store</code>, <code>InvalidInput</code>, <code>ResourceHandler</code>, <code>take_steps</code> (for a store that runs <code>with_the_write</code>&rsquo;s steps)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.sqlalchemy_store</code></td>
@@ -3430,7 +3809,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.config</code></td>
-<td style="text-align: left;"><code>FileSource(path)</code>, <code>EnvironmentSource(environ=None)</code>, <code>MappingSource(mapping, label)</code>, <code>Source</code> (subclass it for a store of your own), <code>settings_from_env(environ=None)</code></td>
+<td style="text-align: left;"><code>FileSource(path)</code>, <code>EnvironmentSource(environ=None)</code>, <code>MappingSource(mapping, label)</code>, <code>Source</code> (subclass it for a store of your own), <code>settings_from_env(environ=None)</code>, <code>service_overrides_from_env(environ=None)</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.signing</code></td>
@@ -3446,7 +3825,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.concurrency</code></td>
-<td style="text-align: left;"><code>fan_out</code>, <code>capture</code>, <code>restore</code></td>
+<td style="text-align: left;"><code>fan_out</code>, <code>capture(deadline=True)</code>, <code>restore</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.context</code></td>
@@ -3568,6 +3947,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;"><a href="#serving-hooks">Serving</a></td>
 </tr>
 <tr>
+<td style="text-align: left;">An event written with the record (outbox)</td>
+<td style="text-align: left;"><code>with_the_write(step)</code> in the hook or action</td>
+<td style="text-align: left;"><a href="#serving-writes-that-go-with-the-record">Serving</a></td>
+</tr>
+<tr>
 <td style="text-align: left;">Call a service</td>
 <td style="text-align: left;"><code>client(Service)</code> with a <code>REMOTE_SERVICES[name]</code> section</td>
 <td style="text-align: left;"><a href="#calling">Calling</a></td>
@@ -3595,6 +3979,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <tr>
 <td style="text-align: left;">Calls in threads or Celery</td>
 <td style="text-align: left;"><code>fan_out(...)</code>, <code>capture()</code> / <code>restore()</code></td>
+<td style="text-align: left;"><a href="#calling-several-calls-at-once-and-task-queues">Calling</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Deferred work that outlives the request</td>
+<td style="text-align: left;"><code>capture(deadline=False)</code> or <code>capture(deadline=seconds)</code></td>
 <td style="text-align: left;"><a href="#calling-several-calls-at-once-and-task-queues">Calling</a></td>
 </tr>
 <tr>

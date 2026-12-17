@@ -191,7 +191,9 @@ def signed(keys: Any = None, max_age: Optional[float] = None,
         except SecurityError as error:
             raise HTTPException(status_code=401, detail=str(error))
         except HandlerError as error:       # the shared nonce store did not answer
-            raise HTTPException(status_code=error.status, detail=str(error))
+            from .serving import refusal_headers
+            raise HTTPException(status_code=error.status, detail=str(error),
+                                headers=dict(refusal_headers(error)))
         return request.state.remote_caller
     return dependency
 
@@ -215,8 +217,8 @@ def install_error_handlers(app: _App) -> _App:
 
     async def handler(request: Request, error: Exception) -> JSONResponse:
         # Registered only for the kinds remote_error_answer answers.
-        status, body = cast('Refusal', remote_error_answer(error))
-        return JSONResponse(status_code=status, content=body)
+        status, body, headers = cast('Refusal', remote_error_answer(error))
+        return JSONResponse(status_code=status, content=body, headers=dict(headers))
 
     for kind in remote_error_kinds():
         app.add_exception_handler(kind, handler)

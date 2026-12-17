@@ -69,8 +69,10 @@ def model_of(declaration: Any, purpose: str = 'read') -> type[pydantic.BaseModel
         return _message_model(spec)
     key = (spec, purpose)
     if key not in _MODELS:
-        fields = spec.fields if purpose == 'read' else [f for f in spec.fields
-                                                        if not f.read_only]
+        # An answer has every field but a write-only one; a write, every
+        # field but a read-only one (ADR-011, ADR-039).
+        fields = [f for f in spec.fields
+                  if not (f.write_only if purpose == 'read' else f.read_only)]
         name = spec.name if purpose == 'read' else f'{spec.name}{purpose.capitalize()}'
         _MODELS[key] = _build(name, fields, purpose)
     return _MODELS[key]
@@ -118,6 +120,13 @@ def _definition(spec: FieldSpec, purpose: str) -> tuple[Any, Any]:
     if spec.nullable:
         annotation = typing.Optional[annotation]
     options: dict[str, Any] = {}
+    if spec.many:
+        # On a list Pydantic's min_length/max_length count the items, which
+        # is what min_items/max_items say (P-22).
+        if spec.min_items is not None:
+            options['min_length'] = spec.min_items
+        if spec.max_items is not None:
+            options['max_length'] = spec.max_items
     if spec.deprecated:
         options['deprecated'] = spec.deprecated
     if purpose == 'read':

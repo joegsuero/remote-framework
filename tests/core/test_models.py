@@ -68,6 +68,58 @@ class TestRemoteModelDelete:
             product.delete()
 
 
+def old_style_backend():
+    """A backend written against BaseBackend before it declared get_instance=."""
+    from remote_framework.backends.base import BaseBackend
+
+    class OldStyle(BaseBackend):
+        def __init__(self):
+            super().__init__(config=None, timeout=1, max_retries=0)
+            self.deleted = []
+
+        def delete(self, model, remote_id):
+            self.deleted.append(remote_id)
+
+        def list(self, model, filters=None, limit=None, offset=None, ordering=None):
+            raise NotImplementedError
+
+        def get(self, model, remote_id):
+            raise NotImplementedError
+
+        def create(self, model, data):
+            raise NotImplementedError
+
+        def update(self, model, remote_id, data):
+            raise NotImplementedError
+
+    return OldStyle()
+
+
+class TestDeletingThroughAHandWrittenBackend:
+    """Django's RemoteModel.delete() and a backend of the user's own (ADR-034)."""
+
+    @pytest.fixture
+    def backend(self):
+        from tests.models import FakeProduct
+        backend = old_style_backend()
+        FakeProduct.objects.set_backend(backend)
+        yield backend
+        FakeProduct.objects.set_backend(None)
+
+    def test_a_plain_delete_does_not_pass_get_instance(self, backend):
+        from tests.models import FakeProduct
+        product = FakeProduct(id=3, name='Widget')
+        product.delete()
+        assert backend.deleted == [3]
+        assert product.remote_id is None
+
+    def test_asking_for_the_instance_still_passes_it(self, mock_product_model):
+        from tests.models import FakeProduct
+        product = FakeProduct.objects.get(id=1)
+        returned = product.delete(get_instance=True)
+        assert returned.name == product.name
+
+
 class TestRemoteModelSerializable:
     """Tests for _get_serializable_data()."""
 

@@ -177,6 +177,10 @@ class Span:
     def set_error(self, error_type: str) -> None:
         self.attributes['error.type'] = error_type
 
+    def rename(self, name: str) -> None:
+        """Name the span by what turned out to serve it: a route, once routed."""
+        self.name = name
+
     def end(self) -> None:
         pass
 
@@ -202,6 +206,23 @@ class Instrumentation:
     def start_span(self, name: str, attributes: Mapping[str, t.Any] | None = None) -> Span:
         """Begin a span, and make its trace context current for its duration."""
         return _TracingSpan(name, attributes)
+
+    def start_server_span(self, name: str,
+                          attributes: Mapping[str, t.Any] | None = None) -> Span:
+        """Begin the span for one request this process serves.
+
+        :meth:`start_span` is a call this process makes; this is one it
+        answers. A tracer files them as different kinds, and without the
+        server one a service that only answers never shows up in the trace
+        (HALLAZGOS_PRODUCCION P-01).
+
+        This sink records no span, so its server span is a plain one that
+        leaves the trace context as the caller sent it: the ids it would mint
+        would name a span no collector ever sees. A sink that exports spans
+        overrides this, as :class:`~remote_framework.otel.OpenTelemetryInstrumentation`
+        does.
+        """
+        return Span(name, attributes)
 
     def counter(self, name: str, value: float = 1,
                 attributes: Mapping[str, t.Any] | None = None) -> None:
@@ -271,6 +292,73 @@ class _TracingSpan(Span):
             if self._token is not None:
                 reset_trace(self._token)
                 self._token = None
+
+
+# --- THE SPAN FOR THE REQUEST BEING SERVED ----------------------------------
+
+_server_span: ContextVar[Span | None] = ContextVar(
+    'remote_framework_server_span', default=None)
+
+
+@contextmanager
+def server_span(method: str, route: str | None = None,
+                attributes: Mapping[str, t.Any] | None = None) -> Iterator[Span]:
+    """The span for the request being served, opened once per request.
+
+    Named ``"{method} {route}"`` -- the route a template such as
+    ``/v1/pedidos/{id}``, never the path with the id in it, which would give
+    every record its own operation -- or just the method when the door does
+    not know the route. Every door opens it, inside the caller's trace; one
+    nested in another (a middleware in front of a contract door) reuses the
+    span already open, so a request is one server span, not two.
+    """
+    current = _server_span.get()
+    if current is not None:
+        yield current
+        return
+    sink = get_instrumentation()
+    # A sink written before servers had spans may have only start_span().
+    start = getattr(sink, 'start_server_span', None) or sink.start_span
+    named = {'http.request.method': method, **(attributes or {})}
+    if route:
+        named['http.route'] = route
+    with start(f'{method} {route}' if route else method, named) as span:
+        token = _server_span.set(span)
+        try:
+            yield span
+        finally:
+            _server_span.reset(token)
+
+
+def routed(method: str, route: str) -> None:
+    """Name the request being served by the route that served it.
+
+    For a door that only learns the route after the request has gone through
+    it -- Django resolves the URL inside the middleware's ``get_response``.
+    """
+    span = _server_span.get()
+    if span is None or not route:
+        return
+    span.rename(f'{method} {route}')
+    span.set_attribute('http.route', route)
+
+
+def current_server_span() -> Span | None:
+    """The span of the request being served, or ``None`` outside one."""
+    return _server_span.get()
+
+
+def answered(status: int) -> None:
+    """Record the status this process answered the request being served with.
+
+    A 5xx marks the span failed; a 4xx is the server working and saying no.
+    """
+    span = _server_span.get()
+    if span is None:
+        return
+    span.set_attribute('http.response.status_code', status)
+    if status >= 500:
+        span.set_error(str(status))
 
 
 # --- THE PROCESS-WIDE SINK --------------------------------------------------

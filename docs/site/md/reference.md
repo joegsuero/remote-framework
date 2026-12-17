@@ -5,7 +5,10 @@
 Set with `remote_framework.configure(...)`, read from a TOML file
 (`configure(FileSource("remote.toml"))`) or from the environment by their
 names (`configure(from_env=True)`); in a Django project, read from its
-`settings.py` instead. A misspelt name is an error naming the
+`settings.py` instead, by hand or with
+`remote_framework.django.load_settings("remote.toml", globals(), from_env=True)`.
+`REMOTE_SERVICES__<NAME>__<KEY>` in the environment changes one key of one
+destination. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 `REMOTE_SERVICES`, in lower case without the `REMOTE_MODEL_` prefix.
 
@@ -36,13 +39,19 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_TOKEN_LEEWAY` | `30.0` | Seconds before expiry at which a token is replaced. |
 | `REMOTE_MODEL_SIGNING_KEY` | `None` | Shared secret used to sign outbound requests. A signing key authorises whoever holds it, so one key belongs to exactly one pair of services. |
 | `REMOTE_MODEL_SIGNING_KEY_ID` | `None` | Key id sent alongside the signature, so the callee can rotate keys and tell its callers apart. |
-| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret}. Required by RemoteSignatureMiddleware. |
+| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware. |
 | `REMOTE_MODEL_SIGNATURE_MAX_AGE` | `300.0` | How old an inbound signature may be, in seconds. |
 | `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Path prefixes that require a signature. Default: every path. |
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use ``remote_framework.redis.RedisNonceStore`` there. Every door reads it. |
 | `REMOTE_MODEL_IDEMPOTENCY_STORE` | `None` | Dotted path to the store a door's ``idempotency=True`` keeps answers in. The default is per-process, which behind several workers runs a retried write again; use ``remote_framework.redis.RedisIdempotencyStore`` there. |
+| `REMOTE_MODEL_IDEMPOTENCY_WAIT` | `10.0` | Seconds a repeat of a write waits for the request still running under its ``Idempotency-Key``, never past its own deadline, before answering 409 with ``Retry-After`` (ADR-037). 0 answers at once. |
+| `REMOTE_MODEL_IDEMPOTENCY_SECRET` | `None` | Key of the fingerprint that ties an ``Idempotency-Key`` to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value (ADR-039). A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it. |
+| `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |
+| `REMOTE_MODEL_UNDO_JOURNAL` | `None` | Dotted path to where the undos a hook records with ``undo_later`` wait (P-13, ADR-041). None keeps them in this process, which survives an undo that failed but not a process that died; name ``remote_framework.redis.RedisUndoJournal`` to survive both. |
+| `REMOTE_MODEL_UNDO_AFTER` | `300.0` | Seconds a recorded undo waits before ``remote reconcile`` runs it: a younger one may belong to a write still running in another process. |
 | `REMOTE_MODEL_REDACTED_QUERY_PARAMS` | `None` | Query parameters, beyond the built-in ones (``token``, ``api_key``, ``signature``, ``sig``, ``code`` ...), whose values are masked wherever the library logs a URL or puts one in an exception. |
 | `REMOTE_MODEL_REDIS_URL` | `None` | The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or ``unix://``. It usually carries a password, so prefer a secret reference. |
+| `REMOTE_MODEL_REDIS_PREFIX` | `'remote_framework'` | What every key the Redis stores write starts with, so two environments or two systems can share one Redis without reading each other's nonces and answers (HALLAZGOS_PRODUCCION P-21). |
 | `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of the exponential backoff between retries, in seconds. The actual delay is drawn uniformly from [0, base * 2**attempt] -- full jitter. |
 | `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30.0` | Ceiling for that base, in seconds. |
 | `REMOTE_MODEL_INSTRUMENTATION` | `None` | Dotted path to an Instrumentation subclass or factory. None keeps the default: trace context is propagated, spans and metrics are dropped. |
@@ -51,10 +60,11 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_TENANT_HEADER` | `'X-Tenant-Id'` | Header carrying the tenant to the callee. |
 | `REMOTE_MODEL_USER_HEADER` | `'X-User-Id'` | Header carrying the user id to the callee. |
 | `REMOTE_MODEL_CORRELATION_HEADER` | `'X-Correlation-Id'` | Header carrying the correlation id; also echoed on the response. |
-| `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Off by default: `X-User-Id: 1` is an impersonation primitive for any service that trusts it unverified. Only turn this on behind a gateway or mesh that strips and re-sets it. |
+| `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Off by default: `X-User-Id: 1` is an impersonation primitive for any service that trusts it unverified. `True` believes anyone who reaches the service: only behind a gateway or mesh that strips and re-sets it. A list of callers (`['gateway']`) believes only those, for requests they signed with the identity headers inside (P-14, ADR-038). |
 | `REMOTE_MODEL_BACKEND_CACHE_SIZE` | `32` | Differently-configured backends one model keeps alive at once. Each owns a connection pool, so this bounds a real resource. |
 | `REMOTE_MODEL_DEADLINE` | `None` | Budget in seconds for a whole inbound request, installed by ``RemoteDeadlineMiddleware``. None = no deadline unless the caller sets one. Doubles as the ceiling for an inbound deadline header: an upstream service can shrink this service's budget, never inflate it. |
-| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `20` | How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). Each run waits a random, growing moment first (P-15). |
+| `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` | `2.0` | Seconds a server keeps running again an action that keeps losing races for one record, before answering 409; never past the request's deadline (P-15). |
 | `REMOTE_MODEL_DEADLINE_HEADER` | `'X-Request-Deadline-Ms'` | Header carrying the remaining budget, in integer milliseconds. |
 | `REMOTE_MODEL_PROPAGATE_DEADLINE` | `True` | Send the remaining budget to the callee. Turn it off for services that reject unknown headers. |
 | `REMOTE_MODEL_CIRCUIT_BREAKER` | `True` | Stop calling a service that keeps failing, instead of paying the full timeout on every request while it is down. |
@@ -105,6 +115,7 @@ The `remote` command is installed with the package (also
 | `remote export --proto TARGET [-o FILE]` | Writes a `.proto` for gRPC clients in other languages; needs the lock | |
 | `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers | `1` with `--check` when missing or behind |
+| `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
 
 `TARGET` is the `@service` class as `module:Class`, imported from the working
 directory. `OLD` and `NEW` are each an exported `.json` or a `module:Class`.
@@ -129,6 +140,7 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | `RemoteUnavailable` | 502, 503, 504 |
 | `RemoteConnectionError` | The network failed: the service may never have seen the request |
 | `RemoteTimeout` | A timeout after sending: the service may have done the work |
+| `UnresolvableHost` | The service's name did not resolve: nothing was sent. A `RemoteConnectionError`, retried for any method and counted by the breaker |
 | `CircuitOpen` (`remote_framework.resilience`) | The service's breaker is open: nothing was sent |
 | `DeadlineExceeded` (`remote_framework.deadlines`, re-exported) | The deadline was spent: nothing was sent |
 | `ObjectDoesNotExist`, `MultipleObjectsReturned` | `.get()` found none or several |
@@ -145,25 +157,25 @@ is a 503: a shared store that did not answer, so the request was refused.
 
 | Import | What |
 |:--|:--|
-| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
+| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
-| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
+| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
 | `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (WSGI) |
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
-| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler` |
+| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
-| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)` |
+| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)`, `service_overrides_from_env(environ=None)` |
 | `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |
-| `remote_framework.concurrency` | `fan_out`, `capture`, `restore` |
+| `remote_framework.concurrency` | `fan_out`, `capture(deadline=True)`, `restore` |
 | `remote_framework.context` | `request_context`, `current_context`, `current_caller`, `calling_as` |
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |

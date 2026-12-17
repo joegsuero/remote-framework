@@ -27,6 +27,7 @@ from .. import __version__
 from ..binding import rest
 from ..binding.rest import HEALTH_PATH
 from ..codec import to_json as json_serializer
+from ..context import TENANT_HEADER, USER_HEADER
 from ..deadlines import DEADLINE_HEADER
 from ..exceptions import (
     RemoteAPIError,
@@ -220,9 +221,14 @@ class HttpBackend(RequestPolicy, BaseBackend):
         secret = get_raw('REMOTE_MODEL_SIGNING_KEY')
         if not secret:
             return None
+        # The identity headers under the names this service sends them by,
+        # so the signature vouches for what actually goes out (P-14).
+        identity = (self._get_config_value('REMOTE_MODEL_USER_HEADER') or USER_HEADER,
+                    self._get_config_value('REMOTE_MODEL_TENANT_HEADER') or TENANT_HEADER)
         return RequestSigner(
             secret,
-            key_id=self._get_config_value('REMOTE_MODEL_SIGNING_KEY_ID'))
+            key_id=self._get_config_value('REMOTE_MODEL_SIGNING_KEY_ID'),
+            identity_headers=identity)
 
     def _setup_backend(self, **kwargs: Any) -> None:
         """Inicializa la sesión HTTP y la autenticación."""
@@ -398,7 +404,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             url = urljoin(f"{self.base_url.rstrip('/')}/", url.lstrip('/'))
 
         # Validate URL security
-        self._url_validator.validate(url)
+        self._url_validator.precheck(url)
 
         response = self._request_with_retry(method, url, **kwargs)
         return self._handle_response(response, f"RAW {method} {url}")
@@ -415,7 +421,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         the caller's own ``idempotency_key``, and is then retried as safely:
         the server answers a repeat without running it again (ADR-028).
         """
-        url = f'{self._build_url(model, remote_id)}{action.name}/'
+        url = f'{self._build_url(model, None if action.on_collection else remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
         return self.request('POST', url, json=json_serializer(params), headers=headers)
 
@@ -517,7 +523,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
                else rest.item_url(base_url, endpoint, resource_id))
 
         # Validate URL against security policies
-        self._url_validator.validate(url)
+        self._url_validator.precheck(url)
 
         return url
 
@@ -569,21 +575,6 @@ class HttpBackend(RequestPolicy, BaseBackend):
             return redact_structure(response.json())
         except Exception:
             return response.text
-
-    @staticmethod
-    def _retry_after_seconds(response: Any) -> float | None:
-        """The server's own `Retry-After`, in seconds, when it sent one.
-
-        Only the delta-seconds form is read; an HTTP-date needs clock
-        agreement this library has no way to check.
-        """
-        raw = response.headers.get('retry-after')
-        if not raw:
-            return None
-        try:
-            return max(0.0, float(raw.strip()))
-        except (TypeError, ValueError):
-            return None
 
     def _api_error(self, response: Any, operation: str) -> RemoteAPIError:
         """Build the most specific exception for an error response."""
