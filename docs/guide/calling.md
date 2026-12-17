@@ -382,6 +382,12 @@ The deadline, request context and trace live in context variables, which a
 each thread; `capture()` and `restore()` carry them across a queue.
 Credentials never travel this way.
 
+`capture()` carries what is left of the request's deadline, which is right
+for work the request is waiting on. Work that outlives the request -- an
+email, a report -- would start with a budget already spent, so it leaves the
+deadline behind with `capture(deadline=False)`, or gets one of its own with
+`capture(deadline=300)`, counted from when the worker restores it.
+
 ## Request context
 
 ```python

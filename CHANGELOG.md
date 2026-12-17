@@ -18,6 +18,21 @@ what they are.
 
 ### Fixed
 
+- **Deferred work no longer inherits a spent deadline** (P-11, ADR-044).
+  `capture(deadline=False)` leaves the request's deadline behind and
+  `capture(deadline=300)` gives the task a budget of its own; `capture()`
+  still carries what is left, for work the request waits on.
+- **An outbox needs no store subclass** (P-09, ADR-044). A hook or an action
+  calls `with_the_write(step)`, and `SQLAlchemyStore`, `DjangoStore` and
+  `MemoryStore` run `step(record, connection)` inside their own transaction:
+  if it fails, the record is not written either. A store of your own opts in
+  with `runs_steps_with_the_write` and `handler.take_steps()`; one that does
+  not refuses the write instead of storing the record without its event.
+- **A hook knows the record it wrote and the request it serves** (P-06,
+  ADR-044). `record = yield values` gives a generator hook the record as
+  stored, with its id, and `request_key(step)` is the same on every repeat of
+  a request with one `Idempotency-Key` and caller: the key for a step that is
+  kept, and a name for the order before it has an id.
 - **A verb of the whole resource has a place in the contract** (P-23, ADR-043).
   `@action(on="collection")` is served at `POST /v1/<resource>s/<name>/`, with
   no key, and answers a `Message` or nothing: a quote for a cart no longer has

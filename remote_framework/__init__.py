@@ -30,6 +30,8 @@ __all__ = [
     'client',
     # Serving
     'attempt_key',
+    'request_key',
+    'with_the_write',
     # Deadlines
     'compensating',
     'deadline',
@@ -116,6 +118,8 @@ if TYPE_CHECKING:
     from .exceptions import SecurityError as SecurityError
     from .exceptions import UnresolvableHost as UnresolvableHost
     from .handler import attempt_key as attempt_key
+    from .handler import request_key as request_key
+    from .handler import with_the_write as with_the_write
     from .manager import RemoteManager as RemoteManager
     from .observability import Instrumentation as Instrumentation
     from .observability import Span as Span
@@ -173,9 +177,9 @@ def __getattr__(name: str) -> Any:
         # loaded Python makes it this attribute anyway.
         import importlib
         return importlib.import_module('.client', __name__)
-    if name == 'attempt_key':
-        from .handler import attempt_key
-        return attempt_key
+    if name in ('attempt_key', 'request_key', 'with_the_write'):
+        from . import handler
+        return getattr(handler, name)
     if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded',
                 'compensating'):
         from . import deadlines

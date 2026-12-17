@@ -70,7 +70,7 @@ async def gather(*awaitables: Awaitable[_T]) -> list[_T]:
     return list(await asyncio.gather(*awaitables))
 
 
-def capture() -> dict[str, Any]:
+def capture(*, deadline: bool | float = True) -> dict[str, Any]:
     """The current context as a plain dict, to send with a task to a queue.
 
     What travels: the time left on the deadline (in milliseconds, since a
@@ -80,9 +80,22 @@ def capture() -> dict[str, Any]:
     then sit in the queue's storage. A worker that needs per-tenant backends
     rebuilds them from the tenant.
 
+    ``deadline`` says what becomes of the request's deadline (P-11, ADR-044).
+    ``True``, the default, carries the time it has left: right for work the
+    request waits on, or that has to be done before its caller gives up.
+    ``False`` leaves it behind, for deferred work that outlives the request
+    (an email, a report, a cleanup), which would otherwise start out of time.
+    A number of seconds gives the task a budget of its own, counted from when
+    the worker restores it.
+
     Whatever can write to the queue can set these values: restore them only
     from a queue that only your services write to.
     """
+    if deadline is not True and deadline is not False:
+        if (isinstance(deadline, bool) or not isinstance(deadline, (int, float))
+                or not deadline > 0 or deadline == float('inf')):
+            raise ValueError(f'capture(deadline=...) takes True, False or a positive '
+                             f'number of seconds, not {deadline!r}')
     context = current_context()
     budget = current_deadline()
     trace = current_trace()
@@ -90,11 +103,19 @@ def capture() -> dict[str, Any]:
         'tenant': context.tenant,
         'user_id': context.user_id,
         'correlation_id': context.correlation_id,
-        'deadline_ms': None if budget is None else budget.remaining_ms(),
+        'deadline_ms': _deadline_ms(deadline, budget),
         'traceparent': None if trace is None else trace.to_header(),
         'tracestate': None if trace is None else (trace.state or None),
     }
     return {key: value for key, value in captured.items() if value is not None}
+
+
+def _deadline_ms(deadline: bool | float, budget: Deadline | None) -> int | None:
+    if deadline is False:
+        return None
+    if deadline is True:
+        return None if budget is None else budget.remaining_ms()
+    return int(deadline * 1000)
 
 
 @contextlib.contextmanager
