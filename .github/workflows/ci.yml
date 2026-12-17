@@ -506,7 +506,10 @@ jobs:
           assert SETTINGS.get_value("REMOTE_MODEL_TIMEOUT") == 30
           HttpBackend(base_url="https://catalog.example/api")
 
-          for name, extra in [("remote_framework.models", "[django]"),
+          # remote_framework.models is the Django model's old address
+          # (ADR-032): it imports, and reaching a name through it asks for
+          # Django the same way.
+          for name, extra in [("remote_framework.django.models", "[django]"),
                               ("remote_framework.model_fields", "[django]"),
                               ("remote_framework.manager", "[django]"),
                               ("remote_framework.server", "[server]"),
@@ -517,6 +520,13 @@ jobs:
                   assert "remote-framework" + extra in str(exc), (name, exc)
               else:
                   raise SystemExit(name + " imported without Django")
+          import remote_framework.models as old_address
+          try:
+              old_address.RemoteModel
+          except ImportError as exc:
+              assert "remote-framework[django]" in str(exc), exc
+          else:
+              raise SystemExit("remote_framework.models.RemoteModel reached without Django")
           print("the core works without Django, and the adapter names its extra")
           PY
           set +e
