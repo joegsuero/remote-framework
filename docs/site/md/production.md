@@ -72,6 +72,20 @@ whoever compromises one service sign requests to every other. `remote doctor`
 warns when one credential is inherited by several destinations. A rotated key
 takes effect within one secret re-read, without a restart.
 
+To rotate a key without a window in which one side refuses the other, the
+answering side accepts both for a while: a list holds every secret a key id
+may sign with, and a request signed with any of them is accepted.
+
+```python
+# 1. inventory accepts the new key and the old one
+REMOTE_MODEL_SIGNING_KEYS = {"orders": [EnvSecret("ORDERS_KEY_NEW"),
+                                        EnvSecret("ORDERS_KEY_OLD")]}
+# 2. orders signs with the new one; 3. inventory drops the old one
+```
+
+Each secret in the list is compared in constant time, every one of them,
+so how long a refusal takes does not say which secret came close.
+
 **mTLS and SPIFFE** prove the process holds a private key it never sent:
 
 ```python

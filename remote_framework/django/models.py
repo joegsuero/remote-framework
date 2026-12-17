@@ -128,7 +128,8 @@ def _from_contract(name: str, attrs: dict[str, Any], contract: object) -> dict[s
     for spec in resource.fields:
         attrs[spec.name] = django_field(spec)
     for action in resource.actions:
-        attrs[action.name] = _action_method(action.name)
+        attrs[action.name] = (_collection_action_method(action.name) if action.on_collection
+                              else _action_method(action.name))
     if meta is None:
         meta = type('Meta', (), {})
     if not hasattr(meta, 'managed'):
@@ -156,6 +157,18 @@ def _action_method(name: str) -> Callable[..., Any]:
     act.__doc__ = (f'Run the contract\'s action {name!r} on this record; the '
                    f'record after it (this instance, updated), its answer, or None.')
     return act
+
+
+def _collection_action_method(name: str) -> classmethod[Any, Any, Any]:
+    def act(cls: type[RemoteModel], /, idempotency_key: str | None = None, **params: Any) -> Any:
+        from ..client import _keyed, acted, checked_action
+        spec = checked_action(cast('ResourceSpec', cls.resource), name, params)
+        return acted(cls, spec, cls._get_backend().act(
+            cls, None, spec, params, **_keyed(idempotency_key)))
+    act.__name__ = name
+    act.__doc__ = (f"Run the contract's action {name!r} on the collection, with no "
+                   f"record: the message it answers, or None.")
+    return classmethod(act)
 
 
 def _contract_values(resource: ResourceSpec, values: Mapping[str, Any]) -> dict[str, Any]:

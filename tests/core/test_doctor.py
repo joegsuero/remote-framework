@@ -704,6 +704,23 @@ class TestSecrets:
         assert "['orders']" in finding.summary
         assert '2 secrets are' in finding.summary
 
+    def test_each_secret_of_a_rotating_key_is_named(self):
+        finding = find('secret.literal',
+                       REMOTE_MODEL_SIGNING_KEYS={'orders': [STRONG_KEY, 'old']})
+
+        assert "['orders'][0]" in finding.summary
+        assert "['orders'][1]" in finding.summary
+        assert '2 secrets are' in finding.summary
+
+    def test_a_rotating_key_of_references_is_not_a_literal(self, monkeypatch):
+        monkeypatch.setenv('NEW_KEY', STRONG_KEY)
+        monkeypatch.setenv('OLD_KEY', STRONG_KEY)
+        result = report(REMOTE_MODEL_SIGNING_KEYS={
+            'orders': [EnvSecret('NEW_KEY'), EnvSecret('OLD_KEY')]})
+
+        assert 'secret.literal' not in result.codes()
+        assert result.summary['secrets'] == '2 referenced (env)'
+
     def test_credentials_in_the_auth_config_count(self):
         finding = find('secret.literal', REMOTE_MODEL_AUTH_METHOD='token',
                        REMOTE_MODEL_AUTH_CONFIG={'token': 'abc',

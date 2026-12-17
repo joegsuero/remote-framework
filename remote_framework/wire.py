@@ -19,7 +19,7 @@ import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from .contract import constraint_problem
+from .contract import constraint_problem, count_problem
 
 if TYPE_CHECKING:
     from .contract import FieldSpec, MessageSpec, ResourceSpec
@@ -64,6 +64,9 @@ def value_problem(field: FieldSpec, value: Any) -> str | None:
     if field.many:
         if not isinstance(value, list):
             return 'not a list'
+        counted = count_problem(field, len(value))
+        if counted:
+            return counted
         for item in value:
             if item is None:
                 return 'a list holding null'

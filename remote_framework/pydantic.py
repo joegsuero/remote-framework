@@ -120,6 +120,13 @@ def _definition(spec: FieldSpec, purpose: str) -> tuple[Any, Any]:
     if spec.nullable:
         annotation = typing.Optional[annotation]
     options: dict[str, Any] = {}
+    if spec.many:
+        # On a list Pydantic's min_length/max_length count the items, which
+        # is what min_items/max_items say (P-22).
+        if spec.min_items is not None:
+            options['min_length'] = spec.min_items
+        if spec.max_items is not None:
+            options['max_length'] = spec.max_items
     if spec.deprecated:
         options['deprecated'] = spec.deprecated
     if purpose == 'read':

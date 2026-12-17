@@ -285,6 +285,20 @@ Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
 
+An action on the collection (`@action(on="collection")`) has no record: its
+implementation receives only the parameters and returns the message, or
+`None`. A message parameter arrives as a mapping, as the record's fields do.
+
+```python
+def quote(lines):
+    return Quote(total=sum(price(line["product"]) * line["quantity"] for line in lines))
+```
+
+An implementation is a Python function, so it can read what it needs -- a
+store, another service through its client -- the same way on the fake and on
+every door; the contract does not limit what it sees, only what it is given
+and what it answers.
+
 ## Hooks
 
 A hook runs after the contract has checked a write and before the store:

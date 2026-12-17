@@ -89,7 +89,7 @@ class RemoteSettings:
     #: Key id sent alongside the signature, so the callee can rotate keys and
     #: tell its callers apart.
     REMOTE_MODEL_SIGNING_KEY_ID: t.Optional[str] = None
-    #: Answering side: {key id: secret}. Required by RemoteSignatureMiddleware.
+    #: Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware.
     REMOTE_MODEL_SIGNING_KEYS: t.Optional[dict] = None
     #: How old an inbound signature may be, in seconds.
     REMOTE_MODEL_SIGNATURE_MAX_AGE: float = 300.0
@@ -711,7 +711,11 @@ def _references(name: str, value: t.Any, where: str) -> t.Any:
     pointer to a variable.
     """
     if name == 'REMOTE_MODEL_SIGNING_KEYS' and isinstance(value, dict):
-        return {key: _secret(item, f"{where}['{key}']") for key, item in value.items()}
+        # A key being rotated is a list of secrets, each its own reference.
+        return {key: ([_secret(one, f"{where}['{key}'][{index}]")
+                       for index, one in enumerate(item)]
+                      if isinstance(item, list) else _secret(item, f"{where}['{key}']"))
+                for key, item in value.items()}
     if name in SECRET_SETTINGS or name == 'REMOTE_MODEL_REDIS_URL':
         return _secret(value, where)
     if name == 'REMOTE_MODEL_AUTH_CONFIG' and isinstance(value, dict):

@@ -115,6 +115,7 @@ A field is an annotation, with a `Field(...)` for anything beyond its type.
 | `max_length=` | For text; the server refuses a longer value |
 | `ge=`, `gt=`, `le=`, `lt=` | Bounds, checked on every write, every answer, and by the client |
 | `min_length=`, `pattern=` | For text, the same way |
+| `min_items=`, `max_items=` | How many items a list may hold: `lines: list[Line] = Field(min_items=1)` refuses an order with no lines. `min_length` and the bounds apply to each item, these to the list |
 | `default=` | Used when a create leaves the field out. Makes it optional on create |
 | `read_only=True` | The server's to set; ignored in a write |
 | `write_only=True` | Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency |
@@ -168,6 +169,21 @@ An action is served at `POST /<version>/<resource>s/{pk}/<action>/`, and the
 client calls it as `orders.Order.cancel(7, reason="...")`
 ([Calling](calling.md#actions)). How the server implements it is in
 [Serving](serving.md#actions).
+
+A verb of the resource as a whole, with no record to run on -- a quote for a
+cart, a check against the catalogue -- is declared `on="collection"`:
+
+```python
+@action(on="collection")
+def quote(self, lines: Annotated[list[Line], Field(min_items=1)]) -> Quote: ...
+```
+
+It is served at `POST /<version>/<resource>s/<action>/` and answers a
+`Message` or nothing, never the record, since there is none. Any other
+method on that path is the item's, with the action's name as its key: only
+`POST` runs it. Moving an action between the record and the collection is a
+breaking change for `contract diff`, because a client still calls it where
+it was.
 
 ## Who may call
 

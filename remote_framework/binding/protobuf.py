@@ -17,7 +17,7 @@ What each resource becomes::
     message CreateProductoRequest { ProductoInput values; repeated string fields; }
     message UpdateProductoRequest { pk; ProductoInput values; repeated string fields;
                                     bool partial; }
-    message <Action>ProductoRequest { pk; <its parameters> }
+    message <Action>ProductoRequest { pk; <its parameters> }   (no pk on the collection)
 
 and each Message the service uses becomes a ``message`` of its own name, which
 the fields, parameters and answers that hold it refer to (ADR-030). One ``rpc``
@@ -199,7 +199,9 @@ def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
                                            ('partial', bool, False, False)])
         for act in r.actions:
             add(f'{_camel(act.name)}{r.name}Request',
-                [pk] + [(p.name, kind(p.type), not p.many, p.many) for p in act.params])
+                # An action on the collection names no record (ADR-043).
+                ([] if act.on_collection else [pk])
+                + [(p.name, kind(p.type), not p.many, p.many) for p in act.params])
     for message in spec.messages:
         add(message.name, [(f.name, kind(f.type), f.nullable, f.many) for f in message.fields])
     add('Empty', [])

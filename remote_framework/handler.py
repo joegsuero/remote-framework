@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from .binding.rest import Query, parse_value
 from .context import current_caller
-from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of
+from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of, count_problem
 from .deadlines import compensating, remaining_time
 from .exceptions import ConfigurationError
 from .wire import record_problems, value_problem
@@ -191,6 +191,9 @@ def _from_wire(spec: FieldSpec, value: Any) -> Any:
             raise ValueError('not a list')
         if any(item is None for item in value):
             raise ValueError('a list cannot hold null')
+        problem = count_problem(spec, len(value))
+        if problem:
+            raise ValueError(problem)
         if spec.message is None:
             return [_one_from_wire(spec, item) for item in value]
         parsed: list[Any] = []
@@ -807,6 +810,9 @@ class ResourceHandler:
             caller: str | None = None) -> Any:
         """Run the action ``name`` on one record; the record after it, or ``None``.
 
+        An action on the collection takes ``pk_text=None``, and answers its
+        message or ``None`` (ADR-043).
+
         With ``idempotency_key`` it runs once, whatever the action: a repeat
         gets the first answer (ADR-028). The rest of this is about one run.
 
@@ -823,11 +829,39 @@ class ResourceHandler:
             spec = self.resource.action(name)
         except KeyError:
             raise NotFound(f'{self.resource.name} has no action {name!r}.')
+        if spec.on_collection != (pk_text is None):
+            # Each is served at its own path, so a key where none goes (or
+            # none where one does) is a path this action does not have.
+            raise NotFound(f'{self.resource.name}.{name} runs on '
+                           + ('the collection, not on a record.' if spec.on_collection
+                              else 'one record, named by its key.'))
         self._authorize(spec)
+        if spec.on_collection:
+            # '-' is no key: the scope of a collection action's key cannot
+            # meet a record's.
+            return self._once(idempotency_key, caller, f'-/{name}', body,
+                              lambda: self._act_on_collection(spec, name, body),
+                              secret=_write_only(spec.params))
         pk = self._pk(pk_text)
         return self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
                           lambda: self._act(spec, pk, name, body),
                           secret=_write_only(spec.params))
+
+    def _act_on_collection(self, spec: ActionSpec, name: str, body: Any) -> Any:
+        """An action with no record: the parameters in, a message or nothing out.
+
+        No read, no conditional write and so no retry on a conflict: there is
+        no record whose change could collide. It runs once per request.
+        """
+        params = self._params(spec, {} if body is None else body)
+        with _attempt(), _dependencies():
+            result = self.actions[name](**params)
+        if spec.message is not None:
+            return self._answer(spec, result)
+        if result is not None:
+            raise TypeError(f'the {name} action runs on the collection and answers '
+                            f'nothing, as declared; it returned {type(result).__name__}')
+        return None
 
     def _act(self, spec: ActionSpec, pk: Any, name: str, body: Any) -> Any:
         params: dict[str, Any] = {}

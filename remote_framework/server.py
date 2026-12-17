@@ -169,17 +169,29 @@ def serve(service: Any,
         if collection:
             patterns.append(path(route, viewset.as_view(collection),
                                  name=f'{name}-collection'))
-
         item = {method: action for method, action, operation in (
             ('get', 'retrieve', 'get'), ('put', 'update', 'update'),
             ('patch', 'partial_update', 'update'), ('delete', 'destroy', 'delete'))
             if operation in resource.operations}
+        # Before the item: Django matches on the path alone, and a text key
+        # would otherwise take the action's name for a record's (ADR-043).
+        # Any other method is the item's, with the action's name as its key,
+        # as the ASGI and WSGI doors serve it: only POST runs the action.
+        for act in resource.actions:
+            if act.on_collection:
+                patterns.append(path(
+                    f'{route}{act.name}/',
+                    viewset.as_view({**item, 'post': 'act_on_collection'}),
+                    {'action_name': act.name, resource.pk.name: act.name},
+                    name=f'{name}-{act.name}'))
         if item:
             pk = resource.pk
             patterns.append(path(
                 f'{route}<{_PATH_CONVERTERS[pk.type]}:{pk.name}>/',
                 viewset.as_view(item), name=f'{name}-item'))
         for act in resource.actions:
+            if act.on_collection:
+                continue
             pk = resource.pk
             patterns.append(path(
                 f'{route}<{_PATH_CONVERTERS[pk.type]}:{pk.name}>/{act.name}/',
@@ -587,6 +599,12 @@ class _ContractViewSet(viewsets.ViewSet):
 
     def act(self, request: Any, action_name: str, **kwargs: Any) -> Any:
         result = self.contract_handler.act(self._key(kwargs), action_name,
+                                           request.data if request.body else None,
+                                           **_once(request))
+        return Response(status=204) if result is None else Response(result)
+
+    def act_on_collection(self, request: Any, action_name: str, **kwargs: Any) -> Any:
+        result = self.contract_handler.act(None, action_name,
                                            request.data if request.body else None,
                                            **_once(request))
         return Response(status=204) if result is None else Response(result)

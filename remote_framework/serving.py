@@ -347,6 +347,10 @@ class ContractApp:
         server span, so it must not carry the id (one operation per record)."""
         if path in self._collections:
             return path
+        for pattern, handler in self._items:
+            match = pattern.match(path)
+            if match and match.group(1) in _collection_actions(handler):
+                return path         # an action on the collection: no id in it
         for pattern, _ in (*self._items, *self._actions):
             match = pattern.match(path)
             if match:
@@ -363,6 +367,11 @@ class ContractApp:
             return self._call(request, handler, None, allowed)
         for pattern, handler in self._items:
             match = pattern.match(request.path)
+            if match and request.method == 'POST' \
+                    and match.group(1) in _collection_actions(handler):
+                # An item never takes POST, so .../pedidos/cotizar/ is the
+                # collection's action and never hides a record's key (ADR-043).
+                return self._act(request, handler, None, match.group(1))
             if match:
                 ops = handler.resource.operations
                 allowed = [method for method, operation in
@@ -371,11 +380,12 @@ class ContractApp:
                 return self._call(request, handler, match.group(1), allowed)
         for pattern, handler in self._actions:
             match = pattern.match(request.path)
-            if match and match.group(2) in {a.name for a in handler.resource.actions}:
+            if match and match.group(2) in {a.name for a in handler.resource.actions
+                                             if not a.on_collection}:
                 return self._act(request, handler, match.group(1), match.group(2))
         return Response(404, {'detail': 'Not found.'})
 
-    def _act(self, request: Request, handler: ResourceHandler, key: str,
+    def _act(self, request: Request, handler: ResourceHandler, key: str | None,
              name: str) -> Response:
         if request.method != 'POST':
             return Response(405, {'detail': f'Method "{request.method}" not allowed.'},
@@ -488,3 +498,8 @@ def _link(request: Request, parameters: Mapping[str, list[str]], limit: int,
 
 
 __all__ = ['ContractApp', 'Headers', 'Request', 'Response', 'signed']
+
+
+def _collection_actions(handler: ResourceHandler) -> set[str]:
+    """The names of the actions ``handler``'s resource runs on the collection."""
+    return {a.name for a in handler.resource.actions if a.on_collection}

@@ -294,8 +294,13 @@ class Audit:
         for name in SECRET_SETTINGS:
             raw = self.value(name)
             if isinstance(raw, dict):
-                found.extend((f"{name}['{key}']", item)
-                             for key, item in raw.items() if item)
+                for key, item in raw.items():
+                    # A key being rotated is a list: each secret is checked.
+                    if isinstance(item, (list, tuple)):
+                        found.extend((f"{name}['{key}'][{index}]", one)
+                                     for index, one in enumerate(item) if one)
+                    elif item:
+                        found.append((f"{name}['{key}']", item))
             elif raw:
                 found.append((name, raw))
         config = self.value('REMOTE_MODEL_AUTH_CONFIG') or {}

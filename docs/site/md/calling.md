@@ -134,7 +134,11 @@ request; a value it rules out raises `RemoteValidationError` with
 order = orders.Order.cancel(41, reason="customer asked")      # the record after it
 quote = orders.Order.quote(41)                                # a Quote message
 orders.Order.act("cancel", 41, reason="customer asked")      # the same, by name
+total = orders.Order.quote(lines=lines)                       # on the collection: no key
 ```
+
+An action on the collection takes no key; on a `RemoteModel` it is a method
+of the class, `Order.quote(lines=lines)`, and `await Order.aquote(...)`.
 
 ### Idempotency keys
 
