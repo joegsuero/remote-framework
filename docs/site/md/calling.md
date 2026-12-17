@@ -278,6 +278,7 @@ Failures are typed by what you can conclude from them:
 |:--|:--|
 | `RemoteAPIError` (base) | `RemoteConnectionError` (base) |
 | `RemoteValidationError` (400/422): `.error_dict` by field | `RemoteTimeout` |
+| | `UnresolvableHost`: nothing was sent |
 | `RemoteAuthenticationError` (401) | `CircuitOpen`: nothing was sent |
 | `RemotePermissionDenied` (403) | `DeadlineExceeded`: nothing was sent |
 | `RemoteNotFound` (404) | |
@@ -286,7 +287,11 @@ Failures are typed by what you can conclude from them:
 | `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
 
 A `RemoteAPIError` proves the request arrived; a `RemoteConnectionError`
-proves nothing, which is why writes are not retried after one. Error bodies
+proves nothing, which is why writes are not retried after one. The exception
+is `UnresolvableHost`: a name that does not resolve (a stopped container,
+a typo) means nothing left this process, so the call is retried whatever its
+method, counts for the breaker and is a 503 to your own caller. A name that
+resolves to an address the profile forbids is still a `SecurityError`. Error bodies
 kept on an exception are redacted by key: a value under `token` or
 `password` is masked.
 

@@ -31,7 +31,7 @@ from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
-from .exceptions import SecurityError
+from .exceptions import SecurityError, UnresolvableHost
 
 if TYPE_CHECKING:
     IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
@@ -190,8 +190,11 @@ _dns_cache: dict[str, tuple[float, list[IPAddress]]] = {}
 def resolve_hostname(hostname: str, use_cache: bool = True) -> list[IPAddress]:
     """Return every IP address ``hostname`` resolves to.
 
-    Raises :class:`SecurityError` when the name does not resolve: a destination
-    that cannot be checked is not a destination that can be trusted.
+    Raises :class:`~remote_framework.exceptions.UnresolvableHost` when the name
+    does not resolve. Nothing is sent to a destination that cannot be checked,
+    but a name that does not resolve is almost always a service that is down,
+    not an attack, and is reported as the connection failure it is
+    (HALLAZGOS_PRODUCCION P-08).
     """
     literal = parse_ip_literal(hostname)
     if literal is not None:
@@ -206,9 +209,9 @@ def resolve_hostname(hostname: str, use_cache: bool = True) -> list[IPAddress]:
     try:
         infos = socket.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
     except socket.gaierror as e:
-        raise SecurityError(
-            f"Could not resolve host '{hostname}': {e}. "
-            f"A destination that cannot be resolved cannot be validated."
+        raise UnresolvableHost(
+            f"Could not resolve host '{hostname}': {e}. Nothing was sent: the "
+            f"service is probably down, or its name is wrong."
         ) from e
 
     addresses: list[IPAddress] = []
@@ -288,6 +291,21 @@ class URLValidator:
         self.approve(url)
         return True
 
+    def precheck(self, url: str) -> None:
+        """:meth:`validate`, except that a name that does not resolve passes.
+
+        For a backend checking a URL as it builds it, before the request goes
+        through the retry policy. Everything that is a decision -- the scheme,
+        the allowed hosts, a blocked name, a forbidden address -- still raises
+        here. A name that does not resolve is left to the send, which checks
+        the URL again and treats it as the connection failure it is: retried,
+        counted for the breaker. Raising it from here skipped both.
+        """
+        try:
+            self.approve(url)
+        except UnresolvableHost:
+            pass
+
     def approve(self, url: str) -> tuple[IPAddress, ...]:
         """Validate ``url`` and return the addresses it was approved for.
 
@@ -364,7 +382,7 @@ class URLValidator:
         else:
             try:
                 addresses = resolve_hostname(hostname)
-            except SecurityError:
+            except UnresolvableHost:
                 if self.profile.block_unresolvable:
                     raise
                 # `dev` only: the name is probably served by a test double or

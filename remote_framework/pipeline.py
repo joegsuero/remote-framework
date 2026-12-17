@@ -38,6 +38,7 @@ from .exceptions import (
     RemoteConnectionError,
     RemoteTimeout,
     SecurityError,
+    UnresolvableHost,
 )
 from .logging import redact
 from .observability import DURATION_METRIC, RETRY_METRIC, Span, get_instrumentation
@@ -281,8 +282,15 @@ class RequestPolicy:
             # str(): requests gives a str, httpx a URL object.
             current = str(response.url)
             target = urljoin(current, location)
-            approved = self._url_validator.approve_redirect(
-                target, from_url=current)
+            try:
+                approved = self._url_validator.approve_redirect(
+                    target, from_url=current)
+            except UnresolvableHost as e:
+                # The first hop reached the server, so this is not the
+                # "nothing was sent" of an unresolvable first hop: it is
+                # retried like any other network failure, only when the
+                # request is safe to repeat.
+                raise TransportError(e) from e
             # A redirect's target is where presigned credentials travel.
             logger.debug("Redirect %d: %s %s -> %s",
                          hop + 1, method, redact(current), redact(target))
@@ -508,6 +516,21 @@ class RequestPolicy:
                         continue
 
                 return response
+
+            except UnresolvableHost as e:
+                # The name did not resolve, so nothing was sent: a stopped
+                # service, whose name leaves DNS with its container
+                # (HALLAZGOS_PRODUCCION P-08). Asking again is safe for any
+                # method, since the server never saw the first try; the
+                # error that ends the tries is a RemoteConnectionError, which
+                # the breaker counts and a serving hook answers with a 503.
+                attempt += 1
+                span.set_attribute('http.request.resend_count', attempt)
+                logger.warning("%s %s: %s (attempt %d/%d)", method, redact(url),
+                               redact(str(e)), attempt, self.max_retries + 1)
+                if attempt > self.max_retries or \
+                        not (yield from self._sleep_before_retry(attempt)):
+                    raise
 
             except NON_RETRYABLE_EXCEPTIONS:
                 # A refused destination stays refused. Retrying a security

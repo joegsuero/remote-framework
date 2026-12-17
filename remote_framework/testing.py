@@ -443,6 +443,9 @@ class _ApproveEverything:
     def validate(self, url: str) -> None:
         return None
 
+    def precheck(self, url: str) -> None:
+        return None
+
 
 def _seed_problems(resource: ResourceSpec, records: Iterable[object]) -> builtins.list[str]:
     """Why each seeded record could not be a stored record of ``resource``.

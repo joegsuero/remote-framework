@@ -8,6 +8,7 @@ from remote_framework.deadlines import (
     Deadline,
     DeadlineExceeded,
     clamp_timeout,
+    compensating,
     current_deadline,
     deadline,
     parse_deadline_header,
@@ -230,3 +231,32 @@ class TestClampTimeout:
 
             with pytest.raises(DeadlineExceeded):
                 clamp_timeout(30, 'GET /products/')
+
+
+class TestCompensating:
+    """The one scope allowed more time than its outer one (P-26)."""
+
+    def test_it_gives_an_undo_time_after_the_deadline_ran_out(self):
+        clock = FakeClock()
+        with deadline(1, time_source=clock):
+            clock.advance(2)
+            assert remaining_time() < 0
+            with compensating(3) as budget:
+                assert 2.9 < remaining_time() <= 3
+                assert current_deadline() is budget
+            assert remaining_time() < 0
+
+    def test_it_is_bounded_even_with_no_deadline_outside(self):
+        assert current_deadline() is None
+        with compensating(2):
+            assert 1.9 < remaining_time() <= 2
+        assert current_deadline() is None
+
+    def test_by_default_it_reads_the_setting(self):
+        from django.test import override_settings
+        with override_settings(REMOTE_MODEL_COMPENSATION_GRACE=0.25), compensating():
+            assert 0 < remaining_time() <= 0.25
+
+    def test_left_unset_it_is_five_seconds(self):
+        with compensating():
+            assert 4.9 < remaining_time() <= 5

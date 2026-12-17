@@ -85,6 +85,25 @@ Paths are checked when the backend is built, and a rotated certificate is
 picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
 refused rather than half-checked, and certificate rotation needs a restart.
 
+**The end user, across a hop.** A gateway that authenticated a user and
+calls the next service signing with its own key sends the user in
+`X-User-Id`. The next service believes it only from callers you name, and
+only when the signature covers it:
+
+```python
+# orders, called by the gateway
+REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["gateway"]
+```
+
+The gateway's request context goes out as headers, and its signer adds
+`X-Signature-Identity`, an HMAC of them bound to the request's nonce. In
+orders, `current_context().user_id` is the user and `current_caller()` is
+still `gateway`, which is what a contract's `callers=` is checked against.
+Another caller naming a user, a header changed on the way, or a gateway on
+an older version that does not vouch for it, and the user is the caller, as
+before. `True` still believes anyone who reaches the service, and
+`remote doctor` warns about it.
+
 **Service tokens** are short-lived, audience-bound bearer tokens, for example
 a Kubernetes projected token:
 
@@ -265,6 +284,14 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 | `remote_framework.client.retries` | Which service is flaky rather than down |
 | `remote_framework.circuit.state_changes` | When a breaker opened or closed |
 | `remote_framework.circuit.state` | Whether it is open right now |
+
+Every door opens a **server span** for the request it serves (`SERVER`
+kind, a child of the caller's): the contract doors, the Django, ASGI and WSGI
+middlewares and gRPC. It is named after the route, never the id
+(`GET /v1/orders/{id}/`, `catalog.v1.Catalog/GetProduct`), carries the status
+and is an error only for a 5xx or a gRPC fault: a 404 is the service working.
+A service that only answers still shows up in the trace. The default sink,
+with no exporter, keeps the caller's trace as it came.
 
 Metric labels are low-cardinality (the path goes on the span, never on a
 metric), and query strings are recorded nowhere. A correlation id

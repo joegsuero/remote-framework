@@ -58,6 +58,7 @@ from .handler import (
     deprecation_headers,
 )
 from .idempotency import store_for
+from .observability import answered
 from .openapi import collection_path
 
 if TYPE_CHECKING:
@@ -307,6 +308,7 @@ class ContractApp:
         # FastAPI dependency) -- never a header.
         with self.ambient(request) as context, calling_as(request.identity):
             response = self._route(request)
+            answered(response.status)
         header = inbound.correlation_header()
         if header:
             # context_for() always sets one.
@@ -315,7 +317,8 @@ class ContractApp:
         return response
 
     @contextlib.contextmanager
-    def ambient(self, request: Request) -> Iterator[RequestContext]:
+    def ambient(self, request: Request, route: str | None = None,
+                attributes: Mapping[str, Any] | None = None) -> Iterator[RequestContext]:
         """What a call runs under, in any door: the request context (correlation
         id, the authenticated caller, a trusted tenant), the caller's trace, and
         the tighter of its deadline and this service's own. Yields the context.
@@ -323,14 +326,33 @@ class ContractApp:
         # What this process authenticated wins over any header.
         user = request.identity if isinstance(request.identity, str) and request.identity \
             else None
-        context = inbound.context_for(request.headers, user_id=user)
-        with inbound.serving(context, request.headers):
+        # The caller, so a list of trusted callers can let it name the end
+        # user it is acting for (P-14).
+        context = inbound.context_for(request.headers, user_id=user,
+                                      caller=request.identity)
+        with inbound.serving(context, request.headers, method=request.method,
+                             route=route or self.route_of(request.path),
+                             attributes=attributes):
             budget = inbound.deadline_for(request.headers)
             if budget is None:
                 yield context
             else:
                 with deadline(budget):
                     yield context
+
+    def route_of(self, path: str) -> str | None:
+        """The route ``path`` is served by, as a template: the collection's own
+        path, or the item's and the action's with ``{id}`` where the key goes.
+        ``None`` for a path this app does not serve. What names the request's
+        server span, so it must not carry the id (one operation per record)."""
+        if path in self._collections:
+            return path
+        for pattern, _ in (*self._items, *self._actions):
+            match = pattern.match(path)
+            if match:
+                start, end = match.span(1)
+                return f'{path[:start]}{{id}}{path[end:]}'
+        return None
 
     def _route(self, request: Request) -> Response:
         handler = self._collections.get(request.path)

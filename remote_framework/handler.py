@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from .binding.rest import Query, parse_value
 from .context import current_caller
 from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of
+from .deadlines import compensating
 from .exceptions import ConfigurationError
 from .wire import record_problems, value_problem
 
@@ -394,7 +395,10 @@ def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
     try:
         written = write(values if values is not None else args[-1])
     except BaseException as error:
-        with _dependencies():
+        # What the hook does with the failure is undo work, and the failure
+        # is often the deadline running out: the undo gets a budget of its
+        # own, or it is refused before it is sent (P-26).
+        with _dependencies(), compensating():
             try:
                 produced.throw(error)
             except StopIteration:

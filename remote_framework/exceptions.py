@@ -247,6 +247,20 @@ class RemoteTimeout(RemoteConnectionError):
     """
 
 
+class UnresolvableHost(RemoteConnectionError):
+    """The service's name does not resolve, so nothing was sent.
+
+    What a stopped service looks like from the inside of a container network:
+    the name leaves DNS with the container. It is a connection failure -- the
+    request is retried, counts for the circuit breaker and is a 503 to whoever
+    called this service -- not a security decision. A name that resolves to an
+    address the profile forbids is still a :class:`SecurityError`.
+
+    Unlike its parent, this one *is* proof that nothing happened: the request
+    never left this process.
+    """
+
+
 #: Maps an HTTP status to the exception class that names it.
 _STATUS_EXCEPTIONS: dict[int, type[RemoteAPIError]] = {}
 for _cls in (RemoteValidationError, RemoteAuthenticationError,

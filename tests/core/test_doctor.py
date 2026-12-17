@@ -1081,3 +1081,12 @@ class TestServices:
             REMOTE_MODEL_BASE_URL='',
             REMOTE_MODEL_SIGNING_KEY='k',
             REMOTE_SERVICES={'catalogo': {'url': 'https://catalogo.test/api'}})
+
+
+def test_identity_headers_from_named_callers_are_not_a_warning():
+    # A list believes only those callers, for what they signed (P-14, ADR-038):
+    # not the impersonation primitive that `True` is.
+    assert find('identity.trusted-headers',
+                REMOTE_MODEL_TRUST_IDENTITY_HEADERS=['pasarela']) is None
+    assert 'callers' in find('identity.trusted-headers',
+                             REMOTE_MODEL_TRUST_IDENTITY_HEADERS=True).fix

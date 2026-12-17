@@ -660,12 +660,69 @@ class TestHooks:
                         hooks={'Prodcto': {'create': lambda v: v}})
 
 
+class TestAnUndoAfterTheDeadline:
+    """The code that undoes a failed write gets a budget of its own (P-26).
+
+    The write usually fails because time ran out; under the spent deadline
+    the undo was refused before it was sent, and the reservation leaked.
+    """
+
+    def test_the_code_after_the_yield_runs_under_a_fresh_budget(self, store):
+        import time as clock
+
+        from remote_framework.deadlines import deadline, remaining_time
+        seen = []
+
+        class Slow(MemoryStore):
+            def create(self, values):
+                clock.sleep(0.05)
+                raise RuntimeError('timed out writing')
+
+        def reserve(values):
+            try:
+                yield values
+            except RuntimeError:
+                seen.append(remaining_time())
+                raise
+
+        built = ResourceHandler(RESOURCE, Slow(RESOURCE, generate={'alta': lambda: MOMENT}),
+                                hooks={'create': reserve})
+        with deadline(0.01), pytest.raises(RuntimeError):
+            built.create({'nombre': 'Clavo', 'precio': '1'})
+        assert 4 < seen[0] <= 5
+
+    def test_the_grace_is_a_setting(self, store):
+        from django.test import override_settings
+
+        from remote_framework.deadlines import deadline, remaining_time
+        seen = []
+
+        class Failing(MemoryStore):
+            def create(self, values):
+                raise RuntimeError('no')
+
+        def reserve(values):
+            try:
+                yield values
+            except RuntimeError:
+                seen.append(remaining_time())
+                raise
+
+        built = ResourceHandler(RESOURCE, Failing(RESOURCE, generate={'alta': lambda: MOMENT}),
+                                hooks={'create': reserve})
+        with override_settings(REMOTE_MODEL_COMPENSATION_GRACE=0.5), deadline(30), \
+                pytest.raises(RuntimeError):
+            built.create({'nombre': 'Clavo', 'precio': '1'})
+        assert 0 < seen[0] <= 0.5
+
+
 class TestAnotherServicesFailure:
     """Errors from the generated client, escaping a hook or an action (H-18)."""
 
     @pytest.mark.parametrize('error, status', [
         (lambda e: e.RemoteUnavailable('down', 503), 503),
         (lambda e: e.RemoteConnectionError('refused'), 503),
+        (lambda e: e.UnresolvableHost('stopped'), 503),
         (lambda e: e.RemoteTimeout('slow'), 504),
         (lambda e: e.RemoteAuthenticationError('bad key', 401), 502),
         (lambda e: e.RemoteNotFound('gone', 404), 502),
