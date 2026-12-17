@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="b43cf0ab08df6fc0ee70145688ea31971f02a4222172290fc1f613c962d150d2">
+<meta name="docs-source-digest" content="e0b1f10915eab03c8eb3ed572b3ef65db0fa24965041ad70257bd68e707daf79">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1071,6 +1071,10 @@ not English: <code>Category</code> is at <code>/v1/categorys/</code>.</p>
 <td style="text-align: left;">The server&rsquo;s to set; ignored in a write</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>write_only=True</code></td>
+<td style="text-align: left;">Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>initial=</code></td>
 <td style="text-align: left;">Where a read-only field starts on create</td>
 </tr>
@@ -1085,7 +1089,10 @@ not English: <code>Category</code> is at <code>/v1/categorys/</code>.</p>
 </tbody>
 </table></div>
 <p>A field is <strong>required on create</strong> unless it is <code>Optional</code>, has a <code>default</code>,
-or is <code>read_only</code>. A plain class attribute is refused &ndash; write
+or is <code>read_only</code>. A <code>write_only</code> field is missing from every answer, and a
+record the client reads back holds <code>None</code> in it; what the store keeps there
+is the server&rsquo;s own business, usually a hash written by a <code>create</code> hook
+(ADR-039). A plain class attribute is refused &ndash; write
 <code>notes: Optional[str] = Field(default=None)</code>, not <code>= None</code> &ndash; so a stray
 attribute is never taken for a default.</p>
 <h2 id="contracts-messages">Messages</h2>
@@ -1564,8 +1571,12 @@ parameters, already validated, and returns what to change:</p>
 message)</code> when it also changes the record.</p>
 <p><strong>An action never loses a concurrent write.</strong> The changes are written only if
 the record is still what the implementation saw; otherwise the read, decide,
-write cycle runs again, up to <code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code> (3)
-times, before a 409. Two reservations of the last unit cannot both succeed.
+write cycle runs again, after a short random wait that grows each time, up
+to <code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code> (20) times and for at most
+<code>REMOTE_MODEL_ACTION_CONFLICT_PATIENCE</code> (2 seconds), never past the request&rsquo;s
+deadline, before a 409. Two reservations of the last unit cannot both
+succeed, and fifty orders for one item at once all get through: the losers
+of each race no longer collide again at once.
 Like a database transaction&rsquo;s body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.</p>
@@ -1676,6 +1687,22 @@ deadline and <code>REMOTE_MODEL_IDEMPOTENCY_WAIT</code> (10 seconds). If the fir
 meanwhile, the repeat runs. If it is still running when the wait ends, the
 answer is <code>409</code> with <code>Retry-After: 1</code>, and the generated client asks again
 within its retry budget: a <code>409</code> with <code>Retry-After</code> is never a conflict.</p>
+<p>What ties a key to its body is kept beside the answer. Set
+<code>REMOTE_MODEL_IDEMPOTENCY_SECRET</code> (the same on every worker) and it is an
+HMAC under that secret; without it, a plain SHA-256 of the body, which
+whoever reads a shared store can test guesses against. So without the secret
+a request whose body carries a <code>write_only</code> field &ndash; a password to
+<code>autenticar</code> &ndash; is served but not remembered, and its repeat runs again;
+the log and <code>remote doctor</code> say so. Set the secret before the first keyed
+request: a repeat of a request kept before it was set is refused as
+another body (422). Answers never hold a write-only field.</p>
+<h3 id="serving-another-services-error">Another service&rsquo;s error</h3>
+<p>When a service this one calls fails inside a hook or an action, the caller
+gets this service&rsquo;s own answer &ndash; 400 with the other&rsquo;s errors by field, 409,
+502, 503 or 504 &ndash; in this service&rsquo;s words. What the other service said goes
+to this service&rsquo;s log, with the request&rsquo;s correlation id, and never into the
+answer: passed on hop by hop, it showed the public API every service behind
+it.</p>
 <h2 id="serving-health">Health</h2>
 <p>Every HTTP door answers <code>GET &lt;mount&gt;/_health</code> without authentication (<code>200</code>
 and <code>{"status": "ok"}</code>), for liveness and readiness probes. gRPC doors answer
@@ -2322,7 +2349,7 @@ each item links to the section that explains it.</p>
 <li><span class="box"></span> No secret is written in settings or code: <code>EnvSecret</code>, <code>FileSecret</code>,
       <code>VaultSecret</code> or <code>AWSSecret</code>. (<a href="#production-secrets">Secrets</a>)</li>
 <li><span class="box"></span> With more than one worker or replica, nonces and idempotency keys live
-      in <strong>Redis</strong>: three settings. (<a href="#production-shared-stores">Shared stores</a>)</li>
+      in <strong>Redis</strong>, with an idempotency secret: four settings. (<a href="#production-shared-stores">Shared stores</a>)</li>
 <li><span class="box"></span> Timeouts, retries and deadlines fit the latency budget, and <code>remote
       doctor</code> reports no <code>resilience.worst-case</code> warning you have not
       accepted. (<a href="#production-resilience">Resilience</a>)</li>
@@ -2492,13 +2519,14 @@ at once for an environment variable).</p>
   a retry landing on another worker runs again.</li>
 </ul>
 <p>With one process this is fine. With gunicorn workers or replicas, share them
-in Redis: <code>pip install "remote-framework[redis]"</code>, then three settings.</p>
+in Redis: <code>pip install "remote-framework[redis]"</code>, then four settings.</p>
 <div class="hl"><pre><span></span><code><span class="c1"># settings.py, or settings_from_env() and the same names in the environment</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.secret</span><span class="w"> </span><span class="kn">import</span> <span class="n">EnvSecret</span>
 
 <span class="n">REMOTE_MODEL_REDIS_URL</span> <span class="o">=</span> <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"REDIS_URL"</span><span class="p">)</span>     <span class="c1"># rediss://:password@cache:6380/0</span>
 <span class="n">REMOTE_MODEL_SIGNATURE_NONCE_STORE</span> <span class="o">=</span> <span class="s2">"remote_framework.redis.RedisNonceStore"</span>
 <span class="n">REMOTE_MODEL_IDEMPOTENCY_STORE</span> <span class="o">=</span> <span class="s2">"remote_framework.redis.RedisIdempotencyStore"</span>
+<span class="n">REMOTE_MODEL_IDEMPOTENCY_SECRET</span> <span class="o">=</span> <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"IDEMPOTENCY_SECRET"</span><span class="p">)</span>   <span class="c1"># keys what is kept</span>
 </code></pre></div>
 
 <p>Every door reads them: <code>serve()</code>, <code>contract_router</code> and <code>signed()</code> in
@@ -2573,8 +2601,13 @@ two settings. Never over <code>LocMemCache</code>, which is per process too.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code></td>
-<td style="text-align: left;"><code>3</code></td>
-<td style="text-align: left;">Re-runs of an action that lost a race before a 409</td>
+<td style="text-align: left;"><code>20</code></td>
+<td style="text-align: left;">Re-runs of an action that lost a race before a 409, each after a random, growing wait</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_PATIENCE</code></td>
+<td style="text-align: left;"><code>2.0</code></td>
+<td style="text-align: left;">Seconds those re-runs may take, never past the deadline</td>
 </tr>
 </tbody>
 </table></div>
@@ -2708,6 +2741,13 @@ configuration is built in code, <code>--app orders.app</code> imports the module
 calls <code>configure()</code>, and <code>--app orders.app:create_app</code> also calls the app
 factory &ndash; a Flask factory&rsquo;s <code>app.config</code> included. The report&rsquo;s <code>settings</code>
 line names every source it read.</p>
+<p>It audits what the configuration is for. A service that calls others
+through <code>REMOTE_SERVICES</code> sections, and no <code>REMOTE_MODEL_BASE_URL</code>, is
+audited section by section, <code>grpc://</code> and <code>grpcs://</code> URLs included, and a
+finding every section shares is said once, naming them all. A service that
+only answers &ndash; signing keys and nothing to call &ndash; gets no finding about
+calling out. And a run that read no configuration at all says so first, as a
+warning, rather than reporting a missing base URL.</p>
 <h2 id="production-deploying-a-contract-change">Deploying a contract change</h2>
 <ul>
 <li><strong>Additive change</strong> (a new field, action or lookup): deploy the server
@@ -3170,6 +3210,11 @@ closest real one; it is never ignored. Each can also be set per service in
 <td style="text-align: left;">Seconds a repeat of a write waits for the request still running under its <code>Idempotency-Key</code>, never past its own deadline, before answering 409 with <code>Retry-After</code> (ADR-037). 0 answers at once.</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_SECRET</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">Key of the fingerprint that ties an <code>Idempotency-Key</code> to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value (ADR-039). A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it.</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_COMPENSATION_GRACE</code></td>
 <td style="text-align: left;"><code>5.0</code></td>
 <td style="text-align: left;">Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request&rsquo;s deadline: a serving hook&rsquo;s code after its <code>yield</code> when the write fails, and any block under <code>compensating()</code>. Bounded, so an undo against a dead service ends.</td>
@@ -3241,8 +3286,13 @@ closest real one; it is never ignored. Each can also be set per service in
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code></td>
-<td style="text-align: left;"><code>3</code></td>
-<td style="text-align: left;">How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024).</td>
+<td style="text-align: left;"><code>20</code></td>
+<td style="text-align: left;">How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). Each run waits a random, growing moment first (P-15).</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_PATIENCE</code></td>
+<td style="text-align: left;"><code>2.0</code></td>
+<td style="text-align: left;">Seconds a server keeps running again an action that keeps losing races for one record, before answering 409; never past the request&rsquo;s deadline (P-15).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_DEADLINE_HEADER</code></td>

@@ -1090,3 +1090,121 @@ def test_identity_headers_from_named_callers_are_not_a_warning():
                 REMOTE_MODEL_TRUST_IDENTITY_HEADERS=['pasarela']) is None
     assert 'callers' in find('identity.trusted-headers',
                              REMOTE_MODEL_TRUST_IDENTITY_HEADERS=True).fix
+
+
+class TestAServiceConfiguredByItsSections:
+    """HALLAZGOS_PRODUCCION P-07: every destination in REMOTE_SERVICES, none global.
+
+    The doctor gave CRITICAL `base-url.missing` and `identity.missing` for the
+    globals of seven correct services, so it could not be a deploy gate.
+    """
+
+    SECTIONS = {
+        'cuentas': {'url': 'http://cuentas:8000/api', 'signing_key': 'k' * 32,
+                    'signing_key_id': 'pedidos'},
+        'inventario': {'url': 'grpc://inventario-grpc:9000', 'signing_key': 'i' * 32,
+                       'signing_key_id': 'pedidos'},
+    }
+
+    def audit(self, **values):
+        return report(REMOTE_MODEL_BASE_URL='', REMOTE_MODEL_SECURITY_PROFILE='internal',
+                      REMOTE_MODEL_DEADLINE=8, REMOTE_SERVICES=self.SECTIONS, **values)
+
+    def test_a_correct_one_has_no_critical(self):
+        result = self.audit()
+
+        assert result.critical == 0, [f.summary for f in result.findings]
+        assert not result.failed()
+
+    def test_grpc_is_a_scheme(self):
+        assert 'base-url.scheme' not in self.audit().codes()
+
+    def test_grpc_in_the_clear_under_a_profile_that_wants_tls_is_critical(self):
+        finding = find('base-url.plain-http',
+                       REMOTE_MODEL_BASE_URL='grpc://inventario.test:9000')
+
+        assert finding.level == doctor.CRITICAL
+
+    def test_a_section_without_an_identity_is_still_critical(self):
+        sections = {**self.SECTIONS, 'pagos': {'url': 'http://pagos:8000/api'}}
+        finding = find('identity.missing', REMOTE_MODEL_BASE_URL='',
+                       REMOTE_MODEL_SECURITY_PROFILE='internal', REMOTE_SERVICES=sections)
+
+        assert finding.level == doctor.CRITICAL
+        assert finding.summary.startswith('[pagos] ')
+
+    def test_the_same_finding_for_several_services_is_said_once(self):
+        result = self.audit()
+        clipped = [f.summary for f in result.findings
+                   if f.code == 'resilience.retries-clipped']
+
+        assert len(clipped) <= 1
+        assert all(s.startswith('[cuentas, inventario] ') for s in clipped)
+
+
+class TestAServiceThatOnlyAnswers:
+    def test_it_is_a_note_and_the_outbound_checks_are_skipped(self):
+        result = report(django(MIDDLEWARE=['remote_framework.middleware.RemoteSignatureMiddleware']),
+                        REMOTE_MODEL_BASE_URL='', REMOTE_MODEL_SECURITY_PROFILE='internal',
+                        REMOTE_MODEL_DEADLINE=8, REMOTE_MODEL_SIGNING_KEYS={'pedidos': 'k' * 32})
+
+        assert result.critical == 0, [(f.code, f.summary) for f in result.findings]
+        assert 'base-url.none' in result.codes()
+        assert not {'identity.missing', 'resilience.retries-clipped',
+                    'allowed-hosts.unset'} & set(result.codes())
+
+    def test_with_nothing_at_all_a_missing_url_is_still_critical(self):
+        assert find('base-url.missing', REMOTE_MODEL_BASE_URL='').level == doctor.CRITICAL
+
+
+def test_auditing_nothing_says_so():
+    # No Django and no source: the report is about the library's defaults,
+    # not about the service, and has to say it.
+    result = doctor.run(settings=Settings(), django=None)
+
+    assert find_in(result, 'config.nothing-read').level == doctor.WARNING
+    assert 'config.nothing-read' not in codes()
+
+
+def find_in(result, code):
+    return next(f for f in result.findings if f.code == code)
+
+
+class TestTheIdempotencyFingerprint:
+    """P-03, ADR-039: what ties a key to its body is keyed, or says it is not."""
+
+    STORE = 'remote_framework.idempotency.MemoryIdempotencyStore'
+
+    def test_answers_kept_without_a_secret_are_a_note(self):
+        finding = find('idempotency.unkeyed', REMOTE_MODEL_IDEMPOTENCY_STORE=self.STORE)
+
+        assert finding.level == doctor.NOTE
+        assert 'REMOTE_MODEL_IDEMPOTENCY_SECRET' in finding.fix
+
+    def test_a_strong_secret_says_nothing(self):
+        found = codes(REMOTE_MODEL_IDEMPOTENCY_STORE=self.STORE,
+                      REMOTE_MODEL_IDEMPOTENCY_SECRET='k' * 40)
+
+        assert 'idempotency.unkeyed' not in found and 'idempotency.weak-secret' not in found
+
+    @pytest.mark.parametrize('secret', ['changeme', 'corto'])
+    def test_a_weak_secret_is_a_warning(self, secret):
+        finding = find('idempotency.weak-secret', REMOTE_MODEL_IDEMPOTENCY_STORE=self.STORE,
+                       REMOTE_MODEL_IDEMPOTENCY_SECRET=secret)
+
+        assert finding.level == doctor.WARNING
+        assert secret not in finding.summary + finding.detail
+
+    def test_a_reference_not_read_is_not_judged(self):
+        found = codes(REMOTE_MODEL_IDEMPOTENCY_STORE=self.STORE,
+                      REMOTE_MODEL_IDEMPOTENCY_SECRET=EnvSecret('NOT_SET_ANYWHERE_X'),
+                      read_secrets=False)
+
+        assert 'idempotency.unkeyed' not in found and 'idempotency.weak-secret' not in found
+
+    def test_no_store_no_finding(self):
+        assert 'idempotency.unkeyed' not in codes()
+
+    def test_it_is_a_secret_setting(self):
+        from remote_framework.config import SECRET_SETTINGS
+        assert 'REMOTE_MODEL_IDEMPOTENCY_SECRET' in SECRET_SETTINGS

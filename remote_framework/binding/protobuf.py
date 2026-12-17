@@ -160,7 +160,9 @@ def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
         layout[name] = fields
 
     for r in spec.resources:
-        add(r.name, [(f.name, kind(f.type), f.nullable, f.many) for f in r.fields])
+        # A write-only field is in the input, never in the record (ADR-039).
+        add(r.name, [(f.name, kind(f.type), f.nullable, f.many) for f in r.fields
+                     if not f.write_only])
         pk = ('pk', kind(r.pk.type), False, False)
         if 'list' in r.operations:
             filters: list[_LayoutField] = []

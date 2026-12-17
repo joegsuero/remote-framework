@@ -182,6 +182,7 @@ def _resource_changes(old: ResourceSpec, new: ResourceSpec) -> list[Change]:
         else:
             changes += _field_changes(where, before, after, writable)
             changes += _write_changes(where, before, after, writable, creates)
+            changes += _write_only_changes(where, before, after)
     for field_name, added in new_fields.items():
         if field_name in old_fields:
             continue
@@ -192,6 +193,17 @@ def _resource_changes(old: ResourceSpec, new: ResourceSpec) -> list[Change]:
             if creates and added.required else
             Change(COMPATIBLE, f'{name}.{field_name}', 'was added'))
     return changes
+
+
+def _write_only_changes(where: str, old: FieldSpec, new: FieldSpec) -> list[Change]:
+    """Whether an answer still carries the field (ADR-039)."""
+    if new.write_only and not old.write_only:
+        return [Change(BREAKING, where,
+                       'is write-only now: a client that reads it finds it missing '
+                       'from every answer')]
+    if old.write_only and not new.write_only:
+        return [Change(COMPATIBLE, where, 'is in every answer now')]
+    return []
 
 
 def _same_type(old: FieldSpec, new: FieldSpec) -> bool:
