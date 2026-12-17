@@ -68,11 +68,31 @@ configure(FileSource("remote.toml"), from_env=True)
 ```
 
 Later sources win: the file, then the environment, then keyword arguments.
-A setting is replaced whole, so a `REMOTE_SERVICES` in the environment
-replaces the file's. Where a secret goes, `{ env = "NAME" }` and
+A setting is replaced whole, so a `REMOTE_SERVICES` in the environment, as
+JSON, replaces the file's. To change one key of one destination, and keep
+the rest, name it in the variable: `REMOTE_SERVICES__CATALOG__URL=https://catalog.prod/api`
+moves `catalog` and leaves its key, its timeouts and every other destination
+as the file has them. The name is matched without regard to case, with `_`
+for `-` (`ORDER_API` for `order-api`); a destination the file does not have,
+or a key no section takes, refuses to start. Where a secret goes, `{ env = "NAME" }` and
 `{ file = "/path" }` are references, read the way `EnvSecret` and
 `FileSecret` are. TOML needs Python 3.11, or the `toml` extra before it.
 `remote doctor --config remote.toml --env` audits exactly what this reads.
+
+In Django, `configure()` refuses, because Django's settings are read first.
+Load the same file into `settings.py` instead, where the settings would be
+written:
+
+```python
+# settings.py
+from remote_framework.django import load_settings
+
+load_settings("remote.toml", globals(), from_env=True)
+```
+
+It takes one path or a list (later files win), reads the environment last
+with `from_env=True`, `REMOTE_SERVICES__<NAME>__<KEY>` included, and checks
+every name before setting any. Lines below the call win over it.
 
 **The URL picks the transport**: `http://` or `https://` is HTTP, `grpc://`
 or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
