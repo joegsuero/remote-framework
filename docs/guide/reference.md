@@ -5,7 +5,10 @@
 Set with `remote_framework.configure(...)`, read from a TOML file
 (`configure(FileSource("remote.toml"))`) or from the environment by their
 names (`configure(from_env=True)`); in a Django project, read from its
-`settings.py` instead. A misspelt name is an error naming the
+`settings.py` instead, by hand or with
+`remote_framework.django.load_settings("remote.toml", globals(), from_env=True)`.
+`REMOTE_SERVICES__<NAME>__<KEY>` in the environment changes one key of one
+destination. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 `REMOTE_SERVICES`, in lower case without the `REMOTE_MODEL_` prefix.
 
@@ -157,7 +160,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
-| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
+| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
@@ -168,7 +171,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
-| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)` |
+| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)`, `service_overrides_from_env(environ=None)` |
 | `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |

@@ -18,6 +18,17 @@ what they are.
 
 ### Fixed
 
+- **One destination's URL can come from the environment without repeating
+  the rest** (P-05, ADR-042). `REMOTE_SERVICES__<NAME>__<KEY>`
+  (`REMOTE_SERVICES__CATALOG__URL=https://...`) changes one key of a
+  destination already configured and keeps its credentials, its timeouts and
+  the other destinations; before, `REMOTE_SERVICES` from the environment
+  replaced the file's whole. An unknown destination or key refuses to start.
+  `REMOTE_MODEL_TIMEOUT` is now a float, so `1.5` in the environment is read.
+- **Django services read the same `remote.toml`** (P-04, ADR-042).
+  `remote_framework.django.load_settings("remote.toml", globals(),
+  from_env=True)` in `settings.py` loads the files and the environment, checked
+  as `configure()` checks them, where `configure()` refuses.
 - **An undo a hook could not run is no longer lost** (P-13, ADR-041). A
   serving hook records how to undo a step with `undo_later(name, **args)`
   before taking it, in the journal `REMOTE_MODEL_UNDO_JOURNAL`

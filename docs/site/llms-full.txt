@@ -1160,11 +1160,31 @@ configure(FileSource("remote.toml"), from_env=True)
 ```
 
 Later sources win: the file, then the environment, then keyword arguments.
-A setting is replaced whole, so a `REMOTE_SERVICES` in the environment
-replaces the file's. Where a secret goes, `{ env = "NAME" }` and
+A setting is replaced whole, so a `REMOTE_SERVICES` in the environment, as
+JSON, replaces the file's. To change one key of one destination, and keep
+the rest, name it in the variable: `REMOTE_SERVICES__CATALOG__URL=https://catalog.prod/api`
+moves `catalog` and leaves its key, its timeouts and every other destination
+as the file has them. The name is matched without regard to case, with `_`
+for `-` (`ORDER_API` for `order-api`); a destination the file does not have,
+or a key no section takes, refuses to start. Where a secret goes, `{ env = "NAME" }` and
 `{ file = "/path" }` are references, read the way `EnvSecret` and
 `FileSecret` are. TOML needs Python 3.11, or the `toml` extra before it.
 `remote doctor --config remote.toml --env` audits exactly what this reads.
+
+In Django, `configure()` refuses, because Django's settings are read first.
+Load the same file into `settings.py` instead, where the settings would be
+written:
+
+```python
+# settings.py
+from remote_framework.django import load_settings
+
+load_settings("remote.toml", globals(), from_env=True)
+```
+
+It takes one path or a list (later files win), reads the environment last
+with `from_env=True`, `REMOTE_SERVICES__<NAME>__<KEY>` included, and checks
+every name before setting any. Lines below the call win over it.
 
 **The URL picks the transport**: `http://` or `https://` is HTTP, `grpc://`
 or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
@@ -1970,7 +1990,12 @@ configure(FileSource("remote.toml"), from_env=True)   # the file, then the envir
 
 `from_env=True` reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (`REMOTE_SERVICES` too); keyword
-arguments win over both. Vault and AWS references are built in Python and
+arguments win over both. What changes between staging and production is
+usually where each service lives: `REMOTE_SERVICES__INVENTORY__URL` changes
+that one key and keeps the file's credentials and timeouts, so the
+deployments cannot drift apart on everything else. In Django,
+`load_settings("remote.toml", globals(), from_env=True)` in `settings.py`
+reads the same way. Vault and AWS references are built in Python and
 passed as keyword arguments. Any object with a `read()` returning
 `{setting name: value}` is a source too, for a store of your own.
 
@@ -2286,7 +2311,10 @@ A contract has its own rules for change, independent of the library's version:
 Set with `remote_framework.configure(...)`, read from a TOML file
 (`configure(FileSource("remote.toml"))`) or from the environment by their
 names (`configure(from_env=True)`); in a Django project, read from its
-`settings.py` instead. A misspelt name is an error naming the
+`settings.py` instead, by hand or with
+`remote_framework.django.load_settings("remote.toml", globals(), from_env=True)`.
+`REMOTE_SERVICES__<NAME>__<KEY>` in the environment changes one key of one
+destination. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 `REMOTE_SERVICES`, in lower case without the `REMOTE_MODEL_` prefix.
 
@@ -2438,7 +2466,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
-| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
+| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
@@ -2449,7 +2477,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
-| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)` |
+| `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)`, `service_overrides_from_env(environ=None)` |
 | `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |

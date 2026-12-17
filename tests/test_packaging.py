@@ -152,6 +152,9 @@ def _names_imported_for_type_checkers(path):
     tree = ast.parse(path.read_text(encoding='utf-8'))
     found = set()
     for node in tree.body:
+        # A function defined in the package itself is as visible as an import.
+        if isinstance(node, ast.FunctionDef) and not node.name.startswith('_'):
+            found.add(node.name)
         if (isinstance(node, ast.If) and isinstance(node.test, ast.Name)
                 and node.test.id == 'TYPE_CHECKING'):
             for statement in ast.walk(node):

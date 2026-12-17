@@ -269,7 +269,12 @@ configure(FileSource("remote.toml"), from_env=True)   # the file, then the envir
 
 `from_env=True` reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (`REMOTE_SERVICES` too); keyword
-arguments win over both. Vault and AWS references are built in Python and
+arguments win over both. What changes between staging and production is
+usually where each service lives: `REMOTE_SERVICES__INVENTORY__URL` changes
+that one key and keeps the file's credentials and timeouts, so the
+deployments cannot drift apart on everything else. In Django,
+`load_settings("remote.toml", globals(), from_env=True)` in `settings.py`
+reads the same way. Vault and AWS references are built in Python and
 passed as keyword arguments. Any object with a `read()` returning
 `{setting name: value}` is a source too, for a store of your own.
 

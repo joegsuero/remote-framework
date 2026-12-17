@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="761d86f00b3c7c260a7789a0e83b87103115708f8e8075d6ea0e1a2778caab51">
+<meta name="docs-source-digest" content="2a858fb7e5c487244b9e1f3ab003e3c7832b0819bc0605c7322896022ccf006d">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1867,11 +1867,28 @@ Django want: <code>remote.toml</code>, or <code>[tool.remote_framework]</code> i
 </code></pre></div>
 
 <p>Later sources win: the file, then the environment, then keyword arguments.
-A setting is replaced whole, so a <code>REMOTE_SERVICES</code> in the environment
-replaces the file&rsquo;s. Where a secret goes, <code>{ env = "NAME" }</code> and
+A setting is replaced whole, so a <code>REMOTE_SERVICES</code> in the environment, as
+JSON, replaces the file&rsquo;s. To change one key of one destination, and keep
+the rest, name it in the variable: <code>REMOTE_SERVICES__CATALOG__URL=https://catalog.prod/api</code>
+moves <code>catalog</code> and leaves its key, its timeouts and every other destination
+as the file has them. The name is matched without regard to case, with <code>_</code>
+for <code>-</code> (<code>ORDER_API</code> for <code>order-api</code>); a destination the file does not have,
+or a key no section takes, refuses to start. Where a secret goes, <code>{ env = "NAME" }</code> and
 <code>{ file = "/path" }</code> are references, read the way <code>EnvSecret</code> and
 <code>FileSecret</code> are. TOML needs Python 3.11, or the <code>toml</code> extra before it.
 <code>remote doctor --config remote.toml --env</code> audits exactly what this reads.</p>
+<p>In Django, <code>configure()</code> refuses, because Django&rsquo;s settings are read first.
+Load the same file into <code>settings.py</code> instead, where the settings would be
+written:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># settings.py</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.django</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_settings</span>
+
+<span class="n">load_settings</span><span class="p">(</span><span class="s2">"remote.toml"</span><span class="p">,</span> <span class="nb">globals</span><span class="p">(),</span> <span class="n">from_env</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</code></pre></div>
+
+<p>It takes one path or a list (later files win), reads the environment last
+with <code>from_env=True</code>, <code>REMOTE_SERVICES__&lt;NAME&gt;__&lt;KEY&gt;</code> included, and checks
+every name before setting any. Lines below the call win over it.</p>
 <p><strong>The URL picks the transport</strong>: <code>http://</code> or <code>https://</code> is HTTP, <code>grpc://</code>
 or <code>grpcs://</code> is gRPC. Nothing else in your code changes; gRPC needs the
 <code>grpc</code> extra and the contract&rsquo;s committed lock file.</p>
@@ -2745,7 +2762,12 @@ and let the environment override the rest:</p>
 
 <p><code>from_env=True</code> reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (<code>REMOTE_SERVICES</code> too); keyword
-arguments win over both. Vault and AWS references are built in Python and
+arguments win over both. What changes between staging and production is
+usually where each service lives: <code>REMOTE_SERVICES__INVENTORY__URL</code> changes
+that one key and keeps the file&rsquo;s credentials and timeouts, so the
+deployments cannot drift apart on everything else. In Django,
+<code>load_settings("remote.toml", globals(), from_env=True)</code> in <code>settings.py</code>
+reads the same way. Vault and AWS references are built in Python and
 passed as keyword arguments. Any object with a <code>read()</code> returning
 <code>{setting name: value}</code> is a source too, for a store of your own.</p>
 <p>A gRPC door is a separate port: start <code>grpc_server(...)</code> in its own process,
@@ -3153,7 +3175,10 @@ with confidence:</p>
 <p>Set with <code>remote_framework.configure(...)</code>, read from a TOML file
 (<code>configure(FileSource("remote.toml"))</code>) or from the environment by their
 names (<code>configure(from_env=True)</code>); in a Django project, read from its
-<code>settings.py</code> instead. A misspelt name is an error naming the
+<code>settings.py</code> instead, by hand or with
+<code>remote_framework.django.load_settings("remote.toml", globals(), from_env=True)</code>.
+<code>REMOTE_SERVICES__&lt;NAME&gt;__&lt;KEY&gt;</code> in the environment changes one key of one
+destination. A misspelt name is an error naming the
 closest real one; it is never ignored. Each can also be set per service in
 <code>REMOTE_SERVICES</code>, in lower case without the <code>REMOTE_MODEL_</code> prefix.</p>
 <!-- BEGIN settings: generated by docs/build.py from remote_framework/config.py; do not edit -->
@@ -3643,7 +3668,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.django</code></td>
-<td style="text-align: left;"><code>RemoteModel</code>, <code>RemoteManager</code>: the Django model (<code>django</code> extra). <code>remote_framework.models</code> still gives the model until 1.0, with a <code>DeprecationWarning</code></td>
+<td style="text-align: left;"><code>RemoteModel</code>, <code>RemoteManager</code>: the Django model (<code>django</code> extra). <code>load_settings(paths, namespace, from_env=False)</code>: TOML files and the environment into <code>settings.py</code>. <code>remote_framework.models</code> still gives the model until 1.0, with a <code>DeprecationWarning</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.pydantic</code></td>
@@ -3687,7 +3712,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.config</code></td>
-<td style="text-align: left;"><code>FileSource(path)</code>, <code>EnvironmentSource(environ=None)</code>, <code>MappingSource(mapping, label)</code>, <code>Source</code> (subclass it for a store of your own), <code>settings_from_env(environ=None)</code></td>
+<td style="text-align: left;"><code>FileSource(path)</code>, <code>EnvironmentSource(environ=None)</code>, <code>MappingSource(mapping, label)</code>, <code>Source</code> (subclass it for a store of your own), <code>settings_from_env(environ=None)</code>, <code>service_overrides_from_env(environ=None)</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.signing</code></td>
