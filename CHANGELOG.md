@@ -50,6 +50,31 @@ what they are.
   request's `user_id`, only when their signature covers them. The signer adds
   `X-Signature-Identity`, an HMAC bound to the nonce that verifiers on older
   versions ignore. `True` behaves as before.
+- **A secret sent to a service no longer comes back** (P-02, ADR-039).
+  `Field(write_only=True)` is accepted on create and as an action's parameter
+  and is in no answer: OpenAPI marks it `writeOnly` and leaves it out of the
+  record's `required`, the protobuf record and the Pydantic read model leave
+  it out, and `contract_diff` calls becoming write-only breaking. It cannot be
+  a primary key, read-only, filtered, searched, ordered or inside a `Message`.
+- **The idempotency fingerprint is keyed** (P-03, ADR-039). With
+  `REMOTE_MODEL_IDEMPOTENCY_SECRET` it is an HMAC-SHA256 of the body. Without
+  it, a body carrying a write-only value is served without being remembered,
+  with a warning in the log, so no unsalted hash of a password reaches Redis.
+  `remote doctor` notes a missing secret and warns about a weak one.
+- **`remote doctor` judges each service by its role** (P-07). A service that
+  only answers needs no `REMOTE_MODEL_BASE_URL`, outbound checks run only when
+  it calls out, `grpc://` and `grpcs://` are accepted, identical findings are
+  grouped, and reading no configuration at all is a warning.
+- **A hot row waits instead of failing** (P-15, ADR-039). An action that meets
+  an optimistic conflict waits a random, growing pause (5 ms doubling to
+  200 ms) before trying again, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES`
+  (now 20, was 3) and `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` (2 s), never past
+  the request's deadline. 20 concurrent orders on one product went from 16
+  conflicts to none.
+- **Another service's error is answered in the framework's own words** (P-18,
+  ADR-039). A downstream conflict or validation error no longer carries
+  internal service names to the caller; the chain is logged with the
+  correlation id. Field errors still pass through.
 - **A repeat of a write that failed and was compensated no longer confirms it
   with nothing behind it** (P-12, ADR-037). The guide showed a hook reserving
   with a key derived from the order; when the charge failed and the hook

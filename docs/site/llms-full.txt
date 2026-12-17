@@ -490,12 +490,16 @@ A field is an annotation, with a `Field(...)` for anything beyond its type.
 | `min_length=`, `pattern=` | For text, the same way |
 | `default=` | Used when a create leaves the field out. Makes it optional on create |
 | `read_only=True` | The server's to set; ignored in a write |
+| `write_only=True` | Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency |
 | `initial=` | Where a read-only field starts on create |
 | `ref="Customer"` / `ref="catalog.Product"` | Holds the key of another resource, of this service or another. It travels as the key, never as a nested record |
 | `deprecated="use price_net"` | The client warns once when it is used; `contract diff` refuses removing a field never deprecated |
 
 A field is **required on create** unless it is `Optional`, has a `default`,
-or is `read_only`. A plain class attribute is refused -- write
+or is `read_only`. A `write_only` field is missing from every answer, and a
+record the client reads back holds `None` in it; what the store keeps there
+is the server's own business, usually a hash written by a `create` hook
+(ADR-039). A plain class attribute is refused -- write
 `notes: Optional[str] = Field(default=None)`, not `= None` -- so a stray
 attribute is never taken for a default.
 
@@ -886,8 +890,12 @@ message)` when it also changes the record.
 
 **An action never loses a concurrent write.** The changes are written only if
 the record is still what the implementation saw; otherwise the read, decide,
-write cycle runs again, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3)
-times, before a 409. Two reservations of the last unit cannot both succeed.
+write cycle runs again, after a short random wait that grows each time, up
+to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (20) times and for at most
+`REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` (2 seconds), never past the request's
+deadline, before a 409. Two reservations of the last unit cannot both
+succeed, and fifty orders for one item at once all get through: the losers
+of each race no longer collide again at once.
 Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
@@ -992,6 +1000,25 @@ deadline and `REMOTE_MODEL_IDEMPOTENCY_WAIT` (10 seconds). If the first fails
 meanwhile, the repeat runs. If it is still running when the wait ends, the
 answer is `409` with `Retry-After: 1`, and the generated client asks again
 within its retry budget: a `409` with `Retry-After` is never a conflict.
+
+What ties a key to its body is kept beside the answer. Set
+`REMOTE_MODEL_IDEMPOTENCY_SECRET` (the same on every worker) and it is an
+HMAC under that secret; without it, a plain SHA-256 of the body, which
+whoever reads a shared store can test guesses against. So without the secret
+a request whose body carries a `write_only` field -- a password to
+`autenticar` -- is served but not remembered, and its repeat runs again;
+the log and `remote doctor` say so. Set the secret before the first keyed
+request: a repeat of a request kept before it was set is refused as
+another body (422). Answers never hold a write-only field.
+
+### Another service's error
+
+When a service this one calls fails inside a hook or an action, the caller
+gets this service's own answer -- 400 with the other's errors by field, 409,
+502, 503 or 504 -- in this service's words. What the other service said goes
+to this service's log, with the request's correlation id, and never into the
+answer: passed on hop by hop, it showed the public API every service behind
+it.
 
 ## Health
 
@@ -1628,7 +1655,7 @@ For **every service** that calls or serves a contract:
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live
-      in **Redis**: three settings. ([Shared stores](#shared-stores))
+      in **Redis**, with an idempotency secret: four settings. ([Shared stores](#shared-stores))
 - [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
       doctor` reports no `resilience.worst-case` warning you have not
       accepted. ([Resilience](#resilience))
@@ -1755,7 +1782,7 @@ Two things are remembered per process by default:
   a retry landing on another worker runs again.
 
 With one process this is fine. With gunicorn workers or replicas, share them
-in Redis: `pip install "remote-framework[redis]"`, then three settings.
+in Redis: `pip install "remote-framework[redis]"`, then four settings.
 
 ```python
 # settings.py, or settings_from_env() and the same names in the environment
@@ -1764,6 +1791,7 @@ from remote_framework.secret import EnvSecret
 REMOTE_MODEL_REDIS_URL = EnvSecret("REDIS_URL")     # rediss://:password@cache:6380/0
 REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.redis.RedisNonceStore"
 REMOTE_MODEL_IDEMPOTENCY_STORE = "remote_framework.redis.RedisIdempotencyStore"
+REMOTE_MODEL_IDEMPOTENCY_SECRET = EnvSecret("IDEMPOTENCY_SECRET")   # keys what is kept
 ```
 
 Every door reads them: `serve()`, `contract_router` and `signed()` in
@@ -1810,7 +1838,8 @@ two settings. Never over `LocMemCache`, which is per process too.
 | `REMOTE_MODEL_DEADLINE` | `None` | The budget an inbound request may use here. Set it at the edge |
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before calls fail fast with `CircuitOpen` |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request |
-| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | Re-runs of an action that lost a race before a 409 |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `20` | Re-runs of an action that lost a race before a 409, each after a random, growing wait |
+| `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` | `2.0` | Seconds those re-runs may take, never past the deadline |
 
 With the defaults, one call can take two minutes (4 attempts of 30 s, plus
 backoff). `remote doctor` prints that worst case; wrap request handling in a
@@ -1944,6 +1973,14 @@ configuration is built in code, `--app orders.app` imports the module that
 calls `configure()`, and `--app orders.app:create_app` also calls the app
 factory -- a Flask factory's `app.config` included. The report's `settings`
 line names every source it read.
+
+It audits what the configuration is for. A service that calls others
+through `REMOTE_SERVICES` sections, and no `REMOTE_MODEL_BASE_URL`, is
+audited section by section, `grpc://` and `grpcs://` URLs included, and a
+finding every section shares is said once, naming them all. A service that
+only answers -- signing keys and nothing to call -- gets no finding about
+calling out. And a run that read no configuration at all says so first, as a
+warning, rather than reporting a missing base URL.
 
 ## Deploying a contract change
 
@@ -2195,6 +2232,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use ``remote_framework.redis.RedisNonceStore`` there. Every door reads it. |
 | `REMOTE_MODEL_IDEMPOTENCY_STORE` | `None` | Dotted path to the store a door's ``idempotency=True`` keeps answers in. The default is per-process, which behind several workers runs a retried write again; use ``remote_framework.redis.RedisIdempotencyStore`` there. |
 | `REMOTE_MODEL_IDEMPOTENCY_WAIT` | `10.0` | Seconds a repeat of a write waits for the request still running under its ``Idempotency-Key``, never past its own deadline, before answering 409 with ``Retry-After`` (ADR-037). 0 answers at once. |
+| `REMOTE_MODEL_IDEMPOTENCY_SECRET` | `None` | Key of the fingerprint that ties an ``Idempotency-Key`` to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value (ADR-039). A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it. |
 | `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |
 | `REMOTE_MODEL_REDACTED_QUERY_PARAMS` | `None` | Query parameters, beyond the built-in ones (``token``, ``api_key``, ``signature``, ``sig``, ``code`` ...), whose values are masked wherever the library logs a URL or puts one in an exception. |
 | `REMOTE_MODEL_REDIS_URL` | `None` | The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or ``unix://``. It usually carries a password, so prefer a secret reference. |
@@ -2209,7 +2247,8 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Off by default: `X-User-Id: 1` is an impersonation primitive for any service that trusts it unverified. `True` believes anyone who reaches the service: only behind a gateway or mesh that strips and re-sets it. A list of callers (`['gateway']`) believes only those, for requests they signed with the identity headers inside (P-14, ADR-038). |
 | `REMOTE_MODEL_BACKEND_CACHE_SIZE` | `32` | Differently-configured backends one model keeps alive at once. Each owns a connection pool, so this bounds a real resource. |
 | `REMOTE_MODEL_DEADLINE` | `None` | Budget in seconds for a whole inbound request, installed by ``RemoteDeadlineMiddleware``. None = no deadline unless the caller sets one. Doubles as the ceiling for an inbound deadline header: an upstream service can shrink this service's budget, never inflate it. |
-| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `20` | How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). Each run waits a random, growing moment first (P-15). |
+| `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` | `2.0` | Seconds a server keeps running again an action that keeps losing races for one record, before answering 409; never past the request's deadline (P-15). |
 | `REMOTE_MODEL_DEADLINE_HEADER` | `'X-Request-Deadline-Ms'` | Header carrying the remaining budget, in integer milliseconds. |
 | `REMOTE_MODEL_PROPAGATE_DEADLINE` | `True` | Send the remaining budget to the callee. Turn it off for services that reject unknown headers. |
 | `REMOTE_MODEL_CIRCUIT_BREAKER` | `True` | Stop calling a service that keeps failing, instead of paying the full timeout on every request while it is down. |

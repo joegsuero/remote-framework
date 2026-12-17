@@ -518,6 +518,11 @@ class FieldSpec:
     #: field's role implies" -- read-only for the primary key, whose identity
     #: the server assigns unless the contract says otherwise (ADR-011).
     read_only: bool | None = None
+    #: Taken on a write, never answered: a password, a token. No answer, no
+    #: kept idempotent answer and no filter ever carries it back, and an
+    #: idempotency fingerprint of a body that holds one is keyed with the
+    #: service's secret or not kept at all (ADR-039).
+    write_only: bool = False
     #: What a create that omits the field stores, or :data:`NO_DEFAULT`.
     default: Any = NO_DEFAULT
     #: The only values the field may hold, when it is an enumeration
@@ -613,7 +618,9 @@ class FieldSpec:
         problems += _flag_problems(name, nullable=self.nullable, pk=self.pk,
                                    searchable=self.searchable,
                                    orderable=self.orderable,
-                                   read_only=self.read_only, many=self.many)
+                                   read_only=self.read_only, many=self.many,
+                                   write_only=self.write_only)
+        problems += self._write_only_problems()
 
         if isinstance(self.type, MessageSpec):
             return problems + self._message_problems()
@@ -658,6 +665,25 @@ class FieldSpec:
             problems += self._choice_constraint_problems()
             problems += self._default_problems(type_name)
             problems += self._initial_problems(type_name)
+        return problems
+
+    def _write_only_problems(self) -> list[str]:
+        """What a field nobody reads back cannot also be (ADR-039)."""
+        if self.write_only is not True:
+            return []
+        name = self.name
+        problems: list[str] = []
+        if self.pk is True:
+            problems.append(f"{name}: a primary key is how a record is named back to "
+                            f"its client, so it cannot be write-only")
+        if self.read_only is True:
+            problems.append(f"{name}: read-only and write-only at once is a field no "
+                            f"write carries and no answer shows")
+        if (_is_collection(self.lookups) and self.lookups) or self.searchable is True \
+                or self.orderable is True:
+            problems.append(f"{name}: a write-only field can be neither filtered, "
+                            f"searched nor ordered by: each answer would tell its "
+                            f"value apart, one guess at a time")
         return problems
 
     def _message_problems(self) -> list[str]:
@@ -995,6 +1021,9 @@ def _message_field_problems(fields: Sequence[FieldSpec]) -> list[str]:
         if field.has_initial:
             problems.append(f"{field.name}: initial= is for a read-only field of a "
                             f"resource")
+        if field.write_only:
+            problems.append(f"{field.name}: a message is answered whole; make the "
+                            f"field that holds it write-only instead")
     names = [f.name for f in fields]
     problems += [f"field {n!r} is declared more than once"
                  for n in sorted({n for n in names if names.count(n) > 1})]
@@ -1421,17 +1450,23 @@ class Field:
     ``filterable=True`` allows ``exact`` and ``in``; any other lookup has to be
     named. Everything is keyword-only, so a misspelt option is a ``TypeError``
     on the line that has it rather than a capability quietly left off.
+
+    ``write_only=True`` is the opposite of ``read_only``: a write carries it,
+    and no answer ever does -- a password a create takes, hashed by its hook::
+
+        clave: str = Field(write_only=True, min_length=12)
     """
 
     __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length',
                  'read_only', 'default', 'ref', 'deprecated', 'ge', 'gt', 'le',
-                 'lt', 'min_length', 'pattern', 'initial')
+                 'lt', 'min_length', 'pattern', 'initial', 'write_only')
 
     _DEFAULTS = {'pk': False, 'filterable': False, 'searchable': False,
                  'orderable': False, 'max_length': None, 'read_only': None,
                  'default': NO_DEFAULT, 'ref': None, 'deprecated': None,
                  'ge': None, 'gt': None, 'le': None, 'lt': None,
-                 'min_length': None, 'pattern': None, 'initial': NO_DEFAULT}
+                 'min_length': None, 'pattern': None, 'initial': NO_DEFAULT,
+                 'write_only': False}
 
     def __init__(self, *, pk: bool = False, filterable: bool | Sequence[str] = False,
                  searchable: bool = False, orderable: bool = False,
@@ -1440,7 +1475,8 @@ class Field:
                  deprecated: str | None = None, ge: _Bound | None = None,
                  gt: _Bound | None = None, le: _Bound | None = None,
                  lt: _Bound | None = None, min_length: int | None = None,
-                 pattern: str | None = None, initial: Any = NO_DEFAULT) -> None:
+                 pattern: str | None = None, initial: Any = NO_DEFAULT,
+                 write_only: bool = False) -> None:
         # Stored as written and validated with the type, which is not known
         # until the resource that holds this field is complete.
         self.pk = pk
@@ -1456,6 +1492,7 @@ class Field:
         self.min_length = min_length
         self.pattern = pattern
         self.initial = initial
+        self.write_only = write_only
 
     def _given(self) -> set[str]:
         """The options this declaration sets, away from their defaults."""
@@ -1838,7 +1875,8 @@ def _field_from_declaration(cls: type, name: str, annotation: object,
                          ref=declared.ref, deprecated=declared.deprecated,
                          ge=declared.ge, gt=declared.gt, le=declared.le,
                          lt=declared.lt, min_length=declared.min_length,
-                         pattern=declared.pattern, initial=declared.initial)
+                         pattern=declared.pattern, initial=declared.initial,
+                         write_only=declared.write_only)
     except ContractError as error:
         return None, cast('list[str]', list(error.problems)) + problems
     if problems:

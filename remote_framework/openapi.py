@@ -196,10 +196,14 @@ def _value_schema(field: FieldSpec, nullable: bool | None = None) -> dict[str, A
     if nullable is None:
         nullable = field.nullable
     schema = _item_schema(field)
-    deprecation: dict[str, Any] = {} if field.deprecated is None else {
+    marks: dict[str, Any] = {} if field.deprecated is None else {
         # `deprecated` is what OpenAPI tools show; the reason, which they
         # have nowhere to put, travels beside it.
         'deprecated': True, 'x-remote-deprecated': field.deprecated}
+    if field.write_only:
+        # Taken on writes, never in an answer: OpenAPI's own word for it
+        # (ADR-039), on every schema the field appears in.
+        marks['writeOnly'] = True
     if field.message is not None:
         # A reference has no `type` to add "null" to: a nullable one is
         # either the message or null.
@@ -207,7 +211,7 @@ def _value_schema(field: FieldSpec, nullable: bool | None = None) -> dict[str, A
             schema = {'type': ['array', 'null'] if nullable else 'array', 'items': schema}
         elif nullable:
             schema = {'anyOf': [schema, {'type': 'null'}]}
-        return {**schema, **deprecation}
+        return {**schema, **marks}
     if field.many:
         schema = {'type': 'array', 'items': schema}
     elif nullable and field.choices:
@@ -216,7 +220,7 @@ def _value_schema(field: FieldSpec, nullable: bool | None = None) -> dict[str, A
         schema['enum'] = schema['enum'] + [None]
     if nullable:
         schema['type'] = [schema['type'], 'null']
-    schema.update(deprecation)
+    schema.update(marks)
     return schema
 
 
@@ -283,11 +287,12 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
         resource.name: {
             'type': 'object',
             'properties': properties,
-            # Every declared field is in every answer; a nullable one may be
-            # null, not absent. Extra properties are allowed on purpose: a
+            # Every declared field is in every answer but a write-only one; a
+            # nullable one may be null, not absent. Extra properties are allowed on purpose: a
             # field added to the contract is a compatible change only if an
             # old client does not reject the answer that carries it.
-            'required': [field.name for field in resource.fields],
+            'required': [field.name for field in resource.fields
+                         if not field.write_only],
             # Also implied by the item path, but a resource offering neither
             # get, update nor delete has no item path, and its identity would
             # otherwise not survive an export and import.
@@ -929,10 +934,12 @@ class _Reader:
                 f"{where}: x-remote-primary-key has to name one of its "
                 f"properties, and names {pk!r}")
         required = schema.get('required', [])
-        if not isinstance(required, list) or set(required) != set(properties):
+        answered = {key for key, value in properties.items()
+                    if not (isinstance(value, dict) and value.get('writeOnly') is True)}
+        if not isinstance(required, list) or set(required) != answered:
             self.problems.append(
-                f"{where}: every property has to be required, since every "
-                f"declared field is in every answer")
+                f"{where}: every property has to be required but a writeOnly one, "
+                f"since every declared field is in every answer but a write-only one")
 
         update = operations.get('update', [])
         if len(update) == 1:
@@ -1064,6 +1071,7 @@ class _Reader:
                 return FieldSpec(
                     name=name, type=message, nullable=nullable, many=many,
                     read_only=(schema.get('readOnly') is True if self.binding >= 2 else None),
+                    write_only=schema.get('writeOnly') is True,
                     default=default, deprecated=schema.get('x-remote-deprecated'))
             except ContractError as error:
                 self.problems += [f'{where}: {problem}' for problem in error.problems]
@@ -1129,7 +1137,7 @@ class _Reader:
                 default=default, choices=choices, many=many,
                 ref=item.get('x-remote-ref'), deprecated=schema.get('x-remote-deprecated'),
                 min_length=item.get('minLength'), pattern=item.get('pattern'),
-                initial=initial, **bounds)
+                initial=initial, write_only=schema.get('writeOnly') is True, **bounds)
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None

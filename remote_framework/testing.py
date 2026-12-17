@@ -463,7 +463,9 @@ def _seed_problems(resource: ResourceSpec, records: Iterable[object]) -> builtin
             continue
         for field in resource.fields:
             if field.name not in record:
-                if not field.nullable:
+                # What a write-only field stores is the app's own business,
+                # a password's hash, and a seed may leave it out (ADR-039).
+                if not field.nullable and not field.write_only:
                     start = (field.initial if field.has_initial else
                              field.default if field.has_default else None)
                     hint = f' (a create would store {start!r})' if start is not None else ''

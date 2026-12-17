@@ -17,7 +17,7 @@ For **every service** that calls or serves a contract:
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live
-      in **Redis**: three settings. ([Shared stores](#shared-stores))
+      in **Redis**, with an idempotency secret: four settings. ([Shared stores](#shared-stores))
 - [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
       doctor` reports no `resilience.worst-case` warning you have not
       accepted. ([Resilience](#resilience))
@@ -144,7 +144,7 @@ Two things are remembered per process by default:
   a retry landing on another worker runs again.
 
 With one process this is fine. With gunicorn workers or replicas, share them
-in Redis: `pip install "remote-framework[redis]"`, then three settings.
+in Redis: `pip install "remote-framework[redis]"`, then four settings.
 
 ```python
 # settings.py, or settings_from_env() and the same names in the environment
@@ -153,6 +153,7 @@ from remote_framework.secret import EnvSecret
 REMOTE_MODEL_REDIS_URL = EnvSecret("REDIS_URL")     # rediss://:password@cache:6380/0
 REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.redis.RedisNonceStore"
 REMOTE_MODEL_IDEMPOTENCY_STORE = "remote_framework.redis.RedisIdempotencyStore"
+REMOTE_MODEL_IDEMPOTENCY_SECRET = EnvSecret("IDEMPOTENCY_SECRET")   # keys what is kept
 ```
 
 Every door reads them: `serve()`, `contract_router` and `signed()` in
@@ -199,7 +200,8 @@ two settings. Never over `LocMemCache`, which is per process too.
 | `REMOTE_MODEL_DEADLINE` | `None` | The budget an inbound request may use here. Set it at the edge |
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before calls fail fast with `CircuitOpen` |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request |
-| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | Re-runs of an action that lost a race before a 409 |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `20` | Re-runs of an action that lost a race before a 409, each after a random, growing wait |
+| `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` | `2.0` | Seconds those re-runs may take, never past the deadline |
 
 With the defaults, one call can take two minutes (4 attempts of 30 s, plus
 backoff). `remote doctor` prints that worst case; wrap request handling in a
@@ -333,6 +335,14 @@ configuration is built in code, `--app orders.app` imports the module that
 calls `configure()`, and `--app orders.app:create_app` also calls the app
 factory -- a Flask factory's `app.config` included. The report's `settings`
 line names every source it read.
+
+It audits what the configuration is for. A service that calls others
+through `REMOTE_SERVICES` sections, and no `REMOTE_MODEL_BASE_URL`, is
+audited section by section, `grpc://` and `grpcs://` URLs included, and a
+finding every section shares is said once, naming them all. A service that
+only answers -- signing keys and nothing to call -- gets no finding about
+calling out. And a run that read no configuration at all says so first, as a
+warning, rather than reporting a missing base URL.
 
 ## Deploying a contract change
 

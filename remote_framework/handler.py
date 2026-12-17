@@ -25,10 +25,12 @@ import datetime
 import decimal
 import enum
 import hashlib
+import hmac
 import inspect
 import itertools
 import json
 import logging
+import random
 import threading
 import time
 import uuid
@@ -38,7 +40,7 @@ from typing import TYPE_CHECKING, Any, TypeVar
 from .binding.rest import Query, parse_value
 from .context import current_caller
 from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of
-from .deadlines import compensating
+from .deadlines import compensating, remaining_time
 from .exceptions import ConfigurationError
 from .wire import record_problems, value_problem
 
@@ -486,6 +488,11 @@ def _dependencies() -> Iterator[None]:
     may retry later; anything else (it refused this service's credentials,
     or answered 404 to something the hook did not handle) a 502, since it is
     not the caller's doing.
+
+    What the other service said stays in this service's log, under the
+    request's correlation id, and never in the answer: chained hop by hop,
+    it spelled the whole topology out to the public API (P-18). Errors by
+    field are the exception, since they name what the caller sent.
     """
     from .deadlines import DeadlineExceeded
     from .exceptions import (
@@ -500,24 +507,40 @@ def _dependencies() -> Iterator[None]:
     try:
         yield
     except RemoteValidationError as error:
+        _log_dependency(error)
         errors = error.error_dict
         if not isinstance(errors, dict) or not errors:
-            errors = {'non_field_errors': [str(error)]}
+            errors = {'non_field_errors': ['a service this one depends on refused '
+                                           'the values of this request']}
         raise InvalidInput({str(k): (v if isinstance(v, list) else [str(v)])
                             for k, v in errors.items()}) from error
     except RemoteConflict as error:
-        conflict = Conflict(str(error))
+        _log_dependency(error)
+        conflict = Conflict('a service this one depends on answered that what it '
+                            'holds changed or conflicts with this request; nothing '
+                            'was written. Retry it.')
         conflict.downstream = True
         raise conflict from error
     except (RemoteTimeout, DeadlineExceeded) as error:
+        _log_dependency(error)
         raise DependencyFailed(504, f'a service this one depends on did not answer in '
                                     f'time: {type(error).__name__}') from error
     except (RemoteConnectionError, RemoteServerError, CircuitOpen) as error:
+        _log_dependency(error)
         raise DependencyFailed(503, f'a service this one depends on is unavailable: '
                                     f'{type(error).__name__}') from error
     except RemoteAPIError as error:
+        _log_dependency(error)
         raise DependencyFailed(502, f'a service this one depends on refused the request: '
                                     f'{type(error).__name__}') from error
+
+
+def _log_dependency(error: BaseException) -> None:
+    """What another service said, for whoever reads this service's log (P-18)."""
+    from .context import current_context
+    logger.warning('a service this one depends on failed the request '
+                   '(correlation id %s): %s: %s',
+                   current_context().correlation_id or '-', type(error).__name__, error)
 
 
 def _updates_conditionally(store: Store) -> bool:
@@ -549,6 +572,29 @@ class Page:
         return self.limit > 0 and self.offset > 0
 
 
+#: Runs again of an action that lost a race, at most (ADR-024, P-15).
+DEFAULT_CONFLICT_RETRIES = 20
+#: Seconds an action that keeps losing races keeps trying (P-15).
+DEFAULT_CONFLICT_PATIENCE = 2.0
+#: The first wait after a conflict, and the longest, in seconds: each wait is
+#: a random time up to twice the one before, never past the longest.
+CONFLICT_PAUSE = (0.005, 0.2)
+
+#: Replaced by tests that do not want to wait.
+_sleep = time.sleep
+
+
+def _conflict_pause(attempt: int) -> float:
+    """How long to wait after the ``attempt``-th conflict: random, growing."""
+    first, longest = CONFLICT_PAUSE
+    return random.uniform(0, min(longest, first * 2 ** attempt))
+
+
+def _write_only(fields: Iterable[FieldSpec]) -> tuple[str, ...]:
+    """The names of the fields no answer carries (ADR-039)."""
+    return tuple(field.name for field in fields if field.write_only)
+
+
 class ResourceHandler:
     """Serve one resource of a contract over a :class:`Store`.
 
@@ -565,10 +611,19 @@ class ResourceHandler:
     #: the caller gets the 409. ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES``.
     conflict_retries: int | None = None
 
+    #: How long, in seconds, an action keeps running again after conflicts
+    #: before the caller gets the 409, never past the request's deadline
+    #: (P-15). ``REMOTE_MODEL_ACTION_CONFLICT_PATIENCE``.
+    conflict_patience: float | None = None
+
     #: How long, in seconds, a repeat waits for the request that holds its
     #: ``Idempotency-Key`` before answering 409 (ADR-037), never longer than
     #: the request's own deadline. ``REMOTE_MODEL_IDEMPOTENCY_WAIT``.
     idempotency_wait: float | None = None
+
+    #: The key of the fingerprint that ties an ``Idempotency-Key`` to its
+    #: body (ADR-039). ``REMOTE_MODEL_IDEMPOTENCY_SECRET``.
+    idempotency_secret: str | bytes | None = None
 
     def __init__(self, resource: ResourceSpec, store: Store,
                  actions: Mapping[str, Callable[..., Any]] | None = None,
@@ -668,7 +723,8 @@ class ResourceHandler:
         """
         self._authorize('create')
         return self._once(idempotency_key, caller, 'create', body,
-                          lambda: self._create(body))
+                          lambda: self._create(body),
+                          secret=_write_only(self.resource.fields))
 
     def _create(self, body: Any) -> dict[str, Any]:
         values = self._in(body, creating=True, partial=False, pk=None)
@@ -735,7 +791,8 @@ class ResourceHandler:
         self._authorize(spec)
         pk = self._pk(pk_text)
         return self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
-                          lambda: self._act(spec, pk, name, body))
+                          lambda: self._act(spec, pk, name, body),
+                          secret=_write_only(spec.params))
 
     def _act(self, spec: ActionSpec, pk: Any, name: str, body: Any) -> Any:
         params: dict[str, Any] = {}
@@ -785,7 +842,7 @@ class ResourceHandler:
         return wire
 
     def _once(self, key: str | None, caller: str | None, what: str, body: Any,
-              run: Callable[[], _T]) -> _T:
+              run: Callable[[], _T], secret: Sequence[str] = ()) -> _T:
         """``run()`` once per ``Idempotency-Key``; a repeat gets its answer (ADR-028).
 
         The key is scoped by resource, operation, record and caller, so one
@@ -794,6 +851,12 @@ class ResourceHandler:
         than answered with something the client did not ask for. Only an
         answer is kept: a request that fails releases the key, and its
         repeat runs again, as a request that never arrived would.
+
+        The body's fingerprint is an HMAC under the service's idempotency
+        secret, when it has one; without one, a body that carries a value of a
+        write-only field (``secret``) is served without being remembered, as
+        a plain hash of a password in a shared store is a dictionary attack
+        away from the password itself (ADR-039).
         """
         if key is None or self.idempotency is None:
             with _attempt():
@@ -807,8 +870,15 @@ class ResourceHandler:
         scoped = hashlib.sha256('\x1f'.join(
             (self.resource.name, what, '' if caller is None else str(caller), key)
         ).encode()).hexdigest()
-        fingerprint = hashlib.sha256(json.dumps(
-            body, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()
+        fingerprint = self._fingerprint(body, secret)
+        if fingerprint is None:
+            logger.warning('%s: an Idempotency-Key request carries %s, which is '
+                           'write-only, and REMOTE_MODEL_IDEMPOTENCY_SECRET is not set, so '
+                           'it is served without being remembered and a repeat runs '
+                           'again. Set the secret to keep it (ADR-039)',
+                           self.resource.name, ', '.join(secret))
+            with _attempt():
+                return run()
         state, answer = self.idempotency.begin(scoped, fingerprint)
         if state == 'running':
             state, answer = self._await_answer(scoped, fingerprint)
@@ -836,6 +906,26 @@ class ResourceHandler:
                              'be kept; a repeat after its lease runs again',
                              self.resource.name)
         return result
+
+    def _fingerprint(self, body: Any, secret: Sequence[str]) -> str | None:
+        """What ties a key to its body, or ``None`` when it may not be kept."""
+        canonical = json.dumps(body, sort_keys=True, default=str,
+                               separators=(',', ':')).encode()
+        key = self._idempotency_secret()
+        if key:
+            return hmac.new(key, canonical, hashlib.sha256).hexdigest()
+        if isinstance(body, dict) and any(body.get(name) is not None for name in secret):
+            return None
+        return hashlib.sha256(canonical).hexdigest()
+
+    def _idempotency_secret(self) -> bytes | None:
+        key = self.idempotency_secret
+        if key is None:
+            from .config import SETTINGS
+            key = SETTINGS.get_value('REMOTE_MODEL_IDEMPOTENCY_SECRET')
+        if not key:
+            return None
+        return key if isinstance(key, bytes) else str(key).encode()
 
     def _await_answer(self, scoped: str, fingerprint: str) -> tuple[str, Any]:
         """Wait for the request that holds ``scoped`` to answer (ADR-037, P-10).
@@ -882,6 +972,8 @@ class ResourceHandler:
         """Read, ``decide(record, write)``, and write only if nothing changed in
         between; on a conflict, all of it again (ADR-024). The written record."""
         retries = self._conflict_retries()
+        patience = self._conflict_patience()
+        started = time.monotonic()
         for attempt in itertools.count():
             record = self.store.get(pk)
             if record is None:
@@ -898,11 +990,19 @@ class ResourceHandler:
             except Conflict as conflict:
                 if getattr(conflict, 'downstream', False):
                     raise           # another service's 409, not this record's
-                if attempt >= retries:
+                # A wait before the next run, random and growing: twenty
+                # requests on one row that all retry at once collide again,
+                # and the same few lose every round (P-15).
+                pause = _conflict_pause(attempt)
+                spent = time.monotonic() - started
+                left = remaining_time()
+                if attempt >= retries or spent + pause > patience \
+                        or (left is not None and pause >= left):
                     raise Conflict(
                         f'{self.resource.name} {pk}: the record kept changing while '
-                        f'{what} ran ({attempt + 1} attempts); nothing was written. '
-                        f'Retry it.')
+                        f'{what} ran ({attempt + 1} attempts in {spent:.2f}s); nothing '
+                        f'was written. Retry it.')
+                _sleep(pause)
 
     def _seen(self, record: Mapping[str, Any]) -> dict[str, Any]:
         # Every scalar field the implementation was shown, not only the ones it
@@ -915,7 +1015,15 @@ class ResourceHandler:
         if self.conflict_retries is not None:
             return self.conflict_retries
         from .config import SETTINGS
-        return max(0, int(SETTINGS.get_value('REMOTE_MODEL_ACTION_CONFLICT_RETRIES', 3)))
+        return max(0, int(SETTINGS.get_value('REMOTE_MODEL_ACTION_CONFLICT_RETRIES',
+                                             DEFAULT_CONFLICT_RETRIES)))
+
+    def _conflict_patience(self) -> float:
+        if self.conflict_patience is not None:
+            return max(0.0, float(self.conflict_patience))
+        from .config import SETTINGS
+        return max(0.0, float(SETTINGS.get_value('REMOTE_MODEL_ACTION_CONFLICT_PATIENCE',
+                                                 DEFAULT_CONFLICT_PATIENCE)))
 
     def _params(self, spec: ActionSpec, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict):
@@ -1013,8 +1121,9 @@ class ResourceHandler:
 
     def _out(self, record: Mapping[str, Any]) -> dict[str, Any]:
         """A stored record as it goes on the wire, or ContractViolation."""
+        # A write-only field is stored and never answered (ADR-039).
         wire = {spec.name: to_wire(spec, record.get(spec.name))
-                for spec in self.resource.fields}
+                for spec in self.resource.fields if not spec.write_only}
         problems = record_problems(self.resource, wire)
         if problems:
             logger.error('%s %r breaks the contract, so it was not sent: %s',

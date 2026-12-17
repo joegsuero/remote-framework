@@ -117,12 +117,16 @@ A field is an annotation, with a `Field(...)` for anything beyond its type.
 | `min_length=`, `pattern=` | For text, the same way |
 | `default=` | Used when a create leaves the field out. Makes it optional on create |
 | `read_only=True` | The server's to set; ignored in a write |
+| `write_only=True` | Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency |
 | `initial=` | Where a read-only field starts on create |
 | `ref="Customer"` / `ref="catalog.Product"` | Holds the key of another resource, of this service or another. It travels as the key, never as a nested record |
 | `deprecated="use price_net"` | The client warns once when it is used; `contract diff` refuses removing a field never deprecated |
 
 A field is **required on create** unless it is `Optional`, has a `default`,
-or is `read_only`. A plain class attribute is refused -- write
+or is `read_only`. A `write_only` field is missing from every answer, and a
+record the client reads back holds `None` in it; what the store keeps there
+is the server's own business, usually a hash written by a `create` hook
+(ADR-039). A plain class attribute is refused -- write
 `notes: Optional[str] = Field(default=None)`, not `= None` -- so a stray
 attribute is never taken for a default.
 

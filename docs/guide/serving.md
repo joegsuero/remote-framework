@@ -275,8 +275,12 @@ message)` when it also changes the record.
 
 **An action never loses a concurrent write.** The changes are written only if
 the record is still what the implementation saw; otherwise the read, decide,
-write cycle runs again, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3)
-times, before a 409. Two reservations of the last unit cannot both succeed.
+write cycle runs again, after a short random wait that grows each time, up
+to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (20) times and for at most
+`REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` (2 seconds), never past the request's
+deadline, before a 409. Two reservations of the last unit cannot both
+succeed, and fifty orders for one item at once all get through: the losers
+of each race no longer collide again at once.
 Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
@@ -381,6 +385,25 @@ deadline and `REMOTE_MODEL_IDEMPOTENCY_WAIT` (10 seconds). If the first fails
 meanwhile, the repeat runs. If it is still running when the wait ends, the
 answer is `409` with `Retry-After: 1`, and the generated client asks again
 within its retry budget: a `409` with `Retry-After` is never a conflict.
+
+What ties a key to its body is kept beside the answer. Set
+`REMOTE_MODEL_IDEMPOTENCY_SECRET` (the same on every worker) and it is an
+HMAC under that secret; without it, a plain SHA-256 of the body, which
+whoever reads a shared store can test guesses against. So without the secret
+a request whose body carries a `write_only` field -- a password to
+`autenticar` -- is served but not remembered, and its repeat runs again;
+the log and `remote doctor` say so. Set the secret before the first keyed
+request: a repeat of a request kept before it was set is refused as
+another body (422). Answers never hold a write-only field.
+
+### Another service's error
+
+When a service this one calls fails inside a hook or an action, the caller
+gets this service's own answer -- 400 with the other's errors by field, 409,
+502, 503 or 504 -- in this service's words. What the other service said goes
+to this service's log, with the request's correlation id, and never into the
+answer: passed on hop by hop, it showed the public API every service behind
+it.
 
 ## Health
 

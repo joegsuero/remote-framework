@@ -107,6 +107,13 @@ class RemoteSettings:
     #: its ``Idempotency-Key``, never past its own deadline, before answering
     #: 409 with ``Retry-After`` (ADR-037). 0 answers at once.
     REMOTE_MODEL_IDEMPOTENCY_WAIT: float = 10.0
+    #: Key of the fingerprint that ties an ``Idempotency-Key`` to its body:
+    #: an HMAC with it, where without it the fingerprint is a plain SHA-256
+    #: of the body, which a dictionary attack against the store reverses for a
+    #: short value (ADR-039). A body that carries a write-only field (a
+    #: password) is not remembered at all without it. Every worker of the
+    #: service shares one; a secret reference is the usual way to give it.
+    REMOTE_MODEL_IDEMPOTENCY_SECRET: t.Optional[str] = None
     #: Seconds the code that undoes a failed write gets, from the moment it
     #: starts, whatever was left of the request's deadline: a serving hook's
     #: code after its ``yield`` when the write fails, and any block under
@@ -150,8 +157,13 @@ class RemoteSettings:
     #: service can shrink this service's budget, never inflate it.
     REMOTE_MODEL_DEADLINE: t.Optional[float] = None
     #: How many times a server runs an action again when the record changed
-    #: between reading and writing it, before answering 409 (ADR-024).
-    REMOTE_MODEL_ACTION_CONFLICT_RETRIES: int = 3
+    #: between reading and writing it, before answering 409 (ADR-024). Each
+    #: run waits a random, growing moment first (P-15).
+    REMOTE_MODEL_ACTION_CONFLICT_RETRIES: int = 20
+    #: Seconds a server keeps running again an action that keeps losing races
+    #: for one record, before answering 409; never past the request's
+    #: deadline (P-15).
+    REMOTE_MODEL_ACTION_CONFLICT_PATIENCE: float = 2.0
     #: Header carrying the remaining budget, in integer milliseconds.
     REMOTE_MODEL_DEADLINE_HEADER: str = 'X-Request-Deadline-Ms'
     #: Send the remaining budget to the callee. Turn it off for services that
@@ -550,6 +562,7 @@ SECRET_SETTINGS = (
     'REMOTE_MODEL_BASIC_PASSWORD',
     'REMOTE_MODEL_JWT_SECRET_KEY',
     'REMOTE_MODEL_OAUTH_CLIENT_SECRET',
+    'REMOTE_MODEL_IDEMPOTENCY_SECRET',
 )
 
 #: Keys of REMOTE_MODEL_AUTH_CONFIG that are credentials, not options.

@@ -29,13 +29,20 @@ def record_problems(resource: ResourceSpec, record: object) -> list[str]:
     """Why ``record`` breaks ``resource``'s contract; empty when it does not.
 
     Fields the contract does not declare are not checked: the answer is open
-    to fields added later (ADR-005, rule 5).
+    to fields added later (ADR-005, rule 5). A write-only field is the one
+    declared field an answer leaves out (ADR-039).
     """
     if not isinstance(record, dict):
         return ['the record is not a JSON object']
 
     problems: list[str] = []
     for field in resource.fields:
+        if field.write_only:
+            # Taken on writes and never answered (ADR-039): one in an answer is
+            # a secret on its way out, not a value to check.
+            if field.name in record:
+                problems.append(f'{field.name}: write-only, and no answer carries it')
+            continue
         if field.name not in record:
             problems.append(f'{field.name}: missing, and every declared field '
                             f'is in every answer')
