@@ -271,3 +271,31 @@ class TestWhoMayCall:
                                 headers=[('X-User-Id', 'tienda')])
 
         assert status == 401
+
+
+class TestAKeyStillInUse:
+    @override_settings(REMOTE_MODEL_IDEMPOTENCY_WAIT=0)
+    def test_the_409_says_when_to_ask_again(self):
+        # Retry-After is what tells the client this 409 is not a conflict
+        # (ADR-037, HALLAZGOS_PRODUCCION P-10).
+        import threading
+        entered, release = threading.Event(), threading.Event()
+
+        def slow(values):
+            entered.set()
+            release.wait(5)
+            return values
+        application = app(hooks={'Pieza': {'create': slow}})
+        key = [('Idempotency-Key', 'k')]
+        first = threading.Thread(target=call, args=(application, 'POST', '/v1/piezas/',
+                                                    {'nombre': 'tuerca'}), kwargs={'headers': key})
+        first.start()
+        entered.wait(5)
+        try:
+            status, body, headers = call(application, 'POST', '/v1/piezas/',
+                                         {'nombre': 'tuerca'}, headers=key)
+        finally:
+            release.set()
+            first.join(5)
+        assert status == 409 and headers['Retry-After'] == '1'
+        assert 'still being served' in body['detail']

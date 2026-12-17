@@ -327,6 +327,21 @@ class RequestPolicy:
         return any(key.lower() == IDEMPOTENCY_KEY_HEADER
                    for key in (headers or {}))
 
+    @staticmethod
+    def _retry_after_seconds(response: Any) -> float | None:
+        """The server's own `Retry-After`, in seconds, when it sent one.
+
+        Only the delta-seconds form is read; an HTTP-date needs clock
+        agreement this library has no way to check.
+        """
+        raw = response.headers.get('retry-after')
+        if not raw:
+            return None
+        try:
+            return max(0.0, float(raw.strip()))
+        except (TypeError, ValueError):
+            return None
+
     def _retry_delay(self, attempt: int) -> float:
         """Full-jitter exponential backoff, in seconds.
 
@@ -474,6 +489,24 @@ class RequestPolicy:
                     self._setup_session_headers()
                     continue  # Retry request, without consuming a network try
 
+                # 3. A keyed write whose first copy is still running (KeyInUse,
+                # ADR-037). The server waited for it as long as it could and
+                # says when to ask again: asking again gets the first copy's
+                # answer, where giving up hands the caller an error for work
+                # that goes on to complete -- the charge with no order behind
+                # it of HALLAZGOS_PRODUCCION P-10. A 409 without Retry-After is
+                # a Conflict, which waiting does not change, and is returned.
+                if response.status_code == 409 and attempt + 1 < network_attempts \
+                        and self._keyed(kwargs.get('headers')):
+                    wait = self._retry_after_seconds(response)
+                    if wait is not None and (yield from self._wait_for_key(wait)):
+                        attempt += 1
+                        span.set_attribute('http.request.resend_count', attempt)
+                        logger.info("%s %s: the first request with this Idempotency-Key "
+                                    "is still running; asking again in %.1fs",
+                                    method, redact(url), wait)
+                        continue
+
                 return response
 
             except NON_RETRYABLE_EXCEPTIONS:
@@ -523,6 +556,20 @@ class RequestPolicy:
                     raise RemoteConnectionError(
                         self._out_of_budget_message(method, url, attempt, e)
                     ) from e
+
+    @staticmethod
+    def _keyed(headers: Iterable[str] | None) -> bool:
+        return any(key.lower() == IDEMPOTENCY_KEY_HEADER for key in (headers or {}))
+
+    def _wait_for_key(self, wait: float) -> Generator[Sleep, Any, bool]:
+        """Sleep the server's ``Retry-After``, capped; ``False`` when the
+        deadline leaves no room to ask again after it."""
+        wait = min(wait, self.retry_backoff_max)
+        remaining = remaining_time()
+        if remaining is not None and remaining <= wait:
+            return False
+        yield Sleep(wait)
+        return True
 
     def _sleep_before_retry(self, attempt: int) -> Generator[Sleep, Any, bool]:
         """Back off before the next attempt.

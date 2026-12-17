@@ -289,16 +289,38 @@ values to write. A generator hook **compensates**: what follows its `yield`
 runs after the write, and receives the exception if the write failed.
 
 ```python
+from remote_framework import attempt_key
+
 def place_order(values):
     product = catalog.Product.get(values["product"])
     inventory.Stock.reserve(product.sku, quantity=values["quantity"],
-                            idempotency_key=f"order-{values['request_id']}")
+                            idempotency_key=attempt_key(f"reserve-{product.sku}"))
     try:
         yield dict(values, total=product.price * values["quantity"])
     except Exception:
-        inventory.Stock.release(product.sku, quantity=values["quantity"])
+        inventory.Stock.release(product.sku, quantity=values["quantity"],
+                                idempotency_key=attempt_key(f"release-{product.sku}"))
         raise
 ```
+
+### Keys for the steps a hook undoes
+
+A step the hook **undoes** when the write fails takes its key from
+`attempt_key(step)`: one key per run of the write, the same if that run
+repeats the step after a network error or runs an action again after a
+conflict, a new one on the next run. A key derived from the record
+(`f"order-{id}-reserve"`) is a trap there. The write fails and the hook
+releases the reservation; the caller repeats the write under its
+`Idempotency-Key`, the reservation under the old key is answered with the
+first, released one, and the order is confirmed with no stock behind it.
+
+A step that is **kept** when the write fails (a refund that already went
+out) takes a key derived from the record instead, since its repeat must find
+it done. `attempt_key()` outside a hook or an action raises `RuntimeError`.
+
+What a hook undoes lives in the process running it: if the process dies
+between two steps, nothing undoes the first. Reconcile what can be left
+behind (an authorized charge with no order) from a job of your own.
 
 Another service's error escaping a hook or an action is answered for you:
 its 400 becomes this request's 400 with its errors by field, its 409 a 409; a
@@ -342,9 +364,16 @@ request's user, never its caller.
 Every door keeps the answer to a `create` or an action sent with an
 `Idempotency-Key`, and answers a repeat with it instead of running it again.
 The key is scoped by resource, operation, record and caller, and tied to the
-request body: the same key with a different body is refused. The default store
-is per process; behind several workers pass a shared one
+request body: the same key with a different body is refused (422). The default
+store is per process; behind several workers pass a shared one
 (`idempotency=DjangoCacheIdempotencyStore(...)`).
+
+A repeat that arrives while the first request is still running -- a client
+that timed out and retried -- **waits** for its answer, up to the repeat's own
+deadline and `REMOTE_MODEL_IDEMPOTENCY_WAIT` (10 seconds). If the first fails
+meanwhile, the repeat runs. If it is still running when the wait ends, the
+answer is `409` with `Retry-After: 1`, and the generated client asks again
+within its retry budget: a `409` with `Retry-After` is never a conflict.
 
 ## Health
 

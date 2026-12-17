@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -299,7 +300,7 @@ class ContractApp:
                 # A shared nonce store that cannot answer: refused, and said
                 # so, rather than a 500 or a request served without the check.
                 logger.error('Refused %s %s: %s', request.method, request.path, error)
-                return Response(error.status, {'detail': str(error)})
+                return refusal(error)
 
         # The caller a contract's `callers=` is checked against: what this
         # door authenticated, or what the framework in front of it did (a
@@ -369,7 +370,7 @@ class ContractApp:
         except NotFound as error:
             return Response(404, {'detail': str(error)})
         except HandlerError as error:
-            return Response(error.status, {'detail': str(error)})
+            return refusal(error)
         return Response(204) if result is None else Response(200, result)
 
     def _call(self, request: Request, handler: ResourceHandler, key: str | None,
@@ -399,7 +400,7 @@ class ContractApp:
         except ContractViolation as error:
             return Response(500, {'detail': str(error)})
         except HandlerError as error:
-            return Response(error.status, {'detail': str(error)})
+            return refusal(error)
 
     def _list(self, request: Request, handler: ResourceHandler) -> Response:
         parameters: dict[str, list[str]] = {}
@@ -417,6 +418,20 @@ class ContractApp:
 
 
 # --- helpers -----------------------------------------------------------------
+
+def refusal(error: HandlerError) -> Response:
+    """The answer to a :class:`HandlerError`: its status, its message, and
+    ``Retry-After`` when waiting is what makes it go away (``KeyInUse``)."""
+    headers = retry_after_headers(error)
+    return Response(error.status, {'detail': str(error)}, headers)
+
+
+def retry_after_headers(error: HandlerError) -> list[tuple[str, str]]:
+    """``Retry-After`` in whole seconds, rounded up, for an error that has one."""
+    if error.retry_after is None:
+        return []
+    return [('Retry-After', str(max(1, math.ceil(error.retry_after))))]
+
 
 def _json_body(request: Request) -> Any:
     content_type = request.headers.get('content-type', '').split(';')[0].strip().lower()

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="4f6bbbc8ed54a1c8f4cbcac4e625b4498063ec36340d045b5d89e7d9843c332a">
+<meta name="docs-source-digest" content="6a13dce1ee7bac2cb051a2c35295dcbee9cc0db260b35457ab56467f2c94688a">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1574,17 +1574,35 @@ to repeat.</p>
 <code>create(values)</code>, <code>update(record, changes)</code>, <code>delete(record)</code>. It returns the
 values to write. A generator hook <strong>compensates</strong>: what follows its <code>yield</code>
 runs after the write, and receives the exception if the write failed.</p>
-<div class="hl"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">attempt_key</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
     <span class="n">product</span> <span class="o">=</span> <span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">values</span><span class="p">[</span><span class="s2">"product"</span><span class="p">])</span>
     <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">reserve</span><span class="p">(</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">],</span>
-                            <span class="n">idempotency_key</span><span class="o">=</span><span class="sa">f</span><span class="s2">"order-</span><span class="si">{</span><span class="n">values</span><span class="p">[</span><span class="s1">'request_id'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+                            <span class="n">idempotency_key</span><span class="o">=</span><span class="n">attempt_key</span><span class="p">(</span><span class="sa">f</span><span class="s2">"reserve-</span><span class="si">{</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="si">}</span><span class="s2">"</span><span class="p">))</span>
     <span class="k">try</span><span class="p">:</span>
         <span class="k">yield</span> <span class="nb">dict</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">total</span><span class="o">=</span><span class="n">product</span><span class="o">.</span><span class="n">price</span> <span class="o">*</span> <span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">])</span>
     <span class="k">except</span> <span class="ne">Exception</span><span class="p">:</span>
-        <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">release</span><span class="p">(</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">])</span>
+        <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">release</span><span class="p">(</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">],</span>
+                                <span class="n">idempotency_key</span><span class="o">=</span><span class="n">attempt_key</span><span class="p">(</span><span class="sa">f</span><span class="s2">"release-</span><span class="si">{</span><span class="n">product</span><span class="o">.</span><span class="n">sku</span><span class="si">}</span><span class="s2">"</span><span class="p">))</span>
         <span class="k">raise</span>
 </code></pre></div>
 
+<h3 id="serving-keys-for-the-steps-a-hook-undoes">Keys for the steps a hook undoes</h3>
+<p>A step the hook <strong>undoes</strong> when the write fails takes its key from
+<code>attempt_key(step)</code>: one key per run of the write, the same if that run
+repeats the step after a network error or runs an action again after a
+conflict, a new one on the next run. A key derived from the record
+(<code>f"order-{id}-reserve"</code>) is a trap there. The write fails and the hook
+releases the reservation; the caller repeats the write under its
+<code>Idempotency-Key</code>, the reservation under the old key is answered with the
+first, released one, and the order is confirmed with no stock behind it.</p>
+<p>A step that is <strong>kept</strong> when the write fails (a refund that already went
+out) takes a key derived from the record instead, since its repeat must find
+it done. <code>attempt_key()</code> outside a hook or an action raises <code>RuntimeError</code>.</p>
+<p>What a hook undoes lives in the process running it: if the process dies
+between two steps, nothing undoes the first. Reconcile what can be left
+behind (an authorized charge with no order) from a job of your own.</p>
 <p>Another service&rsquo;s error escaping a hook or an action is answered for you:
 its 400 becomes this request&rsquo;s 400 with its errors by field, its 409 a 409; a
 service that is down or cut by the breaker gives a 503; out of time, a 504;
@@ -1643,9 +1661,15 @@ request&rsquo;s user, never its caller.</p>
 <p>Every door keeps the answer to a <code>create</code> or an action sent with an
 <code>Idempotency-Key</code>, and answers a repeat with it instead of running it again.
 The key is scoped by resource, operation, record and caller, and tied to the
-request body: the same key with a different body is refused. The default store
-is per process; behind several workers pass a shared one
+request body: the same key with a different body is refused (422). The default
+store is per process; behind several workers pass a shared one
 (<code>idempotency=DjangoCacheIdempotencyStore(...)</code>).</p>
+<p>A repeat that arrives while the first request is still running &ndash; a client
+that timed out and retried &ndash; <strong>waits</strong> for its answer, up to the repeat&rsquo;s own
+deadline and <code>REMOTE_MODEL_IDEMPOTENCY_WAIT</code> (10 seconds). If the first fails
+meanwhile, the repeat runs. If it is still running when the wait ends, the
+answer is <code>409</code> with <code>Retry-After: 1</code>, and the generated client asks again
+within its retry budget: a <code>409</code> with <code>Retry-After</code> is never a conflict.</p>
 <h2 id="serving-health">Health</h2>
 <p>Every HTTP door answers <code>GET &lt;mount&gt;/_health</code> without authentication (<code>200</code>
 and <code>{"status": "ok"}</code>), for liveness and readiness probes. gRPC doors answer
@@ -1784,6 +1808,15 @@ makes it one write:</p>
 <p>Every server this library generates answers a repeated key with the first
 answer instead of running the write again. Actions declared
 <code>@action(idempotent=True)</code> get a key automatically.</p>
+<p>A repeat that reaches the server while the first request is still running
+waits for it there. If the server&rsquo;s wait runs out it answers <code>409</code> with
+<code>Retry-After</code>, and a keyed write is asked again after it, within
+<code>REMOTE_MODEL_MAX_RETRIES</code> and the deadline. Give a write&rsquo;s <code>timeout</code> room
+for the slowest service behind it: a timeout shorter than the work turns one
+request into several copies queued for the same answer.</p>
+<p>Inside a hook, a step the hook undoes on failure takes
+<code>attempt_key(step)</code>, not a key derived from the record
+(<a href="#serving-keys-for-the-steps-a-hook-undoes">Serving: keys for the steps a hook undoes</a>).</p>
 <h3 id="calling-async">Async</h3>
 <div class="hl"><pre><span></span><code><span class="n">catalog</span> <span class="o">=</span> <span class="n">client</span><span class="p">(</span><span class="n">Catalog</span><span class="p">,</span> <span class="n">asynchronous</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 
@@ -3093,6 +3126,11 @@ closest real one; it is never ignored. Each can also be set per service in
 <td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_STORE</code></td>
 <td style="text-align: left;"><code>None</code></td>
 <td style="text-align: left;">Dotted path to the store a door&rsquo;s <code>idempotency=True</code> keeps answers in. The default is per-process, which behind several workers runs a retried write again; use <code>remote_framework.redis.RedisIdempotencyStore</code> there.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_WAIT</code></td>
+<td style="text-align: left;"><code>10.0</code></td>
+<td style="text-align: left;">Seconds a repeat of a write waits for the request still running under its <code>Idempotency-Key</code>, never past its own deadline, before answering 409 with <code>Retry-After</code> (ADR-037). 0 answers at once.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_REDACTED_QUERY_PARAMS</code></td>

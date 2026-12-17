@@ -521,3 +521,33 @@ def test_every_server_runs_an_action_alike(server):
         Remoto.objects.raw(f'productos/{pk}/cerrar/', method='POST', json={})
     assert caught.value.status_code == 400
 
+
+
+class AlwaysRunning:
+    """An idempotency store in which every key is held by a request still running."""
+
+    def begin(self, key, fingerprint):
+        return 'running', None
+
+    def finish(self, key, fingerprint, result):
+        pass
+
+    def abandon(self, key):
+        pass
+
+
+@pytest.mark.parametrize('name', sorted(set(SERVERS) - {FAKE}))
+def test_every_server_says_when_to_ask_again_for_a_key_still_in_use(name, db, settings):
+    # ADR-037, HALLAZGOS_PRODUCCION P-10: the 409 of a key whose first request
+    # is still running carries Retry-After, which is what the client's retry
+    # policy reads to tell it from a Conflict, whichever door served it.
+    settings.USE_TZ = True
+    settings.REMOTE_MODEL_IDEMPOTENCY_STORE = f'{__name__}.AlwaysRunning'
+    settings.REMOTE_MODEL_IDEMPOTENCY_WAIT = 0
+    reply = SERVERS[name](settings)
+    request = types.SimpleNamespace(
+        method='POST', url=BASE + '/productos/', body=b'{"sku": "G-1"}',
+        headers={'Content-Type': 'application/json', 'Idempotency-Key': 'alta-g-1'})
+    status, headers, _ = reply(request)
+    assert status == 409
+    assert {k.lower(): v for k, v in headers.items()}['retry-after'] == '1'

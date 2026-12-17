@@ -26,6 +26,8 @@ __all__ = [
     'contract_of',
     'action',
     'ContractError',
+    # Serving
+    'attempt_key',
     # Deadlines
     'deadline',
     'Deadline',
@@ -106,6 +108,7 @@ if TYPE_CHECKING:
     from .exceptions import RemoteUnavailable as RemoteUnavailable
     from .exceptions import RemoteValidationError as RemoteValidationError
     from .exceptions import SecurityError as SecurityError
+    from .handler import attempt_key as attempt_key
     from .manager import RemoteManager as RemoteManager
     from .observability import Instrumentation as Instrumentation
     from .observability import Span as Span
@@ -157,6 +160,9 @@ def __getattr__(name: str) -> Any:
     if name in ('service', 'Resource', 'Message', 'Field', 'contract_of', 'action'):
         from . import contract
         return getattr(contract, name)
+    if name == 'attempt_key':
+        from .handler import attempt_key
+        return attempt_key
     if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded'):
         from . import deadlines
         return getattr(deadlines, name)

@@ -90,6 +90,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
 )
 from .idempotency import store_for
 from .openapi import collection_path
+from .serving import retry_after_headers
 
 if TYPE_CHECKING:
     from .binding.rest import Query
@@ -596,7 +597,8 @@ class _ContractViewSet(viewsets.ViewSet):
         if isinstance(exc, NotFound):
             return Response({'detail': str(exc)}, status=404)
         if isinstance(exc, HandlerError):
-            return Response({'detail': str(exc)}, status=exc.status)
+            return Response({'detail': str(exc)}, status=exc.status,
+                            headers=dict(retry_after_headers(exc)))
         return super().handle_exception(exc)
 
 
