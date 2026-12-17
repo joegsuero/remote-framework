@@ -55,8 +55,9 @@ signature_logger = logging.getLogger('remote_framework.signing')
 if TYPE_CHECKING:
     from typing import Protocol
 
-    #: What a refused request is answered with: a status and a JSON body.
-    Refusal = tuple[int, dict[str, Any]]
+    #: What a refused request is answered with: a status, a JSON body and
+    #: the headers to send with it.
+    Refusal = tuple[int, dict[str, Any], list[tuple[str, str]]]
 
     class HeaderLookup(Protocol):
         """Anything with a case-insensitive ``get(name)``: all these rules read."""
@@ -296,12 +297,13 @@ class SignatureGate:
         except HandlerError as error:
             # The shared nonce store did not answer: refuse, and say why,
             # rather than a 500 or a request served without the replay check.
+            from .serving import refusal_headers
             signature_logger.error('Refused a request to %s: %s', path, error)
-            return None, (error.status, {'detail': str(error)})
+            return None, (error.status, {'detail': str(error)}, refusal_headers(error))
         except SecurityError as error:
             signature_logger.warning(
                 'Refused an unsigned or invalid request to %s: %s', path, error)
-            return None, (401, {'detail': str(error)})
+            return None, (401, {'detail': str(error)}, [])
 
 
 __all__ = [
@@ -341,13 +343,18 @@ def _remote_error_table() -> tuple[
     from .resilience import CircuitOpen
 
     def by_field(error: Any) -> dict[str, Any]:
+        # The other service's errors by field, the one thing of what it said
+        # that reaches the caller: they name what the caller sent (P-18).
         errors = error.error_dict
-        return {'detail': errors if isinstance(errors, dict) and errors else str(error)}
+        if isinstance(errors, dict) and errors:
+            return {'detail': errors}
+        return {'detail': 'A service this one depends on refused the values of this request.'}
 
     return (
         (RemoteValidationError, 400, by_field),
         (RemoteNotFound, 404, 'Not found.'),
-        (RemoteConflict, 409, lambda error: {'detail': str(error)}),
+        (RemoteConflict, 409, 'A service this one depends on answered that what it holds '
+                              'changed or conflicts with this request. Retry it.'),
         (RemoteTimeout, 504, 'A service this one depends on did not answer in time.'),
         (DeadlineExceeded, 504, 'The request ran out of time.'),
         (RemoteConnectionError, 503, _UNAVAILABLE),
@@ -365,14 +372,23 @@ def remote_error_kinds() -> tuple[type[Exception], ...]:
 def remote_error_answer(error: BaseException) -> Refusal | None:
     """``(status, body)`` for another service's error escaping a route, or ``None``.
 
-    Whose fault it is decides the status: the other service's 400 is a 400
-    with its errors by field, its 404 a 404, its 409 a 409; down, out of time
+    Whose fault it is decides the status: the other service's 400 or 422 is
+    the same, with its errors by field, its 404 a 404, its 409 a 409; down, out of time
     or cut by the breaker, a 503 or 504; anything else -- it refused this
     service's credentials -- a 502, because the caller of this service did
     nothing wrong. Every framework's ``install_error_handlers`` answers from
-    here, so FastAPI and Flask cannot disagree on it.
+    here, so FastAPI and Flask cannot disagree on it. What the other service
+    said is logged with the correlation id and kept out of the answer, but
+    for its errors by field (P-18).
     """
     for kind, status, detail in _remote_error_table():
         if isinstance(error, kind):
-            return status, (detail(error) if callable(detail) else {'detail': detail})
+            from .exceptions import RemoteValidationError
+            from .handler import _log_dependency
+            _log_dependency(error)      # what it said goes to the log (P-18)
+            if isinstance(error, RemoteValidationError) and error.status_code == 422:
+                status = 422     # the other service's own choice of status (P-16)
+            from .serving import DEPENDENCY_FAILED, DEPENDENCY_HEADER
+            headers = [(DEPENDENCY_HEADER, DEPENDENCY_FAILED)] if status >= 500 else []
+            return status, (detail(error) if callable(detail) else {'detail': detail}), headers
     return None

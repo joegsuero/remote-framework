@@ -108,10 +108,17 @@ def answered_rpc(code: grpc.StatusCode) -> None:
         span.set_error(code.name)
 
 
+#: Trailing metadata on a refusal a dependency of this service caused (P-19):
+#: the gRPC form of ``X-Remote-Dependency: failed``.
+DEPENDENCY_METADATA = 'x-remote-dependency'
+
+
 class _Refused(Exception):
-    def __init__(self, code: grpc.StatusCode, detail: str, errors: Any = None) -> None:
+    def __init__(self, code: grpc.StatusCode, detail: str, errors: Any = None,
+                 dependency: bool = False) -> None:
         super().__init__(detail)
         self.code, self.detail, self.errors = code, detail, errors
+        self.dependency = dependency
 
 
 def grpc_handlers(service: Any, stores: Mapping[str, Any],
@@ -187,9 +194,13 @@ class _Door:
             try:
                 return self._serve(path, raw, context, message_class, handler, operation)
             except _Refused as refused:
+                trailing = []
                 if refused.errors is not None:
-                    context.set_trailing_metadata(
-                        ((ERRORS_METADATA, json.dumps(refused.errors, default=str)),))
+                    trailing.append((ERRORS_METADATA, json.dumps(refused.errors, default=str)))
+                if refused.dependency:
+                    trailing.append((DEPENDENCY_METADATA, 'failed'))
+                if trailing:
+                    context.set_trailing_metadata(tuple(trailing))
                 context.abort(refused.code, refused.detail)
         return method
 
@@ -216,7 +227,7 @@ class _Door:
             except HandlerError as error:
                 logger.error('Refused %s: %s', path, error)
                 raise _Refused(CODE_FOR_STATUS.get(error.status, grpc.StatusCode.INTERNAL),
-                               str(error))
+                               str(error), dependency=error.dependency)
         try:
             message = message_class.FromString(raw)
         except Exception as error:      # DecodeError, whatever the runtime calls it
@@ -251,7 +262,7 @@ class _Door:
                         code == grpc.StatusCode.INTERNAL else str(error)
                     if detail != str(error):
                         logger.error('%s: %s', path, error)
-                    raise _Refused(code, detail)
+                    raise _Refused(code, detail, dependency=error.dependency)
                 except _Refused:
                     raise
                 except Exception:

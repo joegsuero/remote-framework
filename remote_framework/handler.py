@@ -68,6 +68,13 @@ class HandlerError(Exception):
     #: by every HTTP door; ``None`` for a refusal that waiting does not change.
     retry_after: float | None = None
 
+    #: The failure is of something this service depends on -- another
+    #: service, its Redis -- and not of this service, which is up and
+    #: answering. HTTP doors say so with ``X-Remote-Dependency: failed``, and
+    #: the caller's circuit breaker does not count it against this service
+    #: (HALLAZGOS_PRODUCCION P-19).
+    dependency: bool = False
+
 
 class NotFound(HandlerError):
     """No record has that key."""
@@ -471,6 +478,8 @@ def attempt_key(step: str) -> str:
 
 class DependencyFailed(HandlerError):
     """A service this one calls failed while serving the request: 502, 503 or 504."""
+
+    dependency = True
 
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)

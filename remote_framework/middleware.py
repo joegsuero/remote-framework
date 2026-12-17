@@ -250,9 +250,12 @@ class RemoteSignatureMiddleware:
             request.body)
         if refusal is not None:
             from django.http import HttpResponse
-            status, detail = refusal
-            return HttpResponse(json.dumps(detail), status=status,
-                                content_type='application/json')
+            status, detail, headers = refusal
+            response = HttpResponse(json.dumps(detail), status=status,
+                                    content_type='application/json')
+            for name, value in headers:
+                response[name] = value
+            return response
         request.signed_by = signed_by
         return self.get_response(request)
 

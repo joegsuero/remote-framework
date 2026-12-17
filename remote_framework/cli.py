@@ -163,7 +163,9 @@ def _build_parser() -> argparse.ArgumentParser:
             'the service: the number of every protobuf field, which is its '
             'identity on the wire. Numbers already in the lock never change; '
             "a new field gets the next free one; a removed field's number is "
-            'reserved for good. Commit the file. With --check, change nothing '
+            'reserved for good. It also records which actions are idempotent, '
+            'and refuses an action that stops being so within a version. '
+            'Commit the file. With --check, change nothing '
             'and exit 1 if the lock is missing or behind the contract, for CI.'))
     lock.add_argument(
         'target', metavar='TARGET',
@@ -288,13 +290,22 @@ def _contract_lock_command(args: argparse.Namespace) -> int:
             print(f'{spec.name} {spec.version}: no lock at {where}. Run `remote contract '
                   f'lock {args.target}` and commit it.', file=sys.stderr)
             return 1
-        problems = protobuf.lock_problems(spec, previous)
+        problems = (protobuf.broken_promises(spec, previous)
+                    + protobuf.lock_problems(spec, previous)
+                    + protobuf.unrecorded_promises(spec, previous))
         if problems:
             print(f'{spec.name} {spec.version}: the lock is behind the contract: '
                   + '; '.join(problems), file=sys.stderr)
             return 1
         _write(f'{spec.name} {spec.version}: the lock covers the contract')
         return 0
+    broken = protobuf.broken_promises(spec, previous) if previous else []
+    if broken:
+        following = f'v{int(spec.version[1:]) + 1}'
+        print(f'{spec.name} {spec.version}: ' + '; '.join(broken) + '. The lock is left '
+              f'as it was: keep the action idempotent, or publish the contract as '
+              f'{following}.', file=sys.stderr)
+        return 1
     text = protobuf.dump_lock(protobuf.make_lock(spec, previous))
     # `where` is None for a contract whose source file cannot be found and no
     # --output: open() then raises TypeError. Kept as it was (ADR-034).

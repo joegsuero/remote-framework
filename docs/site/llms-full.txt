@@ -948,10 +948,8 @@ What a hook undoes lives in the process running it: if the process dies
 between two steps, nothing undoes the first. Reconcile what can be left
 behind (an authorized charge with no order) from a job of your own.
 
-Another service's error escaping a hook or an action is answered for you:
-its 400 becomes this request's 400 with its errors by field, its 409 a 409; a
-service that is down or cut by the breaker gives a 503; out of time, a 504;
-anything else, a 502.
+Another service's error escaping a hook or an action is answered for you
+([Another service's error](#another-services-error)).
 
 ## Authentication
 
@@ -1014,11 +1012,30 @@ another body (422). Answers never hold a write-only field.
 ### Another service's error
 
 When a service this one calls fails inside a hook or an action, the caller
-gets this service's own answer -- 400 with the other's errors by field, 409,
-502, 503 or 504 -- in this service's words. What the other service said goes
+gets `remote_framework.handler.DependencyFailed` or the error's own status:
+
+| The other service | This request answers |
+|:--|:--|
+| 400, errors by field | 400, the same errors by field |
+| 409 | 409, retry it |
+| Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it gave one |
+| Out of time | 504 |
+| Anything else (refused this service's credentials, a 404 the hook did not handle) | 502 |
+
+The answer is in this service's own words. What the other service said goes
 to this service's log, with the request's correlation id, and never into the
 answer: passed on hop by hop, it showed the public API every service behind
-it.
+it. Errors by field are the exception, since they name what the caller sent.
+Raise `DependencyFailed(503, "...")` yourself for a dependency the framework
+does not call for you.
+
+A 5xx that a dependency caused carries `X-Remote-Dependency: failed`
+(`x-remote-dependency` trailing metadata over gRPC), and so does a 503 from
+a shared store that is down. The breaker of a service calling this one does
+not count it: this service is up, and opening the circuit to it would cut
+the requests that do not touch the dependency too. A 5xx of this service's
+own counts as before. `install_error_handlers(app)` marks the same answers
+in your own FastAPI and Flask routes ([Calling](calling.md#errors)).
 
 ## Health
 
@@ -1113,7 +1130,7 @@ or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
 
 ```python
 from decimal import Decimal
-from remote_framework.client import client
+from remote_framework import client
 
 catalog = client(Catalog)
 
@@ -1308,7 +1325,7 @@ Failures are typed by what you can conclude from them:
 | The service answered | The service may never have answered |
 |:--|:--|
 | `RemoteAPIError` (base) | `RemoteConnectionError` (base) |
-| `RemoteValidationError` (400/422): `.error_dict` by field | `RemoteTimeout` |
+| `RemoteValidationError` (400/422): `.error_dict` by field, FastAPI's 422 included | `RemoteTimeout` |
 | | `UnresolvableHost`: nothing was sent |
 | `RemoteAuthenticationError` (401) | `CircuitOpen`: nothing was sent |
 | `RemotePermissionDenied` (403) | `DeadlineExceeded`: nothing was sent |
@@ -1343,8 +1360,10 @@ service's error escaping it becomes the right status for your caller. In
 your own FastAPI routes, `install_error_handlers(app)` does the same, and in
 Flask views so does `RemoteFramework(app)` (or `install_error_handlers(app)`
 from `remote_framework.flask`), with the same statuses: the other service's
-400, 404 and 409 as they were, 503 or 504 when it is down or out of time,
-502 for anything else.
+400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
+or out of time, 502 for anything else. The answer is in your service's own
+words and the other service's text goes to your log, as at a door
+([Serving](serving.md#another-services-error)).
 
 ## Deadlines
 
@@ -1814,10 +1833,12 @@ What they guarantee:
 - A connection or a read that takes more than 2 seconds counts as down, so a
   hung Redis cannot hang every request.
 
-To share a Redis between services, give each its own prefix:
-`RedisNonceStore(prefix="orders:nonce:")`, passed to `signed(nonce_store=...)`
-and to a door's `idempotency=`. Both stores also take `url=` or an existing
-`client=`.
+Keys live under `REMOTE_MODEL_REDIS_PREFIX` (`remote_framework`), as
+`<prefix>:nonce:` and `<prefix>:idempotency:`. To share a Redis between
+services, or between staging and production, give each its own:
+`REMOTE_MODEL_REDIS_PREFIX = "orders-staging"` keeps the nonces and kept
+answers of one apart from the other's. A store built by hand takes `prefix=`
+too, and `url=` or an existing `client=`.
 
 `remote doctor` reports a Redis store with no URL or without the package as
 critical, a password written into the URL as a literal secret, and a
@@ -1844,7 +1865,10 @@ two settings. Never over `LocMemCache`, which is per process too.
 With the defaults, one call can take two minutes (4 attempts of 30 s, plus
 backoff). `remote doctor` prints that worst case; wrap request handling in a
 `deadline(...)` so the whole chain shares one budget instead. Only transport
-failures and 5xx open the breaker: a 400 is the service working.
+failures and 5xx open the breaker: a 400 is the service working. A 5xx
+marked `X-Remote-Dependency: failed` does not either: the service answered,
+and what failed was one of its own dependencies
+([Serving](serving.md#another-services-error)).
 
 ## Running the processes
 
@@ -2236,6 +2260,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |
 | `REMOTE_MODEL_REDACTED_QUERY_PARAMS` | `None` | Query parameters, beyond the built-in ones (``token``, ``api_key``, ``signature``, ``sig``, ``code`` ...), whose values are masked wherever the library logs a URL or puts one in an exception. |
 | `REMOTE_MODEL_REDIS_URL` | `None` | The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or ``unix://``. It usually carries a password, so prefer a secret reference. |
+| `REMOTE_MODEL_REDIS_PREFIX` | `'remote_framework'` | What every key the Redis stores write starts with, so two environments or two systems can share one Redis without reading each other's nonces and answers (HALLAZGOS_PRODUCCION P-21). |
 | `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of the exponential backoff between retries, in seconds. The actual delay is drawn uniformly from [0, base * 2**attempt] -- full jitter. |
 | `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30.0` | Ceiling for that base, in seconds. |
 | `REMOTE_MODEL_INSTRUMENTATION` | `None` | Dotted path to an Instrumentation subclass or factory. None keeps the default: trace context is propagated, spans and metrics are dropped. |

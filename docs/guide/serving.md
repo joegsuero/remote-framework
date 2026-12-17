@@ -333,10 +333,8 @@ What a hook undoes lives in the process running it: if the process dies
 between two steps, nothing undoes the first. Reconcile what can be left
 behind (an authorized charge with no order) from a job of your own.
 
-Another service's error escaping a hook or an action is answered for you:
-its 400 becomes this request's 400 with its errors by field, its 409 a 409; a
-service that is down or cut by the breaker gives a 503; out of time, a 504;
-anything else, a 502.
+Another service's error escaping a hook or an action is answered for you
+([Another service's error](#another-services-error)).
 
 ## Authentication
 
@@ -399,11 +397,30 @@ another body (422). Answers never hold a write-only field.
 ### Another service's error
 
 When a service this one calls fails inside a hook or an action, the caller
-gets this service's own answer -- 400 with the other's errors by field, 409,
-502, 503 or 504 -- in this service's words. What the other service said goes
+gets `remote_framework.handler.DependencyFailed` or the error's own status:
+
+| The other service | This request answers |
+|:--|:--|
+| 400, errors by field | 400, the same errors by field |
+| 409 | 409, retry it |
+| Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it gave one |
+| Out of time | 504 |
+| Anything else (refused this service's credentials, a 404 the hook did not handle) | 502 |
+
+The answer is in this service's own words. What the other service said goes
 to this service's log, with the request's correlation id, and never into the
 answer: passed on hop by hop, it showed the public API every service behind
-it.
+it. Errors by field are the exception, since they name what the caller sent.
+Raise `DependencyFailed(503, "...")` yourself for a dependency the framework
+does not call for you.
+
+A 5xx that a dependency caused carries `X-Remote-Dependency: failed`
+(`x-remote-dependency` trailing metadata over gRPC), and so does a 503 from
+a shared store that is down. The breaker of a service calling this one does
+not count it: this service is up, and opening the circuit to it would cut
+the requests that do not touch the dependency too. A 5xx of this service's
+own counts as before. `install_error_handlers(app)` marks the same answers
+in your own FastAPI and Flask routes ([Calling](calling.md#errors)).
 
 ## Health
 

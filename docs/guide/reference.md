@@ -46,6 +46,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |
 | `REMOTE_MODEL_REDACTED_QUERY_PARAMS` | `None` | Query parameters, beyond the built-in ones (``token``, ``api_key``, ``signature``, ``sig``, ``code`` ...), whose values are masked wherever the library logs a URL or puts one in an exception. |
 | `REMOTE_MODEL_REDIS_URL` | `None` | The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or ``unix://``. It usually carries a password, so prefer a secret reference. |
+| `REMOTE_MODEL_REDIS_PREFIX` | `'remote_framework'` | What every key the Redis stores write starts with, so two environments or two systems can share one Redis without reading each other's nonces and answers (HALLAZGOS_PRODUCCION P-21). |
 | `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of the exponential backoff between retries, in seconds. The actual delay is drawn uniformly from [0, base * 2**attempt] -- full jitter. |
 | `REMOTE_MODEL_RETRY_BACKOFF_MAX` | `30.0` | Ceiling for that base, in seconds. |
 | `REMOTE_MODEL_INSTRUMENTATION` | `None` | Dotted path to an Instrumentation subclass or factory. None keeps the default: trace context is propagated, spans and metrics are dropped. |

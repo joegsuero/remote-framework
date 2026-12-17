@@ -309,11 +309,19 @@ def _never_connected(error: grpc.RpcError) -> bool:
 
 def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     code = error.code()
+    trailing = dict(error.trailing_metadata() or ())
+    if trailing.get('x-remote-dependency') == 'failed':
+        # The service answered: a dependency of its own failed (P-19). An
+        # answer, like the HTTP 503 with the same mark, not a broken channel.
+        status = {grpc.StatusCode.UNAVAILABLE: 503, grpc.StatusCode.DEADLINE_EXCEEDED: 504}.get(
+            code, STATUS_FOR_CODE.get(code, 502))
+        return GrpcResponse(status,
+                            json.dumps({'detail': error.details() or code.name}).encode(),
+                            {'X-Remote-Dependency': 'failed'}, url)
     if code == grpc.StatusCode.UNAVAILABLE:
         raise TransportError(error)
     if code == grpc.StatusCode.DEADLINE_EXCEEDED:
         raise TransportTimeout(error)
-    trailing = dict(error.trailing_metadata() or ())
     detail = error.details() or code.name
     body = trailing.get(ERRORS_METADATA)
     if body is None:

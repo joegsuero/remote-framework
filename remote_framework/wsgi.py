@@ -264,11 +264,11 @@ class RemoteSignatureMiddleware:
         signed_by, refusal = self.gate.check(environ['REQUEST_METHOD'], path, full_path,
                                              headers_of(environ), body)
         if refusal is not None:
-            status, data = refusal
+            status, data, headers = refusal
             payload = json.dumps(data).encode('utf-8')
             start_response(f'{status} {HTTPStatus(status).phrase}',
                            [('Content-Type', 'application/json'),
-                            ('Content-Length', str(len(payload)))])
+                            ('Content-Length', str(len(payload))), *headers])
             return [payload]
 
         environ = {**environ, 'wsgi.input': io.BytesIO(body),

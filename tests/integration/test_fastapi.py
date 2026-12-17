@@ -180,6 +180,7 @@ class TestSigned:
             'GET', '/api/v1/piezas/', b'')
         answer = client.get('/api/v1/piezas/', headers=headers)
         assert answer.status_code == 503 and 'Redis' in answer.json()['detail']
+        assert answer.headers['x-remote-dependency'] == 'failed'   # P-19
 
     def test_a_signed_request_passes_and_an_unsigned_one_is_a_401(self):
         from remote_framework.signing import RequestSigner
