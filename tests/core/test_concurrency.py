@@ -109,3 +109,39 @@ class TestAcrossAQueue:
     def test_a_spent_deadline_stays_spent(self):
         with restore({'deadline_ms': -500}):
             assert current_deadline().expired
+
+
+class TestDeferredWork:
+    """HALLAZGOS_PRODUCCION P-11: ``capture()`` always took the request's
+    deadline, so deferred work started out of time and the app deleted
+    ``deadline_ms`` by hand (ADR-044)."""
+
+    def test_by_default_the_task_keeps_the_time_the_request_had_left(self):
+        with deadline(5):
+            assert 0 < capture()['deadline_ms'] <= 5000
+
+    def test_deadline_false_leaves_the_requests_deadline_behind(self):
+        with request_context(tenant='acme'), deadline(0.001):
+            time.sleep(0.01)
+            message = json.loads(json.dumps(capture(deadline=False)))
+
+        assert 'deadline_ms' not in message and message['tenant'] == 'acme'
+        with restore(message):
+            assert current_deadline() is None
+
+    def test_a_number_gives_the_task_a_budget_of_its_own(self):
+        with deadline(0.001):
+            time.sleep(0.01)
+            message = capture(deadline=300)
+
+        assert message['deadline_ms'] == 300_000
+        with restore(message):
+            assert 299 < current_deadline().remaining() <= 300
+
+    def test_a_number_needs_no_deadline_in_the_request(self):
+        assert capture(deadline=1.5)['deadline_ms'] == 1500
+
+    @pytest.mark.parametrize('wrong', [0, -1, float('inf'), float('nan'), '30', None])
+    def test_anything_else_is_refused(self, wrong):
+        with pytest.raises(ValueError, match='True, False or a positive number'):
+            capture(deadline=wrong)

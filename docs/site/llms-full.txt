@@ -964,8 +964,12 @@ releases the reservation; the caller repeats the write under its
 first, released one, and the order is confirmed with no stock behind it.
 
 A step that is **kept** when the write fails (a refund that already went
-out) takes a key derived from the record instead, since its repeat must find
-it done. `attempt_key()` outside a hook or an action raises `RuntimeError`.
+out) takes `request_key(step)` instead, since its repeat must find it done:
+derived from the request's `Idempotency-Key` and its caller, it is the same
+when the client repeats the request, and new for another request. It is a
+digest; the client's key never appears in it. A request without a key cannot
+be told from a new one, so there it is the attempt's own key. Both raise
+`RuntimeError` outside a hook or an action.
 
 The code after the `yield` runs with a budget of its own,
 `REMOTE_MODEL_COMPENSATION_GRACE` seconds (5), instead of what was left of the
@@ -973,6 +977,59 @@ request's deadline: a write that failed because the deadline ran out would
 otherwise have no time left to undo anything, and the reservation would stay
 held. Code that undoes a step outside a generator hook gets the same budget
 from `with remote_framework.compensating(): ...`.
+
+### What the hook knows of the write
+
+A generator hook gets the record as the store wrote it back from its
+`yield`, with the id the store gave it:
+
+```python
+from remote_framework import request_key
+
+def place_order(values):
+    charge = payments.Charge.create(amount=values["total"],
+                                    reference=request_key(),
+                                    idempotency_key=request_key("charge"))
+    order = yield dict(values, charge=charge.id)
+    payments.Charge.describe(charge.id, f"order {order['id']}")
+```
+
+`request_key()` names the order before it has an id: a charge whose order
+was never written can be found by it, and a repeat of the request finds the
+same charge.
+
+### Writes that go with the record
+
+What has to be written with the record or not at all -- the event of an
+outbox, a line in a ledger -- goes inside the store's own transaction with
+`with_the_write(step)`. The store runs `step(record, connection)` after its
+write and before it commits; if the step raises, neither is written.
+
+```python
+from remote_framework import with_the_write
+
+def place_order(values):
+    def event(order, connection):
+        connection.execute(outbox.insert().values(kind="order-placed",
+                                                  order=order["id"]))
+    with_the_write(event)
+    return values
+```
+
+- **The connection** is the store's: a SQLAlchemy `Connection` for
+  `SQLAlchemyStore`, Django's for `DjangoStore`, where the ORM is in the same
+  transaction anyway, `None` for `MemoryStore`.
+- **The record** is the one written; for a delete, the one removed.
+- **Ask before the write:** in a hook, before it returns or yields the
+  values; in an action, before it returns. Called after the write, it raises
+  `RuntimeError`.
+- **On a conflict** an action runs again, and asks again; the steps of the run
+  that lost never run.
+- **A store of your own** runs them by setting
+  `runs_steps_with_the_write = True` and calling
+  `remote_framework.handler.take_steps()` inside its transaction. A store that
+  does not is refused the write, with a `ConfigurationError`, rather than
+  write the record without its event.
 
 ### Undos that outlive the process
 
@@ -1503,6 +1560,12 @@ The deadline, request context and trace live in context variables, which a
 `ThreadPoolExecutor`, Celery or RQ do not inherit. `fan_out` copies them into
 each thread; `capture()` and `restore()` carry them across a queue.
 Credentials never travel this way.
+
+`capture()` carries what is left of the request's deadline, which is right
+for work the request is waiting on. Work that outlives the request -- an
+email, a report -- would start with a budget already spent, so it leaves the
+deadline behind with `capture(deadline=False)`, or gets one of its own with
+`capture(deadline=300)`, counted from when the worker restores it.
 
 ## Request context
 
@@ -2511,7 +2574,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 
 | Import | What |
 |:--|:--|
-| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions |
+| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
@@ -2521,7 +2584,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (WSGI) |
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
-| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler` |
+| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
@@ -2529,7 +2592,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |
-| `remote_framework.concurrency` | `fan_out`, `capture`, `restore` |
+| `remote_framework.concurrency` | `fan_out`, `capture(deadline=True)`, `restore` |
 | `remote_framework.context` | `request_context`, `current_context`, `current_caller`, `calling_as` |
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
@@ -2588,12 +2651,14 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Serve over gRPC | `remote contract lock`, commit, then `grpc_server(...)` | [Serving](serving.md#grpc) |
 | Store in SQL | `SQLAlchemyStore(Service.Resource, table, engine)` | [Serving](serving.md#stores) |
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
+| An event written with the record (outbox) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
 | Call from async code | `client(Service, asynchronous=True)`, `await ...aget()`, `async for` | [Calling](calling.md#async) |
 | A record that saves itself | `class X(RemoteModel, contract=Service.Resource)`, `from remote_framework import RemoteModel` | [Calling](calling.md#a-record-that-saves-itself-without-django) |
 | A Django model of a remote resource | the same, `from remote_framework.django import RemoteModel` | [Calling](calling.md#a-django-model-from-the-contract) |
 | Bound the time of a request | `with deadline(seconds):` | [Calling](calling.md#deadlines) |
 | Calls in threads or Celery | `fan_out(...)`, `capture()` / `restore()` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
+| Deferred work that outlives the request | `capture(deadline=False)` or `capture(deadline=seconds)` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
 | Change a contract safely | `remote contract diff old.json module:Class` in CI | [Evolving contracts](evolving-contracts.md) |
 | Prepare a deploy | the checklist, then `remote doctor --strict` | [Production](production.md) |

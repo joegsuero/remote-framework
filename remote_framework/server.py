@@ -86,6 +86,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     Store,
     deprecation_headers,
     from_json,
+    take_steps,
     to_wire,
 )
 from .idempotency import store_for
@@ -454,13 +455,40 @@ class DjangoStore(Store):
         instance = self._one(pk)
         return None if instance is None else self._record(instance)
 
+    #: What :func:`~remote_framework.handler.with_the_write` asks runs inside
+    #: one ``transaction.atomic()`` with the write (P-09, ADR-044).
+    runs_steps_with_the_write = True
+
+    def _with_steps(self, write: Callable[[], Any],
+                    record_of: Callable[[Any], dict[str, Any] | None]) -> Any:
+        """``write()``, and in its transaction each step on ``record_of(result)``."""
+        steps = take_steps()
+        if not steps:
+            return write()
+        from django.db import connections, transaction
+        db = self.queryset.db
+        with transaction.atomic(using=db):
+            result = write()
+            record = record_of(result)
+            if record is not None:
+                for step in steps:
+                    step(record, connections[db])
+        return result
+
     def create(self, values: dict[str, Any]) -> dict[str, Any]:
-        instance = self.model(**self._column_values(values))
-        self._save(instance)
-        return self._record(instance)
+        def write() -> dict[str, Any]:
+            instance = self.model(**self._column_values(values))
+            self._save(instance)
+            return self._record(instance)
+        return cast('dict[str, Any]', self._with_steps(write, lambda record: record))
 
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        return cast('dict[str, Any] | None', self._with_steps(
+            lambda: self._update(pk, values, expected), lambda record: record))
+
+    def _update(self, pk: Any, values: dict[str, Any],
+                expected: dict[str, Any] | None) -> dict[str, Any] | None:
         if expected:
             return self._update_if_unchanged(pk, values, expected)
         instance = self._one(pk)
@@ -502,11 +530,17 @@ class DjangoStore(Store):
         return self.get(pk)
 
     def delete(self, pk: Any) -> bool:
-        instance = self._one(pk)
-        if instance is None:
-            return False
-        instance.delete()
-        return True
+        before: list[dict[str, Any]] = []
+
+        def write() -> bool:
+            instance = self._one(pk)
+            if instance is None:
+                return False
+            # As it was, for the steps: after delete() it has no key.
+            before.append(self._record(instance))
+            instance.delete()
+            return True
+        return bool(self._with_steps(write, lambda deleted: before[0] if deleted else None))
 
     # builtins.list: in this class `list` is the method.
     def check(self, values: dict[str, Any],

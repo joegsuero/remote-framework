@@ -333,8 +333,12 @@ releases the reservation; the caller repeats the write under its
 first, released one, and the order is confirmed with no stock behind it.
 
 A step that is **kept** when the write fails (a refund that already went
-out) takes a key derived from the record instead, since its repeat must find
-it done. `attempt_key()` outside a hook or an action raises `RuntimeError`.
+out) takes `request_key(step)` instead, since its repeat must find it done:
+derived from the request's `Idempotency-Key` and its caller, it is the same
+when the client repeats the request, and new for another request. It is a
+digest; the client's key never appears in it. A request without a key cannot
+be told from a new one, so there it is the attempt's own key. Both raise
+`RuntimeError` outside a hook or an action.
 
 The code after the `yield` runs with a budget of its own,
 `REMOTE_MODEL_COMPENSATION_GRACE` seconds (5), instead of what was left of the
@@ -342,6 +346,59 @@ request's deadline: a write that failed because the deadline ran out would
 otherwise have no time left to undo anything, and the reservation would stay
 held. Code that undoes a step outside a generator hook gets the same budget
 from `with remote_framework.compensating(): ...`.
+
+### What the hook knows of the write
+
+A generator hook gets the record as the store wrote it back from its
+`yield`, with the id the store gave it:
+
+```python
+from remote_framework import request_key
+
+def place_order(values):
+    charge = payments.Charge.create(amount=values["total"],
+                                    reference=request_key(),
+                                    idempotency_key=request_key("charge"))
+    order = yield dict(values, charge=charge.id)
+    payments.Charge.describe(charge.id, f"order {order['id']}")
+```
+
+`request_key()` names the order before it has an id: a charge whose order
+was never written can be found by it, and a repeat of the request finds the
+same charge.
+
+### Writes that go with the record
+
+What has to be written with the record or not at all -- the event of an
+outbox, a line in a ledger -- goes inside the store's own transaction with
+`with_the_write(step)`. The store runs `step(record, connection)` after its
+write and before it commits; if the step raises, neither is written.
+
+```python
+from remote_framework import with_the_write
+
+def place_order(values):
+    def event(order, connection):
+        connection.execute(outbox.insert().values(kind="order-placed",
+                                                  order=order["id"]))
+    with_the_write(event)
+    return values
+```
+
+- **The connection** is the store's: a SQLAlchemy `Connection` for
+  `SQLAlchemyStore`, Django's for `DjangoStore`, where the ORM is in the same
+  transaction anyway, `None` for `MemoryStore`.
+- **The record** is the one written; for a delete, the one removed.
+- **Ask before the write:** in a hook, before it returns or yields the
+  values; in an action, before it returns. Called after the write, it raises
+  `RuntimeError`.
+- **On a conflict** an action runs again, and asks again; the steps of the run
+  that lost never run.
+- **A store of your own** runs them by setting
+  `runs_steps_with_the_write = True` and calling
+  `remote_framework.handler.take_steps()` inside its transaction. A store that
+  does not is refused the write, with a `ConfigurationError`, rather than
+  write the record without its event.
 
 ### Undos that outlive the process
 

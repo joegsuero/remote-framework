@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="043a5166cccf220f583c6892bab7d40ce2ce76e3ed34d9294c393f69c0357788">
+<meta name="docs-source-digest" content="39c8bda38221176f850f2449aa2b502b1949d62793c20e0326dd9fa08d7646e2">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1636,14 +1636,65 @@ releases the reservation; the caller repeats the write under its
 <code>Idempotency-Key</code>, the reservation under the old key is answered with the
 first, released one, and the order is confirmed with no stock behind it.</p>
 <p>A step that is <strong>kept</strong> when the write fails (a refund that already went
-out) takes a key derived from the record instead, since its repeat must find
-it done. <code>attempt_key()</code> outside a hook or an action raises <code>RuntimeError</code>.</p>
+out) takes <code>request_key(step)</code> instead, since its repeat must find it done:
+derived from the request&rsquo;s <code>Idempotency-Key</code> and its caller, it is the same
+when the client repeats the request, and new for another request. It is a
+digest; the client&rsquo;s key never appears in it. A request without a key cannot
+be told from a new one, so there it is the attempt&rsquo;s own key. Both raise
+<code>RuntimeError</code> outside a hook or an action.</p>
 <p>The code after the <code>yield</code> runs with a budget of its own,
 <code>REMOTE_MODEL_COMPENSATION_GRACE</code> seconds (5), instead of what was left of the
 request&rsquo;s deadline: a write that failed because the deadline ran out would
 otherwise have no time left to undo anything, and the reservation would stay
 held. Code that undoes a step outside a generator hook gets the same budget
 from <code>with remote_framework.compensating(): ...</code>.</p>
+<h3 id="serving-what-the-hook-knows-of-the-write">What the hook knows of the write</h3>
+<p>A generator hook gets the record as the store wrote it back from its
+<code>yield</code>, with the id the store gave it:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">request_key</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+    <span class="n">charge</span> <span class="o">=</span> <span class="n">payments</span><span class="o">.</span><span class="n">Charge</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">amount</span><span class="o">=</span><span class="n">values</span><span class="p">[</span><span class="s2">"total"</span><span class="p">],</span>
+                                    <span class="n">reference</span><span class="o">=</span><span class="n">request_key</span><span class="p">(),</span>
+                                    <span class="n">idempotency_key</span><span class="o">=</span><span class="n">request_key</span><span class="p">(</span><span class="s2">"charge"</span><span class="p">))</span>
+    <span class="n">order</span> <span class="o">=</span> <span class="k">yield</span> <span class="nb">dict</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">charge</span><span class="o">=</span><span class="n">charge</span><span class="o">.</span><span class="n">id</span><span class="p">)</span>
+    <span class="n">payments</span><span class="o">.</span><span class="n">Charge</span><span class="o">.</span><span class="n">describe</span><span class="p">(</span><span class="n">charge</span><span class="o">.</span><span class="n">id</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"order </span><span class="si">{</span><span class="n">order</span><span class="p">[</span><span class="s1">'id'</span><span class="p">]</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</code></pre></div>
+
+<p><code>request_key()</code> names the order before it has an id: a charge whose order
+was never written can be found by it, and a repeat of the request finds the
+same charge.</p>
+<h3 id="serving-writes-that-go-with-the-record">Writes that go with the record</h3>
+<p>What has to be written with the record or not at all &ndash; the event of an
+outbox, a line in a ledger &ndash; goes inside the store&rsquo;s own transaction with
+<code>with_the_write(step)</code>. The store runs <code>step(record, connection)</code> after its
+write and before it commits; if the step raises, neither is written.</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">with_the_write</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">event</span><span class="p">(</span><span class="n">order</span><span class="p">,</span> <span class="n">connection</span><span class="p">):</span>
+        <span class="n">connection</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="n">outbox</span><span class="o">.</span><span class="n">insert</span><span class="p">()</span><span class="o">.</span><span class="n">values</span><span class="p">(</span><span class="n">kind</span><span class="o">=</span><span class="s2">"order-placed"</span><span class="p">,</span>
+                                                  <span class="n">order</span><span class="o">=</span><span class="n">order</span><span class="p">[</span><span class="s2">"id"</span><span class="p">]))</span>
+    <span class="n">with_the_write</span><span class="p">(</span><span class="n">event</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">values</span>
+</code></pre></div>
+
+<ul>
+<li><strong>The connection</strong> is the store&rsquo;s: a SQLAlchemy <code>Connection</code> for
+  <code>SQLAlchemyStore</code>, Django&rsquo;s for <code>DjangoStore</code>, where the ORM is in the same
+  transaction anyway, <code>None</code> for <code>MemoryStore</code>.</li>
+<li><strong>The record</strong> is the one written; for a delete, the one removed.</li>
+<li><strong>Ask before the write:</strong> in a hook, before it returns or yields the
+  values; in an action, before it returns. Called after the write, it raises
+  <code>RuntimeError</code>.</li>
+<li><strong>On a conflict</strong> an action runs again, and asks again; the steps of the run
+  that lost never run.</li>
+<li><strong>A store of your own</strong> runs them by setting
+  <code>runs_steps_with_the_write = True</code> and calling
+  <code>remote_framework.handler.take_steps()</code> inside its transaction. A store that
+  does not is refused the write, with a <code>ConfigurationError</code>, rather than
+  write the record without its event.</li>
+</ul>
 <h3 id="serving-undos-that-outlive-the-process">Undos that outlive the process</h3>
 <p>An undo written after the <code>yield</code> lives in the process running it: if the
 process dies between two steps, or the undo fails because the other service
@@ -2198,6 +2249,11 @@ for your own routes add <code>RemoteDeadlineMiddleware</code>, in any framework
 <code>ThreadPoolExecutor</code>, Celery or RQ do not inherit. <code>fan_out</code> copies them into
 each thread; <code>capture()</code> and <code>restore()</code> carry them across a queue.
 Credentials never travel this way.</p>
+<p><code>capture()</code> carries what is left of the request&rsquo;s deadline, which is right
+for work the request is waiting on. Work that outlives the request &ndash; an
+email, a report &ndash; would start with a budget already spent, so it leaves the
+deadline behind with <code>capture(deadline=False)</code>, or gets one of its own with
+<code>capture(deadline=300)</code>, counted from when the worker restores it.</p>
 <h2 id="calling-request-context">Request context</h2>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">request_context</span>
 
@@ -3697,7 +3753,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>remote_framework</code></td>
-<td style="text-align: left;"><code>service</code>, <code>Resource</code>, <code>Message</code>, <code>Field</code>, <code>action</code>, <code>contract_of</code>, <code>configure</code>, <code>deadline</code>, <code>request_context</code>, <code>RemoteModel</code>, the exceptions</td>
+<td style="text-align: left;"><code>service</code>, <code>Resource</code>, <code>Message</code>, <code>Field</code>, <code>action</code>, <code>contract_of</code>, <code>configure</code>, <code>deadline</code>, <code>request_context</code>, <code>RemoteModel</code>, the exceptions; for hooks and actions, <code>attempt_key</code>, <code>request_key</code>, <code>with_the_write</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.client</code></td>
@@ -3737,7 +3793,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.handler</code></td>
-<td style="text-align: left;"><code>MemoryStore</code>, <code>Store</code>, <code>InvalidInput</code>, <code>ResourceHandler</code></td>
+<td style="text-align: left;"><code>MemoryStore</code>, <code>Store</code>, <code>InvalidInput</code>, <code>ResourceHandler</code>, <code>take_steps</code> (for a store that runs <code>with_the_write</code>&rsquo;s steps)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.sqlalchemy_store</code></td>
@@ -3769,7 +3825,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.concurrency</code></td>
-<td style="text-align: left;"><code>fan_out</code>, <code>capture</code>, <code>restore</code></td>
+<td style="text-align: left;"><code>fan_out</code>, <code>capture(deadline=True)</code>, <code>restore</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.context</code></td>
@@ -3891,6 +3947,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;"><a href="#serving-hooks">Serving</a></td>
 </tr>
 <tr>
+<td style="text-align: left;">An event written with the record (outbox)</td>
+<td style="text-align: left;"><code>with_the_write(step)</code> in the hook or action</td>
+<td style="text-align: left;"><a href="#serving-writes-that-go-with-the-record">Serving</a></td>
+</tr>
+<tr>
 <td style="text-align: left;">Call a service</td>
 <td style="text-align: left;"><code>client(Service)</code> with a <code>REMOTE_SERVICES[name]</code> section</td>
 <td style="text-align: left;"><a href="#calling">Calling</a></td>
@@ -3918,6 +3979,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <tr>
 <td style="text-align: left;">Calls in threads or Celery</td>
 <td style="text-align: left;"><code>fan_out(...)</code>, <code>capture()</code> / <code>restore()</code></td>
+<td style="text-align: left;"><a href="#calling-several-calls-at-once-and-task-queues">Calling</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Deferred work that outlives the request</td>
+<td style="text-align: left;"><code>capture(deadline=False)</code> or <code>capture(deadline=seconds)</code></td>
 <td style="text-align: left;"><a href="#calling-several-calls-at-once-and-task-queues">Calling</a></td>
 </tr>
 <tr>

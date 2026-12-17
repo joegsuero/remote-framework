@@ -35,7 +35,7 @@ import builtins
 import datetime
 import decimal
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 try:
@@ -48,7 +48,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 
 from .contract import _TYPE_NAMES, ResourceSpec, contract_of
 from .exceptions import ConfigurationError
-from .handler import Conflict, InvalidInput, Store, from_json, to_wire
+from .handler import Conflict, InvalidInput, Store, from_json, take_steps, to_wire
 
 if TYPE_CHECKING:
     from .binding.rest import Condition, Query
@@ -179,15 +179,31 @@ class SQLAlchemyStore(Store):
 
     def get(self, pk: Any) -> dict[str, Any] | None:
         with self.engine.connect() as connection:
-            row = connection.execute(sa.select(self.table).where(self._pk == pk)).first()
+            return self._read(connection, pk)
+
+    def _read(self, connection: sa.Connection, pk: Any) -> dict[str, Any] | None:
+        row = connection.execute(sa.select(self.table).where(self._pk == pk)).first()
         return None if row is None else self._out(row)
+
+    #: What :func:`~remote_framework.handler.with_the_write` asks is run in
+    #: the same transaction as the row: an outbox's event is written with
+    #: the record or not at all (P-09, ADR-044).
+    runs_steps_with_the_write = True
+
+    def _run_steps(self, steps: builtins.list[Callable[[Any, Any], Any]],
+                   connection: sa.Connection, record: dict[str, Any] | None) -> None:
+        for step in steps:
+            step(record, connection)
 
     def create(self, values: dict[str, Any]) -> dict[str, Any]:
         with self.engine.begin() as connection:
+            steps = take_steps()
             result = connection.execute(sa.insert(self.table).values(**self._in(values)))
             # An INSERT always has an inserted_primary_key; SQLAlchemy types it Optional.
             pk = (values.get(self.resource.pk.name)
                   or cast(Any, result.inserted_primary_key)[0])
+            if steps:
+                self._run_steps(steps, connection, self._read(connection, pk))
         # The row was inserted just above.
         return cast('dict[str, Any]', self.get(pk))
 
@@ -210,8 +226,11 @@ class SQLAlchemyStore(Store):
             condition += [self.table.c[name] == value
                           for name, value in self._in(scalars).items()]
         with self.engine.begin() as connection:
+            steps = take_steps()
             result = connection.execute(
                 sa.update(self.table).where(*condition).values(**self._in(values)))
+            if steps and result.rowcount:
+                self._run_steps(steps, connection, self._read(connection, pk))
         if result.rowcount == 0:
             if expected and self.get(pk) is not None:
                 raise Conflict(f'{self.resource.name} {pk} changed since it was read')
@@ -220,7 +239,14 @@ class SQLAlchemyStore(Store):
 
     def delete(self, pk: Any) -> bool:
         with self.engine.begin() as connection:
-            return connection.execute(sa.delete(self.table).where(self._pk == pk)).rowcount > 0
+            steps = take_steps()
+            # As it was, for the steps: after the DELETE there is no row to read.
+            record = self._read(connection, pk) if steps else None
+            deleted = connection.execute(
+                sa.delete(self.table).where(self._pk == pk)).rowcount > 0
+            if steps and deleted:
+                self._run_steps(steps, connection, record)
+            return deleted
 
     def check(self, values: dict[str, Any],
               pk: Any = None) -> dict[str, builtins.list[str]]:

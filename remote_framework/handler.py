@@ -34,8 +34,8 @@ import random
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, TypeVar
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .binding.rest import Query, parse_value
 from .context import current_caller
@@ -418,12 +418,15 @@ def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
     its ``yield`` runs after the write -- or, when the write fails, receives
     the exception at the ``yield``, which is where it compensates (release a
     reservation it made). The failure is raised either way: a hook cannot
-    turn a failed write into a success.
+    turn a failed write into a success. On success the ``yield`` gives the
+    hook what was written (``record = yield values``), with the key the
+    store gave the record (P-06, ADR-044).
     """
     with _dependencies():
         produced = hook(*args)
     if not inspect.isgenerator(produced):
         return write(produced if produced is not None else args[-1])
+    produced = cast('Generator[Any, Any, Any]', produced)
     with _dependencies():
         try:
             values = next(produced)
@@ -447,7 +450,9 @@ def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
         raise
     with _dependencies():
         try:
-            next(produced)
+            # ``record = yield values``: the record as stored, with the key
+            # the store gave it (P-06, ADR-044).
+            produced.send(written)
         except StopIteration:
             return written
     raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook yielded twice')
@@ -457,14 +462,26 @@ def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
 _ATTEMPT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     'remote_framework_attempt', default=None)
 
+#: The request being served, when it carries an ``Idempotency-Key``: the same
+#: on every repeat of it from the same caller (ADR-044).
+_REQUEST: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    'remote_framework_request', default=None)
+
 
 @contextlib.contextmanager
-def _attempt() -> Iterator[None]:
-    """A fresh attempt id for one run of a write, for :func:`attempt_key`."""
+def _attempt(request: str | None = None) -> Iterator[None]:
+    """A fresh attempt id for one run of a write, for :func:`attempt_key`.
+
+    ``request`` names the request for :func:`request_key`; an inner attempt
+    with none keeps the outer one's.
+    """
     token = _ATTEMPT.set(uuid.uuid4().hex)
+    request_token = _REQUEST.set(request) if request is not None else None
     try:
         yield
     finally:
+        if request_token is not None:
+            _REQUEST.reset(request_token)
         _ATTEMPT.reset(token)
 
 
@@ -503,6 +520,105 @@ def attempt_key(step: str) -> str:
         raise RuntimeError('attempt_key() names a step of the write a server is running, '
                            'and none is running here. Call it from a hook or an action.')
     return f'{attempt}-{step}'
+
+
+def request_key(step: str = '') -> str:
+    """A key for one step of the request being served, the same on its repeats.
+
+    Where :func:`attempt_key` is new on every run, this one is derived from
+    the request's ``Idempotency-Key`` and who sent it, so a repeat of the
+    request -- a timeout, a retry of the gateway -- gets the same one
+    (P-06, ADR-044). It is what a step **kept** when the write fails takes,
+    and what a hook can use to name the record before the store gives it an
+    id (a reference on a charge, to find it again)::
+
+        def al_crear(values):
+            values['referencia'] = request_key()
+            return values
+
+    The client's key itself never appears: this is a digest of it, scoped
+    by resource, operation and caller, as the stored answer is. A request
+    that carries no key cannot be told from a new one, so then it is the
+    attempt's own, as :func:`attempt_key` gives it. ``step`` is appended,
+    ``request_key('cobro')``.
+
+    Raises :class:`RuntimeError` outside a write a server is running.
+    """
+    base = _REQUEST.get() or _ATTEMPT.get()
+    if base is None:
+        raise RuntimeError('request_key() names the request a server is running, and '
+                           'none is running here. Call it from a hook or an action.')
+    return f'{base}-{step}' if step else base
+
+
+class _Steps:
+    """What a hook or an action asked to run inside the coming write (ADR-044)."""
+
+    def __init__(self) -> None:
+        self.pending: list[Callable[[Any, Any], Any]] = []
+        self.open = True
+        # Set when the handler hands the write to its store: a store the hook
+        # itself writes to, before that, must not take what was meant for it.
+        self.armed = False
+
+
+_STEPS: contextvars.ContextVar[_Steps | None] = contextvars.ContextVar(
+    'remote_framework_steps', default=None)
+
+
+@contextlib.contextmanager
+def _write_steps() -> Iterator[_Steps]:
+    """A fresh place for :func:`with_the_write`, for one run of a hook or action."""
+    steps = _Steps()
+    token = _STEPS.set(steps)
+    try:
+        yield steps
+    finally:
+        _STEPS.reset(token)
+
+
+def with_the_write(step: Callable[[Any, Any], Any]) -> None:
+    """Run ``step(record, connection)`` inside the store's own transaction.
+
+    For what has to be written with the record or not at all -- the event of
+    an outbox, a line in a ledger (P-09, ADR-044). Called from a hook, before
+    it returns or yields the values, or from an action; the store runs it
+    after its write and before committing, with the record as it is then
+    (before it went, for a delete) and its connection: a SQLAlchemy
+    ``Connection`` for :class:`~remote_framework.sqlalchemy_store.SQLAlchemyStore`,
+    Django's for :class:`~remote_framework.server.DjangoStore`, where the ORM
+    is inside the same transaction anyway, ``None`` for :class:`MemoryStore`.
+    If it raises, nothing is written: the record neither.
+
+    A write lost to a conflict runs none of them, and the hook or action
+    that asked runs again and asks again. A store that cannot run them
+    (``runs_steps_with_the_write`` not set) refuses the write rather than
+    leave the guarantee unkept; one written for this calls
+    :func:`take_steps` inside its transaction.
+    """
+    steps = _STEPS.get()
+    if steps is None:
+        raise RuntimeError('with_the_write() adds to the write a hook or an action is '
+                           'about to make, and none is here. Call it from one.')
+    if not steps.open:
+        raise RuntimeError('with_the_write() was called after the write: it has been '
+                           'committed. Call it before the hook returns or yields.')
+    steps.pending.append(step)
+
+
+def take_steps() -> list[Callable[[Any, Any], Any]]:
+    """For a store's ``create``, ``update`` and ``delete``: what to run inside the write.
+
+    Call it once, inside the transaction, and run each ``step(record,
+    connection)`` after writing and before committing. Empty when nothing
+    was asked, or outside a server.
+    """
+    steps = _STEPS.get()
+    if steps is None or not steps.armed:
+        return []
+    steps.open = False
+    taken, steps.pending = steps.pending, []
+    return taken
 
 
 class DependencyFailed(HandlerError):
@@ -769,7 +885,29 @@ class ResourceHandler:
         hook = self.hooks.get('create')
         if hook is None:
             return self._out(self.store.create(values))
-        return self._out(_hooked(hook, (dict(values),), self.store.create))
+        with _write_steps():
+            return self._out(_hooked(hook, (dict(values),), lambda written: self._stored(
+                lambda: self.store.create(written))))
+
+    def _stored(self, write: Callable[[], _T]) -> _T:
+        """``write()``, the store's, with what :func:`with_the_write` asked of it."""
+        steps = _STEPS.get()
+        if steps is not None and steps.pending \
+                and not getattr(self.store, 'runs_steps_with_the_write', False):
+            raise ConfigurationError(
+                f'{self.resource.name}: {type(self.store).__name__} cannot run a step '
+                f'inside its write, and with_the_write() asked for one: written apart, '
+                f'the record could be stored without it. Set runs_steps_with_the_write '
+                f'on the store and run take_steps() inside its transaction (ADR-044)')
+        if steps is not None:
+            steps.armed = True
+        try:
+            return write()
+        finally:
+            if steps is not None:
+                steps.armed = False
+                steps.open = False
+                steps.pending = []
 
     def update(self, pk_text: Any, body: Any, partial: bool = False) -> dict[str, Any]:
         self._authorize('update')
@@ -801,9 +939,9 @@ class ResourceHandler:
             raise NotFound(self._not_found())
 
         def remove(_: Any) -> None:
-            if not self.store.delete(pk):
+            if not self._stored(lambda: self.store.delete(pk)):
                 raise NotFound(self._not_found())
-        with _attempt():
+        with _attempt(), _write_steps():
             _hooked(hook, (dict(record),), remove)
 
     def act(self, pk_text: Any, name: str, body: Any, idempotency_key: str | None = None,
@@ -928,7 +1066,7 @@ class ResourceHandler:
         away from the password itself (ADR-039).
         """
         if key is None or self.idempotency is None:
-            with _attempt():
+            with _attempt(self._request(key, caller, what)):
                 return run()
         if not isinstance(key, str) or not 1 <= len(key) <= 255 \
                 or not key.isascii() or not key.isprintable():
@@ -936,9 +1074,8 @@ class ResourceHandler:
                 'between 1 and 255 printable ASCII characters, such as a UUID']})
         # Hashed: a cache key has its own limits on length and characters,
         # and the key a client chose never appears in the store.
-        scoped = hashlib.sha256('\x1f'.join(
-            (self.resource.name, what, '' if caller is None else str(caller), key)
-        ).encode()).hexdigest()
+        scoped = self._scoped(key, caller, what)
+        request = self._request(key, caller, what)
         fingerprint = self._fingerprint(body, secret)
         if fingerprint is None:
             logger.warning('%s: an Idempotency-Key request carries %s, which is '
@@ -946,7 +1083,7 @@ class ResourceHandler:
                            'it is served without being remembered and a repeat runs '
                            'again. Set the secret to keep it (ADR-039)',
                            self.resource.name, ', '.join(secret))
-            with _attempt():
+            with _attempt(request):
                 return run()
         state, answer = self.idempotency.begin(scoped, fingerprint)
         if state == 'running':
@@ -960,7 +1097,7 @@ class ResourceHandler:
             raise KeyReused('This Idempotency-Key was sent with a different request. '
                             'Each request takes a key of its own.')
         try:
-            with _attempt():
+            with _attempt(request):
                 result = run()
         except BaseException:
             self.idempotency.abandon(scoped)
@@ -975,6 +1112,23 @@ class ResourceHandler:
                              'be kept; a repeat after its lease runs again',
                              self.resource.name)
         return result
+
+    def _scoped(self, key: str, caller: str | None, what: str) -> str:
+        return hashlib.sha256('\x1f'.join(
+            (self.resource.name, what, '' if caller is None else str(caller), key)
+        ).encode()).hexdigest()
+
+    def _request(self, key: str | None, caller: str | None, what: str) -> str | None:
+        """What :func:`request_key` derives from, or ``None`` with no usable key.
+
+        Another digest than the stored answer's, so the one never gives the
+        other away; 32 hex digits, like an attempt's.
+        """
+        if not isinstance(key, str) or not 1 <= len(key) <= 255 \
+                or not key.isascii() or not key.isprintable():
+            return None
+        scoped = self._scoped(key, caller, what)
+        return hashlib.sha256(f'request\x1f{scoped}'.encode()).hexdigest()[:32]
 
     def _fingerprint(self, body: Any, secret: Sequence[str]) -> str | None:
         """What ties a key to its body, or ``None`` when it may not be kept."""
@@ -1050,12 +1204,15 @@ class ResourceHandler:
             seen = self._seen(record)
 
             def write(changes: _Record, seen: _Record = seen) -> _Record:
-                written = self.store.update(pk, changes, expected=seen)
+                written = self._stored(
+                    lambda: self.store.update(pk, changes, expected=seen))
                 if written is None:
                     raise NotFound(self._not_found())
                 return written
             try:
-                return decide(record, write)
+                # Each run asks again what to write with it (ADR-044).
+                with _write_steps():
+                    return decide(record, write)
             except Conflict as conflict:
                 if getattr(conflict, 'downstream', False):
                     raise           # another service's 409, not this record's
@@ -1339,6 +1496,10 @@ class MemoryStore(Store):
         self._records.append(record)
         return copy.deepcopy(record)
 
+    def _remove(self, pk: Any) -> None:
+        name = self.resource.pk.name
+        self._records[:] = [r for r in self._records if r[name] != pk]
+
     def _find(self, pk: Any) -> dict[str, Any] | None:
         name = self.resource.pk.name
         return next((r for r in self._records if r[name] == pk), None)
@@ -1384,7 +1545,23 @@ class MemoryStore(Store):
                 f'generate={{{missing[0]!r}: callable}} to the store, or fill it in a '
                 f'create hook')
         with self._lock:
-            return self._insert(values)
+            inserted = self._insert(values)
+            # As a transaction would: a step that fails takes the record back.
+            self._run_steps(take_steps(), inserted, undo=lambda: self._remove(
+                inserted[self.resource.pk.name]))
+            return inserted
+
+    #: It runs :func:`with_the_write`'s steps, under its lock (ADR-044).
+    runs_steps_with_the_write = True
+
+    def _run_steps(self, steps: builtins.list[Callable[[Any, Any], Any]], record: Any,
+                   undo: Callable[[], Any]) -> None:
+        try:
+            for step in steps:
+                step(copy.deepcopy(record), None)
+        except BaseException:
+            undo()
+            raise
 
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -1392,17 +1569,27 @@ class MemoryStore(Store):
             record = self._find(pk)
             if record is None:
                 return None
+            steps = take_steps()
             if expected and any(record.get(k) != v for k, v in expected.items()):
                 raise Conflict(f'{self.resource.name} {pk} changed since it was read')
+            before = copy.deepcopy(record)
             record.update(copy.deepcopy(values))
+
+            def restore() -> None:
+                record.clear()
+                record.update(before)
+            self._run_steps(steps, record, undo=restore)
             return copy.deepcopy(record)
 
     def delete(self, pk: Any) -> bool:
         with self._lock:
+            steps = take_steps()
             record = self._find(pk)
             if record is None:
                 return False
+            index = self._records.index(record)
             self._records.remove(record)
+            self._run_steps(steps, record, undo=lambda: self._records.insert(index, record))
             return True
 
     def records(self) -> builtins.list[dict[str, Any]]:
@@ -1413,4 +1600,5 @@ class MemoryStore(Store):
 
 __all__ = ['ContractViolation', 'HandlerError', 'InvalidInput', 'KeyInUse', 'KeyReused',
            'MemoryStore',
-           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'attempt_key', 'to_wire']
+           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'attempt_key',
+           'request_key', 'take_steps', 'to_wire', 'with_the_write']
