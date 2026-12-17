@@ -6,6 +6,9 @@ import pytest
 
 flask = pytest.importorskip('flask')
 
+# Run by the Flask job of CI, against each Flask it tests (ADR-035).
+pytestmark = pytest.mark.flask
+
 from django.test import override_settings  # noqa: E402
 from werkzeug.middleware.dispatcher import DispatcherMiddleware  # noqa: E402
 

@@ -408,6 +408,7 @@ class TestWithoutDjango:
         assert result.returncode == 2
         assert 'one or the other' in result.stderr
 
+    @pytest.mark.flask
     def test_a_flask_factory_is_audited_from_its_app_config(self, tmp_path):
         pytest.importorskip('flask')
         (tmp_path / 'svc.py').write_text(textwrap.dedent("""

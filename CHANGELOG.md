@@ -1360,6 +1360,18 @@ what they are.
 
 ### Tests
 
+- **CI tests each web framework in a job of its own** (ADR-035). Django,
+  FastAPI and Flask each have a job, so a failure names the framework it is
+  in, and the FastAPI and Flask jobs test the floor their extra declares as
+  well as the newest release: FastAPI 0.100, 0.115 and the latest; Flask 2.2,
+  2.3, 3.0 and 3.1. The tests are split by the pytest markers `fastapi` and
+  `flask` (registered, with `--strict-markers`); the Django job runs the rest.
+  FastAPI 0.100's own test client fails with httpx 0.28 and later, which it
+  predates, so that job pins `httpx<0.28`; the adapter does not use httpx.
+  `tests/test_ci.py` keeps the split honest: a test file that imports a
+  framework carries its marker, the jobs cover the suite once, and each
+  floor stays tested. The coverage artefact no longer includes the two
+  adapters, which run in their own jobs.
 - **The suite no longer depends on the machine's proxy.** With `HTTPS_PROXY`
   set, `requests` sent the requests to the local TLS test servers through the
   proxy and fourteen mTLS tests failed. An autouse fixture clears the proxy
