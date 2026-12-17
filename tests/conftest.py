@@ -3,6 +3,13 @@ Pytest configuration and shared fixtures for remote_framework tests.
 """
 import os
 
+# The suite forks (subprocess, multiprocessing) while gRPC servers from earlier
+# tests may still have threads alive. With gRPC's fork support on, its handlers
+# run in the child, and on Python 3.9 the child now and then aborts with
+# "epoll_wait error: Bad file descriptor". No test relies on gRPC surviving a
+# fork, so turn the handlers off before anything imports grpc.
+os.environ.setdefault('GRPC_ENABLE_FORK_SUPPORT', '0')
+
 import django
 import pytest
 
