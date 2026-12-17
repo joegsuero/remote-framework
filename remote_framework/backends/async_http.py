@@ -265,7 +265,7 @@ class HttpcoreTransport:
         signer = self.backend.signer
         if signer is not None:
             path = target.path + (f'?{query}' if query else '')
-            headers.update(signer.headers_for(effect.method, path, body))
+            headers.update(signer.headers_for(effect.method, path, body, headers))
         return url, body, {k: str(v) for k, v in headers.items()}
 
     async def aclose(self) -> None:
@@ -384,7 +384,7 @@ class AsyncHttpBackend(HttpBackend):
         if not url.startswith(('http://', 'https://')):
             from urllib.parse import urljoin
             url = urljoin(f"{self.base_url.rstrip('/')}/", url.lstrip('/'))
-        self._url_validator.validate(url)
+        self._url_validator.precheck(url)
         return await self._call(f'RAW {method} {url}', method, url, **kwargs)
 
     async def aclose(self) -> None:

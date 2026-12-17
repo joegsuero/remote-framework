@@ -212,7 +212,7 @@ class GrpcTransport:
         if signer is not None:
             # POST and the method's path, as the door verifies: the verb the
             # policy used is about retrying, not about what was called.
-            headers.update(signer.headers_for('POST', path, body))
+            headers.update(signer.headers_for('POST', path, body, headers))
         return tuple((str(k).lower(), str(v)) for k, v in headers.items()
                      if str(k).lower() not in ('content-type', 'user-agent', 'host'))
 

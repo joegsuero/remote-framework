@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="6a13dce1ee7bac2cb051a2c35295dcbee9cc0db260b35457ab56467f2c94688a">
+<meta name="docs-source-digest" content="b43cf0ab08df6fc0ee70145688ea31971f02a4222172290fc1f613c962d150d2">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1600,6 +1600,12 @@ first, released one, and the order is confirmed with no stock behind it.</p>
 <p>A step that is <strong>kept</strong> when the write fails (a refund that already went
 out) takes a key derived from the record instead, since its repeat must find
 it done. <code>attempt_key()</code> outside a hook or an action raises <code>RuntimeError</code>.</p>
+<p>The code after the <code>yield</code> runs with a budget of its own,
+<code>REMOTE_MODEL_COMPENSATION_GRACE</code> seconds (5), instead of what was left of the
+request&rsquo;s deadline: a write that failed because the deadline ran out would
+otherwise have no time left to undo anything, and the reservation would stay
+held. Code that undoes a step outside a generator hook gets the same budget
+from <code>with remote_framework.compensating(): ...</code>.</p>
 <p>What a hook undoes lives in the process running it: if the process dies
 between two steps, nothing undoes the first. Reconcile what can be left
 behind (an authorized charge with no order) from a job of your own.</p>
@@ -1949,6 +1955,10 @@ update with <code>model_dump(exclude_unset=True)</code>. Needs the <code>pydanti
 <td style="text-align: left;"><code>RemoteTimeout</code></td>
 </tr>
 <tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;"><code>UnresolvableHost</code>: nothing was sent</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>RemoteAuthenticationError</code> (401)</td>
 <td style="text-align: left;"><code>CircuitOpen</code>: nothing was sent</td>
 </tr>
@@ -1975,7 +1985,11 @@ update with <code>model_dump(exclude_unset=True)</code>. Needs the <code>pydanti
 </tbody>
 </table></div>
 <p>A <code>RemoteAPIError</code> proves the request arrived; a <code>RemoteConnectionError</code>
-proves nothing, which is why writes are not retried after one. Error bodies
+proves nothing, which is why writes are not retried after one. The exception
+is <code>UnresolvableHost</code>: a name that does not resolve (a stopped container,
+a typo) means nothing left this process, so the call is retried whatever its
+method, counts for the breaker and is a 503 to your own caller. A name that
+resolves to an address the profile forbids is still a <code>SecurityError</code>. Error bodies
 kept on an exception are redacted by key: a value under <code>token</code> or
 <code>password</code> is masked.</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteValidationError</span>
@@ -2404,6 +2418,22 @@ takes effect within one secret re-read, without a restart.</p>
 <p>Paths are checked when the backend is built, and a rotated certificate is
 picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
 refused rather than half-checked, and certificate rotation needs a restart.</p>
+<p><strong>The end user, across a hop.</strong> A gateway that authenticated a user and
+calls the next service signing with its own key sends the user in
+<code>X-User-Id</code>. The next service believes it only from callers you name, and
+only when the signature covers it:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># orders, called by the gateway</span>
+<span class="n">REMOTE_MODEL_TRUST_IDENTITY_HEADERS</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"gateway"</span><span class="p">]</span>
+</code></pre></div>
+
+<p>The gateway&rsquo;s request context goes out as headers, and its signer adds
+<code>X-Signature-Identity</code>, an HMAC of them bound to the request&rsquo;s nonce. In
+orders, <code>current_context().user_id</code> is the user and <code>current_caller()</code> is
+still <code>gateway</code>, which is what a contract&rsquo;s <code>callers=</code> is checked against.
+Another caller naming a user, a header changed on the way, or a gateway on
+an older version that does not vouch for it, and the user is the caller, as
+before. <code>True</code> still believes anyone who reaches the service, and
+<code>remote doctor</code> warns about it.</p>
 <p><strong>Service tokens</strong> are short-lived, audience-bound bearer tokens, for example
 a Kubernetes projected token:</p>
 <div class="hl"><pre><span></span><code><span class="n">REMOTE_MODEL_AUTH_METHOD</span> <span class="o">=</span> <span class="s2">"service_token"</span>
@@ -2636,6 +2666,13 @@ trace across services, even with no collector. To export spans and metrics:</p>
 </tr>
 </tbody>
 </table></div>
+<p>Every door opens a <strong>server span</strong> for the request it serves (<code>SERVER</code>
+kind, a child of the caller&rsquo;s): the contract doors, the Django, ASGI and WSGI
+middlewares and gRPC. It is named after the route, never the id
+(<code>GET /v1/orders/{id}/</code>, <code>catalog.v1.Catalog/GetProduct</code>), carries the status
+and is an error only for a 5xx or a gRPC fault: a 404 is the service working.
+A service that only answers still shows up in the trace. The default sink,
+with no exporter, keeps the caller&rsquo;s trace as it came.</p>
 <p>Metric labels are low-cardinality (the path goes on the span, never on a
 metric), and query strings are recorded nowhere. A correlation id
 (<code>X-Correlation-Id</code>) is generated when the caller sent none and echoed back,
@@ -3133,6 +3170,11 @@ closest real one; it is never ignored. Each can also be set per service in
 <td style="text-align: left;">Seconds a repeat of a write waits for the request still running under its <code>Idempotency-Key</code>, never past its own deadline, before answering 409 with <code>Retry-After</code> (ADR-037). 0 answers at once.</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_COMPENSATION_GRACE</code></td>
+<td style="text-align: left;"><code>5.0</code></td>
+<td style="text-align: left;">Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request&rsquo;s deadline: a serving hook&rsquo;s code after its <code>yield</code> when the write fails, and any block under <code>compensating()</code>. Bounded, so an undo against a dead service ends.</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_REDACTED_QUERY_PARAMS</code></td>
 <td style="text-align: left;"><code>None</code></td>
 <td style="text-align: left;">Query parameters, beyond the built-in ones (<code>token</code>, <code>api_key</code>, <code>signature</code>, <code>sig</code>, <code>code</code> &hellip;), whose values are masked wherever the library logs a URL or puts one in an exception.</td>
@@ -3185,7 +3227,7 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_TRUST_IDENTITY_HEADERS</code></td>
 <td style="text-align: left;"><code>False</code></td>
-<td style="text-align: left;">Believe an inbound identity header. Off by default: <code>X-User-Id: 1</code> is an impersonation primitive for any service that trusts it unverified. Only turn this on behind a gateway or mesh that strips and re-sets it.</td>
+<td style="text-align: left;">Believe an inbound identity header. Off by default: <code>X-User-Id: 1</code> is an impersonation primitive for any service that trusts it unverified. <code>True</code> believes anyone who reaches the service: only behind a gateway or mesh that strips and re-sets it. A list of callers (<code>['gateway']</code>) believes only those, for requests they signed with the identity headers inside (P-14, ADR-038).</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_BACKEND_CACHE_SIZE</code></td>
@@ -3379,6 +3421,10 @@ directory. <code>OLD</code> and <code>NEW</code> are each an exported <code>.jso
 <tr>
 <td style="text-align: left;"><code>RemoteTimeout</code></td>
 <td style="text-align: left;">A timeout after sending: the service may have done the work</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>UnresolvableHost</code></td>
+<td style="text-align: left;">The service&rsquo;s name did not resolve: nothing was sent. A <code>RemoteConnectionError</code>, retried for any method and counted by the breaker</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>CircuitOpen</code> (<code>remote_framework.resilience</code>)</td>

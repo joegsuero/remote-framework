@@ -566,7 +566,9 @@ def requests_carry_no_identity(audit: Audit) -> Iterator[Finding]:
 
 @check
 def identity_headers_are_trusted(audit: Audit) -> Iterator[Finding]:
-    if not audit.value('REMOTE_MODEL_TRUST_IDENTITY_HEADERS'):
+    trust = audit.value('REMOTE_MODEL_TRUST_IDENTITY_HEADERS')
+    if not trust or isinstance(trust, (str, list, tuple, set, frozenset)):
+        # Off, or believed from named callers only, for what they signed.
         return
     user_header = audit.value('REMOTE_MODEL_USER_HEADER', 'X-User-Id')
     yield Finding(
@@ -576,8 +578,9 @@ def identity_headers_are_trusted(audit: Audit) -> Iterator[Finding]:
         f'and be believed. That is an impersonation primitive. It is only '
         f'safe behind a gateway or mesh guaranteed to strip the header and '
         f're-set it from an authenticated identity.',
-        'Turn it off unless something in front always overwrites these '
-        'headers.')
+        'Name the callers that may set them instead '
+        "(`REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ['gateway']`), or turn it "
+        'off unless something in front always overwrites these headers.')
 
 
 # --- TLS --------------------------------------------------------------------

@@ -29,6 +29,7 @@ __all__ = [
     # Serving
     'attempt_key',
     # Deadlines
+    'compensating',
     'deadline',
     'Deadline',
     'current_deadline',
@@ -70,6 +71,7 @@ __all__ = [
     # The service may never have answered
     'RemoteConnectionError',
     'RemoteTimeout',
+    'UnresolvableHost',
 ]
 
 # What a type checker reads: the same names as __getattr__ below, imported
@@ -88,6 +90,7 @@ if TYPE_CHECKING:
     from .contract import service as service
     from .deadlines import Deadline as Deadline
     from .deadlines import DeadlineExceeded as DeadlineExceeded
+    from .deadlines import compensating as compensating
     from .deadlines import current_deadline as current_deadline
     from .deadlines import deadline as deadline
     from .exceptions import ConfigurationError as ConfigurationError
@@ -108,6 +111,7 @@ if TYPE_CHECKING:
     from .exceptions import RemoteUnavailable as RemoteUnavailable
     from .exceptions import RemoteValidationError as RemoteValidationError
     from .exceptions import SecurityError as SecurityError
+    from .exceptions import UnresolvableHost as UnresolvableHost
     from .handler import attempt_key as attempt_key
     from .manager import RemoteManager as RemoteManager
     from .observability import Instrumentation as Instrumentation
@@ -130,7 +134,8 @@ _EXCEPTION_NAMES = frozenset(
     name for name in __all__
     if name.startswith('Remote') or name in (
         'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError',
-        'ConfigurationError', 'ContractError', 'InvalidFilter')
+        'ConfigurationError', 'ContractError', 'InvalidFilter',
+        'UnresolvableHost')
 ) - {'RemoteModel', 'RemoteManager', 'RemoteQuerySet'}
 
 
@@ -163,7 +168,8 @@ def __getattr__(name: str) -> Any:
     if name == 'attempt_key':
         from .handler import attempt_key
         return attempt_key
-    if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded'):
+    if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded',
+                'compensating'):
         from . import deadlines
         return getattr(deadlines, name)
     if name in ('request_context', 'RequestContext', 'current_context'):

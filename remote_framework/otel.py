@@ -83,6 +83,11 @@ class OpenTelemetryInstrumentation:
     def start_span(self, name: str, attributes: Mapping[str, Any] | None = None) -> Span:
         return _OtelSpan(self._tracer, self._trace, name, attributes)
 
+    def start_server_span(self, name: str,
+                          attributes: Mapping[str, Any] | None = None) -> Span:
+        return _OtelSpan(self._tracer, self._trace, name, attributes,
+                         kind=self._trace.SpanKind.SERVER)
+
     # --- METRICS ---
 
     def counter(self, name: str, value: float = 1,
@@ -159,16 +164,17 @@ class _OtelSpan(Span):
     """
 
     def __init__(self, tracer: Any, trace: Any, name: str,
-                 attributes: Mapping[str, Any] | None = None) -> None:
+                 attributes: Mapping[str, Any] | None = None, kind: Any = None) -> None:
         super().__init__(name, attributes)
         self._tracer = tracer
         self._trace = trace
+        self._kind = kind if kind is not None else trace.SpanKind.CLIENT
         self._span: Any = None
         self._scope: Any = None
 
     def __enter__(self) -> _OtelSpan:
         self._scope = self._tracer.start_as_current_span(
-            self.name, kind=self._trace.SpanKind.CLIENT,
+            self.name, kind=self._kind,
             attributes=dict(self.attributes), end_on_exit=False)
         self._span = self._scope.__enter__()
         return self
@@ -192,6 +198,11 @@ class _OtelSpan(Span):
         if self._span is not None:
             self._span.set_status(
                 self._trace.Status(self._trace.StatusCode.ERROR, error_type))
+
+    def rename(self, name: str) -> None:
+        super().rename(name)
+        if self._span is not None:
+            self._span.update_name(name)
 
     def end(self) -> None:
         if self._span is not None:

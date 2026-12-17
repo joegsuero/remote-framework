@@ -107,6 +107,11 @@ class RemoteSettings:
     #: its ``Idempotency-Key``, never past its own deadline, before answering
     #: 409 with ``Retry-After`` (ADR-037). 0 answers at once.
     REMOTE_MODEL_IDEMPOTENCY_WAIT: float = 10.0
+    #: Seconds the code that undoes a failed write gets, from the moment it
+    #: starts, whatever was left of the request's deadline: a serving hook's
+    #: code after its ``yield`` when the write fails, and any block under
+    #: ``compensating()``. Bounded, so an undo against a dead service ends.
+    REMOTE_MODEL_COMPENSATION_GRACE: float = 5.0
     #: Query parameters, beyond the built-in ones (``token``, ``api_key``,
     #: ``signature``, ``sig``, ``code`` ...), whose values are masked wherever
     #: the library logs a URL or puts one in an exception.
@@ -130,9 +135,12 @@ class RemoteSettings:
     REMOTE_MODEL_USER_HEADER: str = 'X-User-Id'
     REMOTE_MODEL_CORRELATION_HEADER: str = 'X-Correlation-Id'
     #: Believe an inbound identity header. Off by default: `X-User-Id: 1` is an
-    #: impersonation primitive for any service that trusts it unverified. Only
-    #: turn this on behind a gateway or mesh that strips and re-sets it.
-    REMOTE_MODEL_TRUST_IDENTITY_HEADERS: bool = False
+    #: impersonation primitive for any service that trusts it unverified.
+    #: `True` believes anyone who reaches the service: only behind a gateway or
+    #: mesh that strips and re-sets it. A list of callers (`['gateway']`)
+    #: believes only those, for requests they signed with the identity
+    #: headers inside (P-14, ADR-038).
+    REMOTE_MODEL_TRUST_IDENTITY_HEADERS: t.Union[bool, list] = False
     #: Differently-configured backends one model keeps alive at once. Each owns
     #: a connection pool, so this bounds a real resource.
     REMOTE_MODEL_BACKEND_CACHE_SIZE: int = 32
@@ -378,6 +386,10 @@ def _declared_type(name: str) -> t.Any:
         others = [argument for argument in t.get_args(kind) if argument is not type(None)]
         if len(others) == 1:
             return others[0]
+        if bool in others:
+            # `true` is a boolean, and a list arrives as JSON: read as text,
+            # `false` would be a caller named "false".
+            return bool
     return kind
 
 

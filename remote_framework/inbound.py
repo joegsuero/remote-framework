@@ -12,7 +12,9 @@ one of them ends up trusting a header the other two refuse.
 - **The request context**: the correlation id (adopted, or generated), and
   user and tenant from headers *only* when ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS``
   says a gateway vouches for them. ``X-User-Id: 1`` is otherwise an
-  impersonation primitive.
+  impersonation primitive. ``True`` believes whoever can reach the service;
+  a list of callers believes only those, for a request they signed with the
+  identity headers inside (P-14, ADR-038).
 - **The caller's trace**, extracted by the instrumentation sink that will
   also write the outgoing headers, so the ids match.
 - **The signature gate**: which paths need a signed request, the verifier
@@ -43,8 +45,8 @@ from .context import (
 )
 from .deadlines import DEADLINE_HEADER, Deadline, parse_deadline_header
 from .exceptions import ConfigurationError, SecurityError
-from .observability import get_instrumentation
-from .signing import DEFAULT_MAX_AGE, SignatureVerifier
+from .observability import get_instrumentation, server_span
+from .signing import DEFAULT_MAX_AGE, SIGNATURE_HEADER, SignatureVerifier
 
 #: Signature refusals are a different thing to look for than anything else a
 #: request does, and somebody filtering for one should not get the rest.
@@ -116,47 +118,134 @@ def correlation_id_for(headers: HeaderLookup) -> str:
             or uuid.uuid4().hex)
 
 
-def trusted_header(headers: HeaderLookup, setting: str, default: str) -> str | None:
-    """An identity header's value, only when a gateway is trusted to have set it."""
-    if not _setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False):
+def identity_trust() -> bool | frozenset[str]:
+    """``REMOTE_MODEL_TRUST_IDENTITY_HEADERS``, read: ``False``, ``True``, or the callers.
+
+    ``True`` believes the identity headers from anyone who can reach the
+    service, which is only safe behind a gateway that strips and re-sets
+    them. A list (or one name) believes them only from those callers -- the
+    identity a door authenticated, the key id that signed -- and only when the
+    signature covers them (P-14).
+    """
+    trust = _setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False)
+    if isinstance(trust, str):
+        return frozenset((trust,)) if trust else False
+    if isinstance(trust, (list, tuple, set, frozenset)):
+        return frozenset(str(caller) for caller in trust) or False
+    return bool(trust)
+
+
+def _identity_names() -> tuple[str, str]:
+    return (_setting('REMOTE_MODEL_USER_HEADER', USER_HEADER) or USER_HEADER,
+            _setting('REMOTE_MODEL_TENANT_HEADER', TENANT_HEADER) or TENANT_HEADER)
+
+
+def vouched(headers: HeaderLookup, caller: object) -> bool:
+    """Whether ``caller`` may say who the request is for, by its headers.
+
+    Only under a list of callers in ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS``,
+    for a caller on it. A signed request must also carry the identity headers
+    inside its signature (:data:`~remote_framework.signing.IDENTITY_HEADER`),
+    checked against ``REMOTE_MODEL_SIGNING_KEYS``: a key id alone says who
+    sent the request, not that nobody changed the user on the way. A caller
+    authenticated some other way (a client certificate) has the channel
+    itself to vouch for the headers.
+    """
+    trust = identity_trust()
+    if not isinstance(trust, frozenset) or not isinstance(caller, str) \
+            or caller not in trust:
+        return False
+    if not headers.get(SIGNATURE_HEADER):
+        return True
+    keys = SETTINGS.get_raw('REMOTE_MODEL_SIGNING_KEYS')
+    if not keys:
+        return False
+    try:
+        verifier = SignatureVerifier(keys)
+    except ConfigurationError:
+        return False
+    return verifier.vouches_for(headers, _identity_names())
+
+
+def trusted_header(headers: HeaderLookup, setting: str, default: str,
+                   caller: object = None) -> str | None:
+    """An identity header's value, only when it is believed.
+
+    Under ``True``, from anyone; under a list, from a caller on it that
+    vouched for it (:func:`vouched`); otherwise never.
+    """
+    trust = identity_trust()
+    if not trust:
+        return None
+    if isinstance(trust, frozenset) and not vouched(headers, caller):
         return None
     name = _setting(setting, default)
     return (headers.get(name) if name else None) or None
 
 
-def trusted_user(headers: HeaderLookup) -> str | None:
-    """``X-User-Id`` (or its configured name), under ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` only."""
-    return trusted_header(headers, 'REMOTE_MODEL_USER_HEADER', USER_HEADER)
+def trusted_user(headers: HeaderLookup, caller: object = None) -> str | None:
+    """``X-User-Id`` (or its configured name), when believed (:func:`trusted_header`)."""
+    return trusted_header(headers, 'REMOTE_MODEL_USER_HEADER', USER_HEADER, caller)
 
 
-def trusted_tenant(headers: HeaderLookup) -> str | None:
-    """``X-Tenant-Id`` (or its configured name), under ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` only."""
-    return trusted_header(headers, 'REMOTE_MODEL_TENANT_HEADER', TENANT_HEADER)
+def trusted_tenant(headers: HeaderLookup, caller: object = None) -> str | None:
+    """``X-Tenant-Id`` (or its configured name), when believed (:func:`trusted_header`)."""
+    return trusted_header(headers, 'REMOTE_MODEL_TENANT_HEADER', TENANT_HEADER, caller)
+
+
+def user_for(headers: HeaderLookup, authenticated: str | None,
+             caller: object = None) -> str | None:
+    """Who the request is for: the end user a trusted caller names, or who authenticated.
+
+    Under a list of callers, a caller on it that names a user is acting *for*
+    that user, and the user is the request's ``user_id``; the caller stays
+    what :func:`~remote_framework.context.current_caller` returns. Under
+    ``True`` the identity this process authenticated still wins over the
+    header, as it always has.
+    """
+    if isinstance(identity_trust(), frozenset):
+        return trusted_user(headers, caller) or authenticated
+    return authenticated if authenticated is not None else trusted_user(headers)
 
 
 def context_for(headers: HeaderLookup, user_id: str | None = None,
                 tenant: str | None = None,
-                backend: Mapping[str, Any] | None = None) -> RequestContext:
+                backend: Mapping[str, Any] | None = None,
+                caller: object = None) -> RequestContext:
     """The request context for an inbound request, merged over the current one.
 
     ``user_id`` and ``tenant`` are what this process authenticated; each
-    falls back to its header only when identity headers are trusted.
+    gives way to its header only when that header is believed
+    (:func:`user_for`). ``caller`` is the identity that authenticated the
+    request, which a list in ``REMOTE_MODEL_TRUST_IDENTITY_HEADERS`` is
+    checked against.
     """
     return current_context().merge(
-        tenant=tenant if tenant is not None else trusted_tenant(headers),
-        user_id=user_id if user_id is not None else trusted_user(headers),
+        tenant=tenant if tenant is not None else trusted_tenant(headers, caller),
+        user_id=user_for(headers, user_id, caller),
         correlation_id=correlation_id_for(headers),
         backend=backend or None)
 
 
 @contextlib.contextmanager
-def serving(context: RequestContext,
-            headers: Mapping[str, str]) -> Iterator[RequestContext]:
-    """Run the block as the request ``context`` describes, inside the caller's trace."""
+def serving(context: RequestContext, headers: Mapping[str, str], *,
+            method: str | None = None, route: str | None = None,
+            attributes: Mapping[str, Any] | None = None) -> Iterator[RequestContext]:
+    """Run the block as the request ``context`` describes, inside the caller's trace.
+
+    With ``method``, the block is also the request's server span
+    (:func:`~remote_framework.observability.server_span`), a child of the
+    caller's: every door passes it, so a service that only answers still
+    shows up in the trace (P-01).
+    """
     token = set_context(context)
     try:
         with get_instrumentation().extract(headers):
-            yield context
+            if method is None:
+                yield context
+            else:
+                with server_span(method, route, attributes):
+                    yield context
     finally:
         reset_context(token)
 

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, cast
 from . import inbound
 from .context import calling_as, current_context
 from .deadlines import deadline
+from .observability import answered
 from .serving import ContractApp, Headers, Request, reason  # noqa: F401
 
 #: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified, in
@@ -211,13 +212,15 @@ class RemoteContextMiddleware(_HTTPMiddleware):
     def get_user_id(self, scope: Scope) -> str | None:
         """The authenticated user, as a string, or ``None``."""
         signed_by = (scope.get('state') or {}).get(SIGNED_BY_STATE)
-        if isinstance(signed_by, str) and signed_by:
-            return signed_by
-        return inbound.trusted_user(headers_of(scope))
+        caller = signed_by if isinstance(signed_by, str) and signed_by else None
+        # Under a list of trusted callers, the user a signer names wins over
+        # the signer itself; otherwise the signer does, as it always has.
+        return inbound.user_for(headers_of(scope), caller, caller=caller)
 
     def get_tenant(self, scope: Scope) -> str | None:
         """The tenant being served, or ``None``: its header, when trusted."""
-        return inbound.trusted_tenant(headers_of(scope))
+        signed_by = (scope.get('state') or {}).get(SIGNED_BY_STATE)
+        return inbound.trusted_tenant(headers_of(scope), caller=signed_by)
 
     def get_backend_overrides(self, scope: Scope) -> Mapping[str, Any]:
         """Backend arguments this request needs, e.g. a per-tenant base URL.
@@ -240,6 +243,8 @@ class RemoteContextMiddleware(_HTTPMiddleware):
         name = header.lower().encode('latin-1') if header else None
 
         async def send_with_correlation_id(message: Message) -> None:
+            if message['type'] == 'http.response.start':
+                answered(int(message['status']))
             if name and message['type'] == 'http.response.start':
                 # Echoed back so the caller can quote it in a bug report;
                 # replacing, not adding, as Django's response[header] = does.
@@ -250,7 +255,7 @@ class RemoteContextMiddleware(_HTTPMiddleware):
                 message = {**message, 'headers': kept}
             await send(message)
 
-        with inbound.serving(context, headers):
+        with inbound.serving(context, headers, method=scope.get('method', 'GET')):
             await self.app(scope, receive, send_with_correlation_id)
 
 

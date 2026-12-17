@@ -29,6 +29,27 @@ what they are.
   `Retry-After: 1` at every HTTP door, and the client asks again after it,
   within `REMOTE_MODEL_MAX_RETRIES` and the deadline. A `409` without
   `Retry-After` is a conflict and is still not retried.
+- **A stopped service is a 503, not a 500** (P-08, ADR-038). Under the
+  `internal` profile a name that did not resolve raised `SecurityError`: not
+  retried, not counted by the breaker, a 500 upstream. It is now
+  `UnresolvableHost`, a `RemoteConnectionError` retried for any method (nothing
+  was sent), counted by the breaker, and a 503 from a door. A name that
+  resolves to a forbidden address is still a `SecurityError`.
+- **Undoing a failed write gets time of its own** (P-26, ADR-038). The code
+  after a generator hook's `yield` ran under the request's deadline, which a
+  timeout had already spent, so its calls were cut before being sent and the
+  reservation stayed held. It now runs under `REMOTE_MODEL_COMPENSATION_GRACE`
+  (5 s); `remote_framework.compensating()` gives the same budget elsewhere.
+- **Every door opens a server span** (P-01, ADR-038): contract doors, the
+  Django, ASGI and WSGI middlewares and gRPC, named by route template, with
+  the status, an error only for a 5xx. Services that only answer now show up
+  in a trace.
+- **The end user survives the first hop** (P-14, ADR-038).
+  `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` takes a list of callers: their
+  identity headers are believed, and the user they name becomes the
+  request's `user_id`, only when their signature covers them. The signer adds
+  `X-Signature-Identity`, an HMAC bound to the nonce that verifiers on older
+  versions ignore. `True` behaves as before.
 - **A repeat of a write that failed and was compensated no longer confirms it
   with nothing behind it** (P-12, ADR-037). The guide showed a hook reserving
   with a key derived from the order; when the charge failed and the hook

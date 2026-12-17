@@ -318,6 +318,13 @@ A step that is **kept** when the write fails (a refund that already went
 out) takes a key derived from the record instead, since its repeat must find
 it done. `attempt_key()` outside a hook or an action raises `RuntimeError`.
 
+The code after the `yield` runs with a budget of its own,
+`REMOTE_MODEL_COMPENSATION_GRACE` seconds (5), instead of what was left of the
+request's deadline: a write that failed because the deadline ran out would
+otherwise have no time left to undo anything, and the reservation would stay
+held. Code that undoes a step outside a generator hook gets the same budget
+from `with remote_framework.compensating(): ...`.
+
 What a hook undoes lives in the process running it: if the process dies
 between two steps, nothing undoes the first. Reconcile what can be left
 behind (an authorized charge with no order) from a job of your own.

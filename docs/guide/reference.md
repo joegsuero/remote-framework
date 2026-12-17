@@ -42,6 +42,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use ``remote_framework.redis.RedisNonceStore`` there. Every door reads it. |
 | `REMOTE_MODEL_IDEMPOTENCY_STORE` | `None` | Dotted path to the store a door's ``idempotency=True`` keeps answers in. The default is per-process, which behind several workers runs a retried write again; use ``remote_framework.redis.RedisIdempotencyStore`` there. |
 | `REMOTE_MODEL_IDEMPOTENCY_WAIT` | `10.0` | Seconds a repeat of a write waits for the request still running under its ``Idempotency-Key``, never past its own deadline, before answering 409 with ``Retry-After`` (ADR-037). 0 answers at once. |
+| `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |
 | `REMOTE_MODEL_REDACTED_QUERY_PARAMS` | `None` | Query parameters, beyond the built-in ones (``token``, ``api_key``, ``signature``, ``sig``, ``code`` ...), whose values are masked wherever the library logs a URL or puts one in an exception. |
 | `REMOTE_MODEL_REDIS_URL` | `None` | The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or ``unix://``. It usually carries a password, so prefer a secret reference. |
 | `REMOTE_MODEL_RETRY_BACKOFF` | `0.5` | Base of the exponential backoff between retries, in seconds. The actual delay is drawn uniformly from [0, base * 2**attempt] -- full jitter. |
@@ -52,7 +53,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_TENANT_HEADER` | `'X-Tenant-Id'` | Header carrying the tenant to the callee. |
 | `REMOTE_MODEL_USER_HEADER` | `'X-User-Id'` | Header carrying the user id to the callee. |
 | `REMOTE_MODEL_CORRELATION_HEADER` | `'X-Correlation-Id'` | Header carrying the correlation id; also echoed on the response. |
-| `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Off by default: `X-User-Id: 1` is an impersonation primitive for any service that trusts it unverified. Only turn this on behind a gateway or mesh that strips and re-sets it. |
+| `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` | `False` | Believe an inbound identity header. Off by default: `X-User-Id: 1` is an impersonation primitive for any service that trusts it unverified. `True` believes anyone who reaches the service: only behind a gateway or mesh that strips and re-sets it. A list of callers (`['gateway']`) believes only those, for requests they signed with the identity headers inside (P-14, ADR-038). |
 | `REMOTE_MODEL_BACKEND_CACHE_SIZE` | `32` | Differently-configured backends one model keeps alive at once. Each owns a connection pool, so this bounds a real resource. |
 | `REMOTE_MODEL_DEADLINE` | `None` | Budget in seconds for a whole inbound request, installed by ``RemoteDeadlineMiddleware``. None = no deadline unless the caller sets one. Doubles as the ceiling for an inbound deadline header: an upstream service can shrink this service's budget, never inflate it. |
 | `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). |
@@ -130,6 +131,7 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | `RemoteUnavailable` | 502, 503, 504 |
 | `RemoteConnectionError` | The network failed: the service may never have seen the request |
 | `RemoteTimeout` | A timeout after sending: the service may have done the work |
+| `UnresolvableHost` | The service's name did not resolve: nothing was sent. A `RemoteConnectionError`, retried for any method and counted by the breaker |
 | `CircuitOpen` (`remote_framework.resilience`) | The service's breaker is open: nothing was sent |
 | `DeadlineExceeded` (`remote_framework.deadlines`, re-exported) | The deadline was spent: nothing was sent |
 | `ObjectDoesNotExist`, `MultipleObjectsReturned` | `.get()` found none or several |
