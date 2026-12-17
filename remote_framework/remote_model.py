@@ -143,6 +143,26 @@ def _awaited_action_method(name: str) -> Callable[..., Coroutine[Any, Any, Any]]
     return act
 
 
+def _collection_action_method(name: str) -> classmethod[Any, Any, Any]:
+    def act(cls: type[RemoteModel], /, idempotency_key: str | None = None, **params: Any) -> Any:
+        return cls.objects._resource_client().act(
+            name, None, idempotency_key=idempotency_key, **params)
+    act.__name__ = act.__qualname__ = name
+    act.__doc__ = (f"Run the contract's action {name!r} on the collection, with no "
+                   f"record: the message it answers, or None.")
+    return classmethod(act)
+
+
+def _awaited_collection_action_method(name: str) -> classmethod[Any, Any, Any]:
+    async def act(cls: type[RemoteModel], /, idempotency_key: str | None = None,
+                  **params: Any) -> Any:
+        return await cls.objects._resource_client().aact(
+            name, None, idempotency_key=idempotency_key, **params)
+    act.__name__ = act.__qualname__ = 'a' + name
+    act.__doc__ = f':meth:`{name}`, awaited.'
+    return classmethod(act)
+
+
 def _refuse_django_body(name: str, attrs: Mapping[str, Any]) -> None:
     """Stop a Django model written against ``remote_framework.RemoteModel``.
 
@@ -201,8 +221,13 @@ class RemoteModelMeta(type):
                     + '\n'.join(f'  - {problem}' for problem in problems))
             attrs = dict(attrs)
             for spec in resource.actions:
-                attrs[spec.name] = _action_method(spec.name)
-                attrs['a' + spec.name] = _awaited_action_method(spec.name)
+                if spec.on_collection:
+                    # A class's method: there is no record to run it on.
+                    attrs[spec.name] = _collection_action_method(spec.name)
+                    attrs['a' + spec.name] = _awaited_collection_action_method(spec.name)
+                else:
+                    attrs[spec.name] = _action_method(spec.name)
+                    attrs['a' + spec.name] = _awaited_action_method(spec.name)
             attrs.update(resource=resource, remote_contract=service)
             if declaration is not None:
                 # After the given bases: their methods (RemoteModel's save,

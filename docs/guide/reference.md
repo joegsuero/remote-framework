@@ -39,7 +39,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_TOKEN_LEEWAY` | `30.0` | Seconds before expiry at which a token is replaced. |
 | `REMOTE_MODEL_SIGNING_KEY` | `None` | Shared secret used to sign outbound requests. A signing key authorises whoever holds it, so one key belongs to exactly one pair of services. |
 | `REMOTE_MODEL_SIGNING_KEY_ID` | `None` | Key id sent alongside the signature, so the callee can rotate keys and tell its callers apart. |
-| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret}. Required by RemoteSignatureMiddleware. |
+| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware. |
 | `REMOTE_MODEL_SIGNATURE_MAX_AGE` | `300.0` | How old an inbound signature may be, in seconds. |
 | `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Path prefixes that require a signature. Default: every path. |
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use ``remote_framework.redis.RedisNonceStore`` there. Every door reads it. |

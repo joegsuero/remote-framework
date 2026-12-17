@@ -488,6 +488,7 @@ A field is an annotation, with a `Field(...)` for anything beyond its type.
 | `max_length=` | For text; the server refuses a longer value |
 | `ge=`, `gt=`, `le=`, `lt=` | Bounds, checked on every write, every answer, and by the client |
 | `min_length=`, `pattern=` | For text, the same way |
+| `min_items=`, `max_items=` | How many items a list may hold: `lines: list[Line] = Field(min_items=1)` refuses an order with no lines. `min_length` and the bounds apply to each item, these to the list |
 | `default=` | Used when a create leaves the field out. Makes it optional on create |
 | `read_only=True` | The server's to set; ignored in a write |
 | `write_only=True` | Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency |
@@ -541,6 +542,21 @@ An action is served at `POST /<version>/<resource>s/{pk}/<action>/`, and the
 client calls it as `orders.Order.cancel(7, reason="...")`
 ([Calling](calling.md#actions)). How the server implements it is in
 [Serving](serving.md#actions).
+
+A verb of the resource as a whole, with no record to run on -- a quote for a
+cart, a check against the catalogue -- is declared `on="collection"`:
+
+```python
+@action(on="collection")
+def quote(self, lines: Annotated[list[Line], Field(min_items=1)]) -> Quote: ...
+```
+
+It is served at `POST /<version>/<resource>s/<action>/` and answers a
+`Message` or nothing, never the record, since there is none. Any other
+method on that path is the item's, with the action's name as its key: only
+`POST` runs it. Moving an action between the record and the collection is a
+breaking change for `contract diff`, because a client still calls it where
+it was.
 
 ## Who may call
 
@@ -900,6 +916,20 @@ Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
 
+An action on the collection (`@action(on="collection")`) has no record: its
+implementation receives only the parameters and returns the message, or
+`None`. A message parameter arrives as a mapping, as the record's fields do.
+
+```python
+def quote(lines):
+    return Quote(total=sum(price(line["product"]) * line["quantity"] for line in lines))
+```
+
+An implementation is a Python function, so it can read what it needs -- a
+store, another service through its client -- the same way on the fake and on
+every door; the contract does not limit what it sees, only what it is given
+and what it answers.
+
 ## Hooks
 
 A hook runs after the contract has checked a write and before the store:
@@ -1226,7 +1256,11 @@ request; a value it rules out raises `RemoteValidationError` with
 order = orders.Order.cancel(41, reason="customer asked")      # the record after it
 quote = orders.Order.quote(41)                                # a Quote message
 orders.Order.act("cancel", 41, reason="customer asked")      # the same, by name
+total = orders.Order.quote(lines=lines)                       # on the collection: no key
 ```
+
+An action on the collection takes no key; on a `RemoteModel` it is a method
+of the class, `Order.quote(lines=lines)`, and `await Order.aquote(...)`.
 
 ### Idempotency keys
 
@@ -1793,6 +1827,20 @@ whoever compromises one service sign requests to every other. `remote doctor`
 warns when one credential is inherited by several destinations. A rotated key
 takes effect within one secret re-read, without a restart.
 
+To rotate a key without a window in which one side refuses the other, the
+answering side accepts both for a while: a list holds every secret a key id
+may sign with, and a request signed with any of them is accepted.
+
+```python
+# 1. inventory accepts the new key and the old one
+REMOTE_MODEL_SIGNING_KEYS = {"orders": [EnvSecret("ORDERS_KEY_NEW"),
+                                        EnvSecret("ORDERS_KEY_OLD")]}
+# 2. orders signs with the new one; 3. inventory drops the old one
+```
+
+Each secret in the list is compared in constant time, every one of them,
+so how long a refusal takes does not say which secret came close.
+
 **mTLS and SPIFFE** prove the process holds a private key it never sent:
 
 ```python
@@ -2345,7 +2393,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_TOKEN_LEEWAY` | `30.0` | Seconds before expiry at which a token is replaced. |
 | `REMOTE_MODEL_SIGNING_KEY` | `None` | Shared secret used to sign outbound requests. A signing key authorises whoever holds it, so one key belongs to exactly one pair of services. |
 | `REMOTE_MODEL_SIGNING_KEY_ID` | `None` | Key id sent alongside the signature, so the callee can rotate keys and tell its callers apart. |
-| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret}. Required by RemoteSignatureMiddleware. |
+| `REMOTE_MODEL_SIGNING_KEYS` | `None` | Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware. |
 | `REMOTE_MODEL_SIGNATURE_MAX_AGE` | `300.0` | How old an inbound signature may be, in seconds. |
 | `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Path prefixes that require a signature. Default: every path. |
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use ``remote_framework.redis.RedisNonceStore`` there. Every door reads it. |

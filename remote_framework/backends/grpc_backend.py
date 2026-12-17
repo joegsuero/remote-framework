@@ -583,7 +583,7 @@ class GrpcBackend(HttpBackend):
         wire = {p.name: to_wire(p, params[p.name]) for p in action.params if p.name in params}
         return self.protobuf.to_message(
             f'{"".join(x[:1].upper() + x[1:] for x in action.name.split("_"))}'
-            f'{r.name}Request', dict(wire, pk=remote_id))
+            f'{r.name}Request', wire if action.on_collection else dict(wire, pk=remote_id))
 
     def _acted(self, model: type[Any], action: ActionSpec, message: Any) -> Any:
         if action.returns == 'nothing':

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="2a858fb7e5c487244b9e1f3ab003e3c7832b0819bc0605c7322896022ccf006d">
+<meta name="docs-source-digest" content="043a5166cccf220f583c6892bab7d40ce2ce76e3ed34d9294c393f69c0357788">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1063,6 +1063,10 @@ not English: <code>Category</code> is at <code>/v1/categorys/</code>.</p>
 <td style="text-align: left;">For text, the same way</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>min_items=</code>, <code>max_items=</code></td>
+<td style="text-align: left;">How many items a list may hold: <code>lines: list[Line] = Field(min_items=1)</code> refuses an order with no lines. <code>min_length</code> and the bounds apply to each item, these to the list</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>default=</code></td>
 <td style="text-align: left;">Used when a create leaves the field out. Makes it optional on create</td>
 </tr>
@@ -1127,6 +1131,18 @@ ellipsis body: the contract declares, the server implements.</p>
 client calls it as <code>orders.Order.cancel(7, reason="...")</code>
 (<a href="#calling-actions">Calling</a>). How the server implements it is in
 <a href="#serving-actions">Serving</a>.</p>
+<p>A verb of the resource as a whole, with no record to run on &ndash; a quote for a
+cart, a check against the catalogue &ndash; is declared <code>on="collection"</code>:</p>
+<div class="hl"><pre><span></span><code><span class="nd">@action</span><span class="p">(</span><span class="n">on</span><span class="o">=</span><span class="s2">"collection"</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">quote</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">lines</span><span class="p">:</span> <span class="n">Annotated</span><span class="p">[</span><span class="nb">list</span><span class="p">[</span><span class="n">Line</span><span class="p">],</span> <span class="n">Field</span><span class="p">(</span><span class="n">min_items</span><span class="o">=</span><span class="mi">1</span><span class="p">)])</span> <span class="o">-&gt;</span> <span class="n">Quote</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
+
+<p>It is served at <code>POST /&lt;version&gt;/&lt;resource&gt;s/&lt;action&gt;/</code> and answers a
+<code>Message</code> or nothing, never the record, since there is none. Any other
+method on that path is the item&rsquo;s, with the action&rsquo;s name as its key: only
+<code>POST</code> runs it. Moving an action between the record and the collection is a
+breaking change for <code>contract diff</code>, because a client still calls it where
+it was.</p>
 <h2 id="contracts-who-may-call">Who may call</h2>
 <p>Authentication says who a request is from; <code>callers=</code> says who may make it.
 Without it, a resource serves anyone its door admits. With it, every door
@@ -1580,6 +1596,17 @@ of each race no longer collide again at once.
 Like a database transaction&rsquo;s body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.</p>
+<p>An action on the collection (<code>@action(on="collection")</code>) has no record: its
+implementation receives only the parameters and returns the message, or
+<code>None</code>. A message parameter arrives as a mapping, as the record&rsquo;s fields do.</p>
+<div class="hl"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">quote</span><span class="p">(</span><span class="n">lines</span><span class="p">):</span>
+    <span class="k">return</span> <span class="n">Quote</span><span class="p">(</span><span class="n">total</span><span class="o">=</span><span class="nb">sum</span><span class="p">(</span><span class="n">price</span><span class="p">(</span><span class="n">line</span><span class="p">[</span><span class="s2">"product"</span><span class="p">])</span> <span class="o">*</span> <span class="n">line</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">]</span> <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">lines</span><span class="p">))</span>
+</code></pre></div>
+
+<p>An implementation is a Python function, so it can read what it needs &ndash; a
+store, another service through its client &ndash; the same way on the fake and on
+every door; the contract does not limit what it sees, only what it is given
+and what it answers.</p>
 <h2 id="serving-hooks">Hooks</h2>
 <p>A hook runs after the contract has checked a write and before the store:
 <code>create(values)</code>, <code>update(record, changes)</code>, <code>delete(record)</code>. It returns the
@@ -1923,8 +1950,11 @@ request; a value it rules out raises <code>RemoteValidationError</code> with
 <div class="hl"><pre><span></span><code><span class="n">order</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">cancel</span><span class="p">(</span><span class="mi">41</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s2">"customer asked"</span><span class="p">)</span>      <span class="c1"># the record after it</span>
 <span class="n">quote</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="mi">41</span><span class="p">)</span>                                <span class="c1"># a Quote message</span>
 <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">act</span><span class="p">(</span><span class="s2">"cancel"</span><span class="p">,</span> <span class="mi">41</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s2">"customer asked"</span><span class="p">)</span>      <span class="c1"># the same, by name</span>
+<span class="n">total</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="n">lines</span><span class="o">=</span><span class="n">lines</span><span class="p">)</span>                       <span class="c1"># on the collection: no key</span>
 </code></pre></div>
 
+<p>An action on the collection takes no key; on a <code>RemoteModel</code> it is a method
+of the class, <code>Order.quote(lines=lines)</code>, and <code>await Order.aquote(...)</code>.</p>
 <h3 id="calling-idempotency-keys">Idempotency keys</h3>
 <p><code>POST</code> and <code>PATCH</code> are not retried after a network error: the server may
 have done the work. Make a write safe to retry with a key derived from what
@@ -2532,6 +2562,17 @@ that survives TLS terminating at an ingress.</p>
 whoever compromises one service sign requests to every other. <code>remote doctor</code>
 warns when one credential is inherited by several destinations. A rotated key
 takes effect within one secret re-read, without a restart.</p>
+<p>To rotate a key without a window in which one side refuses the other, the
+answering side accepts both for a while: a list holds every secret a key id
+may sign with, and a request signed with any of them is accepted.</p>
+<div class="hl"><pre><span></span><code><span class="c1"># 1. inventory accepts the new key and the old one</span>
+<span class="n">REMOTE_MODEL_SIGNING_KEYS</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"orders"</span><span class="p">:</span> <span class="p">[</span><span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"ORDERS_KEY_NEW"</span><span class="p">),</span>
+                                        <span class="n">EnvSecret</span><span class="p">(</span><span class="s2">"ORDERS_KEY_OLD"</span><span class="p">)]}</span>
+<span class="c1"># 2. orders signs with the new one; 3. inventory drops the old one</span>
+</code></pre></div>
+
+<p>Each secret in the list is compared in constant time, every one of them,
+so how long a refusal takes does not say which secret came close.</p>
 <p><strong>mTLS and SPIFFE</strong> prove the process holds a private key it never sent:</p>
 <div class="hl"><pre><span></span><code><span class="n">REMOTE_MODEL_TLS_CLIENT_CERT</span> <span class="o">=</span> <span class="s2">"/run/spiffe/svid.pem"</span>
 <span class="n">REMOTE_MODEL_TLS_CLIENT_KEY</span> <span class="o">=</span> <span class="s2">"/run/spiffe/svid.key"</span>
@@ -3310,7 +3351,7 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_SIGNING_KEYS</code></td>
 <td style="text-align: left;"><code>None</code></td>
-<td style="text-align: left;">Answering side: {key id: secret}. Required by RemoteSignatureMiddleware.</td>
+<td style="text-align: left;">Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_SIGNATURE_MAX_AGE</code></td>

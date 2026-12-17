@@ -12,9 +12,12 @@ contract, talking to a server that now serves the new one.
   field become null, or identifying records by another field.
 - Tightening what a write accepts -- a shorter ``max_length``, a field that no
   longer takes null, a tighter bound, a longer ``min_length``, a new pattern
-  (ADR-027) -- breaks only a field a client writes. So does
+  (ADR-027), a higher ``min_items`` or a lower ``max_items`` (ADR-043) --
+  breaks only a field a client writes. So does
   changing what a write means (ADR-011): a field a create now requires, a
   writable field turned read-only, a default removed or changed.
+- Moving an action between the record and the collection breaks every
+  client: it is called at another path (ADR-043).
 - Adding anything, or loosening it, is compatible.
 - A Message is compared field by field wherever it is used, with the same
   rules, under ``Pedido.lineas.cantidad``; renaming it is compatible, since
@@ -284,6 +287,7 @@ def _field_changes(where: str, old: FieldSpec, new: FieldSpec, writable: bool) -
         changes += _message_changes(where, old.message, new.message, written)
     changes += _length_changes(where, old.max_length, new.max_length, written)
     changes += _constraint_changes(where, old, new, written)
+    changes += _count_changes(where, old, new, written)
     if old.initial != new.initial:
         # No client writes it, so nothing a client sends is refused; a reader
         # sees new records start elsewhere, which the report says.
@@ -447,6 +451,13 @@ def _action_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Cha
         if after is None:
             continue
         where = f'{name}.{action_name}()'
+        if before.on != after.on:
+            # Another path, and a key in it or none: every client calls the
+            # old one (ADR-043).
+            changes.append(Change(BREAKING, where,
+                                  f'runs on the {after.on} now, not on the {before.on}: '
+                                  f'a client still calls it where it was'))
+            continue
         if before.message is not None and after.message is not None:
             # Read, never written: only removing or changing a field breaks.
             changes += _message_changes(f'{where} answer', before.message, after.message,
@@ -593,6 +604,32 @@ def _write_changes(where: str, old: FieldSpec, new: FieldSpec, writable: bool,
             f'that omits it stores another value'))
     elif new.has_default and not old.has_default:
         changes.append(Change(COMPATIBLE, where, f'defaults to {new.default!r} now'))
+    return changes
+
+
+def _count_changes(where: str, old: FieldSpec, new: FieldSpec,
+                   written: bool) -> list[Change]:
+    """How many items a list holds: fewer allowed on a write, a break (P-22).
+
+    A higher ``min_items`` or a lower ``max_items`` refuses a list that was
+    valid. A reader is not protected, as with lengths: an answer that now
+    holds more items than it used to is the service's to send.
+    """
+    changes: list[Change] = []
+    for option, tightens in (
+            ('min_items', lambda b, a: (a or 0) > (b or 0)),
+            ('max_items', lambda b, a: a is not None and (b is None or a < b))):
+        before, after = getattr(old, option), getattr(new, option)
+        if before == after:
+            continue
+        said = (f'no longer has a {option} (was {before})' if after is None
+                else f'has a {option} of {after} now (was '
+                     + (f'{before})' if before is not None else 'none)'))
+        if written and tightens(before, after):
+            changes.append(Change(BREAKING, where,
+                                  f'{said}: a list that was valid is refused'))
+        else:
+            changes.append(Change(COMPATIBLE, where, said))
     return changes
 
 

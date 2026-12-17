@@ -15,7 +15,7 @@ import io
 import re
 import types
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 from urllib.parse import urlsplit
 
 import pytest
@@ -45,6 +45,11 @@ class Direccion(Message):
     cp: Optional[str] = Field(default=None, pattern=r'^[0-9]{5}$')
 
 
+class Cuenta(Message):
+    """What an action on the collection answers (P-23, ADR-043)."""
+    lineas: int
+
+
 @service(name='catalogo', version='v1')
 class Catalogo:
     class Producto(Resource, operations=['list', 'get', 'create', 'update', 'delete'],
@@ -68,6 +73,9 @@ class Catalogo:
         @action()
         def destino(self) -> Direccion: ...
 
+        @action(on='collection')
+        def contar(self, skus: Annotated[list[str], Field(min_items=1)]) -> Cuenta: ...
+
 
 def cerrar(record, motivo):
     """One implementation for every server and store: it returns the changes."""
@@ -81,7 +89,12 @@ def destino(record):
     return record['envio'] or Direccion(calle='Recogida en tienda')
 
 
-ACTIONS = {'Producto': {'cerrar': cerrar, 'destino': destino}}
+def contar(skus):
+    """An action on the collection: no record, only its parameters."""
+    return Cuenta(lineas=len(skus))
+
+
+ACTIONS = {'Producto': {'cerrar': cerrar, 'destino': destino, 'contar': contar}}
 
 
 PRODUCTO = Catalogo.Producto.__remote_contract__
@@ -475,7 +488,8 @@ def test_a_json_store_reads_a_message_written_before_a_field_existed(db, setting
     handler = ResourceHandler(PRODUCTO, store, actions={
         'cerrar': cerrar,
         'destino': lambda record: Direccion(calle=record['envio']['calle'],
-                                            cp=record['envio']['cp'] or '00000')})
+                                            cp=record['envio']['cp'] or '00000'),
+        'contar': contar})
 
     assert handler.get('1')['envio'] == {'calle': 'Vieja 3', 'cp': None}
     assert handler.act('1', 'destino', {}) == {'calle': 'Vieja 3', 'cp': '00000'}
@@ -521,6 +535,21 @@ def test_every_server_runs_an_action_alike(server):
         Remoto.objects.raw(f'productos/{pk}/cerrar/', method='POST', json={})
     assert caught.value.status_code == 400
 
+
+def test_every_server_runs_an_action_on_the_collection_alike(server):
+    from remote_framework.exceptions import RemoteAPIError
+    assert Remoto.objects.raw('productos/contar/', method='POST',
+                              json={'skus': ['A-1', 'B-2', 'Z-9']}) == {'lineas': 3}
+    with pytest.raises(RemoteAPIError) as caught:      # fewer than its min_items
+        Remoto.objects.raw('productos/contar/', method='POST', json={'skus': []})
+    assert caught.value.status_code == 400
+    # Any other method is the item's, with the action's name for a key.
+    with pytest.raises(RemoteAPIError) as caught:
+        Remoto.objects.raw('productos/contar/')
+    assert caught.value.status_code == 404
+    # And the record's actions are where they were.
+    assert Remoto.objects.raw('productos/1/destino/', method='POST', json={})['calle'] \
+        == 'Mayor 1'
 
 
 class AlwaysRunning:

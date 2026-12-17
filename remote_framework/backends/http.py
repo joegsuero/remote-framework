@@ -421,7 +421,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         the caller's own ``idempotency_key``, and is then retried as safely:
         the server answers a repeat without running it again (ADR-028).
         """
-        url = f'{self._build_url(model, remote_id)}{action.name}/'
+        url = f'{self._build_url(model, None if action.on_collection else remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
         return self.request('POST', url, json=json_serializer(params), headers=headers)
 

@@ -18,6 +18,22 @@ what they are.
 
 ### Fixed
 
+- **A verb of the whole resource has a place in the contract** (P-23, ADR-043).
+  `@action(on="collection")` is served at `POST /v1/<resource>s/<name>/`, with
+  no key, and answers a `Message` or nothing: a quote for a cart no longer has
+  to be declared on a made-up record. Every door, gRPC, the client
+  (`orders.Order.quote(lines=...)`), `RemoteModel` and the Django model (as a
+  class method), the OpenAPI document and `contract diff` know it; moving an
+  action between the record and the collection is a breaking change.
+- **A list can say how many items it holds** (P-22, ADR-043).
+  `Field(min_items=1, max_items=50)` on a list field or parameter refuses an
+  order with no lines in the contract, not in a hook; the handler, the check
+  of an answer, the client, OpenAPI (`minItems`/`maxItems`), Pydantic and
+  `contract diff` judge it alike.
+- **A signing key can rotate with no window of 401s** (P-20, ADR-043). A key id
+  in `REMOTE_MODEL_SIGNING_KEYS` may hold a list of secrets, every one a
+  reference of its own; a request signed with any of them is accepted, and
+  every one is compared, in constant time.
 - **One destination's URL can come from the environment without repeating
   the rest** (P-05, ADR-042). `REMOTE_SERVICES__<NAME>__<KEY>`
   (`REMOTE_SERVICES__CATALOG__URL=https://...`) changes one key of a

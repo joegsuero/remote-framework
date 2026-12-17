@@ -268,6 +268,25 @@ class TestFileSource:
         assert is_ref(values['REMOTE_MODEL_AUTH_CONFIG']['token'])
         assert values['REMOTE_MODEL_AUTH_CONFIG']['token_name'] == 'Bearer'
 
+    def test_each_secret_of_a_rotating_key_takes_a_reference(self, tmp_path):
+        from remote_framework.config import FileSource
+        from remote_framework.secret import is_ref
+        values = FileSource(write(tmp_path, '''
+            REMOTE_MODEL_SIGNING_KEYS = { orders = [{ env = "NEW" }, "old-literal"] }
+            ''')).read()
+        orders = values['REMOTE_MODEL_SIGNING_KEYS']['orders']
+
+        assert is_ref(orders[0])
+        assert orders[1] == 'old-literal'
+
+    def test_a_bad_reference_in_a_rotating_key_names_its_place(self, tmp_path):
+        from remote_framework.config import FileSource
+        path = write(tmp_path,
+                     'REMOTE_MODEL_SIGNING_KEYS = { orders = ["new", { evn = "OLD" }] }\n')
+
+        with pytest.raises(ConfigurationError, match=r"\['orders'\]\[1\]"):
+            FileSource(path).read()
+
     def test_an_env_table_anywhere_else_stays_a_table(self, tmp_path):
         # A key id called 'env' is a key id, not a pointer to a variable: read
         # as one, the service would verify with the value of $literal-secret.

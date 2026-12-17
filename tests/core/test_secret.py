@@ -455,6 +455,14 @@ class TestReveal:
         assert reveal({'billing': EnvSecret('BILLING_KEY'), 'orders': 'o'}) \
             == {'billing': 'b', 'orders': 'o'}
 
+    def test_a_list_in_the_mapping_is_resolved_item_by_item(self, monkeypatch):
+        # A signing key being rotated is a list of secrets (P-20).
+        monkeypatch.setenv('OLD_KEY', 'old')
+
+        assert reveal({'orders': ['new', EnvSecret('OLD_KEY')], 'billing': 'b'}) \
+            == {'orders': ['new', 'old'], 'billing': 'b'}
+        assert references_in({'orders': ('new', EnvSecret('OLD_KEY'))}) != []
+
     def test_a_mapping_without_references_is_not_copied(self):
         mapping = {'a': 'b'}
 

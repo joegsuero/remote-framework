@@ -44,11 +44,14 @@ import logging
 import os
 import threading
 import time
-from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Union, cast
 
 from .exceptions import ConfigurationError, SecurityError
 from .secret import SecretRef, is_ref, reveal
+
+#: One secret as settings hold it: the value, or a reference to it.
+Secret = Union[str, bytes, SecretRef]
 
 if TYPE_CHECKING:
     from typing import Protocol
@@ -322,12 +325,18 @@ class DjangoCacheNonceStore:
 # --- THE ANSWERING SIDE -----------------------------------------------------
 
 class SignatureVerifier:
-    """Checks an inbound signature, its age, and whether it is a repeat."""
+    """Checks an inbound signature, its age, and whether it is a repeat.
 
-    keys: Mapping[str | None, str | bytes | SecretRef]
+    A key id maps to one secret, or to a list of them while a key is being
+    rotated: ``{'shop': [new, old]}``. A signature made with any of them is
+    accepted, so the callers can move to the new secret one machine at a time
+    and the old one is dropped once none of them uses it.
+    """
+
+    keys: Mapping[str | None, Secret | Sequence[Secret]]
 
     def __init__(self,
-                 keys: Mapping[str | None, str | bytes | SecretRef] | str | bytes | SecretRef,
+                 keys: Mapping[str | None, Secret | Sequence[Secret]] | Secret,
                  max_age: float = DEFAULT_MAX_AGE,
                  future_tolerance: float = DEFAULT_FUTURE_TOLERANCE,
                  nonce_store: NonceStoreLike | None = None,
@@ -341,10 +350,21 @@ class SignatureVerifier:
         # Every key is read once now, so an unreadable one stops the service
         # at startup instead of refusing that caller's traffic at 3am. The
         # references are kept and resolved per request, for rotation.
-        for key_id, secret in keys.items():
-            if not reveal(secret):
+        for key_id, secrets in keys.items():
+            candidates = _candidates(secrets)
+            if not candidates:
                 raise ConfigurationError(
-                    f'The signing key for {key_id!r} is empty.')
+                    f'The signing keys for {key_id!r} are an empty list.')
+            for secret in candidates:
+                if not isinstance(secret, (str, bytes, SecretRef)):
+                    raise ConfigurationError(
+                        f'A signing key for {key_id!r} is a '
+                        f'{type(secret).__name__}: a key is a string, bytes '
+                        f'or a secret reference, or a list of those while it '
+                        f'is rotated.')
+                if not reveal(secret):
+                    raise ConfigurationError(
+                        f'The signing key for {key_id!r} is empty.')
         self.keys = keys
         self.max_age = max_age
         self.future_tolerance = future_tolerance
@@ -368,11 +388,12 @@ class SignatureVerifier:
                 'are all required.')
 
         key_id = headers.get(KEY_ID_HEADER)
-        secret = self._secret_for(key_id)
+        secrets = self._secrets_for(key_id)
         age = self._age_of(timestamp)
-        expected = sign(secret, method, path, timestamp, nonce, body)
 
-        if not hmac.compare_digest(f'v1={expected}', signature):
+        if not _any_matches(signature, (
+                f'v1={sign(secret, method, path, timestamp, nonce, body)}'
+                for secret in secrets)):
             # Constant time, and the message says nothing about how close it
             # was: a verifier that leaks that is an oracle.
             raise SecurityError('The request signature does not match.')
@@ -405,12 +426,12 @@ class SignatureVerifier:
         if not (vouch and nonce):
             return False
         try:
-            secret = self._secret_for(_lookup(headers, KEY_ID_HEADER))
+            secrets = self._secrets_for(_lookup(headers, KEY_ID_HEADER))
         except SecurityError:
             return False
         values = tuple(_lookup(headers, name) for name in names)
-        expected = f'v1={sign_identity(secret, nonce, values)}'
-        if hmac.compare_digest(expected, vouch):
+        if _any_matches(vouch, (f'v1={sign_identity(secret, nonce, values)}'
+                                for secret in secrets)):
             return True
         logger.warning('The identity headers do not match %s: not believed.',
                        IDENTITY_HEADER)
@@ -418,13 +439,14 @@ class SignatureVerifier:
 
     # --- INTERNALS ---
 
-    def _secret_for(self, key_id: str | None) -> str | bytes:
+    def _secrets_for(self, key_id: str | None) -> list[str | bytes]:
         try:
-            return reveal(self.keys[key_id])
+            configured = self.keys[key_id]
         except KeyError:
             raise SecurityError(
                 f"No signing key is configured for key id {key_id!r}."
             ) from None
+        return [reveal(secret) for secret in _candidates(configured)]
 
     def _age_of(self, timestamp: str) -> float:
         try:
@@ -444,3 +466,22 @@ class SignatureVerifier:
                 f'The signature is dated {-age:.0f}s in the future, beyond '
                 f'the {self.future_tolerance:.0f}s tolerated for clock drift.')
         return age
+
+
+def _candidates(secrets: Secret | Sequence[Secret]) -> list[Any]:
+    """The secrets a key id accepts: one, or each of a rotation list."""
+    if isinstance(secrets, (list, tuple)):
+        return list(secrets)
+    return [secrets]
+
+
+def _any_matches(given: str, expected: Iterable[str]) -> bool:
+    """Whether ``given`` is one of ``expected``, comparing against every one.
+
+    Each comparison is constant time and none is skipped after a match, so
+    how long the check takes does not say which secret signed.
+    """
+    matched = False
+    for candidate in expected:
+        matched = hmac.compare_digest(candidate, given) or matched
+    return matched

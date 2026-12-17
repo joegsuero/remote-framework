@@ -185,6 +185,97 @@ class TestVerification:
             verifier(clock).verify('POST', PATH, headers, BODY)
 
 
+class TestRotatingAKey:
+    """P-20: a key id accepts two secrets while the callers move to the new one."""
+
+    OLD = 'the-old-secret'
+    NEW = 'the-new-secret'
+
+    def test_either_secret_of_a_rotating_key_is_accepted(self):
+        clock = FakeClock()
+        rotating = verifier(clock, keys={KEY_ID: [self.NEW, self.OLD]})
+
+        assert rotating.verify('POST', PATH, signed(clock, secret=self.OLD), BODY) == KEY_ID
+        assert rotating.verify('POST', PATH, signed(clock, secret=self.NEW), BODY) == KEY_ID
+
+    def test_a_tuple_works_like_a_list(self):
+        clock = FakeClock()
+
+        assert verifier(clock, keys={KEY_ID: (self.NEW, self.OLD)}).verify(
+            'POST', PATH, signed(clock, secret=self.OLD), BODY) == KEY_ID
+
+    def test_a_secret_that_is_not_on_the_list_is_still_refused(self):
+        clock = FakeClock()
+        rotating = verifier(clock, keys={KEY_ID: [self.NEW, self.OLD]})
+
+        with pytest.raises(SecurityError, match='does not match'):
+            rotating.verify('POST', PATH, signed(clock, secret='someone-else'), BODY)
+
+    def test_the_secrets_of_one_key_id_do_not_sign_for_another(self):
+        clock = FakeClock()
+        rotating = verifier(clock, keys={KEY_ID: [self.NEW], 'billing': [self.OLD]})
+
+        with pytest.raises(SecurityError, match='does not match'):
+            rotating.verify('POST', PATH, signed(clock, secret=self.OLD), BODY)
+
+    def test_every_secret_is_compared_even_after_a_match(self, monkeypatch):
+        # How long the check takes must not say which secret signed it.
+        from remote_framework import signing
+        compared = []
+        real = signing.hmac.compare_digest
+
+        def counting(a, b):
+            compared.append(a)
+            return real(a, b)
+
+        monkeypatch.setattr(signing.hmac, 'compare_digest', counting)
+        clock = FakeClock()
+        verifier(clock, keys={KEY_ID: [self.NEW, self.OLD]}).verify(
+            'POST', PATH, signed(clock, secret=self.NEW), BODY)
+
+        assert len(compared) == 2
+
+    def test_the_identity_headers_are_vouched_for_by_either_secret(self):
+        clock = FakeClock()
+        rotating = verifier(clock, keys={KEY_ID: [self.NEW, self.OLD]})
+        user = {'X-User-Id': '42'}
+        for secret in (self.OLD, self.NEW):
+            signer = RequestSigner(secret, key_id=KEY_ID, clock=clock)
+            headers = {**user, **signer.headers_for('POST', PATH, BODY, user)}
+
+            assert rotating.vouches_for(headers)
+
+    def test_identity_headers_vouched_for_by_another_secret_are_not_believed(self):
+        clock = FakeClock()
+        user = {'X-User-Id': '42'}
+        signer = RequestSigner('someone-else', key_id=KEY_ID, clock=clock)
+        headers = {**user, **signer.headers_for('POST', PATH, BODY, user)}
+
+        assert not verifier(clock, keys={KEY_ID: [self.NEW, self.OLD]}).vouches_for(headers)
+
+    def test_an_empty_list_stops_the_service_at_startup(self):
+        with pytest.raises(ConfigurationError, match='empty list'):
+            verifier(keys={KEY_ID: []})
+
+    def test_one_empty_secret_in_the_list_stops_the_service_at_startup(self):
+        with pytest.raises(ConfigurationError, match='is empty'):
+            verifier(keys={KEY_ID: [self.NEW, '']})
+
+    def test_something_that_is_not_a_secret_is_named(self):
+        with pytest.raises(ConfigurationError, match='is a int'):
+            verifier(keys={KEY_ID: [self.NEW, 42]})
+
+    def test_a_reference_in_the_list_is_read_per_request(self, monkeypatch):
+        from remote_framework.secret import EnvSecret
+        monkeypatch.setenv('OLD_ORDERS_KEY', self.OLD)
+        clock = FakeClock()
+        rotating = verifier(clock, keys={KEY_ID: [self.NEW, EnvSecret('OLD_ORDERS_KEY')]})
+        monkeypatch.setenv('OLD_ORDERS_KEY', 'rotated-again')
+
+        assert rotating.verify(
+            'POST', PATH, signed(clock, secret='rotated-again'), BODY) == KEY_ID
+
+
 class TestAge:
     def test_a_stale_signature_is_refused(self):
         # An old signature is still a *valid* signature, which is exactly why
