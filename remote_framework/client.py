@@ -37,6 +37,7 @@ The transport, the policy and the binding are the HTTP backend's. A fake
 
 from __future__ import annotations
 
+import sys
 import types
 import warnings
 from collections.abc import Callable, Iterable, Mapping
@@ -49,6 +50,7 @@ from .contract import (
     _is_value_of,
     constraint_problem,
     contract_of,
+    count_problem,
     message_class,
 )
 from .exceptions import (
@@ -173,6 +175,10 @@ def _out_of_bounds(spec: FieldSpec, value: Any) -> str | None:
     """Why the contract rules ``value`` out, judged from here, or ``None``."""
     if value is None:
         return None
+    if spec.many and isinstance(value, (list, tuple)):
+        counted = count_problem(spec, len(value))
+        if counted:
+            return counted
     items = value if spec.many and isinstance(value, (list, tuple)) else [value]
     for index, item in enumerate(items):
         if spec.message is not None:
@@ -438,8 +444,15 @@ class ResourceClient:
     def _writable(self, values: Mapping[str, Any]) -> None:
         refuse_unwritable(self.resource, values)
 
-    def _action(self, name: str, params: Mapping[str, Any]) -> ActionSpec:
-        return checked_action(self.resource, name, params)
+    def _action(self, name: str, params: Mapping[str, Any], pk: Any) -> ActionSpec:
+        spec = checked_action(self.resource, name, params)
+        if spec.on_collection and pk is not None:
+            raise TypeError(f'{self.resource.name}.{name}() runs on the collection and '
+                            f'takes no key: call it with its parameters alone')
+        if not spec.on_collection and pk is None:
+            raise TypeError(f'{self.resource.name}.{name}() runs on one record: '
+                            f'its key comes first, {name}(<pk>, ...)')
+        return spec
 
     def _acted(self, spec: ActionSpec, result: Any) -> Any:
         return acted(self._model, spec, result)
@@ -458,14 +471,14 @@ class ResourceClient:
             inventario.Existencia.reservar(sku, cantidad=2,
                                            idempotency_key=f'pedido-{pedido.id}')
         """
-        spec = self._action(name, params)
+        spec = self._action(name, params, pk)
         return self._acted(spec, self._backend.act(self._model, pk, spec, params,
                                                    **_keyed(idempotency_key)))
 
     async def aact(self, name: str, pk: Any, idempotency_key: str | None = None,
                    **params: Any) -> Any:
         """:meth:`act`, awaited: ``await catalogo.Pedido.aact('cancelar', 7)``."""
-        spec = self._action(name, params)
+        spec = self._action(name, params, pk)
         return self._acted(spec, await self._backend.aact(self._model, pk, spec, params,
                                                           **_keyed(idempotency_key)))
 
@@ -474,10 +487,15 @@ class ResourceClient:
         # and acancelar(...) awaited, the a- prefix of aget and acreate.
         resource = self.__dict__.get('resource')
         if resource is not None:
-            actions = {a.name for a in resource.actions}
+            actions = {a.name: a for a in resource.actions}
+            # One on the collection takes no key: catalogo.Pedido.cotizar(lineas=...).
             if name in actions:
+                if actions[name].on_collection:
+                    return lambda **params: self.act(name, None, **params)
                 return lambda pk, **params: self.act(name, pk, **params)
             if name.startswith('a') and name[1:] in actions:
+                if actions[name[1:]].on_collection:
+                    return lambda **params: self.aact(name[1:], None, **params)
                 return lambda pk, **params: self.aact(name[1:], pk, **params)
         raise AttributeError(name)
 
@@ -599,3 +617,20 @@ def client(service: type | ServiceSpec, backend: Any = None,
 
 __all__ = ['ContractQuerySet', 'ResourceClient', 'ServiceClient', 'backend_for', 'client',
            'transport_of']
+
+
+class _CallableModule(types.ModuleType):
+    """This module, callable as :func:`client` (HALLAZGOS_PRODUCCION P-17).
+
+    ``from remote_framework import client`` finds this submodule before the
+    package can offer the function of the same name: Python binds a loaded
+    submodule as the package's attribute. Calling the module calls the
+    function, so both spellings work.
+    """
+
+    def __call__(self, service: type | ServiceSpec, backend: Any = None,
+                 asynchronous: bool = False) -> ServiceClient:
+        return client(service, backend, asynchronous=asynchronous)
+
+
+sys.modules[__name__].__class__ = _CallableModule

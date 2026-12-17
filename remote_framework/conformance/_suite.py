@@ -27,7 +27,7 @@ import pytest
 
 from ..exceptions import InvalidFilter, RemoteAPIError, RemoteNotFound, RemoteValidationError
 from ..handler import Conflict, InvalidInput, MemoryStore, ResourceHandler, Store
-from ._catalog import ACTIONS, PRODUCTO, UTC, Catalogo, Direccion, destino, rows
+from ._catalog import ACTIONS, PRODUCTO, UTC, Catalogo, Cuenta, Direccion, contar, destino, rows
 from ._wire import (
     HOST,
     AsyncInProcessTransport,
@@ -243,6 +243,24 @@ class Conformance:
     def test_it_answers_an_action_with_a_message(self, remote: Any) -> None:
         assert remote.Producto.destino(1) == Direccion(calle='Mayor 1', cp='28001')
         assert remote.Producto.destino(2) == Direccion(calle='Recogida en tienda')
+
+    def test_it_runs_an_action_on_the_collection(self, remote: Any) -> None:
+        # ADR-043: no record and no key in the path, only the parameters.
+        assert remote.Producto.contar(skus=['A-1', 'B-2', 'Z-9']) == Cuenta(lineas=3)
+        assert remote.backend.request('POST', f'{COLLECTION}contar/',
+                                      json={'skus': ['A-1']}) == {'lineas': 1}
+
+    def test_it_judges_an_action_on_the_collection_by_its_contract(self, remote: Any) -> None:
+        with pytest.raises(RemoteValidationError) as caught:     # fewer than min_items
+            remote.Producto.contar(skus=[])
+
+        assert caught.value.status_code == 400
+        assert 'skus' in caught.value.error_dict
+        # Any other method on that path is the record's, with the action's
+        # name for a key: there is no record by that name.
+        with pytest.raises(RemoteAPIError) as other:
+            remote.backend.request('GET', f'{COLLECTION}contar/')
+        assert other.value.status_code == 404
 
     # --- refusing -------------------------------------------------------------
 
@@ -588,7 +606,8 @@ class StoreConformance(Conformance):
         handler = ResourceHandler(PRODUCTO, store, actions={
             'cerrar': _take_one,
             'destino': lambda record: Direccion(calle=record['envio']['calle'],
-                                                cp=record['envio']['cp'] or '00000')})
+                                                cp=record['envio']['cp'] or '00000'),
+            'contar': contar})
 
         assert handler.get('1')['envio'] == {'calle': 'Vieja 3', 'cp': None}
         assert handler.act('1', 'destino', {}) == {'calle': 'Vieja 3', 'cp': '00000'}
@@ -616,7 +635,7 @@ def _take_one(record: dict[str, Any], motivo: str = '') -> dict[str, Any]:
 def _handler(store: Store, implementation: Callable[..., Any],
              retries: int | None = None) -> ResourceHandler:
     built = ResourceHandler(PRODUCTO, store, actions={'cerrar': implementation,
-                                                       'destino': destino})
+                                                       'destino': destino, 'contar': contar})
     if retries is not None:
         built.conflict_retries = retries
     return built

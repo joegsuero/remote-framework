@@ -19,23 +19,28 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import contextvars
 import copy
 import datetime
 import decimal
 import enum
 import hashlib
+import hmac
 import inspect
 import itertools
 import json
 import logging
+import random
 import threading
+import time
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, TypeVar
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .binding.rest import Query, parse_value
 from .context import current_caller
-from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of
+from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of, count_problem
+from .deadlines import compensating, remaining_time
 from .exceptions import ConfigurationError
 from .wire import record_problems, value_problem
 
@@ -58,6 +63,17 @@ class HandlerError(Exception):
     """Something a server answers with an error status. ``status`` is the HTTP one."""
 
     status: int = 500
+
+    #: Seconds after which the same request may succeed, sent as ``Retry-After``
+    #: by every HTTP door; ``None`` for a refusal that waiting does not change.
+    retry_after: float | None = None
+
+    #: The failure is of something this service depends on -- another
+    #: service, its Redis -- and not of this service, which is up and
+    #: answering. HTTP doors say so with ``X-Remote-Dependency: failed``, and
+    #: the caller's circuit breaker does not count it against this service
+    #: (HALLAZGOS_PRODUCCION P-19).
+    dependency: bool = False
 
 
 class NotFound(HandlerError):
@@ -103,9 +119,16 @@ class Conflict(HandlerError):
 
 
 class KeyInUse(HandlerError):
-    """A 409: a request with this ``Idempotency-Key`` is still running (ADR-028)."""
+    """A 409: a request with this ``Idempotency-Key`` is still running (ADR-028).
+
+    Only once the server has waited for that request as long as it may (ADR-037).
+    It carries ``Retry-After``, which is what tells a client this 409, unlike a
+    :class:`Conflict`, goes away by itself: the client's retry policy repeats a
+    keyed request on it, and gets the first request's answer.
+    """
 
     status = 409
+    retry_after = 1.0
 
 
 class KeyReused(HandlerError):
@@ -168,6 +191,9 @@ def _from_wire(spec: FieldSpec, value: Any) -> Any:
             raise ValueError('not a list')
         if any(item is None for item in value):
             raise ValueError('a list cannot hold null')
+        problem = count_problem(spec, len(value))
+        if problem:
+            raise ValueError(problem)
         if spec.message is None:
             return [_one_from_wire(spec, item) for item in value]
         parsed: list[Any] = []
@@ -359,6 +385,32 @@ HOOKS = ('create', 'update', 'delete')
 
 def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
             write: Callable[[Any], _T]) -> _T:
+    """Run ``hook(*args)`` around ``write``, settling the undos it recorded.
+
+    What the hook recorded with :func:`remote_framework.saga.undo_later` is
+    forgotten when the write was committed and run when it was not, after
+    the hook's own handling of the failure (P-13, ADR-041).
+    """
+    from . import saga
+    committed: list[bool] = []
+
+    def tracked(values: Any) -> _T:
+        written = write(values)
+        committed.append(True)
+        return written
+
+    with saga._collecting() as recorded:
+        try:
+            written = _run_hook(hook, args, tracked)
+        except BaseException:
+            saga._settle(recorded, undo=not committed)
+            raise
+        saga._settle(recorded, undo=False)
+        return written
+
+
+def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
+              write: Callable[[Any], _T]) -> _T:
     """Run ``hook(*args)`` around ``write``: what it returns is what is written.
 
     A plain function returns the values to write (``create``, ``update``) or
@@ -366,12 +418,15 @@ def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
     its ``yield`` runs after the write -- or, when the write fails, receives
     the exception at the ``yield``, which is where it compensates (release a
     reservation it made). The failure is raised either way: a hook cannot
-    turn a failed write into a success.
+    turn a failed write into a success. On success the ``yield`` gives the
+    hook what was written (``record = yield values``), with the key the
+    store gave the record (P-06, ADR-044).
     """
     with _dependencies():
         produced = hook(*args)
     if not inspect.isgenerator(produced):
         return write(produced if produced is not None else args[-1])
+    produced = cast('Generator[Any, Any, Any]', produced)
     with _dependencies():
         try:
             values = next(produced)
@@ -381,7 +436,10 @@ def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
     try:
         written = write(values if values is not None else args[-1])
     except BaseException as error:
-        with _dependencies():
+        # What the hook does with the failure is undo work, and the failure
+        # is often the deadline running out: the undo gets a budget of its
+        # own, or it is refused before it is sent (P-26).
+        with _dependencies(), compensating():
             try:
                 produced.throw(error)
             except StopIteration:
@@ -392,14 +450,181 @@ def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
         raise
     with _dependencies():
         try:
-            next(produced)
+            # ``record = yield values``: the record as stored, with the key
+            # the store gave it (P-06, ADR-044).
+            produced.send(written)
         except StopIteration:
             return written
     raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook yielded twice')
 
 
+#: The write being served right now: one id per run of it (ADR-037).
+_ATTEMPT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    'remote_framework_attempt', default=None)
+
+#: The request being served, when it carries an ``Idempotency-Key``: the same
+#: on every repeat of it from the same caller (ADR-044).
+_REQUEST: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    'remote_framework_request', default=None)
+
+
+@contextlib.contextmanager
+def _attempt(request: str | None = None) -> Iterator[None]:
+    """A fresh attempt id for one run of a write, for :func:`attempt_key`.
+
+    ``request`` names the request for :func:`request_key`; an inner attempt
+    with none keeps the outer one's.
+    """
+    token = _ATTEMPT.set(uuid.uuid4().hex)
+    request_token = _REQUEST.set(request) if request is not None else None
+    try:
+        yield
+    finally:
+        if request_token is not None:
+            _REQUEST.reset(request_token)
+        _ATTEMPT.reset(token)
+
+
+def attempt_key(step: str) -> str:
+    """An ``Idempotency-Key`` for one step of the write being served, this attempt.
+
+    For a step a hook **undoes** when the write fails -- a reservation it
+    releases, a charge it refunds (ADR-037, P-12)::
+
+        def al_crear(values):
+            inventory.Stock.reserve(sku, quantity=2,
+                                    idempotency_key=attempt_key(f'reserve-{sku}'))
+            try:
+                yield values
+            except BaseException:
+                inventory.Stock.release(sku, quantity=2,
+                                        idempotency_key=attempt_key(f'release-{sku}'))
+                raise
+
+    The same within one run of the write -- so a step repeated after a
+    network failure, or an action run again after a conflict, is answered
+    once -- and new on the next run. That is the point: a key derived from
+    the record (``f'{order}-reserve'``) would make a repeat of a write that
+    failed and was compensated get back the *first* reservation's answer,
+    which was already released, and confirm an order with no stock behind
+    it. For a step that is kept when the write fails, a key derived from
+    the record is the right one, since the repeat must find it done.
+
+    Raises :class:`RuntimeError` outside a write a server is running.
+    """
+    if not isinstance(step, str) or not step:
+        raise TypeError('attempt_key() takes the name of the step, such as "reserve-SKU-1", '
+                        'so that two steps of one write never share a key')
+    attempt = _ATTEMPT.get()
+    if attempt is None:
+        raise RuntimeError('attempt_key() names a step of the write a server is running, '
+                           'and none is running here. Call it from a hook or an action.')
+    return f'{attempt}-{step}'
+
+
+def request_key(step: str = '') -> str:
+    """A key for one step of the request being served, the same on its repeats.
+
+    Where :func:`attempt_key` is new on every run, this one is derived from
+    the request's ``Idempotency-Key`` and who sent it, so a repeat of the
+    request -- a timeout, a retry of the gateway -- gets the same one
+    (P-06, ADR-044). It is what a step **kept** when the write fails takes,
+    and what a hook can use to name the record before the store gives it an
+    id (a reference on a charge, to find it again)::
+
+        def al_crear(values):
+            values['referencia'] = request_key()
+            return values
+
+    The client's key itself never appears: this is a digest of it, scoped
+    by resource, operation and caller, as the stored answer is. A request
+    that carries no key cannot be told from a new one, so then it is the
+    attempt's own, as :func:`attempt_key` gives it. ``step`` is appended,
+    ``request_key('cobro')``.
+
+    Raises :class:`RuntimeError` outside a write a server is running.
+    """
+    base = _REQUEST.get() or _ATTEMPT.get()
+    if base is None:
+        raise RuntimeError('request_key() names the request a server is running, and '
+                           'none is running here. Call it from a hook or an action.')
+    return f'{base}-{step}' if step else base
+
+
+class _Steps:
+    """What a hook or an action asked to run inside the coming write (ADR-044)."""
+
+    def __init__(self) -> None:
+        self.pending: list[Callable[[Any, Any], Any]] = []
+        self.open = True
+        # Set when the handler hands the write to its store: a store the hook
+        # itself writes to, before that, must not take what was meant for it.
+        self.armed = False
+
+
+_STEPS: contextvars.ContextVar[_Steps | None] = contextvars.ContextVar(
+    'remote_framework_steps', default=None)
+
+
+@contextlib.contextmanager
+def _write_steps() -> Iterator[_Steps]:
+    """A fresh place for :func:`with_the_write`, for one run of a hook or action."""
+    steps = _Steps()
+    token = _STEPS.set(steps)
+    try:
+        yield steps
+    finally:
+        _STEPS.reset(token)
+
+
+def with_the_write(step: Callable[[Any, Any], Any]) -> None:
+    """Run ``step(record, connection)`` inside the store's own transaction.
+
+    For what has to be written with the record or not at all -- the event of
+    an outbox, a line in a ledger (P-09, ADR-044). Called from a hook, before
+    it returns or yields the values, or from an action; the store runs it
+    after its write and before committing, with the record as it is then
+    (before it went, for a delete) and its connection: a SQLAlchemy
+    ``Connection`` for :class:`~remote_framework.sqlalchemy_store.SQLAlchemyStore`,
+    Django's for :class:`~remote_framework.server.DjangoStore`, where the ORM
+    is inside the same transaction anyway, ``None`` for :class:`MemoryStore`.
+    If it raises, nothing is written: the record neither.
+
+    A write lost to a conflict runs none of them, and the hook or action
+    that asked runs again and asks again. A store that cannot run them
+    (``runs_steps_with_the_write`` not set) refuses the write rather than
+    leave the guarantee unkept; one written for this calls
+    :func:`take_steps` inside its transaction.
+    """
+    steps = _STEPS.get()
+    if steps is None:
+        raise RuntimeError('with_the_write() adds to the write a hook or an action is '
+                           'about to make, and none is here. Call it from one.')
+    if not steps.open:
+        raise RuntimeError('with_the_write() was called after the write: it has been '
+                           'committed. Call it before the hook returns or yields.')
+    steps.pending.append(step)
+
+
+def take_steps() -> list[Callable[[Any, Any], Any]]:
+    """For a store's ``create``, ``update`` and ``delete``: what to run inside the write.
+
+    Call it once, inside the transaction, and run each ``step(record,
+    connection)`` after writing and before committing. Empty when nothing
+    was asked, or outside a server.
+    """
+    steps = _STEPS.get()
+    if steps is None or not steps.armed:
+        return []
+    steps.open = False
+    taken, steps.pending = steps.pending, []
+    return taken
+
+
 class DependencyFailed(HandlerError):
     """A service this one calls failed while serving the request: 502, 503 or 504."""
+
+    dependency = True
 
     def __init__(self, status: int, message: str) -> None:
         super().__init__(message)
@@ -417,6 +642,11 @@ def _dependencies() -> Iterator[None]:
     may retry later; anything else (it refused this service's credentials,
     or answered 404 to something the hook did not handle) a 502, since it is
     not the caller's doing.
+
+    What the other service said stays in this service's log, under the
+    request's correlation id, and never in the answer: chained hop by hop,
+    it spelled the whole topology out to the public API (P-18). Errors by
+    field are the exception, since they name what the caller sent.
     """
     from .deadlines import DeadlineExceeded
     from .exceptions import (
@@ -431,24 +661,40 @@ def _dependencies() -> Iterator[None]:
     try:
         yield
     except RemoteValidationError as error:
+        _log_dependency(error)
         errors = error.error_dict
         if not isinstance(errors, dict) or not errors:
-            errors = {'non_field_errors': [str(error)]}
+            errors = {'non_field_errors': ['a service this one depends on refused '
+                                           'the values of this request']}
         raise InvalidInput({str(k): (v if isinstance(v, list) else [str(v)])
                             for k, v in errors.items()}) from error
     except RemoteConflict as error:
-        conflict = Conflict(str(error))
+        _log_dependency(error)
+        conflict = Conflict('a service this one depends on answered that what it '
+                            'holds changed or conflicts with this request; nothing '
+                            'was written. Retry it.')
         conflict.downstream = True
         raise conflict from error
     except (RemoteTimeout, DeadlineExceeded) as error:
+        _log_dependency(error)
         raise DependencyFailed(504, f'a service this one depends on did not answer in '
                                     f'time: {type(error).__name__}') from error
     except (RemoteConnectionError, RemoteServerError, CircuitOpen) as error:
+        _log_dependency(error)
         raise DependencyFailed(503, f'a service this one depends on is unavailable: '
                                     f'{type(error).__name__}') from error
     except RemoteAPIError as error:
+        _log_dependency(error)
         raise DependencyFailed(502, f'a service this one depends on refused the request: '
                                     f'{type(error).__name__}') from error
+
+
+def _log_dependency(error: BaseException) -> None:
+    """What another service said, for whoever reads this service's log (P-18)."""
+    from .context import current_context
+    logger.warning('a service this one depends on failed the request '
+                   '(correlation id %s): %s: %s',
+                   current_context().correlation_id or '-', type(error).__name__, error)
 
 
 def _updates_conditionally(store: Store) -> bool:
@@ -480,6 +726,29 @@ class Page:
         return self.limit > 0 and self.offset > 0
 
 
+#: Runs again of an action that lost a race, at most (ADR-024, P-15).
+DEFAULT_CONFLICT_RETRIES = 20
+#: Seconds an action that keeps losing races keeps trying (P-15).
+DEFAULT_CONFLICT_PATIENCE = 2.0
+#: The first wait after a conflict, and the longest, in seconds: each wait is
+#: a random time up to twice the one before, never past the longest.
+CONFLICT_PAUSE = (0.005, 0.2)
+
+#: Replaced by tests that do not want to wait.
+_sleep = time.sleep
+
+
+def _conflict_pause(attempt: int) -> float:
+    """How long to wait after the ``attempt``-th conflict: random, growing."""
+    first, longest = CONFLICT_PAUSE
+    return random.uniform(0, min(longest, first * 2 ** attempt))
+
+
+def _write_only(fields: Iterable[FieldSpec]) -> tuple[str, ...]:
+    """The names of the fields no answer carries (ADR-039)."""
+    return tuple(field.name for field in fields if field.write_only)
+
+
 class ResourceHandler:
     """Serve one resource of a contract over a :class:`Store`.
 
@@ -495,6 +764,20 @@ class ResourceHandler:
     #: How many times an action is run again after a :class:`Conflict` before
     #: the caller gets the 409. ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES``.
     conflict_retries: int | None = None
+
+    #: How long, in seconds, an action keeps running again after conflicts
+    #: before the caller gets the 409, never past the request's deadline
+    #: (P-15). ``REMOTE_MODEL_ACTION_CONFLICT_PATIENCE``.
+    conflict_patience: float | None = None
+
+    #: How long, in seconds, a repeat waits for the request that holds its
+    #: ``Idempotency-Key`` before answering 409 (ADR-037), never longer than
+    #: the request's own deadline. ``REMOTE_MODEL_IDEMPOTENCY_WAIT``.
+    idempotency_wait: float | None = None
+
+    #: The key of the fingerprint that ties an ``Idempotency-Key`` to its
+    #: body (ADR-039). ``REMOTE_MODEL_IDEMPOTENCY_SECRET``.
+    idempotency_secret: str | bytes | None = None
 
     def __init__(self, resource: ResourceSpec, store: Store,
                  actions: Mapping[str, Callable[..., Any]] | None = None,
@@ -594,14 +877,37 @@ class ResourceHandler:
         """
         self._authorize('create')
         return self._once(idempotency_key, caller, 'create', body,
-                          lambda: self._create(body))
+                          lambda: self._create(body),
+                          secret=_write_only(self.resource.fields))
 
     def _create(self, body: Any) -> dict[str, Any]:
         values = self._in(body, creating=True, partial=False, pk=None)
         hook = self.hooks.get('create')
         if hook is None:
             return self._out(self.store.create(values))
-        return self._out(_hooked(hook, (dict(values),), self.store.create))
+        with _write_steps():
+            return self._out(_hooked(hook, (dict(values),), lambda written: self._stored(
+                lambda: self.store.create(written))))
+
+    def _stored(self, write: Callable[[], _T]) -> _T:
+        """``write()``, the store's, with what :func:`with_the_write` asked of it."""
+        steps = _STEPS.get()
+        if steps is not None and steps.pending \
+                and not getattr(self.store, 'runs_steps_with_the_write', False):
+            raise ConfigurationError(
+                f'{self.resource.name}: {type(self.store).__name__} cannot run a step '
+                f'inside its write, and with_the_write() asked for one: written apart, '
+                f'the record could be stored without it. Set runs_steps_with_the_write '
+                f'on the store and run take_steps() inside its transaction (ADR-044)')
+        if steps is not None:
+            steps.armed = True
+        try:
+            return write()
+        finally:
+            if steps is not None:
+                steps.armed = False
+                steps.open = False
+                steps.pending = []
 
     def update(self, pk_text: Any, body: Any, partial: bool = False) -> dict[str, Any]:
         self._authorize('update')
@@ -615,9 +921,10 @@ class ResourceHandler:
             return self._out(record)
         # With a hook, a read-decide-write like an action's: the hook decides
         # on the record it was shown, and the write holds only if it still is.
-        return self._out(self._cycle(
-            pk, 'update', lambda record, write: _hooked(
-                hook, (dict(record), dict(values)), write)))
+        with _attempt():
+            return self._out(self._cycle(
+                pk, 'update', lambda record, write: _hooked(
+                    hook, (dict(record), dict(values)), write)))
 
     def delete(self, pk_text: Any) -> None:
         self._authorize('delete')
@@ -632,13 +939,17 @@ class ResourceHandler:
             raise NotFound(self._not_found())
 
         def remove(_: Any) -> None:
-            if not self.store.delete(pk):
+            if not self._stored(lambda: self.store.delete(pk)):
                 raise NotFound(self._not_found())
-        _hooked(hook, (dict(record),), remove)
+        with _attempt(), _write_steps():
+            _hooked(hook, (dict(record),), remove)
 
     def act(self, pk_text: Any, name: str, body: Any, idempotency_key: str | None = None,
             caller: str | None = None) -> Any:
         """Run the action ``name`` on one record; the record after it, or ``None``.
+
+        An action on the collection takes ``pk_text=None``, and answers its
+        message or ``None`` (ADR-043).
 
         With ``idempotency_key`` it runs once, whatever the action: a repeat
         gets the first answer (ADR-028). The rest of this is about one run.
@@ -656,10 +967,39 @@ class ResourceHandler:
             spec = self.resource.action(name)
         except KeyError:
             raise NotFound(f'{self.resource.name} has no action {name!r}.')
+        if spec.on_collection != (pk_text is None):
+            # Each is served at its own path, so a key where none goes (or
+            # none where one does) is a path this action does not have.
+            raise NotFound(f'{self.resource.name}.{name} runs on '
+                           + ('the collection, not on a record.' if spec.on_collection
+                              else 'one record, named by its key.'))
         self._authorize(spec)
+        if spec.on_collection:
+            # '-' is no key: the scope of a collection action's key cannot
+            # meet a record's.
+            return self._once(idempotency_key, caller, f'-/{name}', body,
+                              lambda: self._act_on_collection(spec, name, body),
+                              secret=_write_only(spec.params))
         pk = self._pk(pk_text)
         return self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
-                          lambda: self._act(spec, pk, name, body))
+                          lambda: self._act(spec, pk, name, body),
+                          secret=_write_only(spec.params))
+
+    def _act_on_collection(self, spec: ActionSpec, name: str, body: Any) -> Any:
+        """An action with no record: the parameters in, a message or nothing out.
+
+        No read, no conditional write and so no retry on a conflict: there is
+        no record whose change could collide. It runs once per request.
+        """
+        params = self._params(spec, {} if body is None else body)
+        with _attempt(), _dependencies():
+            result = self.actions[name](**params)
+        if spec.message is not None:
+            return self._answer(spec, result)
+        if result is not None:
+            raise TypeError(f'the {name} action runs on the collection and answers '
+                            f'nothing, as declared; it returned {type(result).__name__}')
+        return None
 
     def _act(self, spec: ActionSpec, pk: Any, name: str, body: Any) -> Any:
         params: dict[str, Any] = {}
@@ -709,7 +1049,7 @@ class ResourceHandler:
         return wire
 
     def _once(self, key: str | None, caller: str | None, what: str, body: Any,
-              run: Callable[[], _T]) -> _T:
+              run: Callable[[], _T], secret: Sequence[str] = ()) -> _T:
         """``run()`` once per ``Idempotency-Key``; a repeat gets its answer (ADR-028).
 
         The key is scoped by resource, operation, record and caller, so one
@@ -718,21 +1058,36 @@ class ResourceHandler:
         than answered with something the client did not ask for. Only an
         answer is kept: a request that fails releases the key, and its
         repeat runs again, as a request that never arrived would.
+
+        The body's fingerprint is an HMAC under the service's idempotency
+        secret, when it has one; without one, a body that carries a value of a
+        write-only field (``secret``) is served without being remembered, as
+        a plain hash of a password in a shared store is a dictionary attack
+        away from the password itself (ADR-039).
         """
         if key is None or self.idempotency is None:
-            return run()
+            with _attempt(self._request(key, caller, what)):
+                return run()
         if not isinstance(key, str) or not 1 <= len(key) <= 255 \
                 or not key.isascii() or not key.isprintable():
             raise InvalidInput({'Idempotency-Key': [
                 'between 1 and 255 printable ASCII characters, such as a UUID']})
         # Hashed: a cache key has its own limits on length and characters,
         # and the key a client chose never appears in the store.
-        scoped = hashlib.sha256('\x1f'.join(
-            (self.resource.name, what, '' if caller is None else str(caller), key)
-        ).encode()).hexdigest()
-        fingerprint = hashlib.sha256(json.dumps(
-            body, sort_keys=True, default=str, separators=(',', ':')).encode()).hexdigest()
+        scoped = self._scoped(key, caller, what)
+        request = self._request(key, caller, what)
+        fingerprint = self._fingerprint(body, secret)
+        if fingerprint is None:
+            logger.warning('%s: an Idempotency-Key request carries %s, which is '
+                           'write-only, and REMOTE_MODEL_IDEMPOTENCY_SECRET is not set, so '
+                           'it is served without being remembered and a repeat runs '
+                           'again. Set the secret to keep it (ADR-039)',
+                           self.resource.name, ', '.join(secret))
+            with _attempt(request):
+                return run()
         state, answer = self.idempotency.begin(scoped, fingerprint)
+        if state == 'running':
+            state, answer = self._await_answer(scoped, fingerprint)
         if state == 'done':
             return answer
         if state == 'running':
@@ -742,7 +1097,8 @@ class ResourceHandler:
             raise KeyReused('This Idempotency-Key was sent with a different request. '
                             'Each request takes a key of its own.')
         try:
-            result = run()
+            with _attempt(request):
+                result = run()
         except BaseException:
             self.idempotency.abandon(scoped)
             raise
@@ -757,11 +1113,90 @@ class ResourceHandler:
                              self.resource.name)
         return result
 
+    def _scoped(self, key: str, caller: str | None, what: str) -> str:
+        return hashlib.sha256('\x1f'.join(
+            (self.resource.name, what, '' if caller is None else str(caller), key)
+        ).encode()).hexdigest()
+
+    def _request(self, key: str | None, caller: str | None, what: str) -> str | None:
+        """What :func:`request_key` derives from, or ``None`` with no usable key.
+
+        Another digest than the stored answer's, so the one never gives the
+        other away; 32 hex digits, like an attempt's.
+        """
+        if not isinstance(key, str) or not 1 <= len(key) <= 255 \
+                or not key.isascii() or not key.isprintable():
+            return None
+        scoped = self._scoped(key, caller, what)
+        return hashlib.sha256(f'request\x1f{scoped}'.encode()).hexdigest()[:32]
+
+    def _fingerprint(self, body: Any, secret: Sequence[str]) -> str | None:
+        """What ties a key to its body, or ``None`` when it may not be kept."""
+        canonical = json.dumps(body, sort_keys=True, default=str,
+                               separators=(',', ':')).encode()
+        key = self._idempotency_secret()
+        if key:
+            return hmac.new(key, canonical, hashlib.sha256).hexdigest()
+        if isinstance(body, dict) and any(body.get(name) is not None for name in secret):
+            return None
+        return hashlib.sha256(canonical).hexdigest()
+
+    def _idempotency_secret(self) -> bytes | None:
+        key = self.idempotency_secret
+        if key is None:
+            from .config import SETTINGS
+            key = SETTINGS.get_value('REMOTE_MODEL_IDEMPOTENCY_SECRET')
+        if not key:
+            return None
+        return key if isinstance(key, bytes) else str(key).encode()
+
+    def _await_answer(self, scoped: str, fingerprint: str) -> tuple[str, Any]:
+        """Wait for the request that holds ``scoped`` to answer (ADR-037, P-10).
+
+        A repeat that arrives while the first request is still running is
+        almost always the same client after a timeout: the first one is about
+        to finish. Refusing it with a 409 handed the client an error while
+        the work went on to completion -- a charge with no order behind it,
+        in the production system. Waiting turns that repeat into the answer.
+        The wait ends at the request's own deadline, so it never outlives
+        the caller's patience, and at ``REMOTE_MODEL_IDEMPOTENCY_WAIT``, so a
+        request stuck for minutes does not pin every repeat's thread with it.
+
+        ``('done', answer)``; ``('new', None)`` if the first request failed
+        and let the key go, so this one now runs; or still ``('running', None)``.
+        """
+        from .deadlines import remaining_time
+        patience = self._idempotency_wait()
+        remaining = remaining_time()
+        if remaining is not None:
+            patience = min(patience, remaining)
+        if patience <= 0:
+            return 'running', None
+        give_up = time.monotonic() + patience
+        pause = 0.02
+        while True:
+            left = give_up - time.monotonic()
+            if left <= 0:
+                return 'running', None
+            time.sleep(min(pause, left))
+            pause = min(pause * 2, 0.25)
+            state, answer = self.idempotency.begin(scoped, fingerprint)
+            if state != 'running':
+                return state, answer
+
+    def _idempotency_wait(self) -> float:
+        if self.idempotency_wait is not None:
+            return max(0.0, float(self.idempotency_wait))
+        from .config import SETTINGS
+        return max(0.0, float(SETTINGS.get_value('REMOTE_MODEL_IDEMPOTENCY_WAIT', 10.0)))
+
     def _cycle(self, pk: Any, what: str,  # type: ignore[return]  # itertools.count() never ends
                decide: Callable[[_Record, _Write], _Record]) -> _Record:
         """Read, ``decide(record, write)``, and write only if nothing changed in
         between; on a conflict, all of it again (ADR-024). The written record."""
         retries = self._conflict_retries()
+        patience = self._conflict_patience()
+        started = time.monotonic()
         for attempt in itertools.count():
             record = self.store.get(pk)
             if record is None:
@@ -769,20 +1204,31 @@ class ResourceHandler:
             seen = self._seen(record)
 
             def write(changes: _Record, seen: _Record = seen) -> _Record:
-                written = self.store.update(pk, changes, expected=seen)
+                written = self._stored(
+                    lambda: self.store.update(pk, changes, expected=seen))
                 if written is None:
                     raise NotFound(self._not_found())
                 return written
             try:
-                return decide(record, write)
+                # Each run asks again what to write with it (ADR-044).
+                with _write_steps():
+                    return decide(record, write)
             except Conflict as conflict:
                 if getattr(conflict, 'downstream', False):
                     raise           # another service's 409, not this record's
-                if attempt >= retries:
+                # A wait before the next run, random and growing: twenty
+                # requests on one row that all retry at once collide again,
+                # and the same few lose every round (P-15).
+                pause = _conflict_pause(attempt)
+                spent = time.monotonic() - started
+                left = remaining_time()
+                if attempt >= retries or spent + pause > patience \
+                        or (left is not None and pause >= left):
                     raise Conflict(
                         f'{self.resource.name} {pk}: the record kept changing while '
-                        f'{what} ran ({attempt + 1} attempts); nothing was written. '
-                        f'Retry it.')
+                        f'{what} ran ({attempt + 1} attempts in {spent:.2f}s); nothing '
+                        f'was written. Retry it.')
+                _sleep(pause)
 
     def _seen(self, record: Mapping[str, Any]) -> dict[str, Any]:
         # Every scalar field the implementation was shown, not only the ones it
@@ -795,7 +1241,15 @@ class ResourceHandler:
         if self.conflict_retries is not None:
             return self.conflict_retries
         from .config import SETTINGS
-        return max(0, int(SETTINGS.get_value('REMOTE_MODEL_ACTION_CONFLICT_RETRIES', 3)))
+        return max(0, int(SETTINGS.get_value('REMOTE_MODEL_ACTION_CONFLICT_RETRIES',
+                                             DEFAULT_CONFLICT_RETRIES)))
+
+    def _conflict_patience(self) -> float:
+        if self.conflict_patience is not None:
+            return max(0.0, float(self.conflict_patience))
+        from .config import SETTINGS
+        return max(0.0, float(SETTINGS.get_value('REMOTE_MODEL_ACTION_CONFLICT_PATIENCE',
+                                                 DEFAULT_CONFLICT_PATIENCE)))
 
     def _params(self, spec: ActionSpec, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict):
@@ -893,8 +1347,9 @@ class ResourceHandler:
 
     def _out(self, record: Mapping[str, Any]) -> dict[str, Any]:
         """A stored record as it goes on the wire, or ContractViolation."""
+        # A write-only field is stored and never answered (ADR-039).
         wire = {spec.name: to_wire(spec, record.get(spec.name))
-                for spec in self.resource.fields}
+                for spec in self.resource.fields if not spec.write_only}
         problems = record_problems(self.resource, wire)
         if problems:
             logger.error('%s %r breaks the contract, so it was not sent: %s',
@@ -1041,6 +1496,10 @@ class MemoryStore(Store):
         self._records.append(record)
         return copy.deepcopy(record)
 
+    def _remove(self, pk: Any) -> None:
+        name = self.resource.pk.name
+        self._records[:] = [r for r in self._records if r[name] != pk]
+
     def _find(self, pk: Any) -> dict[str, Any] | None:
         name = self.resource.pk.name
         return next((r for r in self._records if r[name] == pk), None)
@@ -1086,7 +1545,23 @@ class MemoryStore(Store):
                 f'generate={{{missing[0]!r}: callable}} to the store, or fill it in a '
                 f'create hook')
         with self._lock:
-            return self._insert(values)
+            inserted = self._insert(values)
+            # As a transaction would: a step that fails takes the record back.
+            self._run_steps(take_steps(), inserted, undo=lambda: self._remove(
+                inserted[self.resource.pk.name]))
+            return inserted
+
+    #: It runs :func:`with_the_write`'s steps, under its lock (ADR-044).
+    runs_steps_with_the_write = True
+
+    def _run_steps(self, steps: builtins.list[Callable[[Any, Any], Any]], record: Any,
+                   undo: Callable[[], Any]) -> None:
+        try:
+            for step in steps:
+                step(copy.deepcopy(record), None)
+        except BaseException:
+            undo()
+            raise
 
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -1094,17 +1569,27 @@ class MemoryStore(Store):
             record = self._find(pk)
             if record is None:
                 return None
+            steps = take_steps()
             if expected and any(record.get(k) != v for k, v in expected.items()):
                 raise Conflict(f'{self.resource.name} {pk} changed since it was read')
+            before = copy.deepcopy(record)
             record.update(copy.deepcopy(values))
+
+            def restore() -> None:
+                record.clear()
+                record.update(before)
+            self._run_steps(steps, record, undo=restore)
             return copy.deepcopy(record)
 
     def delete(self, pk: Any) -> bool:
         with self._lock:
+            steps = take_steps()
             record = self._find(pk)
             if record is None:
                 return False
+            index = self._records.index(record)
             self._records.remove(record)
+            self._run_steps(steps, record, undo=lambda: self._records.insert(index, record))
             return True
 
     def records(self) -> builtins.list[dict[str, Any]]:
@@ -1113,5 +1598,7 @@ class MemoryStore(Store):
             return [copy.deepcopy(r) for r in self._records]
 
 
-__all__ = ['ContractViolation', 'HandlerError', 'InvalidInput', 'MemoryStore',
-           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'to_wire']
+__all__ = ['ContractViolation', 'HandlerError', 'InvalidInput', 'KeyInUse', 'KeyReused',
+           'MemoryStore',
+           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'attempt_key',
+           'request_key', 'take_steps', 'to_wire', 'with_the_write']

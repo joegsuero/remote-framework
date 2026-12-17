@@ -32,6 +32,7 @@ from . import inbound
 from .config import SETTINGS
 from .context import current_context
 from .deadlines import Deadline, deadline
+from .observability import answered, routed
 
 if TYPE_CHECKING:
     from django.http import HttpRequest, HttpResponseBase
@@ -155,7 +156,10 @@ class RemoteContextMiddleware:
         user = getattr(request, 'user', None)
         if user is not None and getattr(user, 'is_authenticated', False):
             return str(user.pk)
-        return inbound.trusted_user(_MetaHeaders(request.META))
+        # The key id RemoteSignatureMiddleware verified is who may name the
+        # user, under a list of trusted callers (P-14).
+        return inbound.user_for(_MetaHeaders(request.META), None,
+                                caller=getattr(request, 'signed_by', None))
 
     def get_tenant(self, request: HttpRequest) -> str | None:
         """The tenant being served, or ``None``.
@@ -167,7 +171,8 @@ class RemoteContextMiddleware:
         tenant = getattr(request, 'tenant', None)
         if tenant is not None:
             return str(getattr(tenant, 'pk', tenant))
-        return inbound.trusted_tenant(_MetaHeaders(request.META))
+        return inbound.trusted_tenant(_MetaHeaders(request.META),
+                                      caller=getattr(request, 'signed_by', None))
 
     def get_backend_overrides(self, request: HttpRequest) -> Mapping[str, Any]:
         """Backend arguments this request needs, e.g. a per-tenant base URL.
@@ -185,8 +190,13 @@ class RemoteContextMiddleware:
             correlation_id=self.get_correlation_id(request),
             backend=self.get_backend_overrides(request) or None,
         )
-        with inbound.serving(context, request.headers):
+        with inbound.serving(context, request.headers, method=request.method):
             response = self.get_response(request)
+            match = getattr(request, 'resolver_match', None)
+            route = getattr(match, 'route', None)
+            if route:
+                routed(str(request.method), '/' + str(route).lstrip('^/'))
+            answered(response.status_code)
 
         header = inbound.correlation_header()
         if header and context.correlation_id:
@@ -240,9 +250,12 @@ class RemoteSignatureMiddleware:
             request.body)
         if refusal is not None:
             from django.http import HttpResponse
-            status, detail = refusal
-            return HttpResponse(json.dumps(detail), status=status,
-                                content_type='application/json')
+            status, detail, headers = refusal
+            response = HttpResponse(json.dumps(detail), status=status,
+                                    content_type='application/json')
+            for name, value in headers:
+                response[name] = value
+            return response
         request.signed_by = signed_by
         return self.get_response(request)
 

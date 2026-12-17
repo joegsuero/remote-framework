@@ -400,21 +400,43 @@ def reveal(value: Any) -> Any:
 
     A mapping has its values resolved one level down, because that is the
     shape of the settings that hold several secrets --
-    ``REMOTE_MODEL_SIGNING_KEYS`` and ``REMOTE_MODEL_AUTH_CONFIG``. A mapping
-    with no references in it is returned as it is, not copied.
+    ``REMOTE_MODEL_SIGNING_KEYS`` and ``REMOTE_MODEL_AUTH_CONFIG``. A list in
+    that mapping has its items resolved too: a signing key being rotated is
+    a list of secrets. A mapping with no references in it is returned as it
+    is, not copied.
     """
     if isinstance(value, SecretRef):
         return value.resolve()
-    if isinstance(value, dict) and any(isinstance(v, SecretRef)
-                                       for v in value.values()):
-        return {k: reveal(v) for k, v in value.items()}
+    if isinstance(value, dict) and any(_holds_ref(v) for v in value.values()):
+        return {k: _reveal_item(v) for k, v in value.items()}
     return value
 
 
+def _holds_ref(value: object) -> bool:
+    return isinstance(value, SecretRef) or (
+        isinstance(value, (list, tuple))
+        and any(isinstance(item, SecretRef) for item in value))
+
+
+def _reveal_item(value: Any) -> Any:
+    if isinstance(value, (list, tuple)):
+        return type(value)(reveal(item) for item in value)
+    return reveal(value)
+
+
 def references_in(value: object) -> list[SecretRef]:
-    """Every reference in ``value``, looking one mapping level down."""
+    """Every reference in ``value``, looking one mapping level down.
+
+    A list in the mapping is looked into as well, as :func:`reveal` does.
+    """
     if isinstance(value, SecretRef):
         return [value]
     if isinstance(value, dict):
-        return [v for v in value.values() if isinstance(v, SecretRef)]
+        found: list[SecretRef] = []
+        for item in value.values():
+            if isinstance(item, (list, tuple)):
+                found.extend(i for i in item if isinstance(i, SecretRef))
+            elif isinstance(item, SecretRef):
+                found.append(item)
+        return found
     return []

@@ -156,6 +156,7 @@ class TestArguments:
             model_of(dict)
 
 
+@pytest.mark.fastapi
 class TestFastAPI:
     def test_a_response_model_documents_and_checks_what_a_route_answers(self):
         fastapi = pytest.importorskip('fastapi')

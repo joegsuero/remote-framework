@@ -196,28 +196,39 @@ def _value_schema(field: FieldSpec, nullable: bool | None = None) -> dict[str, A
     if nullable is None:
         nullable = field.nullable
     schema = _item_schema(field)
-    deprecation: dict[str, Any] = {} if field.deprecated is None else {
+    marks: dict[str, Any] = {} if field.deprecated is None else {
         # `deprecated` is what OpenAPI tools show; the reason, which they
         # have nowhere to put, travels beside it.
         'deprecated': True, 'x-remote-deprecated': field.deprecated}
+    if field.write_only:
+        # Taken on writes, never in an answer: OpenAPI's own word for it
+        # (ADR-039), on every schema the field appears in.
+        marks['writeOnly'] = True
     if field.message is not None:
         # A reference has no `type` to add "null" to: a nullable one is
         # either the message or null.
         if field.many:
-            schema = {'type': ['array', 'null'] if nullable else 'array', 'items': schema}
+            schema = {'type': ['array', 'null'] if nullable else 'array', 'items': schema,
+                      **_item_counts(field)}
         elif nullable:
             schema = {'anyOf': [schema, {'type': 'null'}]}
-        return {**schema, **deprecation}
+        return {**schema, **marks}
     if field.many:
-        schema = {'type': 'array', 'items': schema}
+        schema = {'type': 'array', 'items': schema, **_item_counts(field)}
     elif nullable and field.choices:
         # JSON Schema checks enum against the value itself: null has to be
         # listed, or a nullable enumeration could never be null.
         schema['enum'] = schema['enum'] + [None]
     if nullable:
         schema['type'] = [schema['type'], 'null']
-    schema.update(deprecation)
+    schema.update(marks)
     return schema
+
+
+def _item_counts(field: FieldSpec) -> dict[str, int]:
+    """``minItems``/``maxItems`` for a list's ``min_items``/``max_items`` (P-22)."""
+    counts = {'minItems': field.min_items, 'maxItems': field.max_items}
+    return {keyword: value for keyword, value in counts.items() if value is not None}
 
 
 #: A bound as JSON Schema says it, for a number that travels as a number.
@@ -283,11 +294,12 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
         resource.name: {
             'type': 'object',
             'properties': properties,
-            # Every declared field is in every answer; a nullable one may be
-            # null, not absent. Extra properties are allowed on purpose: a
+            # Every declared field is in every answer but a write-only one; a
+            # nullable one may be null, not absent. Extra properties are allowed on purpose: a
             # field added to the contract is a compatible change only if an
             # old client does not reject the answer that carries it.
-            'required': [field.name for field in resource.fields],
+            'required': [field.name for field in resource.fields
+                         if not field.write_only],
             # Also implied by the item path, but a resource offering neither
             # get, update nor delete has no item path, and its identity would
             # otherwise not survive an export and import.
@@ -446,6 +458,11 @@ def _resource_paths(service: ServiceSpec, resource: ResourceSpec) -> dict[str, A
     pk_parameter = {'name': resource.pk.name, 'in': 'path', 'required': True,
                     'schema': _value_schema(resource.pk, nullable=False)}
     for act in resource.actions:
+        if act.on_collection:
+            # No key in the path: a verb of the collection (ADR-043).
+            paths[f'{collection_path(service, resource)}{act.name}/'] = {
+                'post': _action_operation(resource, act)}
+            continue
         paths[f'{item_path(service, resource)}{act.name}/'] = {
             'parameters': [dict(pk_parameter)],
             'post': _action_operation(resource, act),
@@ -488,13 +505,15 @@ def _action_operation(resource: ResourceSpec, act: ActionSpec) -> dict[str, Any]
         responses = {'204': {'description': 'Done.'}}
     responses['400'] = _json_response('The parameters were refused.',
                                       _ref(VALIDATION_ERROR_SCHEMA))
-    responses['404'] = _not_found(resource)
+    if not act.on_collection:
+        responses['404'] = _not_found(resource)
     extra: dict[str, Any] = {'x-remote-idempotent': act.idempotent}
     if act.params:
         extra['requestBody'] = {'required': True, 'content': {'application/json': {
             'schema': _ref(f'{resource.name}.{act.name}')}}}
-    operation = _operation(resource, act.name, f'{act.name} a {resource.name}.',
-                           responses, **extra)
+    summary = (f'{act.name}, on the {resource.name} collection.' if act.on_collection
+               else f'{act.name} a {resource.name}.')
+    operation = _operation(resource, act.name, summary, responses, **extra)
     _restricted(operation, resource.callers_for(act))
     return operation
 
@@ -868,6 +887,12 @@ class _Reader:
             pk = schema.get('x-remote-primary-key') if isinstance(schema, dict) else None
             if not isinstance(pk, str):
                 continue
+            # On the collection: a literal segment where an item has its key.
+            base = _collection_path(self.version, name)
+            rest = path[len(base):] if path.startswith(base) else ''
+            if rest.endswith('/') and rest.count('/') == 1 and rest != '/' \
+                    and '{' not in rest:
+                return name, rest[:-1]
             base = _item_path(self.version, name, pk)
             rest = path[len(base):] if path.startswith(base) else ''
             if rest.endswith('/') and rest.count('/') == 1 and rest != '/':
@@ -910,7 +935,9 @@ class _Reader:
                 actions.append(ActionSpec(
                     name=action_name, params=params, returns=returns,
                     idempotent=operation.get('x-remote-idempotent') is True,
-                    callers=operation.get('x-remote-callers')))
+                    callers=operation.get('x-remote-callers'),
+                    # The path says it: a key in it, or none (ADR-043).
+                    on='record' if '{' in path else 'collection'))
             except ContractError as error:
                 self.problems += [f'{where}: {p}' for p in error.problems]
         return actions
@@ -929,10 +956,12 @@ class _Reader:
                 f"{where}: x-remote-primary-key has to name one of its "
                 f"properties, and names {pk!r}")
         required = schema.get('required', [])
-        if not isinstance(required, list) or set(required) != set(properties):
+        answered = {key for key, value in properties.items()
+                    if not (isinstance(value, dict) and value.get('writeOnly') is True)}
+        if not isinstance(required, list) or set(required) != answered:
             self.problems.append(
-                f"{where}: every property has to be required, since every "
-                f"declared field is in every answer")
+                f"{where}: every property has to be required but a writeOnly one, "
+                f"since every declared field is in every answer but a write-only one")
 
         update = operations.get('update', [])
         if len(update) == 1:
@@ -1064,7 +1093,10 @@ class _Reader:
                 return FieldSpec(
                     name=name, type=message, nullable=nullable, many=many,
                     read_only=(schema.get('readOnly') is True if self.binding >= 2 else None),
-                    default=default, deprecated=schema.get('x-remote-deprecated'))
+                    write_only=schema.get('writeOnly') is True,
+                    default=default, deprecated=schema.get('x-remote-deprecated'),
+                    min_items=schema.get('minItems') if many else None,
+                    max_items=schema.get('maxItems') if many else None)
             except ContractError as error:
                 self.problems += [f'{where}: {problem}' for problem in error.problems]
                 return None
@@ -1129,7 +1161,9 @@ class _Reader:
                 default=default, choices=choices, many=many,
                 ref=item.get('x-remote-ref'), deprecated=schema.get('x-remote-deprecated'),
                 min_length=item.get('minLength'), pattern=item.get('pattern'),
-                initial=initial, **bounds)
+                initial=initial, write_only=schema.get('writeOnly') is True,
+                min_items=schema.get('minItems') if many else None,
+                max_items=schema.get('maxItems') if many else None, **bounds)
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None
@@ -1173,10 +1207,17 @@ class _Reader:
         for _method, path, operation in listings:
             operation = self._mapping(operation, f'GET {path}')
             for parameter in operation.get('parameters', []):
-                where = f"GET {path} parameter {parameter.get('name')!r}"
-                if not isinstance(parameter, dict) or parameter.get('in') != 'query':
-                    continue
+                parameter = self._mapping(parameter, f'GET {path} parameter')
                 name = parameter.get('name')
+                where = f"GET {path} parameter {name!r}"
+                if parameter.get('in') != 'query':
+                    continue
+                if not isinstance(name, str) or not name:
+                    # Read on, it would fail as an AttributeError on the name.
+                    self.problems.append(
+                        f"GET {path}: a query parameter has no name, and OpenAPI "
+                        f"requires one; nothing can be filtered by it")
+                    continue
                 if name in ('limit', 'offset'):
                     continue
                 if name == 'ordering':
@@ -1184,12 +1225,8 @@ class _Reader:
                 elif name == 'search':
                     searchable |= self._search(where, parameter, properties)
                 else:
-                    # A query parameter without a name reaches here as None,
-                    # and fails with AttributeError instead of being reported.
-                    self._filter(
-                        where, name, parameter, properties,  # type: ignore[arg-type]
-                        excluded if name.startswith(EXCLUDE_PREFIX)  # type: ignore[union-attr]
-                        else included)
+                    self._filter(where, name, parameter, properties,
+                                 excluded if name.startswith(EXCLUDE_PREFIX) else included)
 
         for field in sorted(set(included) | set(excluded)):
             if included.get(field, set()) != excluded.get(field, set()):

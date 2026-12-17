@@ -27,9 +27,11 @@ from remote_framework.conformance import (
     PRODUCTO,
     AdapterConformance,
     Catalogo,
+    Cuenta,
     Direccion,
     StoreConformance,
     cerrar,
+    contar,
     destino,
     rows,
 )
@@ -40,8 +42,8 @@ from remote_framework.wsgi import wsgi_app
 from tests.serverapp.models import Producto as Tabla
 
 # What other test modules import from here.
-__all__ = ['ACTIONS', 'MOUNT', 'PRODUCTO', 'Catalogo', 'Direccion', 'cerrar', 'destino',
-           'django_store', 'rows', 'sqlalchemy_store']
+__all__ = ['ACTIONS', 'MOUNT', 'PRODUCTO', 'Catalogo', 'Cuenta', 'Direccion', 'cerrar',
+           'contar', 'destino', 'django_store', 'rows', 'sqlalchemy_store']
 
 MOUNT = urlsplit(django_settings.REMOTE_MODEL_BASE_URL).path.rsplit('/v1', 1)[0]   # /api
 
@@ -169,6 +171,7 @@ class TestWSGI(AdapterConformance):
         return wsgi_app(service, stores, anonymous=True, actions=actions)
 
 
+@pytest.mark.fastapi       # CI's FastAPI job runs it, from its floor up (ADR-035)
 class TestFastAPI(AdapterConformance):
     """The router, mounted by ``include_router``'s prefix, not by a root path."""
     interface = 'asgi'
@@ -184,6 +187,7 @@ class TestFastAPI(AdapterConformance):
         return app
 
 
+@pytest.mark.flask
 class TestFlask(AdapterConformance):
     """The blueprint, under a ``url_prefix``, in an app a WSGI server runs."""
     interface = 'wsgi'
@@ -252,3 +256,41 @@ class TestASGIOverSQLAlchemy(TestASGI):
 class TestFastAPIOverSQLAlchemy(TestFastAPI):
     def make_store(self, resource, rows):
         return sqlalchemy_store(rows)
+
+
+# --- a key still in use, at every door (ADR-037) ---------------------------------------
+
+class AlwaysRunning:
+    """An idempotency store in which every key is held by a request still running."""
+
+    def begin(self, key, fingerprint):
+        return 'running', None
+
+    def finish(self, key, fingerprint, result):
+        pass
+
+    def abandon(self, key):
+        pass
+
+
+DOORS = [TestASGI, TestWSGI, pytest.param(TestFastAPI, marks=pytest.mark.fastapi),
+         pytest.param(TestFlask, marks=pytest.mark.flask), TestDRF]
+
+
+@pytest.mark.parametrize('door', DOORS, ids=lambda door: door.__name__)
+def test_every_door_says_when_to_ask_again_for_a_key_still_in_use(door, db, settings):
+    # HALLAZGOS_PRODUCCION P-10: the 409 of a key whose first request is still
+    # running carries Retry-After, which is what the client's retry policy
+    # reads to tell it from a Conflict, whichever door served it. The public
+    # battery cannot ask this: the idempotency store is a setting.
+    settings.USE_TZ = True
+    settings.REMOTE_MODEL_IDEMPOTENCY_STORE = f'{__name__}.AlwaysRunning'
+    settings.REMOTE_MODEL_IDEMPOTENCY_WAIT = 0
+    row = door()
+    row.settings = settings
+    call = row._calls(rows())[0]
+    target = urlsplit(f'{row.base_url}/{Catalogo.__remote_contract__.version}/productos/').path
+    status, headers, _ = call('POST', target, '', {
+        'Content-Type': 'application/json', 'Idempotency-Key': 'alta-g-1'}, b'{"sku": "G-1"}')
+    assert status == 409
+    assert {k.lower(): v for k, v in headers.items()}['retry-after'] == '1'

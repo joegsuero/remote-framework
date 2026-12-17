@@ -27,7 +27,17 @@ except ImportError as error:   # pragma: no cover - exercised without pytest
         'remote_framework.conformance is a test kit and needs pytest: '
         'pip install pytest') from error
 
-from ._catalog import ACTIONS, PRODUCTO, Catalogo, Direccion, cerrar, destino, rows
+from ._catalog import (
+    ACTIONS,
+    PRODUCTO,
+    Catalogo,
+    Cuenta,
+    Direccion,
+    cerrar,
+    contar,
+    destino,
+    rows,
+)
 from ._suite import READS, AdapterConformance, Conformance, StoreConformance
 from ._wire import asgi_call, wsgi_call
 
@@ -38,10 +48,12 @@ __all__ = [
     'AdapterConformance',
     'Catalogo',
     'Conformance',
+    'Cuenta',
     'Direccion',
     'StoreConformance',
     'asgi_call',
     'cerrar',
+    'contar',
     'destino',
     'rows',
     'wsgi_call',

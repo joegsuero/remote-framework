@@ -2,8 +2,8 @@
 
 One small service that still touches every kind of field the contract has: a
 decimal, a nullable integer, a boolean, a date-time, an enumeration, a list of
-scalars and a message (ADR-016, ADR-030), two actions (ADR-018), bounds
-(ADR-027) and a page smaller than the data, so that a read crosses pages.
+scalars and a message (ADR-016, ADR-030), two actions on a record (ADR-018)
+and one on the collection (ADR-043), bounds (ADR-027) and a page smaller than the data, so that a read crosses pages.
 
 It is fixed on purpose. A suite whose contract the implementation under test
 chooses certifies only what that implementation chose to show.
@@ -35,6 +35,11 @@ class Direccion(Message):
     cp: t.Optional[str] = Field(default=None, pattern=r'^[0-9]{5}$')
 
 
+class Cuenta(Message):
+    """What the action on the collection answers (ADR-043)."""
+    lineas: int
+
+
 @service(name='catalogo', version='v1')
 class Catalogo:
     """The service every implementation under test serves."""
@@ -59,6 +64,9 @@ class Catalogo:
         @action()
         def destino(self) -> Direccion: ...
 
+        @action(on='collection')
+        def contar(self, skus: t.Annotated[list[str], Field(min_items=1)]) -> Cuenta: ...
+
 
 #: The resource's contract, which is what a :class:`~remote_framework.handler.Store`
 #: is built for.
@@ -77,9 +85,15 @@ def destino(record: dict[str, Any]) -> Any:
     return record['envio'] or Direccion(calle='Recogida en tienda')
 
 
+def contar(skus: list[str]) -> Cuenta:
+    """An action on the collection: no record, only its parameters (ADR-043)."""
+    return Cuenta(lineas=len(skus))
+
+
 #: What a server takes as ``actions=``: one implementation for every server
 #: and store, so that a difference in the answer is the server's.
-ACTIONS: dict[str, dict[str, Any]] = {'Producto': {'cerrar': cerrar, 'destino': destino}}
+ACTIONS: dict[str, dict[str, Any]] = {'Producto': {'cerrar': cerrar, 'destino': destino,
+                                                           'contar': contar}}
 
 
 def at(day: int) -> datetime.datetime:

@@ -17,7 +17,7 @@ For **every service** that calls or serves a contract:
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live
-      in **Redis**: three settings. ([Shared stores](#shared-stores))
+      in **Redis**, with an idempotency secret: four settings. ([Shared stores](#shared-stores))
 - [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
       doctor` reports no `resilience.worst-case` warning you have not
       accepted. ([Resilience](#resilience))
@@ -72,6 +72,20 @@ whoever compromises one service sign requests to every other. `remote doctor`
 warns when one credential is inherited by several destinations. A rotated key
 takes effect within one secret re-read, without a restart.
 
+To rotate a key without a window in which one side refuses the other, the
+answering side accepts both for a while: a list holds every secret a key id
+may sign with, and a request signed with any of them is accepted.
+
+```python
+# 1. inventory accepts the new key and the old one
+REMOTE_MODEL_SIGNING_KEYS = {"orders": [EnvSecret("ORDERS_KEY_NEW"),
+                                        EnvSecret("ORDERS_KEY_OLD")]}
+# 2. orders signs with the new one; 3. inventory drops the old one
+```
+
+Each secret in the list is compared in constant time, every one of them,
+so how long a refusal takes does not say which secret came close.
+
 **mTLS and SPIFFE** prove the process holds a private key it never sent:
 
 ```python
@@ -84,6 +98,25 @@ REMOTE_MODEL_SPIFFE_TRUST_DOMAIN = "prod.example"     # check who answered, by S
 Paths are checked when the backend is built, and a rotated certificate is
 picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
 refused rather than half-checked, and certificate rotation needs a restart.
+
+**The end user, across a hop.** A gateway that authenticated a user and
+calls the next service signing with its own key sends the user in
+`X-User-Id`. The next service believes it only from callers you name, and
+only when the signature covers it:
+
+```python
+# orders, called by the gateway
+REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["gateway"]
+```
+
+The gateway's request context goes out as headers, and its signer adds
+`X-Signature-Identity`, an HMAC of them bound to the request's nonce. In
+orders, `current_context().user_id` is the user and `current_caller()` is
+still `gateway`, which is what a contract's `callers=` is checked against.
+Another caller naming a user, a header changed on the way, or a gateway on
+an older version that does not vouch for it, and the user is the caller, as
+before. `True` still believes anyone who reaches the service, and
+`remote doctor` warns about it.
 
 **Service tokens** are short-lived, audience-bound bearer tokens, for example
 a Kubernetes projected token:
@@ -125,7 +158,7 @@ Two things are remembered per process by default:
   a retry landing on another worker runs again.
 
 With one process this is fine. With gunicorn workers or replicas, share them
-in Redis: `pip install "remote-framework[redis]"`, then three settings.
+in Redis: `pip install "remote-framework[redis]"`, then four settings.
 
 ```python
 # settings.py, or settings_from_env() and the same names in the environment
@@ -134,6 +167,7 @@ from remote_framework.secret import EnvSecret
 REMOTE_MODEL_REDIS_URL = EnvSecret("REDIS_URL")     # rediss://:password@cache:6380/0
 REMOTE_MODEL_SIGNATURE_NONCE_STORE = "remote_framework.redis.RedisNonceStore"
 REMOTE_MODEL_IDEMPOTENCY_STORE = "remote_framework.redis.RedisIdempotencyStore"
+REMOTE_MODEL_IDEMPOTENCY_SECRET = EnvSecret("IDEMPOTENCY_SECRET")   # keys what is kept
 ```
 
 Every door reads them: `serve()`, `contract_router` and `signed()` in
@@ -156,10 +190,12 @@ What they guarantee:
 - A connection or a read that takes more than 2 seconds counts as down, so a
   hung Redis cannot hang every request.
 
-To share a Redis between services, give each its own prefix:
-`RedisNonceStore(prefix="orders:nonce:")`, passed to `signed(nonce_store=...)`
-and to a door's `idempotency=`. Both stores also take `url=` or an existing
-`client=`.
+Keys live under `REMOTE_MODEL_REDIS_PREFIX` (`remote_framework`), as
+`<prefix>:nonce:` and `<prefix>:idempotency:`. To share a Redis between
+services, or between staging and production, give each its own:
+`REMOTE_MODEL_REDIS_PREFIX = "orders-staging"` keeps the nonces and kept
+answers of one apart from the other's. A store built by hand takes `prefix=`
+too, and `url=` or an existing `client=`.
 
 `remote doctor` reports a Redis store with no URL or without the package as
 critical, a password written into the URL as a literal secret, and a
@@ -169,6 +205,29 @@ critical, a password written into the URL as a literal secret, and a
 configured: `remote_framework.signing.DjangoCacheNonceStore` and
 `remote_framework.idempotency.DjangoCacheIdempotencyStore`, named in the same
 two settings. Never over `LocMemCache`, which is per process too.
+
+## Undos left behind
+
+A serving hook that records its undos with `undo_later`
+([Undos that outlive the process](serving.md#undos-that-outlive-the-process))
+needs a journal every process writes to and a job that runs what is left:
+
+```python
+REMOTE_MODEL_UNDO_JOURNAL = "remote_framework.redis.RedisUndoJournal"   # <prefix>:undo
+REMOTE_MODEL_UNDO_AFTER = 300     # seconds a record waits before reconcile runs it
+```
+
+```bash
+# every few minutes, from cron or a Kubernetes CronJob, with the service's settings
+remote reconcile --import orders.undo_steps --settings orders.settings
+remote reconcile --import orders.undo_steps --config remote.toml --env --json
+```
+
+`--import` names the modules whose `@undo_step` functions it runs (repeat
+it). It prints how many were undone, not needed, failed and still waiting,
+and exits 1 when an undo failed, so an alert can watch it. `--dry-run` counts
+and runs nothing. A Redis that does not answer refuses the request before its
+first step, as the other shared stores do.
 
 ## Resilience
 
@@ -180,12 +239,16 @@ two settings. Never over `LocMemCache`, which is per process too.
 | `REMOTE_MODEL_DEADLINE` | `None` | The budget an inbound request may use here. Set it at the edge |
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failures before calls fail fast with `CircuitOpen` |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30` | Seconds before one trial request |
-| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `3` | Re-runs of an action that lost a race before a 409 |
+| `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` | `20` | Re-runs of an action that lost a race before a 409, each after a random, growing wait |
+| `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` | `2.0` | Seconds those re-runs may take, never past the deadline |
 
 With the defaults, one call can take two minutes (4 attempts of 30 s, plus
 backoff). `remote doctor` prints that worst case; wrap request handling in a
 `deadline(...)` so the whole chain shares one budget instead. Only transport
-failures and 5xx open the breaker: a 400 is the service working.
+failures and 5xx open the breaker: a 400 is the service working. A 5xx
+marked `X-Remote-Dependency: failed` does not either: the service answered,
+and what failed was one of its own dependencies
+([Serving](serving.md#another-services-error)).
 
 ## Running the processes
 
@@ -220,7 +283,12 @@ configure(FileSource("remote.toml"), from_env=True)   # the file, then the envir
 
 `from_env=True` reads every setting present in the environment under its own
 name, parsing booleans, numbers and JSON (`REMOTE_SERVICES` too); keyword
-arguments win over both. Vault and AWS references are built in Python and
+arguments win over both. What changes between staging and production is
+usually where each service lives: `REMOTE_SERVICES__INVENTORY__URL` changes
+that one key and keeps the file's credentials and timeouts, so the
+deployments cannot drift apart on everything else. In Django,
+`load_settings("remote.toml", globals(), from_env=True)` in `settings.py`
+reads the same way. Vault and AWS references are built in Python and
 passed as keyword arguments. Any object with a `read()` returning
 `{setting name: value}` is a source too, for a store of your own.
 
@@ -266,6 +334,14 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 | `remote_framework.circuit.state_changes` | When a breaker opened or closed |
 | `remote_framework.circuit.state` | Whether it is open right now |
 
+Every door opens a **server span** for the request it serves (`SERVER`
+kind, a child of the caller's): the contract doors, the Django, ASGI and WSGI
+middlewares and gRPC. It is named after the route, never the id
+(`GET /v1/orders/{id}/`, `catalog.v1.Catalog/GetProduct`), carries the status
+and is an error only for a 5xx or a gRPC fault: a 404 is the service working.
+A service that only answers still shows up in the trace. The default sink,
+with no exporter, keeps the caller's trace as it came.
+
 Metric labels are low-cardinality (the path goes on the span, never on a
 metric), and query strings are recorded nowhere. A correlation id
 (`X-Correlation-Id`) is generated when the caller sent none and echoed back,
@@ -306,6 +382,14 @@ configuration is built in code, `--app orders.app` imports the module that
 calls `configure()`, and `--app orders.app:create_app` also calls the app
 factory -- a Flask factory's `app.config` included. The report's `settings`
 line names every source it read.
+
+It audits what the configuration is for. A service that calls others
+through `REMOTE_SERVICES` sections, and no `REMOTE_MODEL_BASE_URL`, is
+audited section by section, `grpc://` and `grpcs://` URLs included, and a
+finding every section shares is said once, naming them all. A service that
+only answers -- signing keys and nothing to call -- gets no finding about
+calling out. And a run that read no configuration at all says so first, as a
+warning, rather than reporting a missing base URL.
 
 ## Deploying a contract change
 

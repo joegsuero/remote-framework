@@ -14,9 +14,9 @@ from remote_framework.resilience import NullCircuitBreaker
 
 
 class Response:
-    def __init__(self, status=200):
+    def __init__(self, status=200, headers=None):
         self.status_code = status
-        self.headers = {}
+        self.headers = dict(headers or {})
         self.is_redirect = False
         self.url = 'https://catalog.test/api/items/'
 
@@ -29,7 +29,7 @@ def backend(**kwargs):
     return instance
 
 
-def run(instance, outcomes, method='GET'):
+def run(instance, outcomes, method='GET', **kwargs):
     """Drive one request; each Send gets the next outcome (raised if an error)."""
     asked = []
     outcomes = list(outcomes)
@@ -43,7 +43,7 @@ def run(instance, outcomes, method='GET'):
             raise outcome
         return outcome
 
-    result = drive(instance._policy(method, 'https://catalog.test/api/items/'),
+    result = drive(instance._policy(method, 'https://catalog.test/api/items/', **kwargs),
                    perform)
     return result, asked
 
@@ -99,6 +99,52 @@ class TestWhatATransportRaises:
             run(instance, [TransportTimeout(original)])
 
         assert excinfo.value.__cause__ is original
+
+
+KEYED = {'headers': {'Idempotency-Key': 'pedido-1'}}
+STILL_RUNNING = {'retry-after': '1'}
+
+
+class TestAKeyStillInUse:
+    """HALLAZGOS_PRODUCCION P-10 (ADR-037): a server that answers 409 with
+    Retry-After to a keyed write is saying its first copy is still running.
+    Asking again gets that copy's answer; giving up left a charge the user
+    never saw an order for."""
+
+    def test_a_keyed_write_asks_again_after_the_servers_retry_after(self):
+        instance = backend(max_retries=2)
+
+        result, asked = run(instance, [Response(409, STILL_RUNNING), Response(201)],
+                            method='POST', **KEYED)
+
+        assert result.status_code == 201
+        assert [type(e) for e in asked] == [Send, Sleep, Send]
+        assert asked[1].seconds == 1
+
+    def test_a_write_without_a_key_gets_the_409(self):
+        result, asked = run(backend(max_retries=2), [Response(409, STILL_RUNNING)],
+                            method='POST')
+        assert result.status_code == 409 and len(asked) == 1
+
+    def test_a_conflict_without_retry_after_is_not_asked_again(self):
+        # The record changed: waiting changes nothing, and repeating it would
+        # only hide the conflict for a while.
+        result, asked = run(backend(max_retries=2), [Response(409)], method='POST', **KEYED)
+        assert result.status_code == 409 and len(asked) == 1
+
+    def test_it_asks_no_more_times_than_the_retry_budget(self):
+        result, asked = run(backend(max_retries=1),
+                            [Response(409, STILL_RUNNING), Response(409, STILL_RUNNING)],
+                            method='POST', **KEYED)
+        assert result.status_code == 409
+        assert [type(e) for e in asked] == [Send, Sleep, Send]
+
+    def test_it_does_not_wait_past_the_deadline(self):
+        from remote_framework import deadline
+        with deadline(0.5):
+            result, asked = run(backend(max_retries=3), [Response(409, STILL_RUNNING)],
+                                method='POST', **KEYED)
+        assert result.status_code == 409 and len(asked) == 1
 
 
 class TestTheDriver:

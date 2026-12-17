@@ -6,6 +6,9 @@ import pytest
 
 flask = pytest.importorskip('flask')
 
+# Run by the Flask job of CI, against each Flask it tests (ADR-035).
+pytestmark = pytest.mark.flask
+
 from django.test import override_settings  # noqa: E402
 from werkzeug.middleware.dispatcher import DispatcherMiddleware  # noqa: E402
 
@@ -235,6 +238,7 @@ class TestSigned:
         client = self.signed_app(nonce_store=Down()).test_client()
         answer = client.get('/api/v1/piezas/', headers=signature('GET', '/api/v1/piezas/'))
         assert answer.status_code == 503 and 'Redis' in answer.get_json()['detail']
+        assert answer.headers['X-Remote-Dependency'] == 'failed'   # P-19
 
     def test_the_health_route_stays_open_to_a_probe(self):
         client = self.signed_app().test_client()

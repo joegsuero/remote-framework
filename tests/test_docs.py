@@ -7,6 +7,7 @@ plain text compared byte for byte. Every ``python run`` block runs, in a
 fresh interpreter with no Django settings, as a reader would paste it.
 """
 import ast
+import hashlib
 import importlib.util
 import os
 import re
@@ -142,7 +143,7 @@ class TestTheExamples:
         assert done.returncode == 0, done.stderr[-3000:]
 
     def test_the_shared_store_settings_build_working_stores(self, monkeypatch):
-        # The three settings the production page gives, exactly as written,
+        # The four settings the production page gives, exactly as written,
         # against a Redis the test can see: every name in them has to exist.
         fakeredis = pytest.importorskip('fakeredis')
         from decimal import Decimal
@@ -162,8 +163,10 @@ class TestTheExamples:
         exec(block, settings)
         settings = {k: v for k, v in settings.items() if k.startswith('REMOTE_MODEL_')}
         assert set(settings) == {'REMOTE_MODEL_REDIS_URL', 'REMOTE_MODEL_SIGNATURE_NONCE_STORE',
-                                 'REMOTE_MODEL_IDEMPOTENCY_STORE'}
+                                 'REMOTE_MODEL_IDEMPOTENCY_STORE',
+                                 'REMOTE_MODEL_IDEMPOTENCY_SECRET'}
         monkeypatch.setenv('REDIS_URL', 'redis://cache:6379/0')
+        monkeypatch.setenv('IDEMPOTENCY_SECRET', 'k' * 40)
         server = fakeredis.FakeServer()
         monkeypatch.setattr(redis.Redis, 'from_url', classmethod(
             lambda cls, url, **options: fakeredis.FakeRedis(server=server)))
@@ -180,12 +183,18 @@ class TestTheExamples:
                 id: int = Field(pk=True)
                 total: Decimal = Field(gt=Decimal('0'))
 
-        with fake(Pedidos, idempotency=idempotency) as served:
+        with override_settings(**settings), fake(Pedidos, idempotency=idempotency) as served:
             pedidos = served.client().Pedido
             first = pedidos.create(total=Decimal('12.50'), idempotency_key='checkout-41')
             again = pedidos.create(total=Decimal('12.50'), idempotency_key='checkout-41')
             assert first.id == again.id
             assert len(list(pedidos.objects.all())) == 1
+        # What was kept beside the answer is keyed with the secret (ADR-039).
+        kept = [value for key in fakeredis.FakeRedis(server=server).keys()
+                for value in [fakeredis.FakeRedis(server=server).get(key)]]
+        canonical = b'{"total":"12.50"}'
+        assert not any(hashlib.sha256(canonical).hexdigest().encode() in (v or b'')
+                       for v in kept)
 
 
 class TestTheReadme:

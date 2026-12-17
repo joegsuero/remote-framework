@@ -268,6 +268,25 @@ class TestFileSource:
         assert is_ref(values['REMOTE_MODEL_AUTH_CONFIG']['token'])
         assert values['REMOTE_MODEL_AUTH_CONFIG']['token_name'] == 'Bearer'
 
+    def test_each_secret_of_a_rotating_key_takes_a_reference(self, tmp_path):
+        from remote_framework.config import FileSource
+        from remote_framework.secret import is_ref
+        values = FileSource(write(tmp_path, '''
+            REMOTE_MODEL_SIGNING_KEYS = { orders = [{ env = "NEW" }, "old-literal"] }
+            ''')).read()
+        orders = values['REMOTE_MODEL_SIGNING_KEYS']['orders']
+
+        assert is_ref(orders[0])
+        assert orders[1] == 'old-literal'
+
+    def test_a_bad_reference_in_a_rotating_key_names_its_place(self, tmp_path):
+        from remote_framework.config import FileSource
+        path = write(tmp_path,
+                     'REMOTE_MODEL_SIGNING_KEYS = { orders = ["new", { evn = "OLD" }] }\n')
+
+        with pytest.raises(ConfigurationError, match=r"\['orders'\]\[1\]"):
+            FileSource(path).read()
+
     def test_an_env_table_anywhere_else_stays_a_table(self, tmp_path):
         # A key id called 'env' is a key id, not a pointer to a variable: read
         # as one, the service would verify with the value of $literal-secret.
@@ -436,3 +455,148 @@ class TestConfigureFromSources:
 
         assert SETTINGS.origin('REMOTE_MODEL_TIMEOUT') == 'Django settings'
         assert SETTINGS.sources()[0] == 'Django settings'
+
+
+SERVICES_TOML = """
+[REMOTE_SERVICES.catalogo]
+url = "http://catalogo.staging/api"
+signing_key = { env = "CATALOGO_KEY" }
+timeout = 3
+
+[REMOTE_SERVICES.order-api]
+url = "http://orders.staging/api"
+"""
+
+
+class TestOneDestinationFromTheEnvironment:
+    """HALLAZGOS_PRODUCCION P-05: REMOTE_SERVICES from the environment
+    replaced the whole dict, so moving one host meant repeating every key of
+    every destination in each deployment."""
+
+    def configure(self, tmp_path, environ):
+        from remote_framework import configure
+        from remote_framework.config import FileSource
+        configure(FileSource(write(tmp_path, SERVICES_TOML)), from_env=True, environ=environ)
+
+    def test_one_url_changes_and_everything_else_stays(self, tmp_path, without_django):
+        self.configure(tmp_path, {'REMOTE_SERVICES__CATALOGO__URL': 'https://catalogo.prod/api'})
+
+        services = without_django.SETTINGS.get_raw('REMOTE_SERVICES')
+        assert services['catalogo']['url'] == 'https://catalogo.prod/api'
+        assert services['catalogo']['timeout'] == 3
+        assert services['catalogo']['signing_key'].name == 'CATALOGO_KEY'
+        assert services['order-api']['url'] == 'http://orders.staging/api'
+
+    def test_a_value_is_read_with_the_type_of_its_setting(self, tmp_path, without_django):
+        self.configure(tmp_path, {'REMOTE_SERVICES__CATALOGO__TIMEOUT': '1.5',
+                                  'REMOTE_SERVICES__CATALOGO__TLS_VERIFY': 'false'})
+
+        section = without_django.SETTINGS.get_raw('REMOTE_SERVICES')['catalogo']
+        assert section['timeout'] == 1.5 and section['tls_verify'] is False
+
+    def test_a_dash_in_the_name_is_an_underscore_in_the_variable(self, tmp_path, without_django):
+        self.configure(tmp_path, {'REMOTE_SERVICES__ORDER_API__URL': 'https://orders.prod/api'})
+
+        assert without_django.SETTINGS.get_raw('REMOTE_SERVICES')['order-api']['url'] == \
+            'https://orders.prod/api'
+
+    def test_a_destination_that_is_not_there_is_refused(self, tmp_path, without_django):
+        from remote_framework.exceptions import ConfigurationError
+        with pytest.raises(ConfigurationError, match="'CATALGO' matches none.*catalogo"):
+            self.configure(tmp_path, {'REMOTE_SERVICES__CATALGO__URL': 'https://x/api'})
+
+    def test_a_misspelt_key_is_refused(self, tmp_path, without_django):
+        from remote_framework.exceptions import ConfigurationError
+        with pytest.raises(ConfigurationError, match='REMOTE_SERVICES__CATALOGO__SIGNING_KYE'):
+            self.configure(tmp_path, {'REMOTE_SERVICES__CATALOGO__SIGNING_KYE': 'k'})
+
+    def test_it_changes_a_whole_json_from_the_same_environment(self, without_django):
+        from remote_framework import configure
+        configure(from_env=True, environ={
+            'REMOTE_SERVICES': '{"catalogo": {"url": "http://a/api", "timeout": 2}}',
+            'REMOTE_SERVICES__CATALOGO__URL': 'http://b/api'})
+
+        assert without_django.SETTINGS.get_raw('REMOTE_SERVICES') == {
+            'catalogo': {'url': 'http://b/api', 'timeout': 2}}
+
+    def test_it_changes_what_an_earlier_configure_set(self, without_django):
+        from remote_framework import configure
+        configure(REMOTE_SERVICES={'catalogo': {'url': 'http://a/api', 'timeout': 2}})
+        configure(from_env=True, environ={'REMOTE_SERVICES__CATALOGO__URL': 'http://b/api'})
+
+        assert without_django.SETTINGS.get_raw('REMOTE_SERVICES')['catalogo'] == {
+            'url': 'http://b/api', 'timeout': 2}
+
+    def test_the_doctor_names_both_sources(self, tmp_path, without_django):
+        self.configure(tmp_path, {'REMOTE_SERVICES__CATALOGO__URL': 'https://catalogo.prod/api'})
+
+        settings = without_django.AGNOSTIC_SETTINGS
+        assert settings.origin('REMOTE_SERVICES').endswith('remote.toml + environment')
+        assert settings.sources()[-1] == 'environment'
+        assert len(settings.sources()) == 2
+
+    def test_nothing_is_set_when_one_variable_is_wrong(self, tmp_path, without_django):
+        from remote_framework.exceptions import ConfigurationError
+        with pytest.raises(ConfigurationError):
+            self.configure(tmp_path, {'REMOTE_SERVICES__CATALOGO__URL': 'https://x/api',
+                                      'REMOTE_SERVICES__NOPE__URL': 'https://y/api'})
+        assert without_django.SETTINGS.get_raw('REMOTE_SERVICES') is None
+
+
+class TestLoadSettingsIntoDjango:
+    """HALLAZGOS_PRODUCCION P-04: configure() refuses under Django, so the TOML
+    had to be read by hand and copied into settings.py."""
+
+    def test_the_file_lands_in_the_namespace(self, tmp_path):
+        from remote_framework.django import load_settings
+        namespace = {'DEBUG': False}
+        path = write(tmp_path, 'REMOTE_MODEL_SECURITY_PROFILE = "internal"\n' + SERVICES_TOML)
+
+        set_ = load_settings(path, namespace)
+
+        assert namespace['REMOTE_MODEL_SECURITY_PROFILE'] == 'internal'
+        assert namespace['REMOTE_SERVICES']['catalogo']['timeout'] == 3
+        assert namespace['DEBUG'] is False and set(set_) == {
+            'REMOTE_MODEL_SECURITY_PROFILE', 'REMOTE_SERVICES'}
+
+    def test_files_layer_and_the_environment_comes_last(self, tmp_path):
+        from remote_framework.django import load_settings
+        base = write(tmp_path, SERVICES_TOML)
+        prod = write(tmp_path, 'REMOTE_MODEL_TIMEOUT = 4\n', name='prod.toml')
+        namespace: dict = {}
+
+        load_settings([base, prod], namespace, from_env=True, environ={
+            'REMOTE_MODEL_TIMEOUT': '2', 'REMOTE_SERVICES__CATALOGO__URL': 'https://c.prod/api'})
+
+        assert namespace['REMOTE_MODEL_TIMEOUT'] == 2.0
+        assert namespace['REMOTE_SERVICES']['catalogo']['url'] == 'https://c.prod/api'
+        assert namespace['REMOTE_SERVICES']['order-api']['url'] == 'http://orders.staging/api'
+
+    def test_the_environment_alone_changes_services_written_above_the_call(self):
+        from remote_framework.django import load_settings
+        namespace = {'REMOTE_SERVICES': {'catalogo': {'url': 'http://a/api', 'timeout': 2}}}
+
+        load_settings([], namespace, from_env=True,
+                      environ={'REMOTE_SERVICES__CATALOGO__URL': 'http://b/api'})
+
+        assert namespace['REMOTE_SERVICES'] == {'catalogo': {'url': 'http://b/api',
+                                                             'timeout': 2}}
+
+    def test_a_misspelt_name_stops_settings_from_loading_and_sets_nothing(self, tmp_path):
+        from remote_framework.django import load_settings
+        from remote_framework.exceptions import ConfigurationError
+        namespace: dict = {}
+        path = write(tmp_path, 'REMOTE_MODEL_SECURITY_PROFILE = "internal"\n'
+                               'REMOTE_MODEL_TIMEUOT = 3\n')
+
+        with pytest.raises(ConfigurationError, match='REMOTE_MODEL_TIMEUOT'):
+            load_settings(path, namespace)
+        assert namespace == {}
+
+    def test_it_works_with_django_settings_configured(self, tmp_path):
+        # This test process has them, as settings.py imported by Django would not
+        # yet: the call must not care either way.
+        from remote_framework.django import load_settings
+        namespace: dict = {}
+        load_settings(write(tmp_path, 'REMOTE_MODEL_TIMEOUT = 4\n'), namespace)
+        assert namespace == {'REMOTE_MODEL_TIMEOUT': 4}

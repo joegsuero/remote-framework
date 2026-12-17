@@ -6,6 +6,9 @@ import pytest
 pytest.importorskip('fastapi')
 pytest.importorskip('httpx')
 
+# Run by the FastAPI job of CI, against each FastAPI it tests (ADR-035).
+pytestmark = pytest.mark.fastapi
+
 from fastapi import Depends, FastAPI, Header, HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from openapi_spec_validator import validate  # noqa: E402
@@ -180,6 +183,7 @@ class TestSigned:
             'GET', '/api/v1/piezas/', b'')
         answer = client.get('/api/v1/piezas/', headers=headers)
         assert answer.status_code == 503 and 'Redis' in answer.json()['detail']
+        assert answer.headers['x-remote-dependency'] == 'failed'   # P-19
 
     def test_a_signed_request_passes_and_an_unsigned_one_is_a_401(self):
         from remote_framework.signing import RequestSigner

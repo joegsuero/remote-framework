@@ -15,7 +15,7 @@ side: a store that cannot write conditionally is refused an action.
 """
 import pytest
 
-from remote_framework.conformance import PRODUCTO, destino
+from remote_framework.conformance import PRODUCTO, contar, destino
 from remote_framework.exceptions import ConfigurationError
 from remote_framework.handler import ResourceHandler, Store
 
@@ -35,7 +35,7 @@ class TestAStoreThatCannotWriteConditionally:
     def test_it_cannot_serve_an_action(self):
         with pytest.raises(ConfigurationError, match=r'expected.*erase the first'):
             ResourceHandler(PRODUCTO, self.Plain(),
-                            actions={'cerrar': take_one, 'destino': destino})
+                            actions={'cerrar': take_one, 'destino': destino, 'contar': contar})
 
     def test_it_still_serves_a_resource_without_actions(self):
         from remote_framework import Field, Resource, contract_of, service

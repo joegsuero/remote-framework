@@ -195,6 +195,53 @@ def deadline(budget: float | Deadline | None,
         reset_deadline(token)
 
 
+#: Seconds an undo gets when :func:`compensating` is not told otherwise.
+DEFAULT_COMPENSATION_GRACE = 5.0
+
+
+@contextmanager
+def compensating(grace: float | None = None) -> Iterator[Deadline]:
+    """Run the block that undoes work under a fresh budget of its own.
+
+    Compensation runs exactly when something went wrong, and the usual thing
+    to have gone wrong is time: the step after a reservation timed out, so
+    the request's deadline is spent by the time the code that releases the
+    reservation runs. Under that deadline the release is refused before it is
+    sent ("the budget ran out ... and the request was not sent") and the
+    reservation is never given back -- HALLAZGOS_PRODUCCION P-26, found by the
+    demo with its payments service stopped.
+
+    The caller has given up by then; the undo is not for the caller, it is
+    for the stock and the money. So the block gets ``grace`` seconds
+    (``REMOTE_MODEL_COMPENSATION_GRACE``, default 5) from now, whatever was
+    left of the request's budget -- the one place where an inner scope is
+    allowed more time than its outer one, and bounded, so an undo against a
+    dead service still ends. A serving hook's code after its ``yield`` already
+    runs under it when the write fails; a hook that undoes its own earlier
+    steps in an ``except`` before the ``yield`` wraps that undo::
+
+        try:
+            reserva = inventario.Existencia.reservar(..., idempotency_key=attempt_key('reservar'))
+            cobro = pagos.Cobro.create(..., idempotency_key=attempt_key('cobro'))
+        except BaseException:
+            with compensating():
+                inventario.Existencia.liberar(..., idempotency_key=attempt_key('liberar'))
+            raise
+    """
+    if grace is None:
+        from .config import SETTINGS
+        grace = SETTINGS.get_value('REMOTE_MODEL_COMPENSATION_GRACE',
+                                   DEFAULT_COMPENSATION_GRACE)
+    budget = Deadline.after(max(0.0, float(grace)))
+    # Set, not set_deadline(): set_deadline keeps the tighter of the two, and
+    # the tighter one here is the deadline that already ran out.
+    token = _current_deadline.set(budget)
+    try:
+        yield budget
+    finally:
+        _current_deadline.reset(token)
+
+
 def clamp_timeout(timeout: float | None, operation: str | None = None) -> float | None:
     """The shorter of ``timeout`` and what is left of the deadline.
 
