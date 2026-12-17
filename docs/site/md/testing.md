@@ -168,9 +168,9 @@ class TestStarletteMount(AdapterConformance):
 
 The exam runs the real generated client against your piece, in the same
 process: no server, no sockets. Its contract (`Catalogo.Producto`, with a
-nested message and two actions) and its five rows are fixed, and every answer
-it expects is written out by hand, so a piece passes by answering like the
-library, not by agreeing with another piece.
+nested message, two actions on a record and one on the collection) and its
+five rows are fixed, and every answer it expects is written out by hand, so a
+piece passes by answering like the library, not by agreeing with another piece.
 
 | Hook | Class | What it does |
 |:--|:--|:--|

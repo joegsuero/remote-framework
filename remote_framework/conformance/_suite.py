@@ -251,11 +251,13 @@ class Conformance:
                                       json={'skus': ['A-1']}) == {'lineas': 1}
 
     def test_it_judges_an_action_on_the_collection_by_its_contract(self, remote: Any) -> None:
-        with pytest.raises(RemoteValidationError) as caught:     # fewer than min_items
+        with pytest.raises(RemoteValidationError) as caught:     # the client, before sending
             remote.Producto.contar(skus=[])
-
-        assert caught.value.status_code == 400
         assert 'skus' in caught.value.error_dict
+        with pytest.raises(RemoteValidationError) as sent:       # and the server, sent anyway
+            remote.backend.request('POST', f'{COLLECTION}contar/', json={'skus': []})
+        assert sent.value.status_code == 400
+        assert 'skus' in sent.value.error_dict
         # Any other method on that path is the record's, with the action's
         # name for a key: there is no record by that name.
         with pytest.raises(RemoteAPIError) as other:
