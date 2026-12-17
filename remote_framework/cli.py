@@ -352,8 +352,15 @@ def _contract_lock_command(args: argparse.Namespace) -> int:
         print(error, file=sys.stderr)
         return 2
     where = args.output or protobuf.lock_path(declared)
+    if where is None:
+        # A class with no source file (built at runtime, or from a module
+        # with no __file__) has no "next to it" to write the lock to.
+        print(f'{spec.name} {spec.version}: cannot tell where its lock goes, because '
+              f'{args.target} has no source file. Pass --output with the path of the '
+              f'lock, the one the service loads it from.', file=sys.stderr)
+        return 2
     previous = None
-    if where and os.path.exists(where):
+    if os.path.exists(where):
         with open(where, encoding='utf-8') as handle:
             previous = json.load(handle)
     if args.check:
@@ -378,9 +385,7 @@ def _contract_lock_command(args: argparse.Namespace) -> int:
               f'{following}.', file=sys.stderr)
         return 1
     text = protobuf.dump_lock(protobuf.make_lock(spec, previous))
-    # `where` is None for a contract whose source file cannot be found and no
-    # --output: open() then raises TypeError. Kept as it was (ADR-034).
-    with open(where, 'w', encoding='utf-8', newline='\n') as out:  # type: ignore[arg-type]
+    with open(where, 'w', encoding='utf-8', newline='\n') as out:
         out.write(text)
     _write(f'{spec.name} {spec.version}: wrote {where}')
     return 0

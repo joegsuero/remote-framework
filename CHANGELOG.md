@@ -158,6 +158,30 @@ what they are.
   and the order was confirmed without stock. `remote_framework.attempt_key(step)`
   gives a step a key that is the same within one run of the write and new on
   the next, and the guide says which steps take it.
+- **The five defects mypy found while the type hints went in** (ADR-034),
+  each with a regression test:
+  - `BaseBackend.count()` returned 2 for any query: it took the `len()` of
+    the `{'results', 'count'}` that `list()` answers. It now returns the
+    service's `count`, and counts the rows only when the service gave no
+    total. Every backend shipped here already had its own `count()`; a
+    hand-written backend that inherited it gets the right number.
+  - `GrpcBackend(service, 'grpcs://...')` raised `TypeError: got multiple
+    values for argument 'base_url'`: any positional after the contract
+    landed on `base_url` twice. The URL is now the one positional after the
+    contract, as it is `HttpBackend`'s first; everything else is
+    keyword-only, so a third positional is refused by the signature.
+  - `BaseBackend.delete()` declares `get_instance=False`, and Django's
+    `RemoteModel.delete()` passes it only when asked for it. A backend
+    written against the old abstract method used to fail every delete with
+    `TypeError`; it now deletes, and `delete(get_instance=True)` still
+    reaches the backends that support it.
+  - `from_openapi` reports a list query parameter with no name, or a
+    parameter that is not an object, in its `ContractError` with the path,
+    instead of raising `AttributeError`.
+  - `remote contract lock` for a class with no source file (built at
+    runtime, or in a module with no `__file__`) and no `--output` exits 2
+    and asks for `--output`. It used to crash with `TypeError` from
+    `open(None)`, and `--check` said there was "no lock at None".
 
 - **Calling an action on a record of the generated client no longer loses
   the write in silence.** A record is an instance of the declared resource,

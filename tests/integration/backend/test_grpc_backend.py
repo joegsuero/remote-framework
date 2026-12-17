@@ -107,6 +107,22 @@ class TestChoosingTheTransport:
             client(Almacen)      # the scheme chose gRPC; the lock is what is missing
 
 
+class TestBuildingIt:
+    def test_the_url_can_follow_the_contract_positionally(self):
+        # As HttpBackend('https://...'): the URL used to land on base_url twice
+        # and raise "got multiple values" (ADR-034).
+        built = GrpcBackend(Almacen, 'grpc://127.0.0.1:9001', lock=LOCK, auth_method='none',
+                            max_retries=0, circuit_breaker=NullCircuitBreaker())
+        assert built.grpc_url == 'grpc://127.0.0.1:9001'
+        assert built.base_url == 'http://127.0.0.1:9001'
+
+    def test_anything_after_the_url_is_keyword_only(self):
+        # HttpBackend's second positional is auth_method; here it would be the
+        # lock. Refused by the signature rather than read as the wrong one.
+        with pytest.raises(TypeError, match='positional'):
+            GrpcBackend(Almacen, 'grpc://127.0.0.1:9001', LOCK)
+
+
 class TestTheProfileStillDecides:
     @override_settings(REMOTE_MODEL_SECURITY_PROFILE='public')
     def test_plaintext_grpc_is_refused_where_https_is_required(self):
