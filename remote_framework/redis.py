@@ -142,3 +142,33 @@ class RedisIdempotencyStore(DjangoCacheIdempotencyStore):
                  prefix: str | None = None, **kwargs: Any) -> None:
         super().__init__(prefix=prefix if prefix is not None else key_prefix('idempotency'),
                          cache=RedisCache(client or redis_client(url)), **kwargs)
+
+
+class RedisUndoJournal:
+    """The undos serving hooks record (``undo_later``), where every process and
+    ``remote reconcile`` see them: one Redis hash, ``<REMOTE_MODEL_REDIS_PREFIX>:undo``.
+
+    Name it in ``REMOTE_MODEL_UNDO_JOURNAL``. A Redis that does not answer
+    refuses the request before the step is taken (P-13, ADR-041).
+    """
+
+    def __init__(self, url: str | None = None, client: redis.Redis | None = None,
+                 key: str | None = None) -> None:
+        self.cache = RedisCache(client or redis_client(url))
+        self.key = key if key is not None else key_prefix('undo').rstrip(':')
+
+    def add(self, entry_id: str, data: dict[str, Any]) -> None:
+        self.cache._call('hset', self.key, entry_id, json.dumps(data))
+
+    def update(self, entry_id: str, data: dict[str, Any]) -> None:
+        # Only an entry still there: one another process just undid stays gone.
+        if self.cache._call('hexists', self.key, entry_id):
+            self.cache._call('hset', self.key, entry_id, json.dumps(data))
+
+    def remove(self, entry_id: str) -> None:
+        self.cache._call('hdel', self.key, entry_id)
+
+    def pending(self) -> dict[str, dict[str, Any]]:
+        raw = self.cache._call('hgetall', self.key) or {}
+        return {(k.decode() if isinstance(k, bytes) else k): json.loads(v)
+                for k, v in raw.items()}

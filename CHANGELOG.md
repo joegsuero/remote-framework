@@ -18,6 +18,16 @@ what they are.
 
 ### Fixed
 
+- **An undo a hook could not run is no longer lost** (P-13, ADR-041). A
+  serving hook records how to undo a step with `undo_later(name, **args)`
+  before taking it, in the journal `REMOTE_MODEL_UNDO_JOURNAL`
+  (`remote_framework.redis.RedisUndoJournal` to share it). When the write is
+  committed the records are forgotten; when it fails, every recorded undo runs,
+  last first, under `compensating()`. One that fails, or one a dead process
+  never ran, is run by the new `remote reconcile` after
+  `REMOTE_MODEL_UNDO_AFTER` seconds (300), once the step's `still_needed`
+  says the write did not hold. Undos register with `@undo_step(name,
+  still_needed=...)`; arguments are JSON, never pickle.
 - **A dependency that fails no longer opens the caller's circuit to a
   healthy service** (P-19, ADR-040). A 5xx caused by a service this one calls,
   or by a shared store that is down, carries `X-Remote-Dependency: failed`

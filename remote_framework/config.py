@@ -119,6 +119,14 @@ class RemoteSettings:
     #: code after its ``yield`` when the write fails, and any block under
     #: ``compensating()``. Bounded, so an undo against a dead service ends.
     REMOTE_MODEL_COMPENSATION_GRACE: float = 5.0
+    #: Dotted path to where the undos a hook records with ``undo_later`` wait
+    #: (P-13, ADR-041). None keeps them in this process, which survives an
+    #: undo that failed but not a process that died; name
+    #: ``remote_framework.redis.RedisUndoJournal`` to survive both.
+    REMOTE_MODEL_UNDO_JOURNAL: t.Optional[str] = None
+    #: Seconds a recorded undo waits before ``remote reconcile`` runs it: a
+    #: younger one may belong to a write still running in another process.
+    REMOTE_MODEL_UNDO_AFTER: float = 300.0
     #: Query parameters, beyond the built-in ones (``token``, ``api_key``,
     #: ``signature``, ``sig``, ``code`` ...), whose values are masked wherever
     #: the library logs a URL or puts one in an exception.

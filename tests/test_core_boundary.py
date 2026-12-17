@@ -77,6 +77,7 @@ CORE = {
     'remote_framework.redis',
     'remote_framework.remote_model',
     'remote_framework.resilience',
+    'remote_framework.saga',
     'remote_framework.secret',
     'remote_framework.security',
     'remote_framework.serving',

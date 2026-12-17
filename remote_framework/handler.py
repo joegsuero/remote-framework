@@ -382,6 +382,32 @@ HOOKS = ('create', 'update', 'delete')
 
 def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
             write: Callable[[Any], _T]) -> _T:
+    """Run ``hook(*args)`` around ``write``, settling the undos it recorded.
+
+    What the hook recorded with :func:`remote_framework.saga.undo_later` is
+    forgotten when the write was committed and run when it was not, after
+    the hook's own handling of the failure (P-13, ADR-041).
+    """
+    from . import saga
+    committed: list[bool] = []
+
+    def tracked(values: Any) -> _T:
+        written = write(values)
+        committed.append(True)
+        return written
+
+    with saga._collecting() as recorded:
+        try:
+            written = _run_hook(hook, args, tracked)
+        except BaseException:
+            saga._settle(recorded, undo=not committed)
+            raise
+        saga._settle(recorded, undo=False)
+        return written
+
+
+def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
+              write: Callable[[Any], _T]) -> _T:
     """Run ``hook(*args)`` around ``write``: what it returns is what is written.
 
     A plain function returns the values to write (``create``, ``update``) or

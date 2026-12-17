@@ -176,7 +176,78 @@ def _build_parser() -> argparse.ArgumentParser:
                       help='the lock file, if not next to the module')
     lock.set_defaults(handler=_contract_lock_command)
 
+    reconcile = subcommands.add_parser(
+        'reconcile',
+        help='run the undos that failed writes left recorded',
+        description=(
+            'Run the undos serving hooks recorded with undo_later() and nobody '
+            'ran: the process died, or the undo failed. Each one runs only when '
+            'its undo_step still_needed() says so. Run it on a schedule, against '
+            'the journal every process writes to. Exits 1 when an undo failed.'))
+    reconcile.add_argument(
+        '--import', metavar='MODULE', action='append', default=[], dest='imports',
+        help='a module that registers undo steps with @undo_step; repeat it')
+    reconcile.add_argument(
+        '--older-than', metavar='SECONDS', type=float, default=None,
+        help='only undos recorded at least this long ago '
+             '(default: REMOTE_MODEL_UNDO_AFTER, 300)')
+    reconcile.add_argument(
+        '--dry-run', action='store_true',
+        help='count what is waiting and run nothing')
+    reconcile.add_argument(
+        '--settings', metavar='MODULE',
+        help='Django settings module (default: $DJANGO_SETTINGS_MODULE)')
+    reconcile.add_argument(
+        '--config', metavar='FILE', action='append', default=[],
+        help='a TOML file of settings; repeat it to layer files, later ones win')
+    reconcile.add_argument(
+        '--env', action='store_true', dest='from_env',
+        help='read the settings present in the environment, after any --config')
+    reconcile.add_argument(
+        '--app', metavar='MODULE[:NAME]',
+        help='import the module whose startup calls configure(); with :NAME, '
+             'also call that function with no arguments')
+    reconcile.add_argument(
+        '--json', action='store_true', dest='as_json',
+        help='machine-readable output')
+    reconcile.set_defaults(handler=_reconcile_command)
+
     return parser
+
+
+def _reconcile_command(args: argparse.Namespace) -> int:
+    from . import saga
+    from .handler import HandlerError
+
+    without_django = bool(args.config or args.from_env or args.app)
+    if without_django and args.settings:
+        print('--settings reads a Django settings module; --config, --env and --app '
+              'build a configuration without Django. Give one or the other.',
+              file=sys.stderr)
+        return 2
+    if without_django:
+        error = _configure_without_django(args.config, args.from_env, args.app)
+    else:
+        error = _setup_django(args.settings)
+    if error:
+        print(error, file=sys.stderr)
+        return 2
+    for module in args.imports:
+        error = _import_app(module)
+        if error:
+            print(error, file=sys.stderr)
+            return 2
+    try:
+        result = saga.reconcile(older_than=args.older_than, dry_run=args.dry_run)
+    except HandlerError as error:
+        print(f'The undo journal could not be read: {error}', file=sys.stderr)
+        return 1
+    if args.as_json:
+        _write(json.dumps(result.as_dict(), indent=2, sort_keys=True))
+    else:
+        _write(f'undone: {result.undone}, not needed: {result.not_needed}, '
+               f'failed: {result.failed}, waiting: {result.waiting}')
+    return 1 if result.failed else 0
 
 
 def _doctor_command(args: argparse.Namespace) -> int:

@@ -329,9 +329,53 @@ otherwise have no time left to undo anything, and the reservation would stay
 held. Code that undoes a step outside a generator hook gets the same budget
 from `with remote_framework.compensating(): ...`.
 
-What a hook undoes lives in the process running it: if the process dies
-between two steps, nothing undoes the first. Reconcile what can be left
-behind (an authorized charge with no order) from a job of your own.
+### Undos that outlive the process
+
+An undo written after the `yield` lives in the process running it: if the
+process dies between two steps, or the undo fails because the other service
+is down, the reservation stays held. `undo_later` records the undo, as data,
+**before** the step it undoes, and `remote reconcile` runs what was left:
+
+```python
+from remote_framework import attempt_key
+from remote_framework.saga import undo_step, undo_later
+
+@undo_step("release-stock",
+           still_needed=lambda order, **_: not Order.objects.filter(ref=order).exists())
+def release_stock(order, sku, quantity, key):
+    inventory.Stock.release(sku, quantity=quantity, idempotency_key=key)
+
+def place_order(values):
+    undo_later("release-stock", order=values["ref"], sku=values["sku"],
+               quantity=values["quantity"], key=attempt_key("release"))
+    inventory.Stock.reserve(values["sku"], quantity=values["quantity"],
+                            idempotency_key=attempt_key("reserve"))
+    yield values
+```
+
+- **The write is committed:** the records are forgotten.
+- **The hook or the write fails:** after the hook's own `except`, if it has
+  one, the recorded undos run, last first, with the same budget as the code
+  after the `yield`. Each one that succeeds is forgotten; one that fails stays
+  recorded, and the request still answers the write's own failure.
+- **The process dies, or an undo failed:** the record waits in the journal.
+  `remote reconcile`, run on a schedule, runs each record older than
+  `REMOTE_MODEL_UNDO_AFTER` seconds (300), but only after `still_needed`,
+  called with the same arguments, says so. The process may have died after
+  committing the write and before forgetting its records; releasing the stock
+  of an order that exists would sell what is not there.
+
+Because the undo is recorded before the step, it can run for a step that
+never happened: it must be safe then, as a release of nothing is. Give it a
+key, as above, so that two runs of it (the request's and reconcile's) release
+once. Do not also undo the same step by hand after the `yield`.
+
+`undo_later` refuses at once, before the step, a name no `@undo_step`
+registers and arguments that are not JSON; outside a hook it raises
+`RuntimeError`. The journal is `REMOTE_MODEL_UNDO_JOURNAL`: the default keeps
+records in the process, which covers an undo that failed but not a process
+that died; `remote_framework.redis.RedisUndoJournal` covers both
+([Production](production.md#undos-left-behind)).
 
 Another service's error escaping a hook or an action is answered for you
 ([Another service's error](#another-services-error)).
