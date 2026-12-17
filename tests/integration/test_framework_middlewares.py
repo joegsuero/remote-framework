@@ -128,6 +128,51 @@ class TestFastAPI:
         assert response.status_code == 200 and response.json()['count'] == 1
         assert client.get('/api/v1/piezas/').status_code == 401
 
+    def test_a_signed_dependency_behind_it_takes_the_caller_it_verified(self):
+        # contract_router(..., dependencies=[Depends(signed())]) is what the
+        # FastAPI guide writes; with the middleware in front and a nonce store
+        # both share, checking the signature again found the nonce spent and
+        # refused every good request as a replay.
+        FastAPI, Request, TestClient = self.fastapi()
+        from fastapi import Depends
+
+        from remote_framework.fastapi import signed as signed_dependency
+
+        SharedNonces.seen.clear()
+        with override_settings(REMOTE_MODEL_SIGNATURE_NONCE_STORE=(
+                'tests.integration.test_framework_middlewares.SharedNonces')):
+            app = FastAPI()
+
+            @app.get('/eco', dependencies=[Depends(signed_dependency())])
+            async def eco(request: Request):
+                return {'caller': request.state.remote_caller}
+
+            app.add_middleware(asgi_middleware.RemoteSignatureMiddleware)
+            client = TestClient(app)
+            headers = signed('GET', '/eco')
+            response = client.get('/eco', headers=headers)
+            assert response.status_code == 200, response.text
+            assert response.json() == {'caller': 'pedidos'}
+            # The same request again is still a replay, refused in front.
+            assert client.get('/eco', headers=headers).status_code == 401
+
+
+class SharedNonces:
+    """A nonce store every instance of which remembers the same nonces, as Redis does.
+
+    The middleware and a route's own check each build their store from
+    REMOTE_MODEL_SIGNATURE_NONCE_STORE; with the default, per-instance store,
+    checking a request twice passes unnoticed.
+    """
+
+    seen: set[str] = set()
+
+    def add_if_new(self, nonce, ttl):
+        if nonce in self.seen:
+            return False
+        self.seen.add(nonce)
+        return True
+
 
 @pytest.mark.flask
 class TestFlask:

@@ -101,3 +101,13 @@ def test_each_pinned_version_is_the_one_its_requirements_ask_for(job, key):
         if entry[key] == 'latest':
             continue
         assert f'{key}~={entry[key]}.0' in entry['requirements'].split(), entry
+
+
+def test_the_mixed_example_is_started_by_a_job_of_its_own():
+    # The example is the plan's proof that a Django and a FastAPI service talk
+    # through the framework (task 4.3). An example nobody runs stops working
+    # without anyone noticing; this keeps CI starting it both ways.
+    runs = [step.get('run', '') for step in _jobs()['example']['steps']]
+    assert any('pytest examples/django-fastapi/tests' in run for run in runs)
+    assert any('docker compose up' in run for run in runs)
+    assert any('smoke.py' in run for run in runs)

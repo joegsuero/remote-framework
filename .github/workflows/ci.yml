@@ -251,6 +251,53 @@ jobs:
           label: py${{ matrix.python-version }} / Flask ${{ matrix.flask }}
           markers: flask
 
+  example:
+    # The mixed example (examples/django-fastapi): a Django service and a
+    # FastAPI service calling each other. First as plain processes, where the
+    # test reads their spans; then as the reader would run it, with compose.
+    name: example / Django + FastAPI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[server,fastapi,sqlalchemy,otel,test]" "uvicorn>=0.30"
+      - name: Both services as processes, the walk-through, and one trace across them
+        run: python -m pytest examples/django-fastapi/tests
+      - name: docker compose up
+        working-directory: examples/django-fastapi
+        run: docker compose up --build --wait --wait-timeout 180
+      - name: The walk-through against the containers
+        run: python examples/django-fastapi/smoke.py
+      - name: Both services' traces reached Jaeger
+        run: |
+          python - <<'PY'
+          import json, time, urllib.request
+          for service in ("catalog", "orders"):
+              for _ in range(30):
+                  with urllib.request.urlopen(
+                          f"http://localhost:16686/api/traces?service={service}&limit=5") as r:
+                      if json.load(r)["data"]:
+                          break
+                  time.sleep(2)
+              else:
+                  raise SystemExit(f"no trace from {service} in Jaeger")
+          print("Jaeger has traces from both services")
+          PY
+      - name: Logs, if anything failed
+        if: failure()
+        working-directory: examples/django-fastapi
+        run: docker compose logs
+      - name: docker compose down
+        if: always()
+        working-directory: examples/django-fastapi
+        run: docker compose down --volumes
+
   lint:
     name: ruff
     runs-on: ubuntu-latest

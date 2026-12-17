@@ -45,7 +45,7 @@ from .context import (
 )
 from .deadlines import DEADLINE_HEADER, Deadline, parse_deadline_header
 from .exceptions import ConfigurationError, SecurityError
-from .observability import get_instrumentation, server_span
+from .observability import current_server_span, get_instrumentation, routed, server_span
 from .signing import DEFAULT_MAX_AGE, SIGNATURE_HEADER, SignatureVerifier
 
 #: Signature refusals are a different thing to look for than anything else a
@@ -241,6 +241,19 @@ def serving(context: RequestContext, headers: Mapping[str, str], *,
     """
     token = set_context(context)
     try:
+        span = current_server_span()
+        if method is not None and span is not None:
+            # A door behind a middleware that already opened this request's
+            # span. The middleware adopted the caller's trace and made its span
+            # current; extracting the headers again would put the caller's span
+            # back in front of it, and every call made while serving would hang
+            # off the caller rather than off this service.
+            if route and 'http.route' not in span.attributes:
+                # The middleware could not name it; a layer that knows the
+                # route better (Django's resolver, Starlette's) still can.
+                routed(method, route)
+            yield context
+            return
         with get_instrumentation().extract(headers):
             if method is None:
                 yield context

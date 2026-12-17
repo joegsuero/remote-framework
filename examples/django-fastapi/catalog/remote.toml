@@ -1,0 +1,22 @@
+# What the catalog service needs to know about the services around it.
+# Committed: it holds references to secrets, never a secret. What changes
+# between environments comes from the environment, which wins over this file
+# (REMOTE_SERVICES__ORDERS__URL moves one key and keeps the rest).
+
+# Plain HTTP between containers, private addresses allowed, and every call
+# has to carry an identity: what a service network wants.
+REMOTE_MODEL_SECURITY_PROFILE = "internal"
+REMOTE_MODEL_DEADLINE = 5
+# The contract's routes must be signed; /api/_health stays open for the probe.
+REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/v1/"]
+
+# Who may call the catalog, one key per pair of services.
+[REMOTE_MODEL_SIGNING_KEYS]
+orders = { env = "ORDERS_TO_CATALOG_KEY" }
+shop = { env = "SHOP_TO_CATALOG_KEY" }
+
+# The service the catalog calls: orders, to ask what is still placed.
+[REMOTE_SERVICES.orders]
+url = "http://orders:8000/api"
+signing_key = { env = "CATALOG_TO_ORDERS_KEY" }
+signing_key_id = "catalog"

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="cac90e1e94d9c09ef9b4767432cf8c1fbb96bc1f8843dc63fa2820d9e9c6c143">
+<meta name="docs-source-digest" content="7d32a3c6c48ff91a4a29e55bb77bb43cbb64e0b5d933e4ed9f3a11442d64566c">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -865,6 +865,7 @@ contract changes.</p>
 <li><a href="#contracts">Contracts</a>: every field option, messages, actions.</li>
 <li><a href="#serving">Serving</a>: FastAPI, Flask, Django, any ASGI or WSGI app, gRPC; real stores, hooks.</li>
 <li><a href="#production">Production</a>: what changes before this runs for real.</li>
+<li><a href="https://github.com/joegsuero/remote-framework/tree/master/examples/django-fastapi">The mixed example</a>: a Django service and a FastAPI service calling each other, signed, traced, with <code>docker compose up</code>.</li>
 </ul></section><section class="doc" data-page="contracts"><a class="raw" href="md/contracts.md">Markdown</a><h1 id="contracts">Contracts</h1>
 <p>A contract is a class decorated with <code>@service</code>, holding one <code>Resource</code>
 subclass per resource. It is validated when the module is imported: a

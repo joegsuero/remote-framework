@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any, cast
 from . import inbound
 from .context import calling_as, current_context
 from .deadlines import deadline
-from .observability import answered
+from .observability import answered, routed
 from .serving import ContractApp, Headers, Request, reason  # noqa: F401
 
 #: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified, in
@@ -137,6 +137,18 @@ def headers_of(scope: Scope) -> Headers:
     """An ASGI scope's headers, looked up without regard to case."""
     return Headers((name.decode('latin-1'), value.decode('latin-1'))
                    for name, value in scope.get('headers', ()))
+
+
+def _route_of(scope: Scope) -> str | None:
+    """The route template that served the request, where the app left one.
+
+    Starlette's router puts the matched route in ``scope['route']``; its
+    ``path_format`` is the template (``/api/v1/orders/{id}``) a server span is
+    named by. Anything else -- no router, a bare ASGI app -- names nothing.
+    """
+    route = scope.get('route')
+    template = getattr(route, 'path_format', None) or getattr(route, 'path', None)
+    return template if isinstance(template, str) and template.startswith('/') else None
 
 
 def _paths(scope: Scope) -> tuple[str, str]:
@@ -258,8 +270,17 @@ class RemoteContextMiddleware(_HTTPMiddleware):
                 message = {**message, 'headers': kept}
             await send(message)
 
-        with inbound.serving(context, headers, method=scope.get('method', 'GET')):
-            await self.app(scope, receive, send_with_correlation_id)
+        method = scope.get('method', 'GET')
+        with inbound.serving(context, headers, method=method):
+            try:
+                await self.app(scope, receive, send_with_correlation_id)
+            finally:
+                # Starlette and FastAPI leave the route that served the
+                # request in the scope; the span takes its name from it, as
+                # Django's middleware takes it from the resolver.
+                route = _route_of(scope)
+                if route:
+                    routed(method, route)
 
 
 class RemoteSignatureMiddleware(_HTTPMiddleware):
