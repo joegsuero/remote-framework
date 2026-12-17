@@ -62,6 +62,21 @@ NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen,
 #: service correctly refusing. A 404 must never open a circuit.
 SERVER_ERROR_STATUS = 500
 
+
+def _dependency_failed(response: Any) -> bool:
+    """Whether the service said its 5xx is a dependency's, not its own (P-19).
+
+    ``X-Remote-Dependency: failed``, sent by every HTTP door of this
+    framework for a :class:`~remote_framework.handler.HandlerError` marked
+    ``dependency``. The value is compared, not just the presence, so a proxy
+    that echoes odd headers cannot switch the breaker off by accident.
+    """
+    headers = getattr(response, 'headers', None)
+    if headers is None:
+        return False
+    value = headers.get('X-Remote-Dependency') or headers.get('x-remote-dependency')
+    return isinstance(value, str) and value.strip().lower() == 'failed'
+
 #: Redirect statuses where the follow-up request must become a GET without a
 #: body, matching what browsers and `requests` do.
 _REDIRECT_TO_GET_STATUSES = (301, 302, 303)
@@ -437,7 +452,13 @@ class RequestPolicy:
 
         span.set_attribute('http.response.status_code', response.status_code)
 
-        if response.status_code >= SERVER_ERROR_STATUS:
+        if response.status_code >= SERVER_ERROR_STATUS and _dependency_failed(response):
+            # The service is up and says a dependency of its own failed -- its
+            # Redis, a service behind it. Counting that against it kept the
+            # circuit open after the dependency came back (P-19): it is
+            # neither a failure of this service nor a success.
+            self.circuit_breaker.release(service)
+        elif response.status_code >= SERVER_ERROR_STATUS:
             # A 5xx is the service failing. A 4xx is the service working and
             # saying no, and must not count -- otherwise one client sending bad
             # input takes a healthy service offline for everybody.

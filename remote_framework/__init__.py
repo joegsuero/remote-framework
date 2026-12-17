@@ -26,6 +26,8 @@ __all__ = [
     'contract_of',
     'action',
     'ContractError',
+    # Calling
+    'client',
     # Serving
     'attempt_key',
     # Deadlines
@@ -78,6 +80,7 @@ __all__ = [
 # eagerly only for it. At runtime nothing here runs, and the package stays
 # free of import-time side effects.
 if TYPE_CHECKING:
+    from .client import client as client
     from .config import configure as configure
     from .context import RequestContext as RequestContext
     from .context import current_context as current_context
@@ -165,6 +168,11 @@ def __getattr__(name: str) -> Any:
     if name in ('service', 'Resource', 'Message', 'Field', 'contract_of', 'action'):
         from . import contract
         return getattr(contract, name)
+    if name == 'client':
+        # The submodule, which calls like the function (P-17): once it is
+        # loaded Python makes it this attribute anyway.
+        import importlib
+        return importlib.import_module('.client', __name__)
     if name == 'attempt_key':
         from .handler import attempt_key
         return attempt_key

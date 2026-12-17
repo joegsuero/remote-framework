@@ -18,6 +18,30 @@ what they are.
 
 ### Fixed
 
+- **A dependency that fails no longer opens the caller's circuit to a
+  healthy service** (P-19, ADR-040). A 5xx caused by a service this one calls,
+  or by a shared store that is down, carries `X-Remote-Dependency: failed`
+  (`x-remote-dependency` trailing metadata over gRPC) at every door, and a
+  client that sees it gives the breaker's slot back instead of counting a
+  failure. With Redis down, the gateway stopped cutting the reads that never
+  touched it.
+- **FastAPI's 422 is read by field** (P-16, ADR-040):
+  `RemoteValidationError.error_dict` is `{field: [message]}`, not one error
+  with no field. `install_error_handlers` keeps the 422, nests errors once,
+  and answers in the service's own words, with the other service's text in
+  the log, as the doors already did.
+- **`from remote_framework import client` can be called** (P-17, ADR-040):
+  `client(Catalog)` used to fail with "module object is not callable".
+- **`REMOTE_MODEL_REDIS_PREFIX`** (P-21, ADR-040) puts the Redis stores' keys
+  under a prefix of the deployment's choosing, so staging and production can
+  share a Redis without sharing nonces and kept answers. The default keeps
+  the keys as they were.
+- **`remote contract lock` records which actions are idempotent** (P-25,
+  ADR-040). `--check` fails when one stops being idempotent, and writing the
+  lock refuses it within a version: a client retries such an action after a
+  network failure and would now act twice.
+- **The guide documents `DependencyFailed`** and the statuses another
+  service's failure is answered with (P-24).
 - **A retry of a keyed write that times out no longer leaves the work done
   and the caller with an error** (HALLAZGOS_PRODUCCION P-10, ADR-037). A repeat
   that reached the server while the first request was still running was

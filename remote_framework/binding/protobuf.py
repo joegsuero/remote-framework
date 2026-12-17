@@ -39,7 +39,10 @@ names what the write carries; a named field with no value is a null.
 its number. Derived from declaration order, reordering two fields would
 silently swap their data on the wire. ``remote contract lock`` writes
 ``<name>.<version>.lock.json`` next to the contract; numbers never change and a
-removed field's number is reserved forever.
+removed field's number is reserved forever. The lock also records which
+actions are idempotent: a client retries those after a network failure, so one
+that stops being idempotent would act twice, and the lock refuses to follow it
+within a version (P-25).
 """
 
 from __future__ import annotations
@@ -254,7 +257,37 @@ def make_lock(service: _Service, previous: Mapping[str, Any] | None = None) -> d
             reserved[message] = sorted(set(fields.values())
                                        | set(old_reserved.get(message, ())))
     return {'format': LOCK_FORMAT, 'service': spec.name, 'version': spec.version,
-            'messages': messages, 'reserved': reserved}
+            'messages': messages, 'reserved': reserved,
+            'idempotent': sorted(_idempotent_actions(spec))}
+
+
+def _idempotent_actions(spec: ServiceSpec) -> set[str]:
+    return {f'{r.name}.{a.name}' for r in spec.resources for a in r.actions
+            if a.idempotent}
+
+
+def broken_promises(service: _Service, lock: Mapping[str, Any]) -> list[str]:
+    """The actions ``lock`` records as idempotent that no longer are, as sentences.
+
+    A client of this version retries an idempotent action after a network
+    failure; the same action no longer idempotent then acts twice. Field
+    numbers keep the wire readable and this keeps a retry safe, so neither may
+    change within a version: the contract has to be published as the next one
+    (P-25). An action that is gone is ``contract diff``'s to report.
+    """
+    spec = spec_of(service)
+    actions = {f'{r.name}.{a.name}': a for r in spec.resources for a in r.actions}
+    return [f'{name} is no longer idempotent: a client of {spec.version} retries it '
+            f'after a network failure, and would now act twice'
+            for name in lock.get('idempotent', ())
+            if name in actions and not actions[name].idempotent]
+
+
+def unrecorded_promises(service: _Service, lock: Mapping[str, Any]) -> list[str]:
+    """The idempotent actions ``lock`` does not record yet, as sentences."""
+    recorded = set(lock.get('idempotent', ()))
+    return [f'{name} is idempotent and the lock does not say so'
+            for name in sorted(_idempotent_actions(spec_of(service)) - recorded)]
 
 
 def dump_lock(lock: Mapping[str, Any]) -> str:
@@ -515,5 +548,5 @@ def to_proto(service: _Service, lock: _Lock | None = None) -> str:
     return '\n'.join(lines)
 
 
-__all__ = ['ProtobufBinding', 'binding', 'dump_lock', 'load_lock', 'lock_path',
-           'lock_problems', 'make_lock', 'methods', 'service_name', 'to_proto']
+__all__ = ['ProtobufBinding', 'binding', 'broken_promises', 'dump_lock', 'load_lock',
+           'lock_path', 'lock_problems', 'make_lock', 'unrecorded_promises', 'methods', 'service_name', 'to_proto']

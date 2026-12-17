@@ -154,6 +154,9 @@ class RemoteValidationError(RemoteAPIError):
         data = self.response_data
         if not isinstance(data, dict):
             return {}
+        by_location = _pydantic_errors(data)
+        if by_location is not None:
+            return by_location
         return {
             field: value if isinstance(value, list) else [value]
             for field, value in data.items()
@@ -168,6 +171,33 @@ class RemoteValidationError(RemoteAPIError):
         if isinstance(data, list):
             return [str(item) for item in data]
         return [str(data)] if data else []
+
+
+_LOCATIONS = frozenset({'body', 'query', 'path', 'header', 'cookie'})
+
+
+def _pydantic_errors(data: dict[Any, Any]) -> dict[Any, list[Any]] | None:
+    """FastAPI's 422, ``{"detail": [{"loc": [...], "msg": ...}]}``, by field.
+
+    Read as it came it was one field named ``detail`` holding a list of
+    dicts, and an app passing it on answered ``{"detail": {"detail": [...]}}``
+    (HALLAZGOS_PRODUCCION P-16). The field is the last name of ``loc`` that is
+    not where it was sent (``body``, ``query``...); an error about the whole
+    body goes under ``non_field_errors``. ``None`` for any other shape.
+    """
+    items = data.get('detail')
+    if len(data) != 1 or not isinstance(items, list) or not items:
+        return None
+    if not all(isinstance(item, dict) and 'msg' in item and 'loc' in item for item in items):
+        return None
+    errors: dict[Any, list[Any]] = {}
+    for item in items:
+        location = item['loc'] if isinstance(item['loc'], (list, tuple)) else [item['loc']]
+        names = [str(part) for part in location
+                 if not isinstance(part, int) and str(part) not in _LOCATIONS]
+        field = names[-1] if names else 'non_field_errors'
+        errors.setdefault(field, []).append(item['msg'])
+    return errors
 
 
 class RemoteAuthenticationError(RemoteAPIError):

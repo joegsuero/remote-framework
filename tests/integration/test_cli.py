@@ -444,6 +444,20 @@ class NotAContract:
     pass
 """
 
+IDEMPOTENT = """
+from remote_framework import Field, Resource, action, service
+
+
+@service(name='catalogo', version='v1')
+class Catalogo:
+    class Producto(Resource):
+        id: int = Field(pk=True)
+        precio: int
+
+        @action(idempotent=True)
+        def recalcular(self) -> None: ...
+"""
+
 
 @pytest.fixture
 def contract(tmp_path, monkeypatch):
@@ -755,6 +769,38 @@ class TestContractLock:
         assert main(['contract', 'lock', f'{grown}:Catalogo']) == 0
         written = json.loads((tmp_path / 'catalogo.v1.lock.json').read_text())
         assert written['messages']['Producto'] == {'id': 1, 'precio': 2, 'stock': 3}
+
+    def test_an_action_that_stops_being_idempotent_is_caught(self, contract, tmp_path,
+                                                             capsys):
+        """P-25: field numbers were all the lock watched, and an action that
+        stopped being idempotent passed `--check` while every client of v1
+        still retried it after a network failure."""
+        promised = contract(IDEMPOTENT)
+        assert main(['contract', 'lock', f'{promised}:Catalogo']) == 0
+        lock = tmp_path / 'catalogo.v1.lock.json'
+        assert json.loads(lock.read_text())['idempotent'] == ['Producto.recalcular']
+        before = lock.read_text()
+        capsys.readouterr()
+
+        broken = contract(IDEMPOTENT.replace('@action(idempotent=True)', '@action()'))
+        assert main(['contract', 'lock', '--check', f'{broken}:Catalogo']) == 1
+        assert 'Producto.recalcular is no longer idempotent' in capsys.readouterr().err
+        # Writing the lock again does not paper over it either.
+        assert main(['contract', 'lock', f'{broken}:Catalogo']) == 1
+        assert 'publish the contract as v2' in capsys.readouterr().err
+        assert lock.read_text() == before
+
+    def test_a_lock_that_does_not_record_an_idempotent_action_is_behind(
+            self, contract, tmp_path, capsys):
+        plain = contract(IDEMPOTENT.replace('@action(idempotent=True)', '@action()'))
+        assert main(['contract', 'lock', f'{plain}:Catalogo']) == 0
+        assert json.loads((tmp_path / 'catalogo.v1.lock.json').read_text())['idempotent'] == []
+        # Becoming idempotent is compatible, and the lock has to learn it.
+        promised = contract(IDEMPOTENT)
+        assert main(['contract', 'lock', '--check', f'{promised}:Catalogo']) == 1
+        assert 'the lock does not say so' in capsys.readouterr().err
+        assert main(['contract', 'lock', f'{promised}:Catalogo']) == 0
+        assert main(['contract', 'lock', '--check', f'{promised}:Catalogo']) == 0
 
     def test_export_proto_needs_the_lock_and_then_writes_the_file(self, contract, capsys):
         name = contract(CONTRACT)

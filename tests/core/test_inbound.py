@@ -142,14 +142,14 @@ class TestTheSignatureGate:
         sent = self.signed()
         gate.check('POST', '/api/x/', '/api/x/', sent, b'{}')
 
-        signed_by, (status, body) = gate.check('POST', '/api/x/', '/api/x/', sent, b'{}')
+        signed_by, (status, body, _) = gate.check('POST', '/api/x/', '/api/x/', sent, b'{}')
         assert signed_by is None and status == 401 and 'already been seen' in body['detail']
 
     @override_settings(REMOTE_MODEL_SIGNING_KEYS=KEYS)
     def test_a_body_other_than_the_signed_one_is_a_401(self):
         gate = inbound.SignatureGate()
 
-        _, (status, _) = gate.check('POST', '/api/x/', '/api/x/', self.signed(), b'{"a":1}')
+        _, (status, _, _) = gate.check('POST', '/api/x/', '/api/x/', self.signed(), b'{"a":1}')
         assert status == 401
 
     @override_settings(REMOTE_MODEL_SIGNING_KEYS=KEYS)
@@ -158,8 +158,23 @@ class TestTheSignatureGate:
         gate = inbound.SignatureGate()
         gate.verifier.nonce_store = Unreachable()
 
-        _, (status, body) = gate.check('POST', '/api/x/', '/api/x/', self.signed(), b'{}')
+        _, (status, body, _) = gate.check('POST', '/api/x/', '/api/x/', self.signed(), b'{}')
         assert status == 503 and 'did not answer' in body['detail']
+
+    @override_settings(REMOTE_MODEL_SIGNING_KEYS=KEYS)
+    def test_its_redis_failing_is_marked_as_a_dependency(self):
+        # P-19: the caller's breaker must not count Redis being down against
+        # a service that is up.
+        from remote_framework.redis import SharedStoreUnavailable
+
+        class Down:
+            def add_if_new(self, nonce, ttl):
+                raise SharedStoreUnavailable('The replay store did not answer.')
+
+        gate = inbound.SignatureGate()
+        gate.verifier.nonce_store = Down()
+        _, (status, _, headers) = gate.check('POST', '/api/x/', '/api/x/', self.signed(), b'{}')
+        assert status == 503 and headers == [('X-Remote-Dependency', 'failed')]
 
 
 class TestAnsweringForAnotherService:

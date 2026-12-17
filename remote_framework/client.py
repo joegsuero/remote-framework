@@ -37,6 +37,7 @@ The transport, the policy and the binding are the HTTP backend's. A fake
 
 from __future__ import annotations
 
+import sys
 import types
 import warnings
 from collections.abc import Callable, Iterable, Mapping
@@ -599,3 +600,20 @@ def client(service: type | ServiceSpec, backend: Any = None,
 
 __all__ = ['ContractQuerySet', 'ResourceClient', 'ServiceClient', 'backend_for', 'client',
            'transport_of']
+
+
+class _CallableModule(types.ModuleType):
+    """This module, callable as :func:`client` (HALLAZGOS_PRODUCCION P-17).
+
+    ``from remote_framework import client`` finds this submodule before the
+    package can offer the function of the same name: Python binds a loaded
+    submodule as the package's attribute. Calling the module calls the
+    function, so both spellings work.
+    """
+
+    def __call__(self, service: type | ServiceSpec, backend: Any = None,
+                 asynchronous: bool = False) -> ServiceClient:
+        return client(service, backend, asynchronous=asynchronous)
+
+
+sys.modules[__name__].__class__ = _CallableModule

@@ -176,10 +176,12 @@ What they guarantee:
 - A connection or a read that takes more than 2 seconds counts as down, so a
   hung Redis cannot hang every request.
 
-To share a Redis between services, give each its own prefix:
-`RedisNonceStore(prefix="orders:nonce:")`, passed to `signed(nonce_store=...)`
-and to a door's `idempotency=`. Both stores also take `url=` or an existing
-`client=`.
+Keys live under `REMOTE_MODEL_REDIS_PREFIX` (`remote_framework`), as
+`<prefix>:nonce:` and `<prefix>:idempotency:`. To share a Redis between
+services, or between staging and production, give each its own:
+`REMOTE_MODEL_REDIS_PREFIX = "orders-staging"` keeps the nonces and kept
+answers of one apart from the other's. A store built by hand takes `prefix=`
+too, and `url=` or an existing `client=`.
 
 `remote doctor` reports a Redis store with no URL or without the package as
 critical, a password written into the URL as a literal secret, and a
@@ -206,7 +208,10 @@ two settings. Never over `LocMemCache`, which is per process too.
 With the defaults, one call can take two minutes (4 attempts of 30 s, plus
 backoff). `remote doctor` prints that worst case; wrap request handling in a
 `deadline(...)` so the whole chain shares one budget instead. Only transport
-failures and 5xx open the breaker: a 400 is the service working.
+failures and 5xx open the breaker: a 400 is the service working. A 5xx
+marked `X-Remote-Dependency: failed` does not either: the service answered,
+and what failed was one of its own dependencies
+([Serving](serving.md#another-services-error)).
 
 ## Running the processes
 

@@ -126,6 +126,10 @@ class RemoteSettings:
     #: The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or
     #: ``unix://``. It usually carries a password, so prefer a secret reference.
     REMOTE_MODEL_REDIS_URL: t.Optional[str] = None
+    #: What every key the Redis stores write starts with, so two environments
+    #: or two systems can share one Redis without reading each other's nonces
+    #: and answers (HALLAZGOS_PRODUCCION P-21).
+    REMOTE_MODEL_REDIS_PREFIX: str = 'remote_framework'
     #: Base of the exponential backoff between retries, in seconds. The actual
     #: delay is drawn uniformly from [0, base * 2**attempt] -- full jitter.
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5

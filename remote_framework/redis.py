@@ -47,6 +47,7 @@ class SharedStoreUnavailable(HandlerError):
     unprotected. Every door answers it as one, signature check included."""
 
     status = 503
+    dependency = True     # Redis is down, not this service (P-19)
 
 
 def redis_client(url: str | None = None, timeout: float = DEFAULT_TIMEOUT) -> redis.Redis:
@@ -110,17 +111,34 @@ class RedisCache:
         self._call('delete', key)
 
 
+def key_prefix(kind: str) -> str:
+    """``<REMOTE_MODEL_REDIS_PREFIX>:<kind>:``, what the keys of one store start with."""
+    from .config import SETTINGS
+    namespace = str(SETTINGS.get_value('REMOTE_MODEL_REDIS_PREFIX', 'remote_framework')
+                    or 'remote_framework').rstrip(':')
+    return f'{namespace}:{kind}:'
+
+
 class RedisNonceStore(DjangoCacheNonceStore):
-    """Replay protection every process shares."""
+    """Replay protection every process shares.
+
+    Keys start with ``prefix``, by default ``<REMOTE_MODEL_REDIS_PREFIX>:nonce:``.
+    """
 
     def __init__(self, url: str | None = None, client: redis.Redis | None = None,
-                 prefix: str = 'remote_framework:nonce:') -> None:
-        super().__init__(prefix=prefix, cache=RedisCache(client or redis_client(url)))
+                 prefix: str | None = None) -> None:
+        super().__init__(prefix=prefix if prefix is not None else key_prefix('nonce'),
+                         cache=RedisCache(client or redis_client(url)))
 
 
 class RedisIdempotencyStore(DjangoCacheIdempotencyStore):
-    """Answers to keyed writes, which every process shares."""
+    """Answers to keyed writes, which every process shares.
+
+    Keys start with ``prefix``, by default
+    ``<REMOTE_MODEL_REDIS_PREFIX>:idempotency:``.
+    """
 
     def __init__(self, url: str | None = None, client: redis.Redis | None = None,
-                 prefix: str = 'remote_framework:idempotency:', **kwargs: Any) -> None:
-        super().__init__(prefix=prefix, cache=RedisCache(client or redis_client(url)), **kwargs)
+                 prefix: str | None = None, **kwargs: Any) -> None:
+        super().__init__(prefix=prefix if prefix is not None else key_prefix('idempotency'),
+                         cache=RedisCache(client or redis_client(url)), **kwargs)

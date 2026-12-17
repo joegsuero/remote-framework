@@ -441,18 +441,28 @@ class ContractApp:
 
 # --- helpers -----------------------------------------------------------------
 
+#: Sent with a 5xx that a dependency of the answering service caused, so the
+#: caller's breaker does not count it against a service that is up (P-19).
+DEPENDENCY_HEADER = 'X-Remote-Dependency'
+DEPENDENCY_FAILED = 'failed'
+
+
 def refusal(error: HandlerError) -> Response:
     """The answer to a :class:`HandlerError`: its status, its message, and
     ``Retry-After`` when waiting is what makes it go away (``KeyInUse``)."""
-    headers = retry_after_headers(error)
+    headers = refusal_headers(error)
     return Response(error.status, {'detail': str(error)}, headers)
 
 
-def retry_after_headers(error: HandlerError) -> list[tuple[str, str]]:
-    """``Retry-After`` in whole seconds, rounded up, for an error that has one."""
-    if error.retry_after is None:
-        return []
-    return [('Retry-After', str(max(1, math.ceil(error.retry_after))))]
+def refusal_headers(error: HandlerError) -> list[tuple[str, str]]:
+    """``Retry-After`` in whole seconds, rounded up, for an error that has one,
+    and :data:`DEPENDENCY_HEADER` for one a dependency caused."""
+    headers = []
+    if error.retry_after is not None:
+        headers.append(('Retry-After', str(max(1, math.ceil(error.retry_after)))))
+    if error.dependency:
+        headers.append((DEPENDENCY_HEADER, DEPENDENCY_FAILED))
+    return headers
 
 
 def _json_body(request: Request) -> Any:

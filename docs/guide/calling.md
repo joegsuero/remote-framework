@@ -82,7 +82,7 @@ or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
 
 ```python
 from decimal import Decimal
-from remote_framework.client import client
+from remote_framework import client
 
 catalog = client(Catalog)
 
@@ -277,7 +277,7 @@ Failures are typed by what you can conclude from them:
 | The service answered | The service may never have answered |
 |:--|:--|
 | `RemoteAPIError` (base) | `RemoteConnectionError` (base) |
-| `RemoteValidationError` (400/422): `.error_dict` by field | `RemoteTimeout` |
+| `RemoteValidationError` (400/422): `.error_dict` by field, FastAPI's 422 included | `RemoteTimeout` |
 | | `UnresolvableHost`: nothing was sent |
 | `RemoteAuthenticationError` (401) | `CircuitOpen`: nothing was sent |
 | `RemotePermissionDenied` (403) | `DeadlineExceeded`: nothing was sent |
@@ -312,8 +312,10 @@ service's error escaping it becomes the right status for your caller. In
 your own FastAPI routes, `install_error_handlers(app)` does the same, and in
 Flask views so does `RemoteFramework(app)` (or `install_error_handlers(app)`
 from `remote_framework.flask`), with the same statuses: the other service's
-400, 404 and 409 as they were, 503 or 504 when it is down or out of time,
-502 for anything else.
+400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
+or out of time, 502 for anything else. The answer is in your service's own
+words and the other service's text goes to your log, as at a door
+([Serving](serving.md#another-services-error)).
 
 ## Deadlines
 

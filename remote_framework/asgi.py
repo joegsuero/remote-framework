@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable, Mapping, MutableMapping
+from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from . import inbound
@@ -153,11 +153,14 @@ def _paths(scope: Scope) -> tuple[str, str]:
     return path, (f'{path}?{query}' if query else path)
 
 
-async def _answer(send: Send, status: int, data: Any) -> None:
+async def _answer(send: Send, status: int, data: Any,
+                  headers: Sequence[tuple[str, str]] = ()) -> None:
     body = json.dumps(data).encode('utf-8')
     await send({'type': 'http.response.start', 'status': status,
                 'headers': [(b'content-type', b'application/json'),
-                            (b'content-length', str(len(body)).encode('latin-1'))]})
+                            (b'content-length', str(len(body)).encode('latin-1')),
+                            *((name.lower().encode('latin-1'), value.encode('latin-1'))
+                              for name, value in headers)]})
     await send({'type': 'http.response.body', 'body': body})
 
 

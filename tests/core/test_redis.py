@@ -188,6 +188,27 @@ class TestWhatGoesIntoRedis:
 
         assert one.add_if_new('n', 60) and other.add_if_new('n', 60)
 
+    def test_the_setting_keeps_two_environments_apart(self, server):
+        # P-21: staging and production on one Redis, with stores built from
+        # settings, which pass no prefix.
+        client = connected(server)
+        with override_settings(REMOTE_MODEL_REDIS_PREFIX='staging'):
+            staging = RedisNonceStore(client=client)
+            RedisIdempotencyStore(client=client).finish('a', 'f', {'x': 1})
+        with override_settings(REMOTE_MODEL_REDIS_PREFIX='produccion:'):
+            production = RedisNonceStore(client=client)
+            assert RedisIdempotencyStore(client=client).begin('a', 'f')[0] == 'new'
+
+        assert staging.add_if_new('n', 60) and production.add_if_new('n', 60)
+        assert sorted(key.decode() for key in client.keys()) == [
+            'produccion:idempotency:a', 'produccion:nonce:n', 'staging:idempotency:a',
+            'staging:nonce:n']
+
+    def test_the_default_prefix_is_unchanged(self, server):
+        client = connected(server)
+        RedisNonceStore(client=client).add_if_new('n', 60)
+        assert client.keys() == [b'remote_framework:nonce:n']
+
 
 class TestWhenRedisIsDown:
     def test_a_nonce_check_is_refused_not_skipped(self):
@@ -223,6 +244,7 @@ class TestWhenRedisIsDown:
 
         assert response.status == 503
         assert 'Redis did not answer' in json.loads(response.body)['detail']
+        assert ('X-Remote-Dependency', 'failed') in list(response.headers)   # P-19
         assert PASSWORD not in caplog.text
 
 
