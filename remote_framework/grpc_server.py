@@ -55,6 +55,7 @@ from .context import CORRELATION_HEADER, calling_as
 from .deadlines import DEADLINE_HEADER
 from .exceptions import SecurityError
 from .handler import HandlerError, InvalidInput, NotFound, deprecation_headers
+from .observability import current_server_span
 from .openapi import filter_parameters
 from .serving import ContractApp, Headers, Request, _once
 
@@ -89,10 +90,35 @@ CODE_FOR_STATUS: dict[int, grpc.StatusCode] = {
 }
 
 
+#: The status codes OpenTelemetry's gRPC conventions count as the server's fault.
+_SERVER_FAULTS = frozenset({
+    grpc.StatusCode.UNKNOWN, grpc.StatusCode.DEADLINE_EXCEEDED,
+    grpc.StatusCode.UNIMPLEMENTED, grpc.StatusCode.INTERNAL,
+    grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DATA_LOSS,
+})
+
+
+def answered_rpc(code: grpc.StatusCode) -> None:
+    """Record the code a refused call was answered with, on its server span."""
+    span = current_server_span()
+    if span is None:
+        return
+    span.set_attribute('rpc.grpc.status_code', code.value[0])
+    if code in _SERVER_FAULTS:
+        span.set_error(code.name)
+
+
+#: Trailing metadata on a refusal a dependency of this service caused (P-19):
+#: the gRPC form of ``X-Remote-Dependency: failed``.
+DEPENDENCY_METADATA = 'x-remote-dependency'
+
+
 class _Refused(Exception):
-    def __init__(self, code: grpc.StatusCode, detail: str, errors: Any = None) -> None:
+    def __init__(self, code: grpc.StatusCode, detail: str, errors: Any = None,
+                 dependency: bool = False) -> None:
         super().__init__(detail)
         self.code, self.detail, self.errors = code, detail, errors
+        self.dependency = dependency
 
 
 def grpc_handlers(service: Any, stores: Mapping[str, Any],
@@ -168,9 +194,13 @@ class _Door:
             try:
                 return self._serve(path, raw, context, message_class, handler, operation)
             except _Refused as refused:
+                trailing = []
                 if refused.errors is not None:
-                    context.set_trailing_metadata(
-                        ((ERRORS_METADATA, json.dumps(refused.errors, default=str)),))
+                    trailing.append((ERRORS_METADATA, json.dumps(refused.errors, default=str)))
+                if refused.dependency:
+                    trailing.append((DEPENDENCY_METADATA, 'failed'))
+                if trailing:
+                    context.set_trailing_metadata(tuple(trailing))
                 context.abort(refused.code, refused.detail)
         return method
 
@@ -197,13 +227,20 @@ class _Door:
             except HandlerError as error:
                 logger.error('Refused %s: %s', path, error)
                 raise _Refused(CODE_FOR_STATUS.get(error.status, grpc.StatusCode.INTERNAL),
-                               str(error))
+                               str(error), dependency=error.dependency)
         try:
             message = message_class.FromString(raw)
         except Exception as error:      # DecodeError, whatever the runtime calls it
             raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, f'unreadable message: {error}')
 
-        with self.app.ambient(request) as ambient, calling_as(request.identity):
+        refused: _Refused | None = None
+        with self.app.ambient(request, route=path,
+                              attributes={'rpc.system': 'grpc'}) as ambient, \
+                calling_as(request.identity):
+            span = current_server_span()
+            if span is not None:
+                # OpenTelemetry's gRPC name: the full method, with no verb.
+                span.rename(path.lstrip('/'))
             header = SETTINGS.get_value('REMOTE_MODEL_CORRELATION_HEADER', CORRELATION_HEADER)
             initial = [(name.lower(), value) for name, value
                        in deprecation_headers(self.app.spec)]
@@ -211,25 +248,38 @@ class _Door:
                 initial.append((header.lower(), ambient.correlation_id or uuid.uuid4().hex))
             context.send_initial_metadata(tuple(initial))
             try:
-                return self._run(handler, operation, message, request)
-            except (InvalidInput, QueryRefused) as error:
-                raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, str(error), error.errors)
-            except NotFound as error:
-                raise _Refused(grpc.StatusCode.NOT_FOUND, str(error))
-            except HandlerError as error:
-                code = CODE_FOR_STATUS.get(error.status, grpc.StatusCode.INTERNAL)
-                detail = 'Internal server error.' if error.status >= 500 and \
-                    code == grpc.StatusCode.INTERNAL else str(error)
-                if detail != str(error):
-                    logger.error('%s: %s', path, error)
-                raise _Refused(code, detail)
-            except _Refused:
-                raise
-            except Exception:
-                # Logged here and nowhere else; the answer says nothing a
-                # caller could use to learn about the server.
-                logger.exception('Unhandled error serving %s', path)
-                raise _Refused(grpc.StatusCode.INTERNAL, 'Internal server error.')
+                try:
+                    answer = self._run(handler, operation, message, request)
+                    answered_rpc(grpc.StatusCode.OK)
+                    return answer
+                except (InvalidInput, QueryRefused) as error:
+                    raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, str(error), error.errors)
+                except NotFound as error:
+                    raise _Refused(grpc.StatusCode.NOT_FOUND, str(error))
+                except HandlerError as error:
+                    code = CODE_FOR_STATUS.get(error.status, grpc.StatusCode.INTERNAL)
+                    detail = 'Internal server error.' if error.status >= 500 and \
+                        code == grpc.StatusCode.INTERNAL else str(error)
+                    if detail != str(error):
+                        logger.error('%s: %s', path, error)
+                    raise _Refused(code, detail, dependency=error.dependency)
+                except _Refused:
+                    raise
+                except Exception:
+                    # Logged here and nowhere else; the answer says nothing a
+                    # caller could use to learn about the server.
+                    logger.exception('Unhandled error serving %s', path)
+                    raise _Refused(grpc.StatusCode.INTERNAL, 'Internal server error.')
+            except _Refused as error:
+                # Out of the span as a status, not as an exception: a refusal
+                # the caller caused (NOT_FOUND, INVALID_ARGUMENT) is the server
+                # working, and only the codes OpenTelemetry counts as the
+                # server's fault mark the span failed.
+                answered_rpc(error.code)
+                refused = error
+        assert refused is not None
+        raise refused
+
 
     def _run(self, handler: ResourceHandler, operation: str | tuple[str, str], message: Any,
              request: Request) -> Any:
@@ -254,7 +304,8 @@ class _Door:
         _, name = cast('tuple[str, str]', operation)
         action = resource.action(name)
         values = b.from_message(message, action.params)
-        result = handler.act(str(message.pk), name, values, **_once(request))
+        result = handler.act(None if action.on_collection else str(message.pk),
+                             name, values, **_once(request))
         if action.message is not None:
             return b.to_message(action.message.name, result)
         return b.message('Empty')() if result is None else b.record(resource, result)

@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, cast
 from . import inbound
 from .context import calling_as, current_context
 from .deadlines import deadline
+from .observability import answered
 from .serving import ContractApp, Headers, Request, reason
 
 #: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified:
@@ -186,13 +187,15 @@ class RemoteContextMiddleware:
     def get_user_id(self, environ: WSGIEnvironment) -> str | None:
         """The authenticated user, as a string, or ``None``."""
         signed_by = environ.get(SIGNED_BY_ENVIRON)
-        if isinstance(signed_by, str) and signed_by:
-            return signed_by
-        return inbound.trusted_user(headers_of(environ))
+        caller = signed_by if isinstance(signed_by, str) and signed_by else None
+        # Under a list of trusted callers, the user a signer names wins over
+        # the signer itself; otherwise the signer does, as it always has.
+        return inbound.user_for(headers_of(environ), caller, caller=caller)
 
     def get_tenant(self, environ: WSGIEnvironment) -> str | None:
         """The tenant being served, or ``None``: its header, when trusted."""
-        return inbound.trusted_tenant(headers_of(environ))
+        return inbound.trusted_tenant(headers_of(environ),
+                                      caller=environ.get(SIGNED_BY_ENVIRON))
 
     def get_backend_overrides(self, environ: WSGIEnvironment) -> Mapping[str, Any]:
         """Backend arguments this request needs, e.g. a per-tenant base URL.
@@ -217,6 +220,7 @@ class RemoteContextMiddleware:
         def start_with_correlation_id(
                 status: str, response_headers: list[tuple[str, str]],
                 exc_info: OptExcInfo | None = None) -> Callable[[bytes], object]:
+            answered(int(status.split(' ', 1)[0]))
             if header:
                 # Echoed back so the caller can quote it in a bug report;
                 # replacing, not adding, as Django's response[header] = does.
@@ -226,7 +230,7 @@ class RemoteContextMiddleware:
                 response_headers.append((header, cast(str, context.correlation_id)))
             return start_response(status, response_headers, exc_info)
 
-        with inbound.serving(context, headers):
+        with inbound.serving(context, headers, method=environ.get('REQUEST_METHOD', 'GET')):
             return self.app(environ, start_with_correlation_id)
 
 
@@ -260,11 +264,11 @@ class RemoteSignatureMiddleware:
         signed_by, refusal = self.gate.check(environ['REQUEST_METHOD'], path, full_path,
                                              headers_of(environ), body)
         if refusal is not None:
-            status, data = refusal
+            status, data, headers = refusal
             payload = json.dumps(data).encode('utf-8')
             start_response(f'{status} {HTTPStatus(status).phrase}',
                            [('Content-Type', 'application/json'),
-                            ('Content-Length', str(len(payload)))])
+                            ('Content-Length', str(len(payload))), *headers])
             return [payload]
 
         environ = {**environ, 'wsgi.input': io.BytesIO(body),

@@ -275,11 +275,29 @@ message)` when it also changes the record.
 
 **An action never loses a concurrent write.** The changes are written only if
 the record is still what the implementation saw; otherwise the read, decide,
-write cycle runs again, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (3)
-times, before a 409. Two reservations of the last unit cannot both succeed.
+write cycle runs again, after a short random wait that grows each time, up
+to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES` (20) times and for at most
+`REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` (2 seconds), never past the request's
+deadline, before a 409. Two reservations of the last unit cannot both
+succeed, and fifty orders for one item at once all get through: the losers
+of each race no longer collide again at once.
 Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
+
+An action on the collection (`@action(on="collection")`) has no record: its
+implementation receives only the parameters and returns the message, or
+`None`. A message parameter arrives as a mapping, as the record's fields do.
+
+```python
+def quote(lines):
+    return Quote(total=sum(price(line["product"]) * line["quantity"] for line in lines))
+```
+
+An implementation is a Python function, so it can read what it needs -- a
+store, another service through its client -- the same way on the fake and on
+every door; the contract does not limit what it sees, only what it is given
+and what it answers.
 
 ## Hooks
 
@@ -289,21 +307,149 @@ values to write. A generator hook **compensates**: what follows its `yield`
 runs after the write, and receives the exception if the write failed.
 
 ```python
+from remote_framework import attempt_key
+
 def place_order(values):
     product = catalog.Product.get(values["product"])
     inventory.Stock.reserve(product.sku, quantity=values["quantity"],
-                            idempotency_key=f"order-{values['request_id']}")
+                            idempotency_key=attempt_key(f"reserve-{product.sku}"))
     try:
         yield dict(values, total=product.price * values["quantity"])
     except Exception:
-        inventory.Stock.release(product.sku, quantity=values["quantity"])
+        inventory.Stock.release(product.sku, quantity=values["quantity"],
+                                idempotency_key=attempt_key(f"release-{product.sku}"))
         raise
 ```
 
-Another service's error escaping a hook or an action is answered for you:
-its 400 becomes this request's 400 with its errors by field, its 409 a 409; a
-service that is down or cut by the breaker gives a 503; out of time, a 504;
-anything else, a 502.
+### Keys for the steps a hook undoes
+
+A step the hook **undoes** when the write fails takes its key from
+`attempt_key(step)`: one key per run of the write, the same if that run
+repeats the step after a network error or runs an action again after a
+conflict, a new one on the next run. A key derived from the record
+(`f"order-{id}-reserve"`) is a trap there. The write fails and the hook
+releases the reservation; the caller repeats the write under its
+`Idempotency-Key`, the reservation under the old key is answered with the
+first, released one, and the order is confirmed with no stock behind it.
+
+A step that is **kept** when the write fails (a refund that already went
+out) takes `request_key(step)` instead, since its repeat must find it done:
+derived from the request's `Idempotency-Key` and its caller, it is the same
+when the client repeats the request, and new for another request. It is a
+digest; the client's key never appears in it. A request without a key cannot
+be told from a new one, so there it is the attempt's own key. Both raise
+`RuntimeError` outside a hook or an action.
+
+The code after the `yield` runs with a budget of its own,
+`REMOTE_MODEL_COMPENSATION_GRACE` seconds (5), instead of what was left of the
+request's deadline: a write that failed because the deadline ran out would
+otherwise have no time left to undo anything, and the reservation would stay
+held. Code that undoes a step outside a generator hook gets the same budget
+from `with remote_framework.compensating(): ...`.
+
+### What the hook knows of the write
+
+A generator hook gets the record as the store wrote it back from its
+`yield`, with the id the store gave it:
+
+```python
+from remote_framework import request_key
+
+def place_order(values):
+    charge = payments.Charge.create(amount=values["total"],
+                                    reference=request_key(),
+                                    idempotency_key=request_key("charge"))
+    order = yield dict(values, charge=charge.id)
+    payments.Charge.describe(charge.id, f"order {order['id']}")
+```
+
+`request_key()` names the order before it has an id: a charge whose order
+was never written can be found by it, and a repeat of the request finds the
+same charge.
+
+### Writes that go with the record
+
+What has to be written with the record or not at all -- the event of an
+outbox, a line in a ledger -- goes inside the store's own transaction with
+`with_the_write(step)`. The store runs `step(record, connection)` after its
+write and before it commits; if the step raises, neither is written.
+
+```python
+from remote_framework import with_the_write
+
+def place_order(values):
+    def event(order, connection):
+        connection.execute(outbox.insert().values(kind="order-placed",
+                                                  order=order["id"]))
+    with_the_write(event)
+    return values
+```
+
+- **The connection** is the store's: a SQLAlchemy `Connection` for
+  `SQLAlchemyStore`, Django's for `DjangoStore`, where the ORM is in the same
+  transaction anyway, `None` for `MemoryStore`.
+- **The record** is the one written; for a delete, the one removed.
+- **Ask before the write:** in a hook, before it returns or yields the
+  values; in an action, before it returns. Called after the write, it raises
+  `RuntimeError`.
+- **On a conflict** an action runs again, and asks again; the steps of the run
+  that lost never run.
+- **A store of your own** runs them by setting
+  `runs_steps_with_the_write = True` and calling
+  `remote_framework.handler.take_steps()` inside its transaction. A store that
+  does not is refused the write, with a `ConfigurationError`, rather than
+  write the record without its event.
+
+### Undos that outlive the process
+
+An undo written after the `yield` lives in the process running it: if the
+process dies between two steps, or the undo fails because the other service
+is down, the reservation stays held. `undo_later` records the undo, as data,
+**before** the step it undoes, and `remote reconcile` runs what was left:
+
+```python
+from remote_framework import attempt_key
+from remote_framework.saga import undo_step, undo_later
+
+@undo_step("release-stock",
+           still_needed=lambda order, **_: not Order.objects.filter(ref=order).exists())
+def release_stock(order, sku, quantity, key):
+    inventory.Stock.release(sku, quantity=quantity, idempotency_key=key)
+
+def place_order(values):
+    undo_later("release-stock", order=values["ref"], sku=values["sku"],
+               quantity=values["quantity"], key=attempt_key("release"))
+    inventory.Stock.reserve(values["sku"], quantity=values["quantity"],
+                            idempotency_key=attempt_key("reserve"))
+    yield values
+```
+
+- **The write is committed:** the records are forgotten.
+- **The hook or the write fails:** after the hook's own `except`, if it has
+  one, the recorded undos run, last first, with the same budget as the code
+  after the `yield`. Each one that succeeds is forgotten; one that fails stays
+  recorded, and the request still answers the write's own failure.
+- **The process dies, or an undo failed:** the record waits in the journal.
+  `remote reconcile`, run on a schedule, runs each record older than
+  `REMOTE_MODEL_UNDO_AFTER` seconds (300), but only after `still_needed`,
+  called with the same arguments, says so. The process may have died after
+  committing the write and before forgetting its records; releasing the stock
+  of an order that exists would sell what is not there.
+
+Because the undo is recorded before the step, it can run for a step that
+never happened: it must be safe then, as a release of nothing is. Give it a
+key, as above, so that two runs of it (the request's and reconcile's) release
+once. Do not also undo the same step by hand after the `yield`.
+
+`undo_later` refuses at once, before the step, a name no `@undo_step`
+registers and arguments that are not JSON; outside a hook it raises
+`RuntimeError`. The journal is `REMOTE_MODEL_UNDO_JOURNAL`: the default keeps
+records in the process, which covers an undo that failed but not a process
+that died; `remote_framework.redis.RedisUndoJournal` covers both
+([Production](production.md#undos-left-behind)).
+
+Another service's error escaping a hook or an action is answered for you
+([Another service's error](#another-services-error)).
 
 ## Authentication
 
@@ -342,9 +488,54 @@ request's user, never its caller.
 Every door keeps the answer to a `create` or an action sent with an
 `Idempotency-Key`, and answers a repeat with it instead of running it again.
 The key is scoped by resource, operation, record and caller, and tied to the
-request body: the same key with a different body is refused. The default store
-is per process; behind several workers pass a shared one
+request body: the same key with a different body is refused (422). The default
+store is per process; behind several workers pass a shared one
 (`idempotency=DjangoCacheIdempotencyStore(...)`).
+
+A repeat that arrives while the first request is still running -- a client
+that timed out and retried -- **waits** for its answer, up to the repeat's own
+deadline and `REMOTE_MODEL_IDEMPOTENCY_WAIT` (10 seconds). If the first fails
+meanwhile, the repeat runs. If it is still running when the wait ends, the
+answer is `409` with `Retry-After: 1`, and the generated client asks again
+within its retry budget: a `409` with `Retry-After` is never a conflict.
+
+What ties a key to its body is kept beside the answer. Set
+`REMOTE_MODEL_IDEMPOTENCY_SECRET` (the same on every worker) and it is an
+HMAC under that secret; without it, a plain SHA-256 of the body, which
+whoever reads a shared store can test guesses against. So without the secret
+a request whose body carries a `write_only` field -- a password to
+`autenticar` -- is served but not remembered, and its repeat runs again;
+the log and `remote doctor` say so. Set the secret before the first keyed
+request: a repeat of a request kept before it was set is refused as
+another body (422). Answers never hold a write-only field.
+
+### Another service's error
+
+When a service this one calls fails inside a hook or an action, the caller
+gets `remote_framework.handler.DependencyFailed` or the error's own status:
+
+| The other service | This request answers |
+|:--|:--|
+| 400, errors by field | 400, the same errors by field |
+| 409 | 409, retry it |
+| Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it gave one |
+| Out of time | 504 |
+| Anything else (refused this service's credentials, a 404 the hook did not handle) | 502 |
+
+The answer is in this service's own words. What the other service said goes
+to this service's log, with the request's correlation id, and never into the
+answer: passed on hop by hop, it showed the public API every service behind
+it. Errors by field are the exception, since they name what the caller sent.
+Raise `DependencyFailed(503, "...")` yourself for a dependency the framework
+does not call for you.
+
+A 5xx that a dependency caused carries `X-Remote-Dependency: failed`
+(`x-remote-dependency` trailing metadata over gRPC), and so does a 503 from
+a shared store that is down. The breaker of a service calling this one does
+not count it: this service is up, and opening the circuit to it would cut
+the requests that do not touch the dependency too. A 5xx of this service's
+own counts as before. `install_error_handlers(app)` marks the same answers
+in your own FastAPI and Flask routes ([Calling](calling.md#errors)).
 
 ## Health
 

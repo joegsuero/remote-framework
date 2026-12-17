@@ -26,7 +26,14 @@ __all__ = [
     'contract_of',
     'action',
     'ContractError',
+    # Calling
+    'client',
+    # Serving
+    'attempt_key',
+    'request_key',
+    'with_the_write',
     # Deadlines
+    'compensating',
     'deadline',
     'Deadline',
     'current_deadline',
@@ -68,12 +75,14 @@ __all__ = [
     # The service may never have answered
     'RemoteConnectionError',
     'RemoteTimeout',
+    'UnresolvableHost',
 ]
 
 # What a type checker reads: the same names as __getattr__ below, imported
 # eagerly only for it. At runtime nothing here runs, and the package stays
 # free of import-time side effects.
 if TYPE_CHECKING:
+    from .client import client as client
     from .config import configure as configure
     from .context import RequestContext as RequestContext
     from .context import current_context as current_context
@@ -86,6 +95,7 @@ if TYPE_CHECKING:
     from .contract import service as service
     from .deadlines import Deadline as Deadline
     from .deadlines import DeadlineExceeded as DeadlineExceeded
+    from .deadlines import compensating as compensating
     from .deadlines import current_deadline as current_deadline
     from .deadlines import deadline as deadline
     from .exceptions import ConfigurationError as ConfigurationError
@@ -106,6 +116,10 @@ if TYPE_CHECKING:
     from .exceptions import RemoteUnavailable as RemoteUnavailable
     from .exceptions import RemoteValidationError as RemoteValidationError
     from .exceptions import SecurityError as SecurityError
+    from .exceptions import UnresolvableHost as UnresolvableHost
+    from .handler import attempt_key as attempt_key
+    from .handler import request_key as request_key
+    from .handler import with_the_write as with_the_write
     from .manager import RemoteManager as RemoteManager
     from .observability import Instrumentation as Instrumentation
     from .observability import Span as Span
@@ -127,7 +141,8 @@ _EXCEPTION_NAMES = frozenset(
     name for name in __all__
     if name.startswith('Remote') or name in (
         'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError',
-        'ConfigurationError', 'ContractError', 'InvalidFilter')
+        'ConfigurationError', 'ContractError', 'InvalidFilter',
+        'UnresolvableHost')
 ) - {'RemoteModel', 'RemoteManager', 'RemoteQuerySet'}
 
 
@@ -157,7 +172,16 @@ def __getattr__(name: str) -> Any:
     if name in ('service', 'Resource', 'Message', 'Field', 'contract_of', 'action'):
         from . import contract
         return getattr(contract, name)
-    if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded'):
+    if name == 'client':
+        # The submodule, which calls like the function (P-17): once it is
+        # loaded Python makes it this attribute anyway.
+        import importlib
+        return importlib.import_module('.client', __name__)
+    if name in ('attempt_key', 'request_key', 'with_the_write'):
+        from . import handler
+        return getattr(handler, name)
+    if name in ('deadline', 'Deadline', 'current_deadline', 'DeadlineExceeded',
+                'compensating'):
         from . import deadlines
         return getattr(deadlines, name)
     if name in ('request_context', 'RequestContext', 'current_context'):

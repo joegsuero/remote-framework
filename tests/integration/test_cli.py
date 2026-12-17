@@ -444,6 +444,20 @@ class NotAContract:
     pass
 """
 
+IDEMPOTENT = """
+from remote_framework import Field, Resource, action, service
+
+
+@service(name='catalogo', version='v1')
+class Catalogo:
+    class Producto(Resource):
+        id: int = Field(pk=True)
+        precio: int
+
+        @action(idempotent=True)
+        def recalcular(self) -> None: ...
+"""
+
 
 @pytest.fixture
 def contract(tmp_path, monkeypatch):
@@ -756,6 +770,37 @@ class TestContractLock:
         written = json.loads((tmp_path / 'catalogo.v1.lock.json').read_text())
         assert written['messages']['Producto'] == {'id': 1, 'precio': 2, 'stock': 3}
 
+    def test_an_action_that_stops_being_idempotent_is_caught(self, contract, tmp_path,
+                                                             capsys):
+        """P-25: field numbers were all the lock watched, and an action that
+        stopped being idempotent passed `--check` while every client of v1
+        still retried it after a network failure."""
+        promised = contract(IDEMPOTENT)
+        assert main(['contract', 'lock', f'{promised}:Catalogo']) == 0
+        lock = tmp_path / 'catalogo.v1.lock.json'
+        assert json.loads(lock.read_text())['idempotent'] == ['Producto.recalcular']
+        before = lock.read_text()
+        capsys.readouterr()
+
+        broken = contract(IDEMPOTENT.replace('@action(idempotent=True)', '@action()'))
+        assert main(['contract', 'lock', '--check', f'{broken}:Catalogo']) == 1
+        assert 'Producto.recalcular is no longer idempotent' in capsys.readouterr().err
+        # Writing the lock again does not paper over it either.
+        assert main(['contract', 'lock', f'{broken}:Catalogo']) == 1
+        assert 'publish the contract as v2' in capsys.readouterr().err
+        assert lock.read_text() == before
+
+    def test_a_lock_that_does_not_record_an_idempotent_action_is_behind(
+            self, contract, tmp_path, capsys):
+        plain = contract(IDEMPOTENT.replace('@action(idempotent=True)', '@action()'))
+        assert main(['contract', 'lock', f'{plain}:Catalogo']) == 0
+        assert json.loads((tmp_path / 'catalogo.v1.lock.json').read_text())['idempotent'] == []
+        # Becoming idempotent is compatible, and the lock has to learn it.
+        promised = contract(IDEMPOTENT)
+        assert main(['contract', 'lock', '--check', f'{promised}:Catalogo']) == 1
+        assert 'the lock does not say so' in capsys.readouterr().err
+        assert main(['contract', 'lock', f'{promised}:Catalogo']) == 0
+        assert main(['contract', 'lock', '--check', f'{promised}:Catalogo']) == 0
     @pytest.mark.parametrize('check', [False, True])
     def test_a_class_with_no_source_file_asks_for_output(
             self, contract, tmp_path, capsys, check):
@@ -788,3 +833,64 @@ class TestContractLock:
         text = capsys.readouterr().out
         assert 'package catalogo.v1;' in text
         assert 'rpc ListProducto(ListProductoRequest) returns (ProductoPage);' in text
+
+
+class TestReconcile:
+    """``remote reconcile``: the undos failed writes left recorded (P-13, ADR-041)."""
+
+    STEPS = textwrap.dedent('''
+        from remote_framework.saga import undo_step
+
+        RELEASED = []
+        DOWN = []
+
+        @undo_step('release', still_needed=lambda order, **_: order != 'committed')
+        def release(order):
+            if DOWN:
+                raise ConnectionError('down')
+            RELEASED.append(order)
+    ''')
+
+    @pytest.fixture
+    def steps(self, tmp_path, monkeypatch):
+        from remote_framework import saga
+        name = f'undo_steps_{id(self)}'
+        (tmp_path / f'{name}.py').write_text(self.STEPS, encoding='utf-8')
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.syspath_prepend(str(tmp_path))
+        saga._JOURNALS.clear()
+        journal = saga.journal()
+        for entry, order in (('a', 'lost'), ('b', 'committed')):
+            journal.add(entry, {'step': 'release', 'arguments': {'order': order},
+                                'recorded': 0, 'tries': 0})
+        yield name, journal
+        saga._JOURNALS.clear()
+        saga._STEPS.clear()
+        sys.modules.pop(name, None)
+
+    def test_it_runs_what_is_still_needed_and_forgets_the_rest(self, steps, capsys):
+        name, journal = steps
+        code = main(['reconcile', '--import', name, '--older-than', '0', '--json'])
+
+        assert code == 0
+        assert json.loads(capsys.readouterr().out) == {
+            'undone': 1, 'not_needed': 1, 'failed': 0, 'waiting': 0}
+        assert sys.modules[name].RELEASED == ['lost'] and journal.pending() == {}
+
+    def test_an_undo_that_fails_exits_one_and_stays_recorded(self, steps, capsys):
+        name, journal = steps
+        importlib.import_module(name).DOWN.append(True)
+
+        assert main(['reconcile', '--import', name, '--older-than', '0']) == 1
+        assert 'failed: 1' in capsys.readouterr().out
+        assert list(journal.pending()) == ['a']
+
+    def test_a_dry_run_runs_nothing(self, steps, capsys):
+        name, journal = steps
+        assert main(['reconcile', '--import', name, '--older-than', '0', '--dry-run']) == 0
+        assert 'waiting: 2' in capsys.readouterr().out
+        assert len(journal.pending()) == 2
+
+    def test_a_module_that_does_not_import_is_a_usage_error(self, steps, capsys):
+        assert main(['reconcile', '--import', 'no_such_module_here']) == 2
+        assert 'no_such_module_here' in capsys.readouterr().err

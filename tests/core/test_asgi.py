@@ -181,6 +181,22 @@ class TestTheSignature:
 
         assert status == 200 and app.seen['body'] == body
 
+    def test_its_redis_failing_is_a_503_marked_as_a_dependency(self):
+        # P-19: the caller's breaker must not count it against this service.
+        from remote_framework.redis import SharedStoreUnavailable
+
+        class Down:
+            def add_if_new(self, nonce, ttl):
+                raise SharedStoreUnavailable('Redis did not answer (ConnectionError)')
+
+        app = Recording()
+        middleware = RemoteSignatureMiddleware(app)
+        middleware.gate.verifier.nonce_store = Down()
+        status, headers, _ = call(middleware, headers=signed_headers('GET', '/x/'))
+
+        assert status == 503 and app.seen is None
+        assert dict(headers)['x-remote-dependency'] == 'failed'
+
     def test_the_key_that_signed_is_the_caller_while_the_app_runs(self):
         app = Recording()
         call(RemoteSignatureMiddleware(app), headers=signed_headers('GET', '/x/'))

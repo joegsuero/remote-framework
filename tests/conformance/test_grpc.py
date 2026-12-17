@@ -144,6 +144,18 @@ def test_an_action_answers_a_message_the_same_on_both(pair):
                                         Direccion(calle='Recogida en tienda'))
 
 
+def test_an_action_on_the_collection_runs_the_same_on_both(pair):
+    # P-23: no record, no key in the request, the same answer from both doors.
+    from tests.conformance.test_servers import Cuenta
+    answers = []
+    for c in pair:
+        with pytest.raises(RemoteValidationError) as caught:   # fewer than min_items
+            c.Producto.contar(skus=[])
+        answers.append((c.Producto.contar(skus=['A-1', 'X']),
+                        'skus' in caught.value.error_dict))
+    assert answers[0] == answers[1] == (Cuenta(lineas=2), True)
+
+
 def test_a_member_with_a_comma_is_one_member_on_both(pair):
     # H-17: a repeated field over gRPC, repeated parameters over HTTP.
     found = []

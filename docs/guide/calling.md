@@ -68,11 +68,31 @@ configure(FileSource("remote.toml"), from_env=True)
 ```
 
 Later sources win: the file, then the environment, then keyword arguments.
-A setting is replaced whole, so a `REMOTE_SERVICES` in the environment
-replaces the file's. Where a secret goes, `{ env = "NAME" }` and
+A setting is replaced whole, so a `REMOTE_SERVICES` in the environment, as
+JSON, replaces the file's. To change one key of one destination, and keep
+the rest, name it in the variable: `REMOTE_SERVICES__CATALOG__URL=https://catalog.prod/api`
+moves `catalog` and leaves its key, its timeouts and every other destination
+as the file has them. The name is matched without regard to case, with `_`
+for `-` (`ORDER_API` for `order-api`); a destination the file does not have,
+or a key no section takes, refuses to start. Where a secret goes, `{ env = "NAME" }` and
 `{ file = "/path" }` are references, read the way `EnvSecret` and
 `FileSecret` are. TOML needs Python 3.11, or the `toml` extra before it.
 `remote doctor --config remote.toml --env` audits exactly what this reads.
+
+In Django, `configure()` refuses, because Django's settings are read first.
+Load the same file into `settings.py` instead, where the settings would be
+written:
+
+```python
+# settings.py
+from remote_framework.django import load_settings
+
+load_settings("remote.toml", globals(), from_env=True)
+```
+
+It takes one path or a list (later files win), reads the environment last
+with `from_env=True`, `REMOTE_SERVICES__<NAME>__<KEY>` included, and checks
+every name before setting any. Lines below the call win over it.
 
 **The URL picks the transport**: `http://` or `https://` is HTTP, `grpc://`
 or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
@@ -82,7 +102,7 @@ or `grpcs://` is gRPC. Nothing else in your code changes; gRPC needs the
 
 ```python
 from decimal import Decimal
-from remote_framework.client import client
+from remote_framework import client
 
 catalog = client(Catalog)
 
@@ -114,7 +134,11 @@ request; a value it rules out raises `RemoteValidationError` with
 order = orders.Order.cancel(41, reason="customer asked")      # the record after it
 quote = orders.Order.quote(41)                                # a Quote message
 orders.Order.act("cancel", 41, reason="customer asked")      # the same, by name
+total = orders.Order.quote(lines=lines)                       # on the collection: no key
 ```
+
+An action on the collection takes no key; on a `RemoteModel` it is a method
+of the class, `Order.quote(lines=lines)`, and `await Order.aquote(...)`.
 
 ### Idempotency keys
 
@@ -130,6 +154,17 @@ orders.Order.create(customer=7, lines=lines, idempotency_key=f"checkout-{cart.id
 Every server this library generates answers a repeated key with the first
 answer instead of running the write again. Actions declared
 `@action(idempotent=True)` get a key automatically.
+
+A repeat that reaches the server while the first request is still running
+waits for it there. If the server's wait runs out it answers `409` with
+`Retry-After`, and a keyed write is asked again after it, within
+`REMOTE_MODEL_MAX_RETRIES` and the deadline. Give a write's `timeout` room
+for the slowest service behind it: a timeout shorter than the work turns one
+request into several copies queued for the same answer.
+
+Inside a hook, a step the hook undoes on failure takes
+`attempt_key(step)`, not a key derived from the record
+([Serving: keys for the steps a hook undoes](serving.md#keys-for-the-steps-a-hook-undoes)).
 
 ### Async
 
@@ -266,7 +301,8 @@ Failures are typed by what you can conclude from them:
 | The service answered | The service may never have answered |
 |:--|:--|
 | `RemoteAPIError` (base) | `RemoteConnectionError` (base) |
-| `RemoteValidationError` (400/422): `.error_dict` by field | `RemoteTimeout` |
+| `RemoteValidationError` (400/422): `.error_dict` by field, FastAPI's 422 included | `RemoteTimeout` |
+| | `UnresolvableHost`: nothing was sent |
 | `RemoteAuthenticationError` (401) | `CircuitOpen`: nothing was sent |
 | `RemotePermissionDenied` (403) | `DeadlineExceeded`: nothing was sent |
 | `RemoteNotFound` (404) | |
@@ -275,7 +311,11 @@ Failures are typed by what you can conclude from them:
 | `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
 
 A `RemoteAPIError` proves the request arrived; a `RemoteConnectionError`
-proves nothing, which is why writes are not retried after one. Error bodies
+proves nothing, which is why writes are not retried after one. The exception
+is `UnresolvableHost`: a name that does not resolve (a stopped container,
+a typo) means nothing left this process, so the call is retried whatever its
+method, counts for the breaker and is a 503 to your own caller. A name that
+resolves to an address the profile forbids is still a `SecurityError`. Error bodies
 kept on an exception are redacted by key: a value under `token` or
 `password` is masked.
 
@@ -296,8 +336,10 @@ service's error escaping it becomes the right status for your caller. In
 your own FastAPI routes, `install_error_handlers(app)` does the same, and in
 Flask views so does `RemoteFramework(app)` (or `install_error_handlers(app)`
 from `remote_framework.flask`), with the same statuses: the other service's
-400, 404 and 409 as they were, 503 or 504 when it is down or out of time,
-502 for anything else.
+400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
+or out of time, 502 for anything else. The answer is in your service's own
+words and the other service's text goes to your log, as at a door
+([Serving](serving.md#another-services-error)).
 
 ## Deadlines
 
@@ -339,6 +381,12 @@ The deadline, request context and trace live in context variables, which a
 `ThreadPoolExecutor`, Celery or RQ do not inherit. `fan_out` copies them into
 each thread; `capture()` and `restore()` carry them across a queue.
 Credentials never travel this way.
+
+`capture()` carries what is left of the request's deadline, which is right
+for work the request is waiting on. Work that outlives the request -- an
+email, a report -- would start with a budget already spent, so it leaves the
+deadline behind with `capture(deadline=False)`, or gets one of its own with
+`capture(deadline=300)`, counted from when the worker restores it.
 
 ## Request context
 

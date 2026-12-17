@@ -265,7 +265,7 @@ class HttpcoreTransport:
         signer = self.backend.signer
         if signer is not None:
             path = target.path + (f'?{query}' if query else '')
-            headers.update(signer.headers_for(effect.method, path, body))
+            headers.update(signer.headers_for(effect.method, path, body, headers))
         return url, body, {k: str(v) for k, v in headers.items()}
 
     async def aclose(self) -> None:
@@ -372,7 +372,7 @@ class AsyncHttpBackend(HttpBackend):
     async def aact(self, model: type[Any], remote_id: Any, action: ActionSpec,
                    params: Mapping[str, Any], idempotency_key: str | None = None) -> Any:
         """:meth:`HttpBackend.act`, awaited."""
-        url = f'{self._build_url(model, remote_id)}{action.name}/'
+        url = f'{self._build_url(model, None if action.on_collection else remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
         return await self.arequest('POST', url, json=json_serializer(params), headers=headers)
 
@@ -384,7 +384,7 @@ class AsyncHttpBackend(HttpBackend):
         if not url.startswith(('http://', 'https://')):
             from urllib.parse import urljoin
             url = urljoin(f"{self.base_url.rstrip('/')}/", url.lstrip('/'))
-        self._url_validator.validate(url)
+        self._url_validator.precheck(url)
         return await self._call(f'RAW {method} {url}', method, url, **kwargs)
 
     async def aclose(self) -> None:

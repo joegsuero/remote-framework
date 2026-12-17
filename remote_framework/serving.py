@@ -35,6 +35,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -57,6 +58,7 @@ from .handler import (
     deprecation_headers,
 )
 from .idempotency import store_for
+from .observability import answered
 from .openapi import collection_path
 
 if TYPE_CHECKING:
@@ -299,13 +301,14 @@ class ContractApp:
                 # A shared nonce store that cannot answer: refused, and said
                 # so, rather than a 500 or a request served without the check.
                 logger.error('Refused %s %s: %s', request.method, request.path, error)
-                return Response(error.status, {'detail': str(error)})
+                return refusal(error)
 
         # The caller a contract's `callers=` is checked against: what this
         # door authenticated, or what the framework in front of it did (a
         # FastAPI dependency) -- never a header.
         with self.ambient(request) as context, calling_as(request.identity):
             response = self._route(request)
+            answered(response.status)
         header = inbound.correlation_header()
         if header:
             # context_for() always sets one.
@@ -314,7 +317,8 @@ class ContractApp:
         return response
 
     @contextlib.contextmanager
-    def ambient(self, request: Request) -> Iterator[RequestContext]:
+    def ambient(self, request: Request, route: str | None = None,
+                attributes: Mapping[str, Any] | None = None) -> Iterator[RequestContext]:
         """What a call runs under, in any door: the request context (correlation
         id, the authenticated caller, a trusted tenant), the caller's trace, and
         the tighter of its deadline and this service's own. Yields the context.
@@ -322,14 +326,37 @@ class ContractApp:
         # What this process authenticated wins over any header.
         user = request.identity if isinstance(request.identity, str) and request.identity \
             else None
-        context = inbound.context_for(request.headers, user_id=user)
-        with inbound.serving(context, request.headers):
+        # The caller, so a list of trusted callers can let it name the end
+        # user it is acting for (P-14).
+        context = inbound.context_for(request.headers, user_id=user,
+                                      caller=request.identity)
+        with inbound.serving(context, request.headers, method=request.method,
+                             route=route or self.route_of(request.path),
+                             attributes=attributes):
             budget = inbound.deadline_for(request.headers)
             if budget is None:
                 yield context
             else:
                 with deadline(budget):
                     yield context
+
+    def route_of(self, path: str) -> str | None:
+        """The route ``path`` is served by, as a template: the collection's own
+        path, or the item's and the action's with ``{id}`` where the key goes.
+        ``None`` for a path this app does not serve. What names the request's
+        server span, so it must not carry the id (one operation per record)."""
+        if path in self._collections:
+            return path
+        for pattern, handler in self._items:
+            match = pattern.match(path)
+            if match and match.group(1) in _collection_actions(handler):
+                return path         # an action on the collection: no id in it
+        for pattern, _ in (*self._items, *self._actions):
+            match = pattern.match(path)
+            if match:
+                start, end = match.span(1)
+                return f'{path[:start]}{{id}}{path[end:]}'
+        return None
 
     def _route(self, request: Request) -> Response:
         handler = self._collections.get(request.path)
@@ -340,6 +367,11 @@ class ContractApp:
             return self._call(request, handler, None, allowed)
         for pattern, handler in self._items:
             match = pattern.match(request.path)
+            if match and request.method == 'POST' \
+                    and match.group(1) in _collection_actions(handler):
+                # An item never takes POST, so .../pedidos/cotizar/ is the
+                # collection's action and never hides a record's key (ADR-043).
+                return self._act(request, handler, None, match.group(1))
             if match:
                 ops = handler.resource.operations
                 allowed = [method for method, operation in
@@ -348,11 +380,12 @@ class ContractApp:
                 return self._call(request, handler, match.group(1), allowed)
         for pattern, handler in self._actions:
             match = pattern.match(request.path)
-            if match and match.group(2) in {a.name for a in handler.resource.actions}:
+            if match and match.group(2) in {a.name for a in handler.resource.actions
+                                             if not a.on_collection}:
                 return self._act(request, handler, match.group(1), match.group(2))
         return Response(404, {'detail': 'Not found.'})
 
-    def _act(self, request: Request, handler: ResourceHandler, key: str,
+    def _act(self, request: Request, handler: ResourceHandler, key: str | None,
              name: str) -> Response:
         if request.method != 'POST':
             return Response(405, {'detail': f'Method "{request.method}" not allowed.'},
@@ -369,7 +402,7 @@ class ContractApp:
         except NotFound as error:
             return Response(404, {'detail': str(error)})
         except HandlerError as error:
-            return Response(error.status, {'detail': str(error)})
+            return refusal(error)
         return Response(204) if result is None else Response(200, result)
 
     def _call(self, request: Request, handler: ResourceHandler, key: str | None,
@@ -399,7 +432,7 @@ class ContractApp:
         except ContractViolation as error:
             return Response(500, {'detail': str(error)})
         except HandlerError as error:
-            return Response(error.status, {'detail': str(error)})
+            return refusal(error)
 
     def _list(self, request: Request, handler: ResourceHandler) -> Response:
         parameters: dict[str, list[str]] = {}
@@ -417,6 +450,30 @@ class ContractApp:
 
 
 # --- helpers -----------------------------------------------------------------
+
+#: Sent with a 5xx that a dependency of the answering service caused, so the
+#: caller's breaker does not count it against a service that is up (P-19).
+DEPENDENCY_HEADER = 'X-Remote-Dependency'
+DEPENDENCY_FAILED = 'failed'
+
+
+def refusal(error: HandlerError) -> Response:
+    """The answer to a :class:`HandlerError`: its status, its message, and
+    ``Retry-After`` when waiting is what makes it go away (``KeyInUse``)."""
+    headers = refusal_headers(error)
+    return Response(error.status, {'detail': str(error)}, headers)
+
+
+def refusal_headers(error: HandlerError) -> list[tuple[str, str]]:
+    """``Retry-After`` in whole seconds, rounded up, for an error that has one,
+    and :data:`DEPENDENCY_HEADER` for one a dependency caused."""
+    headers = []
+    if error.retry_after is not None:
+        headers.append(('Retry-After', str(max(1, math.ceil(error.retry_after)))))
+    if error.dependency:
+        headers.append((DEPENDENCY_HEADER, DEPENDENCY_FAILED))
+    return headers
+
 
 def _json_body(request: Request) -> Any:
     content_type = request.headers.get('content-type', '').split(';')[0].strip().lower()
@@ -441,3 +498,8 @@ def _link(request: Request, parameters: Mapping[str, list[str]], limit: int,
 
 
 __all__ = ['ContractApp', 'Headers', 'Request', 'Response', 'signed']
+
+
+def _collection_actions(handler: ResourceHandler) -> set[str]:
+    """The names of the actions ``handler``'s resource runs on the collection."""
+    return {a.name for a in handler.resource.actions if a.on_collection}

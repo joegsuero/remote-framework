@@ -33,7 +33,7 @@ _UNSET = object()
 class RemoteSettings:
     """Basic configuration container. Defines setting names and agnostic defaults."""
 
-    REMOTE_MODEL_TIMEOUT: int = 30
+    REMOTE_MODEL_TIMEOUT: float = 30
     REMOTE_MODEL_MAX_RETRIES: int = 3
     REMOTE_MODEL_BASE_URL: str = ''
     REMOTE_MODEL_BACKEND: str = 'http'
@@ -89,7 +89,7 @@ class RemoteSettings:
     #: Key id sent alongside the signature, so the callee can rotate keys and
     #: tell its callers apart.
     REMOTE_MODEL_SIGNING_KEY_ID: t.Optional[str] = None
-    #: Answering side: {key id: secret}. Required by RemoteSignatureMiddleware.
+    #: Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware.
     REMOTE_MODEL_SIGNING_KEYS: t.Optional[dict] = None
     #: How old an inbound signature may be, in seconds.
     REMOTE_MODEL_SIGNATURE_MAX_AGE: float = 300.0
@@ -103,6 +103,30 @@ class RemoteSettings:
     #: The default is per-process, which behind several workers runs a retried
     #: write again; use ``remote_framework.redis.RedisIdempotencyStore`` there.
     REMOTE_MODEL_IDEMPOTENCY_STORE: t.Optional[str] = None
+    #: Seconds a repeat of a write waits for the request still running under
+    #: its ``Idempotency-Key``, never past its own deadline, before answering
+    #: 409 with ``Retry-After`` (ADR-037). 0 answers at once.
+    REMOTE_MODEL_IDEMPOTENCY_WAIT: float = 10.0
+    #: Key of the fingerprint that ties an ``Idempotency-Key`` to its body:
+    #: an HMAC with it, where without it the fingerprint is a plain SHA-256
+    #: of the body, which a dictionary attack against the store reverses for a
+    #: short value (ADR-039). A body that carries a write-only field (a
+    #: password) is not remembered at all without it. Every worker of the
+    #: service shares one; a secret reference is the usual way to give it.
+    REMOTE_MODEL_IDEMPOTENCY_SECRET: t.Optional[str] = None
+    #: Seconds the code that undoes a failed write gets, from the moment it
+    #: starts, whatever was left of the request's deadline: a serving hook's
+    #: code after its ``yield`` when the write fails, and any block under
+    #: ``compensating()``. Bounded, so an undo against a dead service ends.
+    REMOTE_MODEL_COMPENSATION_GRACE: float = 5.0
+    #: Dotted path to where the undos a hook records with ``undo_later`` wait
+    #: (P-13, ADR-041). None keeps them in this process, which survives an
+    #: undo that failed but not a process that died; name
+    #: ``remote_framework.redis.RedisUndoJournal`` to survive both.
+    REMOTE_MODEL_UNDO_JOURNAL: t.Optional[str] = None
+    #: Seconds a recorded undo waits before ``remote reconcile`` runs it: a
+    #: younger one may belong to a write still running in another process.
+    REMOTE_MODEL_UNDO_AFTER: float = 300.0
     #: Query parameters, beyond the built-in ones (``token``, ``api_key``,
     #: ``signature``, ``sig``, ``code`` ...), whose values are masked wherever
     #: the library logs a URL or puts one in an exception.
@@ -110,6 +134,10 @@ class RemoteSettings:
     #: The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or
     #: ``unix://``. It usually carries a password, so prefer a secret reference.
     REMOTE_MODEL_REDIS_URL: t.Optional[str] = None
+    #: What every key the Redis stores write starts with, so two environments
+    #: or two systems can share one Redis without reading each other's nonces
+    #: and answers (HALLAZGOS_PRODUCCION P-21).
+    REMOTE_MODEL_REDIS_PREFIX: str = 'remote_framework'
     #: Base of the exponential backoff between retries, in seconds. The actual
     #: delay is drawn uniformly from [0, base * 2**attempt] -- full jitter.
     REMOTE_MODEL_RETRY_BACKOFF: float = 0.5
@@ -126,9 +154,12 @@ class RemoteSettings:
     REMOTE_MODEL_USER_HEADER: str = 'X-User-Id'
     REMOTE_MODEL_CORRELATION_HEADER: str = 'X-Correlation-Id'
     #: Believe an inbound identity header. Off by default: `X-User-Id: 1` is an
-    #: impersonation primitive for any service that trusts it unverified. Only
-    #: turn this on behind a gateway or mesh that strips and re-sets it.
-    REMOTE_MODEL_TRUST_IDENTITY_HEADERS: bool = False
+    #: impersonation primitive for any service that trusts it unverified.
+    #: `True` believes anyone who reaches the service: only behind a gateway or
+    #: mesh that strips and re-sets it. A list of callers (`['gateway']`)
+    #: believes only those, for requests they signed with the identity
+    #: headers inside (P-14, ADR-038).
+    REMOTE_MODEL_TRUST_IDENTITY_HEADERS: t.Union[bool, list] = False
     #: Differently-configured backends one model keeps alive at once. Each owns
     #: a connection pool, so this bounds a real resource.
     REMOTE_MODEL_BACKEND_CACHE_SIZE: int = 32
@@ -138,8 +169,13 @@ class RemoteSettings:
     #: service can shrink this service's budget, never inflate it.
     REMOTE_MODEL_DEADLINE: t.Optional[float] = None
     #: How many times a server runs an action again when the record changed
-    #: between reading and writing it, before answering 409 (ADR-024).
-    REMOTE_MODEL_ACTION_CONFLICT_RETRIES: int = 3
+    #: between reading and writing it, before answering 409 (ADR-024). Each
+    #: run waits a random, growing moment first (P-15).
+    REMOTE_MODEL_ACTION_CONFLICT_RETRIES: int = 20
+    #: Seconds a server keeps running again an action that keeps losing races
+    #: for one record, before answering 409; never past the request's
+    #: deadline (P-15).
+    REMOTE_MODEL_ACTION_CONFLICT_PATIENCE: float = 2.0
     #: Header carrying the remaining budget, in integer milliseconds.
     REMOTE_MODEL_DEADLINE_HEADER: str = 'X-Request-Deadline-Ms'
     #: Send the remaining budget to the callee. Turn it off for services that
@@ -203,7 +239,8 @@ class RemoteSettings:
 
     def sources(self) -> list[str]:
         """The label of every source a value came from, in the order read."""
-        return list(dict.fromkeys(self._origins.values()))
+        return list(dict.fromkeys(label for origin in self._origins.values()
+                                  for label in origin.split(MERGED)))
 
 
 #: Settings the library reads with a default given where they are read, so
@@ -255,8 +292,11 @@ def configure(*sources: "Source", from_env: bool = False,
     (``environ``, by default ``os.environ``) after them, and the keyword
     arguments win over everything -- the usual order of a file, the
     environment and the code. A setting is replaced whole: a
-    ``REMOTE_SERVICES`` from the environment replaces the file's, it is not
-    merged into it.
+    ``REMOTE_SERVICES`` from the environment, as JSON, replaces the file's.
+    One key of one destination is changed instead with
+    ``REMOTE_SERVICES__<NAME>__<KEY>`` (``REMOTE_SERVICES__CATALOGO__URL``),
+    which keeps the rest of that destination and the other destinations
+    (HALLAZGOS_PRODUCCION P-05).
 
     Every source is read, and every name and ``REMOTE_SERVICES`` section
     checked, before anything is set: a misspelt name in the environment
@@ -284,6 +324,29 @@ def configure(*sources: "Source", from_env: bool = False,
     if settings:
         chain.append(_Arguments(settings))
 
+    values, origins = read_sources(
+        chain, base_services=getattr(AGNOSTIC_SETTINGS, 'REMOTE_SERVICES', None),
+        base_origin=AGNOSTIC_SETTINGS.origin('REMOTE_SERVICES'))
+    for name, value in values.items():
+        setattr(AGNOSTIC_SETTINGS, name, value)
+    AGNOSTIC_SETTINGS._origins.update(origins)
+
+
+#: Joins the labels of the sources that shaped one setting, in an origin.
+MERGED = ' + '
+
+
+def read_sources(chain: t.Iterable[t.Any], base_services: t.Any = None,
+                 base_origin: t.Optional[str] = None
+                 ) -> tuple[dict[str, t.Any], dict[str, str]]:
+    """Read and check ``chain`` in order: ``({name: value}, {name: source label})``.
+
+    Later sources win, a setting at a time, except :class:`ServiceOverrides`,
+    which change keys of destinations already in ``REMOTE_SERVICES`` -- the
+    ones read so far, or else ``base_services``. Nothing is set: every name
+    and every section is checked first, so a mistake refuses to start
+    rather than leaving half a configuration in force.
+    """
     values: dict[str, t.Any] = {}
     origins: dict[str, str] = {}
     for source in chain:
@@ -298,8 +361,19 @@ def configure(*sources: "Source", from_env: bool = False,
                 check_setting_name(name)
             except ConfigurationError as error:
                 raise ConfigurationError(_from(label, error)) from None
+        found = dict(found)
+        overrides = found.get('REMOTE_SERVICES')
+        before_origin = origins.get('REMOTE_SERVICES', base_origin)
+        if isinstance(overrides, ServiceOverrides):
+            try:
+                found['REMOTE_SERVICES'] = overrides.apply_to(
+                    values.get('REMOTE_SERVICES', base_services))
+            except ConfigurationError as error:
+                raise ConfigurationError(_from(label, error)) from None
         values.update(found)
         origins.update(dict.fromkeys(found, label))
+        if isinstance(overrides, ServiceOverrides) and before_origin:
+            origins['REMOTE_SERVICES'] = f'{before_origin}{MERGED}{label}'
 
     services = values.get('REMOTE_SERVICES')
     if services is not None:
@@ -312,9 +386,78 @@ def configure(*sources: "Source", from_env: bool = False,
                     for p in service_section_problems(name, section)]
         if problems:
             raise ConfigurationError(_from(label, '; '.join(problems)))
-    for name, value in values.items():
-        setattr(AGNOSTIC_SETTINGS, name, value)
-    AGNOSTIC_SETTINGS._origins.update(origins)
+    return values, origins
+
+
+#: What a variable that changes one key of one destination starts with:
+#: ``REMOTE_SERVICES__CATALOGO__URL`` (P-05).
+SERVICE_OVERRIDE_PREFIX = 'REMOTE_SERVICES__'
+
+
+class ServiceOverrides(dict[str, dict[str, t.Any]]):
+    """``{destination as the variable names it: {key: value}}``, to merge, not replace.
+
+    A source returns one as its ``REMOTE_SERVICES`` to change keys of
+    destinations that are already there. The destination is matched without
+    regard to case, and with ``_`` for ``-``: ``REMOTE_SERVICES__ORDER_API__URL``
+    changes ``order-api``.
+    """
+
+    def apply_to(self, services: t.Any) -> dict[str, t.Any]:
+        """A copy of ``services`` with these keys changed."""
+        if services is not None and not isinstance(services, dict):
+            raise ConfigurationError(
+                f'REMOTE_SERVICES must be a dict of {{service name: settings}}, '
+                f'not {type(services).__name__}')
+        merged: dict[str, t.Any] = {
+            name: dict(section) if isinstance(section, dict) else section
+            for name, section in (services or {}).items()}
+        for written, keys in self.items():
+            matches = [name for name in merged if _env_form(name) == written]
+            if len(matches) != 1:
+                known = ', '.join(sorted(merged)) or 'none'
+                how = 'matches more than one' if matches else 'matches none'
+                raise ConfigurationError(
+                    f'{SERVICE_OVERRIDE_PREFIX}{written}__... changes a destination '
+                    f'already in REMOTE_SERVICES, and {written!r} {how} of them '
+                    f'(known: {known}). A new destination is declared whole: in the '
+                    f'file, or as REMOTE_SERVICES in JSON.')
+            section = merged[matches[0]]
+            if isinstance(section, dict):     # otherwise the section check says so
+                section.update(keys)
+        return merged
+
+
+def _env_form(name: str) -> str:
+    return name.upper().replace('-', '_')
+
+
+def service_overrides_from_env(environ: t.Optional[Mapping[str, str]] = None
+                               ) -> ServiceOverrides:
+    """Every ``REMOTE_SERVICES__<NAME>__<KEY>`` in the environment, parsed.
+
+    ``<KEY>`` is a key of a ``REMOTE_SERVICES`` section (``URL``,
+    ``SIGNING_KEY``, ``TIMEOUT``), read with the type of the setting it
+    stands for, as :func:`settings_from_env` reads that setting. A key no
+    section takes refuses to start: a misspelt ``SIGNING_KYE`` would leave
+    the destination signing with the old key.
+    """
+    import os
+    environ = os.environ if environ is None else environ
+    found = ServiceOverrides()
+    for variable in sorted(environ):
+        if not variable.startswith(SERVICE_OVERRIDE_PREFIX):
+            continue
+        destination, separator, key = variable[len(SERVICE_OVERRIDE_PREFIX):].partition('__')
+        key = key.lower()
+        if not destination or not separator or key not in SERVICE_KEYS:
+            raise ConfigurationError(
+                f'{variable} in the environment: a destination\'s key is changed with '
+                f'{SERVICE_OVERRIDE_PREFIX}<NAME>__<KEY>, and <KEY> is one of '
+                f'{", ".join(sorted(k.upper() for k in SERVICE_KEYS))}.')
+        found.setdefault(destination.upper(), {})[key] = _parse_env(
+            variable, setting_name(key), environ[variable])
+    return found
 
 
 def _from(label: str, error: t.Union[str, Exception]) -> str:
@@ -330,35 +473,38 @@ def settings_from_env(environ: t.Optional[Mapping[str, str]] = None) -> dict[str
     numbers; a value starting with ``{`` or ``[`` as JSON, which is how
     ``REMOTE_SERVICES`` and lists of hosts travel. Anything else is text.
     """
-    import json
     import os
     environ = os.environ if environ is None else environ
     found: dict[str, t.Any] = {}
     for name in sorted(known_settings()):
-        if name not in environ:
-            continue
-        text = environ[name].strip()
-        # The declared type, not the default's: several default to None.
-        kind = _declared_type(name)
-        try:
-            if text[:1] in ('{', '['):
-                found[name] = json.loads(text)
-            elif text.lower() in ('none', 'null'):
-                found[name] = None
-            elif kind is bool:
-                lowered = text.lower()
-                if lowered not in ('true', 'false', '1', '0', 'yes', 'no'):
-                    raise ValueError(f'not a boolean: {text!r}')
-                found[name] = lowered in ('true', '1', 'yes')
-            elif kind is int:
-                found[name] = int(text)
-            elif kind is float:
-                found[name] = float(text)
-            else:
-                found[name] = text
-        except ValueError as error:
-            raise ConfigurationError(f'{name} in the environment: {error}') from None
+        if name in environ:
+            found[name] = _parse_env(name, name, environ[name])
     return found
+
+
+def _parse_env(variable: str, name: str, raw: str) -> t.Any:
+    """The text of ``variable``, read with the declared type of setting ``name``."""
+    import json
+    text = raw.strip()
+    # The declared type, not the default's: several default to None.
+    kind = _declared_type(name)
+    try:
+        if text[:1] in ('{', '['):
+            return json.loads(text)
+        if text.lower() in ('none', 'null'):
+            return None
+        if kind is bool:
+            lowered = text.lower()
+            if lowered not in ('true', 'false', '1', '0', 'yes', 'no'):
+                raise ValueError(f'not a boolean: {text!r}')
+            return lowered in ('true', '1', 'yes')
+        if kind is int:
+            return int(text)
+        if kind is float:
+            return float(text)
+        return text
+    except ValueError as error:
+        raise ConfigurationError(f'{variable} in the environment: {error}') from None
 
 
 def _declared_type(name: str) -> t.Any:
@@ -374,6 +520,10 @@ def _declared_type(name: str) -> t.Any:
         others = [argument for argument in t.get_args(kind) if argument is not type(None)]
         if len(others) == 1:
             return others[0]
+        if bool in others:
+            # `true` is a boolean, and a list arrives as JSON: read as text,
+            # `false` would be a caller named "false".
+            return bool
     return kind
 
 
@@ -425,9 +575,11 @@ class _Arguments(Source):
 class EnvironmentSource(Source):
     """Every setting present in the environment, under its own name.
 
-    Parsed as :func:`settings_from_env` describes. A misspelt variable cannot
-    be caught -- the environment holds everything else too -- so ``remote
-    doctor --env`` is how to see what was read.
+    Parsed as :func:`settings_from_env` describes, and with each
+    ``REMOTE_SERVICES__<NAME>__<KEY>`` changing one key of a destination
+    already configured (:func:`service_overrides_from_env`). A misspelt
+    setting name cannot be caught -- the environment holds everything else
+    too -- so ``remote doctor --env`` is how to see what was read.
     """
 
     label = 'environment'
@@ -436,7 +588,14 @@ class EnvironmentSource(Source):
         self.environ = environ
 
     def read(self) -> dict[str, t.Any]:
-        return settings_from_env(self.environ)
+        found = settings_from_env(self.environ)
+        overrides = service_overrides_from_env(self.environ)
+        if overrides:
+            # A whole REMOTE_SERVICES in the same environment is the base the
+            # per-destination variables change; otherwise what was read before.
+            found['REMOTE_SERVICES'] = (overrides.apply_to(found['REMOTE_SERVICES'])
+                                        if 'REMOTE_SERVICES' in found else overrides)
+        return found
 
 
 class MappingSource(Source):
@@ -534,6 +693,7 @@ SECRET_SETTINGS = (
     'REMOTE_MODEL_BASIC_PASSWORD',
     'REMOTE_MODEL_JWT_SECRET_KEY',
     'REMOTE_MODEL_OAUTH_CLIENT_SECRET',
+    'REMOTE_MODEL_IDEMPOTENCY_SECRET',
 )
 
 #: Keys of REMOTE_MODEL_AUTH_CONFIG that are credentials, not options.
@@ -551,7 +711,11 @@ def _references(name: str, value: t.Any, where: str) -> t.Any:
     pointer to a variable.
     """
     if name == 'REMOTE_MODEL_SIGNING_KEYS' and isinstance(value, dict):
-        return {key: _secret(item, f"{where}['{key}']") for key, item in value.items()}
+        # A key being rotated is a list of secrets, each its own reference.
+        return {key: ([_secret(one, f"{where}['{key}'][{index}]")
+                       for index, one in enumerate(item)]
+                      if isinstance(item, list) else _secret(item, f"{where}['{key}']"))
+                for key, item in value.items()}
     if name in SECRET_SETTINGS or name == 'REMOTE_MODEL_REDIS_URL':
         return _secret(value, where)
     if name == 'REMOTE_MODEL_AUTH_CONFIG' and isinstance(value, dict):

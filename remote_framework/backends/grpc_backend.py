@@ -212,7 +212,7 @@ class GrpcTransport:
         if signer is not None:
             # POST and the method's path, as the door verifies: the verb the
             # policy used is about retrying, not about what was called.
-            headers.update(signer.headers_for('POST', path, body))
+            headers.update(signer.headers_for('POST', path, body, headers))
         return tuple((str(k).lower(), str(v)) for k, v in headers.items()
                      if str(k).lower() not in ('content-type', 'user-agent', 'host'))
 
@@ -309,11 +309,19 @@ def _never_connected(error: grpc.RpcError) -> bool:
 
 def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     code = error.code()
+    trailing = dict(error.trailing_metadata() or ())
+    if trailing.get('x-remote-dependency') == 'failed':
+        # The service answered: a dependency of its own failed (P-19). An
+        # answer, like the HTTP 503 with the same mark, not a broken channel.
+        status = {grpc.StatusCode.UNAVAILABLE: 503, grpc.StatusCode.DEADLINE_EXCEEDED: 504}.get(
+            code, STATUS_FOR_CODE.get(code, 502))
+        return GrpcResponse(status,
+                            json.dumps({'detail': error.details() or code.name}).encode(),
+                            {'X-Remote-Dependency': 'failed'}, url)
     if code == grpc.StatusCode.UNAVAILABLE:
         raise TransportError(error)
     if code == grpc.StatusCode.DEADLINE_EXCEEDED:
         raise TransportTimeout(error)
-    trailing = dict(error.trailing_metadata() or ())
     detail = error.details() or code.name
     body = trailing.get(ERRORS_METADATA)
     if body is None:
@@ -575,7 +583,7 @@ class GrpcBackend(HttpBackend):
         wire = {p.name: to_wire(p, params[p.name]) for p in action.params if p.name in params}
         return self.protobuf.to_message(
             f'{"".join(x[:1].upper() + x[1:] for x in action.name.split("_"))}'
-            f'{r.name}Request', dict(wire, pk=remote_id))
+            f'{r.name}Request', wire if action.on_collection else dict(wire, pk=remote_id))
 
     def _acted(self, model: type[Any], action: ActionSpec, message: Any) -> Any:
         if action.returns == 'nothing':

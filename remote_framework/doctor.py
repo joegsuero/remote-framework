@@ -196,6 +196,34 @@ class Audit:
         return urlparse(self.base_url) if self.base_url else None
 
     @property
+    def services(self) -> dict[str, Any]:
+        """``REMOTE_SERVICES``, when it is a dict of sections; empty otherwise."""
+        services = self.value('REMOTE_SERVICES') or {}
+        return services if isinstance(services, dict) else {}
+
+    @property
+    def answers_only(self) -> bool:
+        """Whether this configuration names no destination and verifies callers.
+
+        A service that only answers (catalog, say) has signing keys for who
+        may call it and nothing to call: a missing base URL is its shape, not
+        a mistake.
+        """
+        return (not self.base_url and not self.services
+                and bool(self.value('REMOTE_MODEL_SIGNING_KEYS')))
+
+    @property
+    def calls_out(self) -> bool:
+        """Whether the outbound checks apply to *these* settings (P-07).
+
+        Not when the destinations are all in ``REMOTE_SERVICES``: each is
+        audited on its own section, and the globals alone describe no call.
+        Not when the service only answers. A configuration with neither still
+        does, so a forgotten base URL is still caught.
+        """
+        return bool(self.base_url) or not (self.services or self.answers_only)
+
+    @property
     def auth_method(self) -> str:
         return self.value('REMOTE_MODEL_AUTH_METHOD', 'none') or 'none'
 
@@ -266,8 +294,13 @@ class Audit:
         for name in SECRET_SETTINGS:
             raw = self.value(name)
             if isinstance(raw, dict):
-                found.extend((f"{name}['{key}']", item)
-                             for key, item in raw.items() if item)
+                for key, item in raw.items():
+                    # A key being rotated is a list: each secret is checked.
+                    if isinstance(item, (list, tuple)):
+                        found.extend((f"{name}['{key}'][{index}]", one)
+                                     for index, one in enumerate(item) if one)
+                    elif item:
+                        found.append((f"{name}['{key}']", item))
             elif raw:
                 found.append((name, raw))
         config = self.value('REMOTE_MODEL_AUTH_CONFIG') or {}
@@ -305,6 +338,23 @@ class Audit:
                 return handle.read(limit)
         except OSError:
             return None
+
+
+# --- WHAT WAS READ -----------------------------------------------------------
+
+@check
+def nothing_was_read(audit: Audit) -> Iterator[Finding]:
+    """Audit the defaults, and every finding below is about a service nobody runs (P-07)."""
+    if audit.django is not None or audit.sources():
+        return
+    yield Finding(
+        WARNING, 'config.nothing-read',
+        "No settings were read: this audits the library's defaults.",
+        'There is no Django settings module and no source was given, so the '
+        'findings below are not about the configuration your service starts '
+        'with.',
+        'Pass what its startup reads: --config remote.toml, --env, or --app '
+        'package.module (or --settings for Django).')
 
 
 # --- PROFILE AND DESTINATION ------------------------------------------------
@@ -356,7 +406,16 @@ def profile_left_at_the_default(audit: Audit) -> Iterator[Finding]:
 
 @check
 def base_url_is_set(audit: Audit) -> Iterator[Finding]:
-    if audit.base_url:
+    if audit.base_url or audit.services:
+        # Each REMOTE_SERVICES section carries its own URL, checked on it.
+        return
+    if audit.answers_only:
+        yield Finding(
+            NOTE, 'base-url.none',
+            'No destination is configured: this service only answers.',
+            'It verifies who calls it and names no service to call, so the '
+            'outbound checks were skipped.',
+            'If it does call another service, add it to REMOTE_SERVICES.')
         return
     yield Finding(
         CRITICAL, 'base-url.missing',
@@ -377,24 +436,25 @@ def base_url_is_well_formed(audit: Audit) -> Iterator[Finding]:
             'Without a scheme and a host there is nothing to validate and '
             'nothing to connect to.',
             'Give the full origin: https://catalog.internal/api/v1')
-    elif parsed.scheme not in ('http', 'https'):
+    elif parsed.scheme not in ('http', 'https', 'grpc', 'grpcs'):
         yield Finding(
             CRITICAL, 'base-url.scheme',
             f"REMOTE_MODEL_BASE_URL uses the '{parsed.scheme}' scheme.",
-            'Only http and https reach the transport this library speaks.')
+            'Only http, https, grpc and grpcs reach a transport this library '
+            'speaks.')
 
 
 @check
 def base_url_requires_https(audit: Audit) -> Iterator[Finding]:
     parsed = audit.parsed_url
-    if parsed is None or parsed.scheme != 'http' or not audit.requires_https:
+    if parsed is None or parsed.scheme not in ('http', 'grpc') or not audit.requires_https:
         return
     yield Finding(
         CRITICAL, 'base-url.plain-http',
         f"The base URL is plain HTTP and the '{audit.profile_name}' profile "
         f'requires HTTPS.',
         'Every request is refused before it leaves the process.',
-        "Use https://, or the 'internal' profile if a service mesh already "
+        "Use https:// (grpcs://), or the 'internal' profile if a service mesh already "
         'encrypts this hop.')
 
 
@@ -487,6 +547,8 @@ def base_url_resolves(audit: Audit) -> Iterator[Finding]:
 
 @check
 def allowed_hosts_is_open(audit: Audit) -> Iterator[Finding]:
+    if not audit.calls_out:
+        return
     if audit.value('REMOTE_MODEL_ALLOWED_HOSTS') or audit.profile_name == 'dev':
         return
     yield Finding(
@@ -533,6 +595,8 @@ def session_auth_was_removed(audit: Audit) -> Iterator[Finding]:
 
 @check
 def profile_requires_an_identity(audit: Audit) -> Iterator[Finding]:
+    if not audit.calls_out:
+        return
     profile = audit.profile
     if profile is None or not profile.require_identity:
         return
@@ -554,6 +618,8 @@ def profile_requires_an_identity(audit: Audit) -> Iterator[Finding]:
 
 @check
 def requests_carry_no_identity(audit: Audit) -> Iterator[Finding]:
+    if not audit.calls_out:
+        return
     if audit.profile_name != 'public' or audit.auth_method != 'none':
         return
     if audit.client_cert or audit.value('REMOTE_MODEL_SIGNING_KEY'):
@@ -566,7 +632,9 @@ def requests_carry_no_identity(audit: Audit) -> Iterator[Finding]:
 
 @check
 def identity_headers_are_trusted(audit: Audit) -> Iterator[Finding]:
-    if not audit.value('REMOTE_MODEL_TRUST_IDENTITY_HEADERS'):
+    trust = audit.value('REMOTE_MODEL_TRUST_IDENTITY_HEADERS')
+    if not trust or isinstance(trust, (str, list, tuple, set, frozenset)):
+        # Off, or believed from named callers only, for what they signed.
         return
     user_header = audit.value('REMOTE_MODEL_USER_HEADER', 'X-User-Id')
     yield Finding(
@@ -576,8 +644,9 @@ def identity_headers_are_trusted(audit: Audit) -> Iterator[Finding]:
         f'and be believed. That is an impersonation primitive. It is only '
         f'safe behind a gateway or mesh guaranteed to strip the header and '
         f're-set it from an authenticated identity.',
-        'Turn it off unless something in front always overwrites these '
-        'headers.')
+        'Name the callers that may set them instead '
+        "(`REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ['gateway']`), or turn it "
+        'off unless something in front always overwrites these headers.')
 
 
 # --- TLS --------------------------------------------------------------------
@@ -1070,6 +1139,37 @@ def idempotency_store_imports(audit: Audit) -> Iterator[Finding]:
             'write twice behind several workers.')
 
 
+@check
+def idempotency_fingerprint_is_keyed(audit: Audit) -> Iterator[Finding]:
+    if not audit.value('REMOTE_MODEL_IDEMPOTENCY_STORE'):
+        return
+    secret = audit.local_secret(audit.value('REMOTE_MODEL_IDEMPOTENCY_SECRET'))
+    if audit.value('REMOTE_MODEL_IDEMPOTENCY_SECRET') and not secret:
+        return   # a reference not read offline: nothing to judge
+    if not secret:
+        yield Finding(
+            NOTE, 'idempotency.unkeyed',
+            'Answers are kept in a shared store, and REMOTE_MODEL_IDEMPOTENCY_SECRET '
+            'is not set.',
+            'What ties each Idempotency-Key to its body is a plain SHA-256 of the '
+            'body, which anyone who reads the store can test guesses against. A '
+            'request that carries a write-only field, such as a password, is '
+            'therefore not remembered at all, and its repeat runs again (ADR-039).',
+            'Set REMOTE_MODEL_IDEMPOTENCY_SECRET, the same on every worker, e.g. '
+            'EnvSecret("IDEMPOTENCY_SECRET"): python -c "import secrets; '
+            'print(secrets.token_urlsafe(32))"')
+    elif secret.strip().lower() in PLACEHOLDER_SECRETS \
+            or len(secret) < MIN_SECRET_LENGTH:
+        yield Finding(
+            WARNING, 'idempotency.weak-secret',
+            'REMOTE_MODEL_IDEMPOTENCY_SECRET is a placeholder or shorter than '
+            f'{MIN_SECRET_LENGTH} characters.',
+            'It keys the fingerprints kept beside every answer: a guessable key '
+            'leaves them as open to a dictionary attack as no key at all.',
+            'Generate one: python -c "import secrets; '
+            'print(secrets.token_urlsafe(32))"')
+
+
 #: The stores that need REMOTE_MODEL_REDIS_URL and the redis package.
 REDIS_STORES = ('remote_framework.redis.RedisNonceStore',
                 'remote_framework.redis.RedisIdempotencyStore')
@@ -1293,6 +1393,8 @@ def worst_case_latency(audit: Audit) -> Iterator[Finding]:
     product. A worker blocked for two minutes on one call is how a slow
     dependency becomes an outage in a service that is itself healthy.
     """
+    if not audit.calls_out:
+        return
     timeout = _number(audit.value('REMOTE_MODEL_TIMEOUT', 30), None)
     retries = _number(audit.value('REMOTE_MODEL_MAX_RETRIES', 3), None)
     backoff = _number(audit.value('REMOTE_MODEL_RETRY_BACKOFF', 0.5), None)
@@ -1383,6 +1485,8 @@ def address_pinning_is_off(audit: Audit) -> Iterator[Finding]:
 
 @check
 def a_proxy_is_configured(audit: Audit) -> Iterator[Finding]:
+    if not audit.calls_out:
+        return
     proxies = sorted(name for name in ('HTTPS_PROXY', 'https_proxy',
                                        'HTTP_PROXY', 'http_proxy')
                      if os.environ.get(name))
@@ -1599,7 +1703,9 @@ def _service_findings(audit: Audit, global_findings: Iterable[Finding], online: 
     seen = {(finding.code, finding.summary) for finding in global_findings}
     selected = [func for func in (CHECKS if checks is None else checks)
                 if func not in SERVICE_CHECKS]
-    findings: list[Finding] = []
+    # The same finding for several services is said once, naming them all:
+    # four copies of one proxy note bury the one finding that differs.
+    grouped: dict[tuple[str, str, str, str, str], list[str]] = {}
     for name, section in services.items():
         if service_section_problems(name, section):
             continue  # already reported by services_are_well_formed
@@ -1609,10 +1715,11 @@ def _service_findings(audit: Audit, global_findings: Iterable[Finding], online: 
         for finding in _run_checks(service_audit, selected):
             if (finding.code, finding.summary) in seen:
                 continue
-            findings.append(Finding(finding.level, finding.code,
-                                    f'[{name}] {finding.summary}',
-                                    finding.detail, finding.fix))
-    return findings
+            key = (finding.level, finding.code, finding.summary, finding.detail,
+                   finding.fix)
+            grouped.setdefault(key, []).append(name)
+    return [Finding(level, code, f"[{', '.join(names)}] {summary}", detail, fix)
+            for (level, code, summary, detail, fix), names in grouped.items()]
 
 
 # --- RUNNING ----------------------------------------------------------------

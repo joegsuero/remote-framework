@@ -18,6 +18,146 @@ what they are.
 
 ### Fixed
 
+- **Deferred work no longer inherits a spent deadline** (P-11, ADR-044).
+  `capture(deadline=False)` leaves the request's deadline behind and
+  `capture(deadline=300)` gives the task a budget of its own; `capture()`
+  still carries what is left, for work the request waits on.
+- **An outbox needs no store subclass** (P-09, ADR-044). A hook or an action
+  calls `with_the_write(step)`, and `SQLAlchemyStore`, `DjangoStore` and
+  `MemoryStore` run `step(record, connection)` inside their own transaction:
+  if it fails, the record is not written either. A store of your own opts in
+  with `runs_steps_with_the_write` and `handler.take_steps()`; one that does
+  not refuses the write instead of storing the record without its event.
+- **A hook knows the record it wrote and the request it serves** (P-06,
+  ADR-044). `record = yield values` gives a generator hook the record as
+  stored, with its id, and `request_key(step)` is the same on every repeat of
+  a request with one `Idempotency-Key` and caller: the key for a step that is
+  kept, and a name for the order before it has an id.
+- **A verb of the whole resource has a place in the contract** (P-23, ADR-043).
+  `@action(on="collection")` is served at `POST /v1/<resource>s/<name>/`, with
+  no key, and answers a `Message` or nothing: a quote for a cart no longer has
+  to be declared on a made-up record. Every door, gRPC, the client
+  (`orders.Order.quote(lines=...)`), `RemoteModel` and the Django model (as a
+  class method), the OpenAPI document and `contract diff` know it; moving an
+  action between the record and the collection is a breaking change.
+- **A list can say how many items it holds** (P-22, ADR-043).
+  `Field(min_items=1, max_items=50)` on a list field or parameter refuses an
+  order with no lines in the contract, not in a hook; the handler, the check
+  of an answer, the client, OpenAPI (`minItems`/`maxItems`), Pydantic and
+  `contract diff` judge it alike.
+- **A signing key can rotate with no window of 401s** (P-20, ADR-043). A key id
+  in `REMOTE_MODEL_SIGNING_KEYS` may hold a list of secrets, every one a
+  reference of its own; a request signed with any of them is accepted, and
+  every one is compared, in constant time.
+- **One destination's URL can come from the environment without repeating
+  the rest** (P-05, ADR-042). `REMOTE_SERVICES__<NAME>__<KEY>`
+  (`REMOTE_SERVICES__CATALOG__URL=https://...`) changes one key of a
+  destination already configured and keeps its credentials, its timeouts and
+  the other destinations; before, `REMOTE_SERVICES` from the environment
+  replaced the file's whole. An unknown destination or key refuses to start.
+  `REMOTE_MODEL_TIMEOUT` is now a float, so `1.5` in the environment is read.
+- **Django services read the same `remote.toml`** (P-04, ADR-042).
+  `remote_framework.django.load_settings("remote.toml", globals(),
+  from_env=True)` in `settings.py` loads the files and the environment, checked
+  as `configure()` checks them, where `configure()` refuses.
+- **An undo a hook could not run is no longer lost** (P-13, ADR-041). A
+  serving hook records how to undo a step with `undo_later(name, **args)`
+  before taking it, in the journal `REMOTE_MODEL_UNDO_JOURNAL`
+  (`remote_framework.redis.RedisUndoJournal` to share it). When the write is
+  committed the records are forgotten; when it fails, every recorded undo runs,
+  last first, under `compensating()`. One that fails, or one a dead process
+  never ran, is run by the new `remote reconcile` after
+  `REMOTE_MODEL_UNDO_AFTER` seconds (300), once the step's `still_needed`
+  says the write did not hold. Undos register with `@undo_step(name,
+  still_needed=...)`; arguments are JSON, never pickle.
+- **A dependency that fails no longer opens the caller's circuit to a
+  healthy service** (P-19, ADR-040). A 5xx caused by a service this one calls,
+  or by a shared store that is down, carries `X-Remote-Dependency: failed`
+  (`x-remote-dependency` trailing metadata over gRPC) at every door, and a
+  client that sees it gives the breaker's slot back instead of counting a
+  failure. With Redis down, the gateway stopped cutting the reads that never
+  touched it.
+- **FastAPI's 422 is read by field** (P-16, ADR-040):
+  `RemoteValidationError.error_dict` is `{field: [message]}`, not one error
+  with no field. `install_error_handlers` keeps the 422, nests errors once,
+  and answers in the service's own words, with the other service's text in
+  the log, as the doors already did.
+- **`from remote_framework import client` can be called** (P-17, ADR-040):
+  `client(Catalog)` used to fail with "module object is not callable".
+- **`REMOTE_MODEL_REDIS_PREFIX`** (P-21, ADR-040) puts the Redis stores' keys
+  under a prefix of the deployment's choosing, so staging and production can
+  share a Redis without sharing nonces and kept answers. The default keeps
+  the keys as they were.
+- **`remote contract lock` records which actions are idempotent** (P-25,
+  ADR-040). `--check` fails when one stops being idempotent, and writing the
+  lock refuses it within a version: a client retries such an action after a
+  network failure and would now act twice.
+- **The guide documents `DependencyFailed`** and the statuses another
+  service's failure is answered with (P-24).
+- **A retry of a keyed write that times out no longer leaves the work done
+  and the caller with an error** (HALLAZGOS_PRODUCCION P-10, ADR-037). A repeat
+  that reached the server while the first request was still running was
+  answered `409` (`KeyInUse`), which the client did not retry: the first
+  request went on to authorize a charge for an order the user never saw. The
+  server now waits for the first request's answer, up to the repeat's own
+  deadline and `REMOTE_MODEL_IDEMPOTENCY_WAIT` (10 s), and answers with it; if
+  the first fails meanwhile, the repeat runs. A `409` that remains carries
+  `Retry-After: 1` at every HTTP door, and the client asks again after it,
+  within `REMOTE_MODEL_MAX_RETRIES` and the deadline. A `409` without
+  `Retry-After` is a conflict and is still not retried.
+- **A stopped service is a 503, not a 500** (P-08, ADR-038). Under the
+  `internal` profile a name that did not resolve raised `SecurityError`: not
+  retried, not counted by the breaker, a 500 upstream. It is now
+  `UnresolvableHost`, a `RemoteConnectionError` retried for any method (nothing
+  was sent), counted by the breaker, and a 503 from a door. A name that
+  resolves to a forbidden address is still a `SecurityError`.
+- **Undoing a failed write gets time of its own** (P-26, ADR-038). The code
+  after a generator hook's `yield` ran under the request's deadline, which a
+  timeout had already spent, so its calls were cut before being sent and the
+  reservation stayed held. It now runs under `REMOTE_MODEL_COMPENSATION_GRACE`
+  (5 s); `remote_framework.compensating()` gives the same budget elsewhere.
+- **Every door opens a server span** (P-01, ADR-038): contract doors, the
+  Django, ASGI and WSGI middlewares and gRPC, named by route template, with
+  the status, an error only for a 5xx. Services that only answer now show up
+  in a trace.
+- **The end user survives the first hop** (P-14, ADR-038).
+  `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` takes a list of callers: their
+  identity headers are believed, and the user they name becomes the
+  request's `user_id`, only when their signature covers them. The signer adds
+  `X-Signature-Identity`, an HMAC bound to the nonce that verifiers on older
+  versions ignore. `True` behaves as before.
+- **A secret sent to a service no longer comes back** (P-02, ADR-039).
+  `Field(write_only=True)` is accepted on create and as an action's parameter
+  and is in no answer: OpenAPI marks it `writeOnly` and leaves it out of the
+  record's `required`, the protobuf record and the Pydantic read model leave
+  it out, and `contract_diff` calls becoming write-only breaking. It cannot be
+  a primary key, read-only, filtered, searched, ordered or inside a `Message`.
+- **The idempotency fingerprint is keyed** (P-03, ADR-039). With
+  `REMOTE_MODEL_IDEMPOTENCY_SECRET` it is an HMAC-SHA256 of the body. Without
+  it, a body carrying a write-only value is served without being remembered,
+  with a warning in the log, so no unsalted hash of a password reaches Redis.
+  `remote doctor` notes a missing secret and warns about a weak one.
+- **`remote doctor` judges each service by its role** (P-07). A service that
+  only answers needs no `REMOTE_MODEL_BASE_URL`, outbound checks run only when
+  it calls out, `grpc://` and `grpcs://` are accepted, identical findings are
+  grouped, and reading no configuration at all is a warning.
+- **A hot row waits instead of failing** (P-15, ADR-039). An action that meets
+  an optimistic conflict waits a random, growing pause (5 ms doubling to
+  200 ms) before trying again, up to `REMOTE_MODEL_ACTION_CONFLICT_RETRIES`
+  (now 20, was 3) and `REMOTE_MODEL_ACTION_CONFLICT_PATIENCE` (2 s), never past
+  the request's deadline. 20 concurrent orders on one product went from 16
+  conflicts to none.
+- **Another service's error is answered in the framework's own words** (P-18,
+  ADR-039). A downstream conflict or validation error no longer carries
+  internal service names to the caller; the chain is logged with the
+  correlation id. Field errors still pass through.
+- **A repeat of a write that failed and was compensated no longer confirms it
+  with nothing behind it** (P-12, ADR-037). The guide showed a hook reserving
+  with a key derived from the order; when the charge failed and the hook
+  released the reservation, the repeat got the released reservation's answer
+  and the order was confirmed without stock. `remote_framework.attempt_key(step)`
+  gives a step a key that is the same within one run of the write and new on
+  the next, and the guide says which steps take it.
 - **The five defects mypy found while the type hints went in** (ADR-034),
   each with a regression test:
   - `BaseBackend.count()` returned 2 for any query: it took the `len()` of
