@@ -124,8 +124,68 @@ the real one, without touching the code under test:
 | Flask | `with remote.override(Catalog, catalog.backend(versioned=False)):`, where `remote` is the app's `RemoteFramework` |
 | Django | `with fake(Catalog):` attaches to every `RemoteModel` of the service |
 
-A store you write yourself should pass `tests/conformance/` from the
-library's repository, which every built-in server, store and fake passes.
+## Certifying a store or an adapter
+
+Every store, door and fake the library ships answers the generated client the
+same way, and `remote_framework.conformance` is the exam that checks it. A
+store you write yourself (over Tortoise, Peewee, Mongo…) or an adapter for a
+framework the library does not cover (Litestar, Quart…) can sit the same exam:
+inherit one class, write one method, and pytest collects the whole battery.
+Install pytest next to the library; the module asks for it by name if it is
+missing.
+
+A store builds itself for the exam's resource and rows:
+
+```python
+from remote_framework.conformance import StoreConformance
+
+from mystore import MongoStore
+
+
+class TestMongoStore(StoreConformance):
+    def make_store(self, resource, rows):
+        return MongoStore(resource, collection=fresh_collection(), seed=rows)
+```
+
+An adapter builds its app around the exam's service, stores and actions, and
+says how it is called:
+
+```python
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from remote_framework.asgi import asgi_app
+from remote_framework.conformance import AdapterConformance
+
+
+class TestStarletteMount(AdapterConformance):
+    interface = "asgi"          # or "wsgi"
+    prefix = "/api"             # a path the app routes itself; `mount` is a root_path
+
+    def make_app(self, service, stores, actions):
+        door = asgi_app(service, stores, anonymous=True, actions=actions)
+        return Starlette(routes=[Mount("/api", app=door)])
+```
+
+The exam runs the real generated client against your piece, in the same
+process: no server, no sockets. Its contract (`Catalogo.Producto`, with a
+nested message, two actions on a record and one on the collection) and its
+five rows are fixed, and every answer it expects is written out by hand, so a
+piece passes by answering like the library, not by agreeing with another piece.
+
+| Hook | Class | What it does |
+|:--|:--|:--|
+| `make_store(resource, rows)` | both | The store under test, holding `rows`. An adapter defaults to `MemoryStore` |
+| `make_concurrent_store(resource, rows)` | store | A store thirty threads can use at once; without it that test is skipped |
+| `durable_messages = False` | store | Skips the test of a message stored before one of its fields existed |
+| `make_app(service, stores, actions)` | adapter | The app under test, serving without authentication |
+| `interface`, `mount`, `prefix` | adapter | How the app is called and where the contract's paths start |
+| `calls(app)` | adapter | Replace it for an app that is neither ASGI nor WSGI |
+
+A test you need to skip is a method: override it in your class with a
+`pytest.skip("why")`. The battery is experimental, and a new test in a later
+version can fail a piece that passes today; the changelog says when one is
+added. The library's own pieces run on the same classes, in
+`tests/conformance/test_servers.py` of its repository.
 
 ## `mock_remote_model` is on its way out
 

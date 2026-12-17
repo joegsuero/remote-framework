@@ -54,6 +54,12 @@ CORE = {
     'remote_framework.codec',
     'remote_framework.concurrency',
     'remote_framework.config',
+    # The public conformance suite (ADR-036): a third party certifies a
+    # FastAPI or Litestar adapter with it, in a project with no Django.
+    'remote_framework.conformance',
+    'remote_framework.conformance._catalog',
+    'remote_framework.conformance._suite',
+    'remote_framework.conformance._wire',
     'remote_framework.context',
     'remote_framework.contract',
     'remote_framework.contract_diff',

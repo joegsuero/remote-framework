@@ -671,6 +671,17 @@ what they are.
 
 ### Added
 
+- **A public conformance suite, `remote_framework.conformance`** (ADR-036,
+  accepted). The exam every built-in store, door and fake passes now ships in
+  the wheel, so a store written over another database or an adapter for
+  another framework can sit it: inherit `StoreConformance` and write
+  `make_store(resource, rows)`, or inherit `AdapterConformance` and write
+  `make_app(service, stores, actions)`, and pytest collects the whole battery.
+  The real generated client calls the piece in the same process, through an
+  ASGI scope or a WSGI environ, against a fixed contract and answers written
+  out by hand. pytest is not a dependency: the module asks for it by name.
+  The repository's own suite now runs on these classes, and gains a Flask
+  row. Experimental: a later version can add a test a piece does not pass.
 - **Type hints across the package, checked by mypy** (ADR-034). Every
   function and method of `remote_framework` is annotated, and the wheel ships
   `py.typed`, so mypy and pyright read the types of the installed package: a
