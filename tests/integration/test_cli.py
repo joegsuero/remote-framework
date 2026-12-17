@@ -812,3 +812,64 @@ class TestContractLock:
         text = capsys.readouterr().out
         assert 'package catalogo.v1;' in text
         assert 'rpc ListProducto(ListProductoRequest) returns (ProductoPage);' in text
+
+
+class TestReconcile:
+    """``remote reconcile``: the undos failed writes left recorded (P-13, ADR-041)."""
+
+    STEPS = textwrap.dedent('''
+        from remote_framework.saga import undo_step
+
+        RELEASED = []
+        DOWN = []
+
+        @undo_step('release', still_needed=lambda order, **_: order != 'committed')
+        def release(order):
+            if DOWN:
+                raise ConnectionError('down')
+            RELEASED.append(order)
+    ''')
+
+    @pytest.fixture
+    def steps(self, tmp_path, monkeypatch):
+        from remote_framework import saga
+        name = f'undo_steps_{id(self)}'
+        (tmp_path / f'{name}.py').write_text(self.STEPS, encoding='utf-8')
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.syspath_prepend(str(tmp_path))
+        saga._JOURNALS.clear()
+        journal = saga.journal()
+        for entry, order in (('a', 'lost'), ('b', 'committed')):
+            journal.add(entry, {'step': 'release', 'arguments': {'order': order},
+                                'recorded': 0, 'tries': 0})
+        yield name, journal
+        saga._JOURNALS.clear()
+        saga._STEPS.clear()
+        sys.modules.pop(name, None)
+
+    def test_it_runs_what_is_still_needed_and_forgets_the_rest(self, steps, capsys):
+        name, journal = steps
+        code = main(['reconcile', '--import', name, '--older-than', '0', '--json'])
+
+        assert code == 0
+        assert json.loads(capsys.readouterr().out) == {
+            'undone': 1, 'not_needed': 1, 'failed': 0, 'waiting': 0}
+        assert sys.modules[name].RELEASED == ['lost'] and journal.pending() == {}
+
+    def test_an_undo_that_fails_exits_one_and_stays_recorded(self, steps, capsys):
+        name, journal = steps
+        importlib.import_module(name).DOWN.append(True)
+
+        assert main(['reconcile', '--import', name, '--older-than', '0']) == 1
+        assert 'failed: 1' in capsys.readouterr().out
+        assert list(journal.pending()) == ['a']
+
+    def test_a_dry_run_runs_nothing(self, steps, capsys):
+        name, journal = steps
+        assert main(['reconcile', '--import', name, '--older-than', '0', '--dry-run']) == 0
+        assert 'waiting: 2' in capsys.readouterr().out
+        assert len(journal.pending()) == 2
+
+    def test_a_module_that_does_not_import_is_a_usage_error(self, steps, capsys):
+        assert main(['reconcile', '--import', 'no_such_module_here']) == 2
+        assert 'no_such_module_here' in capsys.readouterr().err

@@ -192,6 +192,29 @@ configured: `remote_framework.signing.DjangoCacheNonceStore` and
 `remote_framework.idempotency.DjangoCacheIdempotencyStore`, named in the same
 two settings. Never over `LocMemCache`, which is per process too.
 
+## Undos left behind
+
+A serving hook that records its undos with `undo_later`
+([Undos that outlive the process](serving.md#undos-that-outlive-the-process))
+needs a journal every process writes to and a job that runs what is left:
+
+```python
+REMOTE_MODEL_UNDO_JOURNAL = "remote_framework.redis.RedisUndoJournal"   # <prefix>:undo
+REMOTE_MODEL_UNDO_AFTER = 300     # seconds a record waits before reconcile runs it
+```
+
+```bash
+# every few minutes, from cron or a Kubernetes CronJob, with the service's settings
+remote reconcile --import orders.undo_steps --settings orders.settings
+remote reconcile --import orders.undo_steps --config remote.toml --env --json
+```
+
+`--import` names the modules whose `@undo_step` functions it runs (repeat
+it). It prints how many were undone, not needed, failed and still waiting,
+and exits 1 when an undo failed, so an alert can watch it. `--dry-run` counts
+and runs nothing. A Redis that does not answer refuses the request before its
+first step, as the other shared stores do.
+
 ## Resilience
 
 | Setting | Default | Production advice |

@@ -44,6 +44,8 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_IDEMPOTENCY_WAIT` | `10.0` | Seconds a repeat of a write waits for the request still running under its ``Idempotency-Key``, never past its own deadline, before answering 409 with ``Retry-After`` (ADR-037). 0 answers at once. |
 | `REMOTE_MODEL_IDEMPOTENCY_SECRET` | `None` | Key of the fingerprint that ties an ``Idempotency-Key`` to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value (ADR-039). A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it. |
 | `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |
+| `REMOTE_MODEL_UNDO_JOURNAL` | `None` | Dotted path to where the undos a hook records with ``undo_later`` wait (P-13, ADR-041). None keeps them in this process, which survives an undo that failed but not a process that died; name ``remote_framework.redis.RedisUndoJournal`` to survive both. |
+| `REMOTE_MODEL_UNDO_AFTER` | `300.0` | Seconds a recorded undo waits before ``remote reconcile`` runs it: a younger one may belong to a write still running in another process. |
 | `REMOTE_MODEL_REDACTED_QUERY_PARAMS` | `None` | Query parameters, beyond the built-in ones (``token``, ``api_key``, ``signature``, ``sig``, ``code`` ...), whose values are masked wherever the library logs a URL or puts one in an exception. |
 | `REMOTE_MODEL_REDIS_URL` | `None` | The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or ``unix://``. It usually carries a password, so prefer a secret reference. |
 | `REMOTE_MODEL_REDIS_PREFIX` | `'remote_framework'` | What every key the Redis stores write starts with, so two environments or two systems can share one Redis without reading each other's nonces and answers (HALLAZGOS_PRODUCCION P-21). |
@@ -110,6 +112,7 @@ The `remote` command is installed with the package (also
 | `remote export --proto TARGET [-o FILE]` | Writes a `.proto` for gRPC clients in other languages; needs the lock | |
 | `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers | `1` with `--check` when missing or behind |
+| `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
 
 `TARGET` is the `@service` class as `module:Class`, imported from the working
 directory. `OLD` and `NEW` are each an exported `.json` or a `module:Class`.
