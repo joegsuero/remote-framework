@@ -285,3 +285,53 @@ class TestTheInboundTrace:
         run_trace(rf_get(HTTP_TRACEPARENT=inbound.to_header()))
 
         assert current_trace() is None
+
+
+# --- another service's errors on a view (ADR-050) -----------------------------------
+
+class TestRemoteErrorMiddleware:
+    @pytest.mark.parametrize('raised, status', [
+        (lambda e: e.RemoteValidationError('no', 400, {'cantidad': ['solo 2']}), 400),
+        (lambda e: e.RemoteNotFound('gone', 404), 404),
+        (lambda e: e.RemoteConflict('taken', 409), 409),
+        (lambda e: e.RemoteConnectionError('refused'), 503),
+        (lambda e: e.RemoteTimeout('slow'), 504),
+        (lambda e: e.RemoteAuthenticationError('bad key', 401), 502),
+    ])
+    def test_it_is_answered_by_whose_fault_it_is(self, rf, raised, status):
+        import json
+
+        from remote_framework import exceptions
+        from remote_framework.middleware import RemoteErrorMiddleware
+        middleware = RemoteErrorMiddleware(lambda request: HttpResponse())
+
+        response = middleware.process_exception(rf.get('/escaparate'), raised(exceptions))
+
+        assert response.status_code == status
+        assert (response.get('X-Remote-Dependency') == 'failed') == (status >= 500)
+        if status == 400:
+            assert json.loads(response.content) == {'detail': {'cantidad': ['solo 2']}}
+
+    def test_any_other_error_is_left_to_django(self, rf):
+        from remote_framework.middleware import RemoteErrorMiddleware
+        middleware = RemoteErrorMiddleware(lambda request: HttpResponse())
+
+        assert middleware.process_exception(rf.get('/'), RuntimeError('a bug')) is None
+
+    def test_an_error_escaping_a_view_is_answered_in_a_real_request(self, client, settings):
+        import types
+
+        from django.urls import path
+
+        from remote_framework.exceptions import RemoteTimeout
+
+        def escaparate(request):
+            raise RemoteTimeout('slow')
+        urls = types.ModuleType('error_urls')
+        urls.urlpatterns = [path('escaparate', escaparate)]
+        settings.ROOT_URLCONF = urls
+        settings.MIDDLEWARE = ['remote_framework.middleware.RemoteErrorMiddleware']
+
+        response = client.get('/escaparate')
+
+        assert (response.status_code, response['X-Remote-Dependency']) == (504, 'failed')

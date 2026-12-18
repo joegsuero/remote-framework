@@ -260,6 +260,41 @@ class RemoteSignatureMiddleware:
         return self.get_response(request)
 
 
+class RemoteErrorMiddleware:
+    """Answer another service's error that escapes a view (ADR-050).
+
+    Add it to ``MIDDLEWARE``. A view that calls another service --
+    ``RemoteModel`` or the generated client -- and lets its error out gets a
+    500 from Django. With this, the error is answered by whose fault it is,
+    as FastAPI's and Flask's ``install_error_handlers`` answer it: the other
+    service's 400 or 422 the same, with its errors by field, its 404 a 404,
+    its 409 a 409; down, out of time or cut by the breaker, a 503 or 504
+    with ``X-Remote-Dependency: failed``; anything else a 502. DRF re-raises
+    such an error from its views, so it reaches this middleware too.
+    """
+
+    def __init__(self, get_response: Callable[[HttpRequest], HttpResponseBase]) -> None:
+        self.get_response = get_response
+
+    def __call__(self, request: HttpRequest) -> HttpResponseBase:
+        return self.get_response(request)
+
+    def process_exception(self, request: HttpRequest,
+                          exception: Exception) -> HttpResponseBase | None:
+        from django.http import JsonResponse
+
+        from .inbound import remote_error_answer
+        answer = remote_error_answer(exception)
+        if answer is None:
+            return None
+        status, data, headers = answer
+        answered(status)
+        response = JsonResponse(data, status=status, safe=False)
+        for name, value in headers:
+            response[name] = value
+        return response
+
+
 def _build_nonce_store() -> Any:
     """The replay store named by settings, or ``None`` for the in-process default."""
     from .config import instance_from_setting

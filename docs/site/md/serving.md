@@ -40,7 +40,7 @@ the same rules:
 | Serve a contract | `contract_router` | `contract_blueprint` | `serve` | `asgi_app`, `wsgi_app` |
 | Call a service | `Depends(remote_client(Catalog))` | `remote_client(Catalog)` | `RemoteModel(contract=...)`, `client(Catalog)` | `client(Catalog)` |
 | Deadline, context and signature on your own routes | the `remote_framework.asgi` middlewares | `RemoteFramework(app)` | the `remote_framework.middleware` middlewares | the `asgi` or `wsgi` middlewares |
-| Another service's errors answered with the right status | `install_error_handlers(app)` | `RemoteFramework(app)` | not yet | not yet |
+| Another service's errors answered with the right status | `install_error_handlers(app)` | `RemoteFramework(app)` | `RemoteErrorMiddleware` | `RemoteErrorMiddleware` |
 | A fake in place of a service, in tests | `remote_client(..., backend=...)` | `remote.override(...)` | `with fake(Catalog):` | `fake(Catalog).backend()` |
 
 [Testing](testing.md#testing-your-own-service) shows the last row.
@@ -164,6 +164,7 @@ framework:
 | `RemoteSignatureMiddleware` | Refuses a request that is not signed, is stale or was seen before (`401`), for the paths `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` names (default: every path). The key id that signed is the request's `current_caller()`. Refuses to start without `REMOTE_MODEL_SIGNING_KEYS` |
 | `RemoteContextMiddleware` | Adopts the correlation id (or makes one) and echoes it back, continues the caller's trace, and fills the [request context](calling.md#request-context) that the calls your route makes carry on |
 | `RemoteDeadlineMiddleware` | Runs the request under the tighter of the caller's `X-Request-Deadline-Ms` and `REMOTE_MODEL_DEADLINE`, so the calls your route makes get what is left |
+| `RemoteErrorMiddleware` | Answers another service's error that escapes your route by whose fault it is, as `install_error_handlers` does in FastAPI and Flask: its 400 or 422 by field, its 404 and 409 as they were, 503 or 504 with `X-Remote-Dependency: failed` when it is down or out of time, 502 otherwise. Django, and any ASGI or WSGI app |
 
 | Framework | Import | Install |
 |:--|:--|:--|

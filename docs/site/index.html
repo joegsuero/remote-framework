@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="740143d804e19bd80bcedbdae58902d4ab2443d5e85ca03a1a05862f77ee9f7e">
+<meta name="docs-source-digest" content="3c2b7ff350ffde0338865ec6ce9e37a78540d99ad5f68611336a8303896c3213">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1324,8 +1324,8 @@ the same rules:</p>
 <td style="text-align: left;">Another service&rsquo;s errors answered with the right status</td>
 <td style="text-align: left;"><code>install_error_handlers(app)</code></td>
 <td style="text-align: left;"><code>RemoteFramework(app)</code></td>
-<td style="text-align: left;">not yet</td>
-<td style="text-align: left;">not yet</td>
+<td style="text-align: left;"><code>RemoteErrorMiddleware</code></td>
+<td style="text-align: left;"><code>RemoteErrorMiddleware</code></td>
 </tr>
 <tr>
 <td style="text-align: left;">A fake in place of a service, in tests</td>
@@ -1453,6 +1453,10 @@ framework:</p>
 <tr>
 <td style="text-align: left;"><code>RemoteDeadlineMiddleware</code></td>
 <td style="text-align: left;">Runs the request under the tighter of the caller&rsquo;s <code>X-Request-Deadline-Ms</code> and <code>REMOTE_MODEL_DEADLINE</code>, so the calls your route makes get what is left</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>RemoteErrorMiddleware</code></td>
+<td style="text-align: left;">Answers another service&rsquo;s error that escapes your route by whose fault it is, as <code>install_error_handlers</code> does in FastAPI and Flask: its 400 or 422 by field, its 404 and 409 as they were, 503 or 504 with <code>X-Remote-Dependency: failed</code> when it is down or out of time, 502 otherwise. Django, and any ASGI or WSGI app</td>
 </tr>
 </tbody>
 </table></div>
@@ -2304,9 +2308,12 @@ kept on an exception are redacted by key: a value under <code>token</code> or
 
 <p>Inside a door&rsquo;s hook or action you do not need to catch these: another
 service&rsquo;s error escaping it becomes the right status for your caller. In
-your own FastAPI routes, <code>install_error_handlers(app)</code> does the same, and in
+your own FastAPI routes, <code>install_error_handlers(app)</code> does the same; in
 Flask views so does <code>RemoteFramework(app)</code> (or <code>install_error_handlers(app)</code>
-from <code>remote_framework.flask</code>), with the same statuses: the other service&rsquo;s
+from <code>remote_framework.flask</code>); in Django views,
+<code>remote_framework.middleware.RemoteErrorMiddleware</code> in <code>MIDDLEWARE</code>; and in any
+other ASGI or WSGI app, <code>RemoteErrorMiddleware</code> from <code>remote_framework.asgi</code>
+or <code>remote_framework.wsgi</code>. All of them answer with the same statuses: the other service&rsquo;s
 400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
 or out of time, 502 for anything else. The answer is in your service&rsquo;s own
 words and the other service&rsquo;s text goes to your log, as at a door

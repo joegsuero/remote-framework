@@ -333,9 +333,12 @@ except CircuitOpen as error:
 
 Inside a door's hook or action you do not need to catch these: another
 service's error escaping it becomes the right status for your caller. In
-your own FastAPI routes, `install_error_handlers(app)` does the same, and in
+your own FastAPI routes, `install_error_handlers(app)` does the same; in
 Flask views so does `RemoteFramework(app)` (or `install_error_handlers(app)`
-from `remote_framework.flask`), with the same statuses: the other service's
+from `remote_framework.flask`); in Django views,
+`remote_framework.middleware.RemoteErrorMiddleware` in `MIDDLEWARE`; and in any
+other ASGI or WSGI app, `RemoteErrorMiddleware` from `remote_framework.asgi`
+or `remote_framework.wsgi`. All of them answer with the same statuses: the other service's
 400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
 or out of time, 502 for anything else. The answer is in your service's own
 words and the other service's text goes to your log, as at a door
