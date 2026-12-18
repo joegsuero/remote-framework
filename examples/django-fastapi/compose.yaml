@@ -1,0 +1,61 @@
+# A Django service and a FastAPI service calling each other through
+# remote-framework, signed both ways, with their traces in Jaeger.
+#
+#     docker compose up --build --wait
+#     python smoke.py                       # the walk-through, from your machine
+#     open http://localhost:16686           # Jaeger: service "orders" or "catalog"
+#
+# The keys below are example values. Anything real reads them from a secret
+# store, never from a file in a repository.
+
+x-keys: &keys
+  ORDERS_TO_CATALOG_KEY: ${ORDERS_TO_CATALOG_KEY:-example-orders-to-catalog-key-change-me}
+  CATALOG_TO_ORDERS_KEY: ${CATALOG_TO_ORDERS_KEY:-example-catalog-to-orders-key-change-me}
+  SHOP_TO_CATALOG_KEY: ${SHOP_TO_CATALOG_KEY:-example-shop-to-catalog-key-change-me}
+  SHOP_TO_ORDERS_KEY: ${SHOP_TO_ORDERS_KEY:-example-shop-to-orders-key-change-me}
+
+x-tracing: &tracing
+  REMOTE_MODEL_INSTRUMENTATION: remote_framework.otel.OpenTelemetryInstrumentation
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+
+x-health: &health
+  interval: 2s
+  timeout: 2s
+  retries: 30
+
+services:
+  catalog:
+    build: {context: ../.., dockerfile: examples/django-fastapi/Dockerfile}
+    working_dir: /app/catalog
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             uvicorn catalog_site.asgi:application --host 0.0.0.0 --port 8000"
+    environment:
+      <<: [*keys, *tracing]
+      CATALOG_DATABASE: /data/catalog.sqlite3
+    ports: ["8001:8000"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/_health')"]
+    depends_on:
+      jaeger: {condition: service_started}
+
+  orders:
+    build: {context: ../.., dockerfile: examples/django-fastapi/Dockerfile}
+    working_dir: /app/orders
+    command: uvicorn orders_app.main:app --host 0.0.0.0 --port 8000
+    environment:
+      <<: [*keys, *tracing]
+      ORDERS_DATABASE_URL: sqlite:////data/orders.sqlite3
+    ports: ["8002:8000"]
+    healthcheck:
+      <<: *health
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/_health')"]
+    depends_on:
+      jaeger: {condition: service_started}
+
+  jaeger:
+    image: cr.jaegertracing.io/jaegertracing/jaeger:2.23.0
+    ports: ["16686:16686"]

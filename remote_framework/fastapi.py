@@ -45,6 +45,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "remote_framework.fastapi needs FastAPI, which is not installed. Install the "
         "fastapi extra: pip install 'remote-framework[fastapi]'") from error
 
+from .asgi import SIGNED_BY_STATE
 from .binding.rest import HEALTH_PATH
 from .contract import ServiceSpec, contract_of
 from .exceptions import ConfigurationError
@@ -187,7 +188,12 @@ def signed(keys: Any = None, max_age: Optional[float] = None,
             request.state.remote_caller = authenticate(ContractRequest(
                 method=request.method, path=request.url.path,
                 query_string=request.url.query,
-                headers=Headers(request.headers.items()), body=body))
+                headers=Headers(request.headers.items()), body=body,
+                # Verified already by the ASGI signature middleware in front of
+                # the app: checking again would find the nonce spent and refuse
+                # a good request as a replay, as soon as both share a nonce
+                # store -- the one the guide asks for behind several workers.
+                signed_by=getattr(request.state, SIGNED_BY_STATE, None)))
         except SecurityError as error:
             raise HTTPException(status_code=401, detail=str(error))
         except HandlerError as error:       # the shared nonce store did not answer

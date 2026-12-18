@@ -186,6 +186,57 @@ class TestTheMiddlewares:
         assert span.kind == trace.SpanKind.SERVER and span.name == 'PUT'
         assert span.attributes['http.response.status_code'] == 200
 
+    def test_asgi_names_it_by_the_route_starlette_matched(self, spans):
+        import asyncio
+        import types
+
+        from remote_framework.asgi import RemoteContextMiddleware
+
+        async def application(scope, receive, send):
+            scope['route'] = types.SimpleNamespace(path_format='/v1/pedidos/{id}')
+            await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+            await send({'type': 'http.response.body', 'body': b''})
+
+        async def send(message):
+            pass
+
+        scope = {'type': 'http', 'method': 'GET', 'path': '/v1/pedidos/7', 'headers': []}
+        asyncio.run(RemoteContextMiddleware(application)(scope, None, send))
+        [span] = spans.get_finished_spans()
+        assert span.name == 'GET /v1/pedidos/{id}'
+        assert span.attributes['http.route'] == '/v1/pedidos/{id}'
+
+    def test_a_door_behind_one_makes_its_calls_under_this_services_span(self, spans):
+        """The middleware adopts the caller's trace and opens the server span;
+        the door behind it must not adopt the caller's again, or what it calls
+        hangs off the caller and this service drops out of the tree."""
+        from remote_framework.wsgi import RemoteContextMiddleware
+
+        seen = []
+
+        class Watching(MemoryStore):
+            def get(self, pk):
+                seen.append(trace.get_current_span().get_span_context().span_id)
+                return super().get(pk)
+        store = Watching(PIEZA, [{'id': 1, 'nombre': 'eje', 'precio': Decimal('1')}])
+        door = ContractApp(Taller, {'Pieza': store}, anonymous=True)
+
+        def application(environ, start_response):
+            response = door.handle(Request(
+                'GET', environ['PATH_INFO'], '', Headers([('traceparent', caller.to_header())]),
+                b''))
+            start_response(f'{response.status} OK', [])
+            return [b'']
+
+        caller = TraceContext.start()
+        environ = {'REQUEST_METHOD': 'GET', 'PATH_INFO': '/v1/piezas/1/', 'wsgi.input': None,
+                   'HTTP_TRACEPARENT': caller.to_header()}
+        list(RemoteContextMiddleware(application)(environ, lambda *a: None))
+        [span] = spans.get_finished_spans()
+        assert seen == [span.context.span_id]
+        assert format(span.parent.span_id, '016x') == caller.span_id
+        assert span.name == 'GET /v1/piezas/{id}/'
+
 
 class TestTheGrpcDoor:
     def test_a_call_is_a_server_span_named_by_its_method(self, spans):

@@ -367,6 +367,7 @@ server.shutdown()
 - [Contracts](contracts.md): every field option, messages, actions.
 - [Serving](serving.md): FastAPI, Flask, Django, any ASGI or WSGI app, gRPC; real stores, hooks.
 - [Production](production.md): what changes before this runs for real.
+- [The mixed example](https://github.com/joegsuero/remote-framework/tree/master/examples/django-fastapi): a Django service and a FastAPI service calling each other, signed, traced, with `docker compose up`.
 
 
 <!-- contracts.md -->

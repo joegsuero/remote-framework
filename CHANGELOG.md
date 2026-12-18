@@ -18,6 +18,20 @@ what they are.
 
 ### Fixed
 
+- **`fastapi.signed()` behind the ASGI signature middleware takes the caller
+  the middleware verified.** It checked the signature a second time, which
+  spent the request's nonce on the first check: with a nonce store the
+  workers share (Redis, as the production guide recommends), every good
+  request was refused as a replay. Flask's `signed()` already did this. Found
+  by the mixed example.
+- **A door behind the context middleware keeps its calls under this service's
+  span.** The door adopted the caller's trace a second time, putting the
+  caller's span back in front of the server span, so a call made while
+  serving hung off the caller and the service dropped out of the trace tree.
+  The door now reuses what the middleware opened, and names it by its route
+  when the middleware could not; the ASGI middleware names it by the route
+  Starlette matched (`scope['route']`). Found by the mixed example.
+
 - **Deferred work no longer inherits a spent deadline** (P-11, ADR-044).
   `capture(deadline=False)` leaves the request's deadline behind and
   `capture(deadline=300)` gives the task a budget of its own; `capture()`
@@ -670,6 +684,16 @@ what they are.
   now gives the slot back without counting it as evidence about the host.
 
 ### Added
+
+- **A mixed example, `examples/django-fastapi`** (task 4.3). A Django catalog
+  (`serve()` over a model, settings from `remote.toml`) and a FastAPI orders
+  service (`contract_router` over SQLAlchemy, core `RemoteModel`, the ASGI
+  middlewares, no Django) call each other in both directions, each direction
+  signed with its own key, under the `internal` profile: placing an order
+  reserves stock in the catalog and compensates if the order fails, retiring
+  a product asks orders whether one is still placed. `docker compose up` runs
+  both with Jaeger; `smoke.py` walks through it; a CI job of its own starts
+  the services as processes, checks the trace's shape, then runs compose.
 
 - **A public conformance suite, `remote_framework.conformance`** (ADR-036,
   accepted). The exam every built-in store, door and fake passes now ships in

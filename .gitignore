@@ -25,3 +25,6 @@ htmlcov/
 
 # Local notes
 USE_CASES.md
+
+# Databases the examples make when run locally
+*.sqlite3
