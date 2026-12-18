@@ -1,7 +1,8 @@
 """The exam: one client, one contract, the same questions for every implementation.
 
-Three classes to inherit from. :class:`StoreConformance` certifies a
-:class:`~remote_framework.handler.Store`; :class:`AdapterConformance` an app
+Four classes to inherit from. :class:`StoreConformance` certifies a
+:class:`~remote_framework.handler.Store`, :class:`AsyncStoreConformance` one
+whose methods are coroutines (ADR-045); :class:`AdapterConformance` an app
 of a web framework that serves a contract; :class:`Conformance` is the
 battery itself, for anything else that answers the client -- another
 transport, a server built some other way. Each test is a method, so a subclass
@@ -625,6 +626,178 @@ class StoreConformance(Conformance):
                                                                'cp': '28001'}})
         record = store.get(1)
         assert record is not None and record['nombre'] == 'Otro'
+
+
+class AsyncStoreConformance(Conformance):
+    """Certifies an asynchronous :class:`~remote_framework.handler.Store`:
+    one whose methods are coroutines, as ADR-045 lets them be.
+
+    Implement :meth:`make_store`, as a plain method or a coroutine::
+
+        class TestAsyncpgStore(AsyncStoreConformance):
+            async def make_store(self, resource, rows):
+                store = AsyncpgStore(resource, await asyncpg.create_pool(DSN))
+                for row in rows:
+                    await store.create(row)
+                return store
+
+    Every test runs on one event loop of its own, in a thread, and the store
+    is built on it: a driver's pool is bound to the loop that opened it. The
+    battery reaches the store through :meth:`ContractApp.ahandle`, the tests
+    below reach it directly -- the conditional write, awaited (ADR-024) -- and
+    thirty actions on ten units are run at once on the loop, where each await
+    of the store is a point another request runs at.
+    """
+
+    durable_messages: ClassVar[bool] = True
+
+    def make_store(self, resource: Any, rows: list[dict[str, Any]]) -> Any:
+        """A store for ``resource`` holding ``rows``; a coroutine may build it."""
+        raise NotImplementedError(f'{type(self).__name__} has to build the store it '
+                                  'certifies: define make_store(resource, rows)')
+
+    @pytest.fixture(autouse=True)
+    def _loop(self) -> Iterator[None]:
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+        self._event_loop = loop
+        try:
+            yield
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join()
+            loop.close()
+
+    def run(self, awaitable: Any) -> Any:
+        """``awaitable`` run on the test's loop; its result. Anything else as it is."""
+        if not hasattr(awaitable, '__await__'):
+            return awaitable
+
+        async def awaited() -> Any:
+            return await awaitable
+        return asyncio.run_coroutine_threadsafe(awaited(), self._event_loop).result()
+
+    def _built(self, rows: list[dict[str, Any]]) -> Any:
+        return self.run(self.make_store(PRODUCTO, rows))
+
+    def _ahandle(self, rows: list[dict[str, Any]]) -> Callable[..., Any]:
+        from ..serving import ContractApp, Headers, Request
+        app = ContractApp(Catalogo, {'Producto': self._built(rows)}, anonymous=True,
+                          actions=ACTIONS)
+
+        async def call(method: str, path: str, query: str, headers: dict[str, str],
+                       body: bytes) -> tuple[int, dict[str, str], bytes]:
+            answer = await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(
+                app.ahandle(Request(method, path, query, Headers(headers.items()), body,
+                                    host=HOST)), self._event_loop))
+            return answer.status, dict(answer.all_headers()), answer.body
+        return call
+
+    def connect(self, rows: list[dict[str, Any]]) -> Any:
+        return _client(_backend(blocking(self._ahandle(rows)), f'http://{HOST}'))
+
+    def connect_async(self, rows: list[dict[str, Any]]) -> Any:
+        return _client(_backend(self._ahandle(rows), f'http://{HOST}', asynchronous=True))
+
+    @pytest.fixture
+    def store(self) -> Any:
+        return self._built(rows())
+
+    # --- the conditional write (ADR-024), awaited --------------------------------
+
+    def test_a_conditional_write_happens_when_the_record_is_what_was_read(
+            self, store: Any) -> None:
+        assert self.run(store.update(4, {'stock': 2}, expected={'stock': 3,
+                                                                 'estado': 'abierto'})
+                        )['stock'] == 2
+
+    def test_a_conditional_write_refuses_and_writes_nothing_when_the_record_changed(
+            self, store: Any) -> None:
+        with pytest.raises(Conflict):
+            self.run(store.update(4, {'stock': 2, 'activo': False}, expected={'stock': 99}))
+        record = self.run(store.get(4))
+        assert record is not None and (record['stock'], record['activo']) == (3, True)
+
+    def test_a_conditional_write_compares_a_null_as_null(self, store: Any) -> None:
+        assert self.run(store.update(2, {'stock': 1}, expected={'stock': None})
+                        )['stock'] == 1
+
+    def test_a_conditional_write_to_an_unknown_key_is_none_and_not_a_conflict(
+            self, store: Any) -> None:
+        assert self.run(store.update(999, {'stock': 1}, expected={'stock': 3})) is None
+
+    def test_a_write_during_an_action_is_kept_and_the_action_decides_again(
+            self, store: Any) -> None:
+        seen: list[int] = []
+
+        async def take_one_interrupted(record: dict[str, Any], motivo: str = '') -> Any:
+            seen.append(record['stock'])
+            if len(seen) == 1:
+                # Another request takes one while this one is awaiting.
+                await _awaited(store.update(4, {'stock': record['stock'] - 1}))
+            return _take_one(record)
+
+        after = self.run(_handler(store, take_one_interrupted).aact('4', 'cerrar',
+                                                                     {'motivo': 'x'}))
+        record = self.run(store.get(4))
+        assert seen == [3, 2]
+        assert after['stock'] == 1 and record is not None and record['stock'] == 1
+
+    def test_an_action_interrupted_every_time_answers_conflict_and_writes_nothing(
+            self, store: Any) -> None:
+        calls: list[int] = []
+
+        async def always_interrupted(record: dict[str, Any], motivo: str = '') -> Any:
+            calls.append(1)
+            await _awaited(store.update(4, {'nombre': f'cambio {len(calls)}'}))
+            return {'stock': 0}
+
+        with pytest.raises(Conflict, match='3 attempts'):
+            self.run(_handler(store, always_interrupted, retries=2).aact(
+                '4', 'cerrar', {'motivo': ''}))
+        record = self.run(store.get(4))
+        assert len(calls) == 3 and record is not None and record['stock'] == 3
+
+    def test_thirty_simultaneous_actions_on_ten_units_confirm_ten(self, store: Any) -> None:
+        """The shop that sold its last unit thirty times, on one loop."""
+        self.run(store.update(4, {'stock': 10}))
+
+        async def slow_take(record: dict[str, Any], motivo: str = '') -> Any:
+            await asyncio.sleep(0.005)      # the latency of any real decision
+            return _take_one(record)
+
+        served = _handler(store, slow_take, retries=100)
+
+        async def one() -> str:
+            try:
+                await served.aact('4', 'cerrar', {'motivo': ''})
+                return 'ok'
+            except Exception as error:      # InvalidInput once it runs out
+                return type(error).__name__
+
+        async def all_at_once() -> list[str]:
+            return list(await asyncio.gather(*(one() for _ in range(30))))
+        outcome = self.run(all_at_once())
+        record = self.run(store.get(4))
+        assert outcome.count('ok') == 10
+        assert record is not None and record['stock'] == 0
+        assert set(outcome) == {'ok', 'InvalidInput'}
+
+    # --- a message in a JSON column (ADR-030) ----------------------------------
+
+    def test_a_message_is_left_out_of_the_expected_condition(self, store: Any) -> None:
+        self.run(store.update(1, {'envio': {'cp': '28001', 'calle': 'Mayor 1'}}))
+        self.run(store.update(1, {'nombre': 'Otro'},
+                              expected={'nombre': 'Tornillo',
+                                        'envio': {'calle': 'Mayor 1', 'cp': '28001'}}))
+        record = self.run(store.get(1))
+        assert record is not None and record['nombre'] == 'Otro'
+
+
+async def _awaited(value: Any) -> Any:
+    """``value``, awaited when a store method gave something to await."""
+    return await value if hasattr(value, '__await__') else value
 
 
 def _take_one(record: dict[str, Any], motivo: str = '') -> dict[str, Any]:

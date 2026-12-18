@@ -238,7 +238,13 @@ def _reconcile_command(args: argparse.Namespace) -> int:
             print(error, file=sys.stderr)
             return 2
     try:
-        result = saga.reconcile(older_than=args.older_than, dry_run=args.dry_run)
+        if saga.asynchronous_steps():
+            # An `async def` undo needs a loop to be awaited on (ADR-045).
+            import asyncio
+            result = asyncio.run(saga.areconcile(older_than=args.older_than,
+                                                 dry_run=args.dry_run))
+        else:
+            result = saga.reconcile(older_than=args.older_than, dry_run=args.dry_run)
     except HandlerError as error:
         print(f'The undo journal could not be read: {error}', file=sys.stderr)
         return 1

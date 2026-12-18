@@ -83,6 +83,8 @@ def wsgi_app(service: Any, stores: Mapping[str, Any],
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
                       actions=actions, hooks=hooks, idempotency=idempotency)
+    # At startup, not as a 500 on the first request that reaches an async part.
+    app.refuse_without_a_loop('wsgi_app()')
 
     def application(environ: WSGIEnvironment,
                     start_response: StartResponse) -> Iterable[bytes]:

@@ -48,6 +48,7 @@ from .config import SETTINGS
 from .context import calling_as
 from .contract import ServiceSpec, contract_of
 from .deadlines import deadline
+from .effects import Call, Operation, is_async, run_async, run_blocking
 from .exceptions import ConfigurationError, SecurityError
 from .handler import (
     ContractViolation,
@@ -63,6 +64,7 @@ from .openapi import collection_path
 
 if TYPE_CHECKING:
     from .context import RequestContext
+    from .effects import RunSync
     from .handler import Store
 
 _T = TypeVar('_T')
@@ -263,25 +265,74 @@ class ContractApp:
                                 handler))
             self._actions.append((re.compile(re.escape(collection) + r'([^/]+)/([^/]+)/$'),
                                   handler))
+        self._asynchronous = [part for handler in self.handlers.values()
+                              for part in handler.asynchronous]
+        if is_async(authenticate):
+            self._asynchronous.insert(0, 'authenticate')
 
     # --- the request ---
 
     def handle(self, request: Request) -> Response:
-        """The :class:`Response` to ``request``. Never raises."""
+        """The :class:`Response` to ``request``, in this thread. Never raises.
+
+        Refused, as a :class:`ConfigurationError`, for an app with anything to
+        await (:attr:`asynchronous`): serve that one with :meth:`ahandle`.
+        """
+        if self.asynchronous:
+            raise ConfigurationError(self._needs_a_loop('ContractApp.handle()'))
         try:
-            return self._handle(request)
+            return run_blocking(self._handle(request))
         except Exception:
-            # Logged here and nowhere else; the answer says nothing a caller
-            # could use to learn about the server.
-            logger.exception('Unhandled error serving %s %s', request.method,
-                             request.path)
-            return Response(500, {'detail': 'Internal server error.'})
+            return self._failed(request)
+
+    async def ahandle(self, request: Request, run_sync: RunSync | None = None) -> Response:
+        """The :class:`Response` to ``request``, on the running event loop. Never raises.
+
+        What is ``async`` -- a store method, a hook, an action, the
+        idempotency store, ``authenticate`` -- is awaited here; anything plain
+        runs in a thread through ``run_sync`` (``asyncio.to_thread`` by
+        default), one call at a time, so a Django store or a ``requests``
+        call never stops the loop (ADR-045).
+        """
+        try:
+            return await run_async(self._handle(request), run_sync)
+        except Exception:
+            return self._failed(request)
+
+    def _failed(self, request: Request) -> Response:
+        # Logged here and nowhere else; the answer says nothing a caller
+        # could use to learn about the server.
+        logger.exception('Unhandled error serving %s %s', request.method, request.path)
+        return Response(500, {'detail': 'Internal server error.'})
+
+    @property
+    def asynchronous(self) -> list[str]:
+        """What serving this app means awaiting, by name; empty when nothing does.
+
+        Read once, when the app is built: what a door without an event loop
+        (WSGI, Flask, DRF, gRPC) refuses to start with.
+        """
+        return self._asynchronous
+
+    def _needs_a_loop(self, door: str) -> str:
+        return (f'{self.spec.name} {self.spec.version} cannot be served by {door}: '
+                f'{", ".join(self._asynchronous)} '
+                f'{"is" if len(self._asynchronous) == 1 else "are"} asynchronous, and '
+                f'this door has no event loop to await '
+                f'{"it" if len(self._asynchronous) == 1 else "them"} on. Serve it with '
+                f'asgi_app() or contract_router(), or make '
+                f'{"it" if len(self._asynchronous) == 1 else "them"} plain (ADR-045)')
+
+    def refuse_without_a_loop(self, door: str) -> None:
+        """For a door with no event loop: refuse to start an app it could not serve."""
+        if self._asynchronous:
+            raise ConfigurationError(self._needs_a_loop(door))
 
     def health(self) -> dict[str, str]:
         """What ``GET <mount>/_health`` answers: the service is up, and which it is."""
         return {'status': 'ok', 'service': self.spec.name, 'version': self.spec.version}
 
-    def _handle(self, request: Request) -> Response:
+    def _handle(self, request: Request) -> Operation[Response]:
         # Before authentication: an orchestrator's liveness probe cannot sign,
         # and the answer says nothing the OpenAPI document does not.
         if request.path == HEALTH_PATH and request.method in ('GET', 'HEAD'):
@@ -292,7 +343,7 @@ class ContractApp:
             request.identity = request.signed_by
         if self.authenticate is not None:
             try:
-                request.identity = self.authenticate(request)
+                request.identity = yield Call(self.authenticate, request)
             except SecurityError as error:
                 logger.warning('Refused %s %s: %s', request.method, request.path,
                                error)
@@ -307,7 +358,7 @@ class ContractApp:
         # door authenticated, or what the framework in front of it did (a
         # FastAPI dependency) -- never a header.
         with self.ambient(request) as context, calling_as(request.identity):
-            response = self._route(request)
+            response = yield from self._route(request)
             answered(response.status)
         header = inbound.correlation_header()
         if header:
@@ -358,35 +409,36 @@ class ContractApp:
                 return f'{path[:start]}{{id}}{path[end:]}'
         return None
 
-    def _route(self, request: Request) -> Response:
+    def _route(self, request: Request) -> Operation[Response]:
         handler = self._collections.get(request.path)
         if handler is not None:
             allowed = [method for method, operation in
                        (('GET', 'list'), ('POST', 'create'))
                        if operation in handler.resource.operations]
-            return self._call(request, handler, None, allowed)
+            return (yield from self._call(request, handler, None, allowed))
         for pattern, handler in self._items:
             match = pattern.match(request.path)
             if match and request.method == 'POST' \
                     and match.group(1) in _collection_actions(handler):
                 # An item never takes POST, so .../pedidos/cotizar/ is the
                 # collection's action and never hides a record's key (ADR-043).
-                return self._act(request, handler, None, match.group(1))
+                return (yield from self._act(request, handler, None, match.group(1)))
             if match:
                 ops = handler.resource.operations
                 allowed = [method for method, operation in
                            (('GET', 'get'), ('PUT', 'update'), ('PATCH', 'update'),
                             ('DELETE', 'delete')) if operation in ops]
-                return self._call(request, handler, match.group(1), allowed)
+                return (yield from self._call(request, handler, match.group(1), allowed))
         for pattern, handler in self._actions:
             match = pattern.match(request.path)
             if match and match.group(2) in {a.name for a in handler.resource.actions
                                              if not a.on_collection}:
-                return self._act(request, handler, match.group(1), match.group(2))
+                return (yield from self._act(request, handler, match.group(1),
+                                             match.group(2)))
         return Response(404, {'detail': 'Not found.'})
 
     def _act(self, request: Request, handler: ResourceHandler, key: str | None,
-             name: str) -> Response:
+             name: str) -> Operation[Response]:
         if request.method != 'POST':
             return Response(405, {'detail': f'Method "{request.method}" not allowed.'},
                             [('Allow', 'POST')])
@@ -396,7 +448,7 @@ class ContractApp:
             if isinstance(body, Response):
                 return body
         try:
-            result = handler.act(key, name, body, **_once(request))
+            result = yield from handler._act_once(key, name, body, **_once(request))
         except InvalidInput as error:
             return Response(400, error.errors)
         except NotFound as error:
@@ -406,25 +458,25 @@ class ContractApp:
         return Response(204) if result is None else Response(200, result)
 
     def _call(self, request: Request, handler: ResourceHandler, key: str | None,
-              allowed: list[str]) -> Response:
+              allowed: list[str]) -> Operation[Response]:
         if request.method not in allowed:
             return Response(405, {'detail': f'Method "{request.method}" not allowed.'},
                             [('Allow', ', '.join(allowed))])
         try:
             if request.method == 'GET' and key is None:
-                return self._list(request, handler)
+                return (yield from self._list(request, handler))
             if request.method == 'GET':
-                return Response(200, handler.get(key))
+                return Response(200, (yield from handler._get(key)))
             if request.method == 'DELETE':
-                handler.delete(key)
+                yield from handler._delete(key)
                 return Response(204)
             body = _json_body(request)
             if isinstance(body, Response):
                 return body
             if request.method == 'POST':
-                return Response(201, handler.create(body, **_once(request)))
-            return Response(200, handler.update(key, body,
-                                                partial=request.method == 'PATCH'))
+                return Response(201, (yield from handler._create_once(body, **_once(request))))
+            return Response(200, (yield from handler._update(
+                key, body, partial=request.method == 'PATCH')))
         except (InvalidInput, QueryRefused) as error:
             return Response(400, error.errors)
         except NotFound as error:
@@ -434,11 +486,12 @@ class ContractApp:
         except HandlerError as error:
             return refusal(error)
 
-    def _list(self, request: Request, handler: ResourceHandler) -> Response:
+    def _list(self, request: Request, handler: ResourceHandler) -> Operation[Response]:
         parameters: dict[str, list[str]] = {}
         for name, value in parse_qsl(request.query_string, keep_blank_values=True):
             parameters.setdefault(name, []).append(value)
-        page = handler.list(parse_list(handler.resource, list(parameters.items())))
+        page = yield from handler._list(parse_list(handler.resource,
+                                                   list(parameters.items())))
         return Response(200, {
             'count': page.count,
             'next': _link(request, parameters, page.limit, page.offset + page.limit)

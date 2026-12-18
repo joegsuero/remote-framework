@@ -26,6 +26,7 @@ from remote_framework.conformance import (
     ACTIONS,
     PRODUCTO,
     AdapterConformance,
+    AsyncStoreConformance,
     Catalogo,
     Cuenta,
     Direccion,
@@ -35,7 +36,7 @@ from remote_framework.conformance import (
     destino,
     rows,
 )
-from remote_framework.handler import MemoryStore
+from remote_framework.handler import AsyncMemoryStore, MemoryStore
 from remote_framework.server import DjangoStore, serve
 from remote_framework.testing import fake
 from remote_framework.wsgi import wsgi_app
@@ -256,6 +257,25 @@ class TestASGIOverSQLAlchemy(TestASGI):
 class TestFastAPIOverSQLAlchemy(TestFastAPI):
     def make_store(self, resource, rows):
         return sqlalchemy_store(rows)
+
+
+# --- an asynchronous store, on its own and behind each door that awaits (ADR-045) -------
+
+class TestAsyncMemoryStore(AsyncStoreConformance):
+    durable_messages = False
+
+    def make_store(self, resource, rows):
+        return AsyncMemoryStore(resource, rows)
+
+
+class TestASGIOverAnAsyncStore(TestASGI):
+    def make_store(self, resource, rows):
+        return AsyncMemoryStore(resource, rows)
+
+
+class TestFastAPIOverAnAsyncStore(TestFastAPI):
+    def make_store(self, resource, rows):
+        return AsyncMemoryStore(resource, rows)
 
 
 # --- a key still in use, at every door (ADR-037) ---------------------------------------

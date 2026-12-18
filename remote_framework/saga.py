@@ -55,10 +55,13 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any, Protocol
 
+from .effects import Call, Operation, is_async, on_loop, run_async, run_blocking
+from .exceptions import ConfigurationError
+
 logger = logging.getLogger('remote_framework')
 
-__all__ = ['InMemoryUndoJournal', 'Reconciled', 'UndoJournal', 'reconcile',
-           'undo_later', 'undo_step']
+__all__ = ['InMemoryUndoJournal', 'Reconciled', 'UndoJournal', 'aundo_later', 'areconcile',
+           'reconcile', 'undo_later', 'undo_step']
 
 
 class UndoJournal(Protocol):
@@ -148,8 +151,26 @@ def undo_later(name: str, /, **arguments: Any) -> str:
     when ``name`` has no :func:`undo_step` or the arguments are not JSON,
     so the mistake shows on the first request and not on the first crash.
     A journal that cannot be written refuses the request before the step
-    is taken.
+    is taken. From an ``async`` hook, :func:`aundo_later` writes the journal
+    without stopping the event loop.
     """
+    pending, entry_id, data = _recording(name, arguments)
+    journal().add(entry_id, data)
+    pending.append(entry_id)
+    return entry_id
+
+
+async def aundo_later(name: str, /, **arguments: Any) -> str:
+    """:func:`undo_later` for an ``async`` hook: the journal is written in a thread."""
+    import asyncio
+    pending, entry_id, data = _recording(name, arguments)
+    await asyncio.to_thread(journal().add, entry_id, data)
+    pending.append(entry_id)
+    return entry_id
+
+
+def _recording(name: str, arguments: dict[str, Any]
+               ) -> tuple[list[str], str, dict[str, Any]]:
     pending = _PENDING.get()
     if pending is None:
         raise RuntimeError('undo_later() records the undo of a step a serving hook is about '
@@ -157,16 +178,21 @@ def undo_later(name: str, /, **arguments: Any) -> str:
     if name not in _STEPS:
         raise LookupError(f'no undo_step({name!r}) is registered: decorate the function that '
                           f'undoes it, in a module the service imports.')
+    step = _STEPS[name]
+    if (is_async(step.undo) or is_async(step.still_needed)) and not on_loop():
+        # Refused before the step is taken: recorded, its undo could only
+        # fail when the write does, and the step would stay done.
+        raise ConfigurationError(
+            f'the undo step {name!r} is asynchronous, and this request is served '
+            f'without an event loop to await it on. Serve the contract with asgi_app() '
+            f'or contract_router(), or make the undo a plain function (ADR-045)')
     try:
         json.dumps(arguments)
     except (TypeError, ValueError) as error:
         raise TypeError(f'undo_later({name!r}) arguments must be JSON ({error}): they are '
                         f'kept until the undo runs, maybe in another process.') from None
-    entry_id = uuid.uuid4().hex
-    journal().add(entry_id, {'step': name, 'arguments': arguments,
-                             'recorded': time.time(), 'tries': 0})
-    pending.append(entry_id)
-    return entry_id
+    return pending, uuid.uuid4().hex, {'step': name, 'arguments': arguments,
+                                       'recorded': time.time(), 'tries': 0}
 
 
 @contextlib.contextmanager
@@ -180,7 +206,7 @@ def _collecting() -> Iterator[list[str]]:
         _PENDING.reset(token)
 
 
-def _settle(recorded: list[str], undo: bool) -> None:
+def _settle(recorded: list[str], undo: bool) -> Operation[None]:
     """Forget the records of a committed write, or run and forget those of a failed one.
 
     Never raises: the write's own outcome is what the caller gets, and a
@@ -192,34 +218,39 @@ def _settle(recorded: list[str], undo: bool) -> None:
     if not undo:
         for entry_id in recorded:
             try:
-                store.remove(entry_id)
+                yield Call(store.remove, entry_id)
             except Exception as error:
                 logger.warning('an undo record of a committed write was not forgotten '
                                '(%s); reconcile will ask still_needed before running it',
                                type(error).__name__)
         return
     from .deadlines import compensating
-    entries = _pending_safely(store)
+    entries = yield from _pending_safely(store)
     # The last step first, as a hook undoing by hand would.
     for entry_id in reversed(recorded):
         data = entries.get(entry_id)
         if data is None:
             continue
         with compensating():
-            _run(store, entry_id, data, ask=False)
+            yield from _run(store, entry_id, data, ask=False)
 
 
-def _pending_safely(store: UndoJournal) -> dict[str, dict[str, Any]]:
+def _pending_safely(store: UndoJournal) -> Operation[dict[str, dict[str, Any]]]:
     try:
-        return store.pending()
+        return (yield Call(store.pending))
     except Exception as error:
         logger.warning('the undo journal could not be read (%s); the undos of this write '
                        'wait for reconcile', type(error).__name__)
         return {}
 
 
-def _run(store: UndoJournal, entry_id: str, data: Mapping[str, Any], ask: bool) -> str:
-    """Run one recorded undo: ``'undone'``, ``'not needed'`` or ``'failed'``."""
+def _run(store: UndoJournal, entry_id: str, data: Mapping[str, Any],
+         ask: bool) -> Operation[str]:
+    """Run one recorded undo: ``'undone'``, ``'not needed'`` or ``'failed'``.
+
+    ``undo`` and ``still_needed`` may be coroutine functions, awaited when the
+    request -- or :func:`areconcile` -- runs on an event loop (ADR-045).
+    """
     step = _STEPS.get(str(data.get('step')))
     arguments = dict(data.get('arguments') or {})
     if step is None:
@@ -227,18 +258,20 @@ def _run(store: UndoJournal, entry_id: str, data: Mapping[str, Any], ask: bool) 
                      'process; it is kept', data.get('step'))
         return 'failed'
     try:
-        if ask and not step.still_needed(**arguments):
-            store.remove(entry_id)
+        if ask and not (yield Call(step.still_needed, **arguments)):
+            yield Call(store.remove, entry_id)
             return 'not needed'
-        step.undo(**arguments)
+        yield Call(step.undo, **arguments)
     except Exception as error:
         logger.warning('the undo %r failed (%s); it stays recorded for reconcile',
                        data.get('step'), type(error).__name__)
-        with contextlib.suppress(Exception):
-            store.update(entry_id, dict(data, tries=int(data.get('tries', 0)) + 1))
+        try:
+            yield Call(store.update, entry_id, dict(data, tries=int(data.get('tries', 0)) + 1))
+        except Exception:
+            pass        # the record stays as it was, which reconcile also finds
         return 'failed'
     try:
-        store.remove(entry_id)
+        yield Call(store.remove, entry_id)
     except Exception as error:
         logger.warning('the undo %r ran and its record was not forgotten (%s)',
                        data.get('step'), type(error).__name__)
@@ -264,14 +297,40 @@ def reconcile(older_than: float | None = None, store: UndoJournal | None = None,
 
     ``older_than`` defaults to ``REMOTE_MODEL_UNDO_AFTER`` (300): a record
     younger than that may belong to a write still running in another process.
+    With an undo step that is a coroutine function, use :func:`areconcile`.
     """
+    asynchronous = asynchronous_steps()
+    if asynchronous and not dry_run:
+        raise ConfigurationError(
+            f'the undo steps {", ".join(asynchronous)} are asynchronous, and reconcile() '
+            f'has no event loop to await them on. Use `await areconcile()`; '
+            f'`remote reconcile` does (ADR-045)')
+    return run_blocking(_reconcile(older_than, store, dry_run))
+
+
+async def areconcile(older_than: float | None = None, store: UndoJournal | None = None,
+                     dry_run: bool = False) -> Reconciled:
+    """:func:`reconcile` on the running event loop: an ``async def`` undo or
+    ``still_needed`` is awaited, a plain one runs in a thread (ADR-045)."""
+    return await run_async(_reconcile(older_than, store, dry_run))
+
+
+def asynchronous_steps() -> list[str]:
+    """The registered undo steps that need an event loop, by name."""
+    return sorted(name for name, step in _STEPS.items()
+                  if is_async(step.undo) or is_async(step.still_needed))
+
+
+def _reconcile(older_than: float | None, store: UndoJournal | None,
+               dry_run: bool) -> Operation[Reconciled]:
     if older_than is None:
         from .config import SETTINGS
         older_than = float(SETTINGS.get_value('REMOTE_MODEL_UNDO_AFTER', 300.0) or 0.0)
     store = store if store is not None else journal()
     result = Reconciled()
     now = time.time()
-    for entry_id, data in sorted(store.pending().items(),
+    pending = yield Call(store.pending)
+    for entry_id, data in sorted(pending.items(),
                                  key=lambda item: -float(item[1].get('recorded', 0))):
         if now - float(data.get('recorded', now)) < older_than:
             result.waiting += 1
@@ -279,7 +338,7 @@ def reconcile(older_than: float | None = None, store: UndoJournal | None = None,
         if dry_run:
             result.waiting += 1
             continue
-        outcome = _run(store, entry_id, data, ask=True)
+        outcome = yield from _run(store, entry_id, data, ask=True)
         if outcome == 'undone':
             result.undone += 1
         elif outcome == 'not needed':

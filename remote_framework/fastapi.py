@@ -126,7 +126,11 @@ def _endpoint(app: ContractApp, template: str) -> Callable[[Request], Awaitable[
             # Whoever the router's dependencies authenticated: signed() leaves
             # the key id here, and so may any dependency of the project's own.
             identity=getattr(request.state, 'remote_caller', None))
-        answer = await run_in_threadpool(app.handle, contract_request)
+        if app.asynchronous:
+            # Awaited here, each plain call in Starlette's own threads (ADR-045).
+            answer = await app.ahandle(contract_request, run_sync=run_in_threadpool)
+        else:
+            answer = await run_in_threadpool(app.handle, contract_request)
         return Response(content=answer.body, status_code=answer.status,
                         headers=dict(answer.all_headers()))
     return endpoint

@@ -65,6 +65,7 @@ CORE = {
     'remote_framework.contract_diff',
     'remote_framework.deadlines',
     'remote_framework.doctor',
+    'remote_framework.effects',
     'remote_framework.exceptions',
     'remote_framework.fastapi',
     'remote_framework.flask',

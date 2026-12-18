@@ -130,6 +130,8 @@ def grpc_handlers(service: Any, stores: Mapping[str, Any],
     """The ``GenericRpcHandler``s serving ``service``: its methods, and health."""
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
                       actions=actions, hooks=hooks, idempotency=idempotency)
+    # grpcio's server runs each call in a thread of its pool, with no loop.
+    app.refuse_without_a_loop('grpc_server()')
     door = _Door(app, binding(service, lock))
     handlers = [door.handler()]
     if health:

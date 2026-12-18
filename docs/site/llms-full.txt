@@ -887,6 +887,86 @@ writing one, and run `tests/conformance/` against it.
 
 Lists and messages live in a JSON column (`sa.JSON`, `models.JSONField`).
 
+## Async
+
+A store's methods, a hook, an action, the idempotency store, `authenticate`
+and an undo step may be `async`. `asgi_app()` and `contract_router()` await
+them on the event loop, and run anything plain (a `DjangoStore`, a hook that
+calls `requests`) in a thread of its own, one call at a time, so it never
+stops the loop. An app with nothing `async` is served as before: each request
+in one thread.
+
+```python run
+import asyncio
+
+from remote_framework import Field, Resource, action, contract_of, service
+from remote_framework.handler import AsyncMemoryStore, InvalidInput, ResourceHandler
+
+
+@service(name="warehouse", version="v1")
+class Warehouse:
+    class Stock(Resource, operations=["get"]):
+        sku: str = Field(pk=True, read_only=False)
+        quantity: int = Field(ge=0)
+
+        @action()
+        def reserve(self, quantity: int) -> "Stock": ...
+
+
+async def reserve(record, quantity):
+    await asyncio.sleep(0.01)          # another service, awaited
+    if record["quantity"] < quantity:
+        raise InvalidInput({"quantity": ["not enough stock"]})
+    return {"quantity": record["quantity"] - quantity}
+
+
+stock = contract_of(Warehouse).resource("Stock")
+handler = ResourceHandler(stock, AsyncMemoryStore(stock, [{"sku": "A", "quantity": 10}]),
+                          actions={"reserve": reserve})
+
+
+async def one():
+    try:
+        await handler.aact("A", "reserve", {"quantity": 1})
+        return "reserved"
+    except InvalidInput:
+        return "refused"
+
+
+async def thirty_at_once():
+    return await asyncio.gather(*(one() for _ in range(30)))
+
+outcomes = asyncio.run(thirty_at_once())
+assert outcomes.count("reserved") == 10
+```
+
+Thirty reservations of ten units, at once on one loop: ten succeed. Each
+await is a point where another request runs, and the conditional write
+retries the ones that lost the race, as it does across threads.
+
+- **An async store** writes the five methods with `async def` (subclass
+  `AsyncStore` to say so); it may mix plain and `async` methods. `unfilled()`,
+  if it has one, stays plain. `AsyncMemoryStore` is the one to test with;
+  `remote_framework.conformance.AsyncStoreConformance` certifies your own.
+- **An async hook** is an `async def` that returns the values, or an async
+  generator that yields them, gets the record back (`record = yield values`)
+  and compensates in its `except`. Record an undo from it with
+  `await aundo_later(...)`; `reconcile()` refuses `async` undo steps, and
+  `areconcile()` (and `remote reconcile`) awaits them.
+- **The awaitable forms** are `ResourceHandler.alist/aget/acreate/aupdate/
+  adelete/aact` and `ContractApp.ahandle(request)`. Each takes `run_sync=`,
+  how a plain call reaches a thread (`asyncio.to_thread` by default;
+  asgiref's `sync_to_async` for a `DjangoStore`).
+- **Doors without a loop refuse to start.** `wsgi_app()`, Flask's
+  `contract_blueprint()`, `serve()` and `grpc_server()` raise
+  `ConfigurationError` naming the `async` parts; so does
+  `ContractApp.handle()`. Serve such an app with `asgi_app()` or
+  `contract_router()`.
+- A plain generator hook still works under the loop, each step in a thread
+  with a copy of the request's context: a context variable it sets in one
+  step and resets in another fails there. Use a `with` block that opens and
+  closes within one step.
+
 ## Actions
 
 An implementation receives the record (a deep copy) and the action's
