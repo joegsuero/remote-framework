@@ -6,9 +6,9 @@ fields, key and endpoint; written by hand, ``remote_service`` and
 ``remote_endpoint`` name them. Every database operation becomes an HTTP call through
 :class:`~remote_framework.manager.RemoteManager`.
 
-Its address until ADR-032 was ``remote_framework.models``, which still works
-and warns. ``remote_framework.RemoteModel`` is the model that needs no
-framework (:mod:`remote_framework.remote_model`).
+Its address until ADR-032 was ``remote_framework.models``; that alias was
+removed before 0.5.0, the first published version. ``remote_framework.RemoteModel``
+is the model that needs no framework (:mod:`remote_framework.remote_model`).
 """
 
 from __future__ import annotations

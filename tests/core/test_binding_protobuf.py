@@ -168,7 +168,7 @@ class TestTheMessages:
 
 class Paso(Message):
     cuando: datetime.datetime
-    nota: Optional[str]
+    nota: str | None
 
 
 class Envio(Message):
@@ -182,7 +182,7 @@ def pedidos():
     class Pedidos:
         class Pedido(Resource, operations=['get', 'create']):
             id: int = Field(pk=True)
-            envio: Optional[Envio] = Field(default=None)
+            envio: Envio | None = Field(default=None)
             pasos: list[Paso] = Field(default=[])
 
             @action()
@@ -247,7 +247,7 @@ class TestMessagesOfTheContract:
         class Raro:
             class Pedido(Resource):
                 id: int = Field(pk=True)
-                pagina: Optional[PedidoPage]
+                pagina: PedidoPage | None
 
         with pytest.raises(ContractError, match='PedidoPage'):
             make_lock(Raro)

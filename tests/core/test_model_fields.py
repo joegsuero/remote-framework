@@ -2,7 +2,7 @@
 import datetime
 import uuid
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import Literal
 
 import pytest
 from django.db import models
@@ -24,15 +24,15 @@ class Muestra(Resource, operations=['list', 'get', 'create', 'update']):
     ratio: float
     precio: Decimal = Field(gt=Decimal('0'))
     nombre: str = Field(max_length=40)
-    notas: Optional[str]
-    dia: Optional[datetime.date]
+    notas: str | None
+    dia: datetime.date | None
     alta: datetime.datetime = Field(read_only=True)
-    lote: Optional[uuid.UUID]
+    lote: uuid.UUID | None
     estado: Literal['abierto', 'cerrado'] = Field(default='abierto')
     etiquetas: list[str] = Field(default=[])
     medidas: list[int] = Field(default=[3, 5])
-    origen: Optional[Punto] = Field(default=None)
-    viejo: Optional[str] = Field(deprecated='use nombre')
+    origen: Punto | None = Field(default=None)
+    viejo: str | None = Field(deprecated='use nombre')
 
 
 RESOURCE = contract_of(Muestra)

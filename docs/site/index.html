@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="900b5f24f1674fda77ee819fb149ba9fc7680a4524856e6f45f51a4b7af49e36">
+<meta name="docs-source-digest" content="e64e3be8860db69fcbd461644838549f40ec9e1df74888960780be4040534096">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -425,7 +425,7 @@ pre,.scroll{overflow-x:auto}
   <aside class="side" aria-label="Contents">
     <label for="find" class="sr">Filter the contents</label>
     <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
-    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-mock_remote_model-is-on-its-way-out">mock_remote_model is on its way out</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
+    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
   </aside>
   <main>
     <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
@@ -530,7 +530,7 @@ depends on it.</p>
 <h2 id="introduction-status">Status</h2>
 <p>Version <strong>0.5.0</strong>, <strong>beta</strong>: the first release meant for PyPI. Until it is
 published there, install it from GitHub (<a href="#installation">Installation</a>).
-It supports Python 3.9 to 3.13, tested in CI with FastAPI, Flask, any ASGI or
+It supports Python 3.10 to 3.14, tested in CI with FastAPI, Flask, any ASGI or
 WSGI server, gRPC, and Django 4.2 to 6.1 for the Django adapter. The API may still change
 before 1.0; every change is listed in
 <a href="https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md">CHANGELOG.md</a>.
@@ -634,7 +634,7 @@ with it.</p>
 <tr>
 <td style="text-align: left;"><code>server</code></td>
 <td style="text-align: left;">a Django service that serves a contract</td>
-<td style="text-align: left;"><code>serve()</code> (DRF), the DRF mixin</td>
+<td style="text-align: left;"><code>serve()</code> (DRF)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>grpc</code></td>
@@ -673,7 +673,7 @@ with it.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>toml</code></td>
-<td style="text-align: left;">services on Python 3.9 or 3.10 reading a <code>remote.toml</code></td>
+<td style="text-align: left;">services on Python 3.10 reading a <code>remote.toml</code></td>
 <td style="text-align: left;"><code>tomli</code>, for <code>FileSource</code>; 3.11 and later read TOML themselves</td>
 </tr>
 </tbody>
@@ -690,7 +690,7 @@ one by surprise:</p>
 
 <h2 id="installation-requirements">Requirements</h2>
 <ul>
-<li>Python 3.9 to 3.13.</li>
+<li>Python 3.10 to 3.14.</li>
 <li>Django 4.2 to 6.1, when you use the <code>django</code> or <code>server</code> extras.</li>
 <li>The <code>grpc</code> extra needs <code>grpcio&gt;=1.60</code> and <code>protobuf&gt;=5.26</code>.</li>
 </ul>
@@ -700,7 +700,7 @@ check your calls against it: a wrong argument to <code>configure()</code>, <code
 a <code>RemoteModel</code> manager is reported in your code. Django, DRF and gRPC have
 no types of their own, so what comes from them reads as <code>Any</code>.</p>
 <h2 id="installation-check-the-install">Check the install</h2>
-<div class="hl"><pre><span></span><code>remote<span class="w"> </span>--help<span class="w">                       </span><span class="c1"># the CLI: doctor, export, contract</span>
+<div class="hl"><pre><span></span><code>remote<span class="w"> </span>--help<span class="w">                       </span><span class="c1"># the CLI: doctor, export, contract, reconcile</span>
 python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import remote_framework; print(remote_framework.__version__)"</span>
 </code></pre></div></section><section class="doc" data-page="quickstart"><a class="raw" href="md/quickstart.md">Markdown</a><h1 id="quickstart">Quickstart</h1>
 <p>Ten minutes, one file, no Django: declare a contract, serve it over real HTTP
@@ -2211,7 +2211,7 @@ the same values, and a pickle carries them across as one.</p>
   <code>pk</code>&hellip;) is refused when the class is declared. The client then answers
   plain records for that resource.</li>
 <li>The Django model is <code>remote_framework.django.RemoteModel</code>. Its old address,
-  <code>remote_framework.models</code>, still works until 1.0 and warns. A class written
+  <code>remote_framework.models</code>, was removed before 0.5.0. A class written
   for the Django model but importing this one (a <code>Meta</code>, or Django fields) is
   refused when it is declared, with the import to change.</li>
 </ul>
@@ -2596,11 +2596,12 @@ piece passes by answering like the library, not by agreeing with another piece.<
 version can fail a piece that passes today; the changelog says when one is
 added. The library&rsquo;s own pieces run on the same classes, in
 <code>tests/conformance/test_servers.py</code> of its repository.</p>
-<h2 id="testing-mock_remote_model-is-on-its-way-out"><code>mock_remote_model</code> is on its way out</h2>
-<p>The older <code>mock_remote_model(Model, seed_data=[...])</code> interprets filters on
-its own instead of running the server&rsquo;s code, so a test can pass against
-behaviour production does not have. It is kept for one more version; use
-<code>fake()</code>.</p></section><section class="doc" data-page="evolving-contracts"><a class="raw" href="md/evolving-contracts.md">Markdown</a><h1 id="evolving-contracts">Evolving contracts</h1>
+<h2 id="testing-no-mock_remote_model">No <code>mock_remote_model</code></h2>
+<p>The older <code>mock_remote_model(Model, seed_data=[...])</code> was removed before
+0.5.0: it interpreted filters on its own instead of running the server&rsquo;s
+code, so a test could pass against behaviour production does not have. Use
+<code>fake()</code>. A test that needs no contract can still hand a manager a
+<code>MockBackend</code> with <code>Model.objects.set_backend(backend)</code>.</p></section><section class="doc" data-page="evolving-contracts"><a class="raw" href="md/evolving-contracts.md">Markdown</a><h1 id="evolving-contracts">Evolving contracts</h1>
 <p>A contract with clients is a promise. The library makes a broken promise a
 CI failure instead of an incident.</p>
 <h2 id="evolving-contracts-the-rule">The rule</h2>
@@ -3315,7 +3316,7 @@ still the maintainer&rsquo;s to decide. This page is for whoever ships the libra
 </tr>
 <tr>
 <td style="text-align: left;">Test suite</td>
-<td style="text-align: left;">About 2600 tests, green on every supported pair: Python 3.9 to 3.13 by Django 4.2 to 6.1 (19 CI jobs, plus lint and the clean-wheel job)</td>
+<td style="text-align: left;">About 3900 tests, meant to be green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job). CI has not run since 2026-12-16, because of the account&rsquo;s billing</td>
 </tr>
 <tr>
 <td style="text-align: left;">Lint</td>
@@ -3349,13 +3350,14 @@ still the maintainer&rsquo;s to decide. This page is for whoever ships the libra
 2026-12-15; the repository was renamed from <code>django-remote-framework</code>, which
 no longer described a library that serves FastAPI, Flask and gRPC too). The
 import name is <code>remote_framework</code>, as it was.</p>
+<p>Both were taken on 2026-12-18 (ADR-047):</p>
 <ol>
-<li><strong>Python 3.9.</strong> It reached end of life in October 2025. CI keeps it on an
-   older runner image so the current promise holds. Dropping it would be its
-   own change: <code>requires-python</code>, classifiers, the CI matrix.</li>
-<li><strong><code>mock_remote_model</code> and the DRF mixin.</strong> Both predate the contract. The
-   docs mark <code>mock_remote_model</code> as leaving in the next version; deciding when
-   is a CHANGELOG line.</li>
+<li><strong>Python 3.10 to 3.14.</strong> 3.9 reached end of life in October 2025 and is
+   not supported; 3.14 is.</li>
+<li><strong>No <code>mock_remote_model</code>, no DRF mixin, no <code>remote_framework.models</code>
+   alias.</strong> All three predated the contract, and nothing was ever published
+   under either name, so removing them before the first release breaks no
+   installed code.</li>
 </ol>
 <h2 id="releasing-one-time-setup">One-time setup</h2>
 <p>The release workflow publishes with PyPI <strong>trusted publishing</strong>: GitHub
@@ -3435,8 +3437,8 @@ with confidence:</p>
 <li><strong>Nothing is removed without a warning first.</strong> What is leaving raises a
   <code>DeprecationWarning</code> for at least one minor version, naming what replaces
   it, and the changelog lists it under <strong>Deprecated</strong> before it appears under
-  <strong>Removed</strong>. <code>mock_remote_model()</code> is the one leaving now: it warns in
-  0.5.0 and goes in 0.6.0.</li>
+  <strong>Removed</strong>. The three pieces removed before 0.5.0 are the exception:
+  nothing had been published yet.</li>
 <li><strong>Security fixes</strong> go to the latest minor version (and, from 1.0, the one
   before it). See <a href="https://github.com/joegsuero/remote-framework/blob/master/SECURITY.md">SECURITY.md</a>.</li>
 <li><strong>Python and Django versions</strong> follow their own support windows: one that

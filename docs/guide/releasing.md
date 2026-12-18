@@ -9,7 +9,7 @@ still the maintainer's to decide. This page is for whoever ships the library.
 |:--|:--|
 | Name | `remote-framework` on PyPI; `import remote_framework` |
 | Version | `0.5.0`, beta (`Development Status :: 4 - Beta`). `0.4.0` was never published; its changes ship in `0.5.0` |
-| Test suite | About 2600 tests, green on every supported pair: Python 3.9 to 3.13 by Django 4.2 to 6.1 (19 CI jobs, plus lint and the clean-wheel job) |
+| Test suite | About 3900 tests, meant to be green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job). CI has not run since 2026-12-16, because of the account's billing |
 | Lint | `ruff check .` clean, in CI |
 | Package | The wheel installs into a clean virtualenv and passes the `package` CI job: extras, imports without Django, a contract served and called, a Django model declared from a contract |
 | Real use | A four-service shop (Django, FastAPI, Flask; HTTP and gRPC) built on it: [microservices-demo](https://github.com/joegsuero/microservices-demo). Its findings are fixed |
@@ -26,12 +26,14 @@ The distribution name is settled: `remote-framework` (decided on
 no longer described a library that serves FastAPI, Flask and gRPC too). The
 import name is `remote_framework`, as it was.
 
-1. **Python 3.9.** It reached end of life in October 2025. CI keeps it on an
-   older runner image so the current promise holds. Dropping it would be its
-   own change: `requires-python`, classifiers, the CI matrix.
-2. **`mock_remote_model` and the DRF mixin.** Both predate the contract. The
-   docs mark `mock_remote_model` as leaving in the next version; deciding when
-   is a CHANGELOG line.
+Both were taken on 2026-12-18 (ADR-047):
+
+1. **Python 3.10 to 3.14.** 3.9 reached end of life in October 2025 and is
+   not supported; 3.14 is.
+2. **No `mock_remote_model`, no DRF mixin, no `remote_framework.models`
+   alias.** All three predated the contract, and nothing was ever published
+   under either name, so removing them before the first release breaks no
+   installed code.
 
 ## One-time setup
 
@@ -117,8 +119,8 @@ with confidence:
 - **Nothing is removed without a warning first.** What is leaving raises a
   `DeprecationWarning` for at least one minor version, naming what replaces
   it, and the changelog lists it under **Deprecated** before it appears under
-  **Removed**. `mock_remote_model()` is the one leaving now: it warns in
-  0.5.0 and goes in 0.6.0.
+  **Removed**. The three pieces removed before 0.5.0 are the exception:
+  nothing had been published yet.
 - **Security fixes** go to the latest minor version (and, from 1.0, the one
   before it). See [SECURITY.md](https://github.com/joegsuero/remote-framework/blob/master/SECURITY.md).
 - **Python and Django versions** follow their own support windows: one that

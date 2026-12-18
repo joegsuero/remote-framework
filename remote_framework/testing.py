@@ -13,9 +13,10 @@ time, which is how a mock comes to pass tests that production fails::
         assert Producto.objects.filter(nombre='eje').count() == 1
         assert catalogo.calls[-1].path == '/v1/productos/'
 
-:class:`MockBackend` and :func:`mock_remote_model` predate the contract. They
-interpret filters themselves, accept forms the server reads differently, and
-are kept for one version for the tests that use them.
+:class:`MockBackend` predates the contract: it interprets filters itself and
+accepts forms the server reads differently. It is what
+``RemoteManager.set_backend()`` takes in a test that needs no contract;
+``mock_remote_model()``, which wrapped it, was removed before 0.5.0.
 """
 
 from __future__ import annotations
@@ -23,9 +24,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 import json as _json
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
@@ -331,41 +330,6 @@ class MockBackend(BaseBackend):
                 reverse=reverse
             )
         return items
-
-
-@contextmanager
-def mock_remote_model(model_class: Any,
-                      seed_data: builtins.list[dict[str, Any]] | None = None,
-                      ) -> Iterator[MockBackend]:
-    """
-    Context manager to temporarily swap a model's backend to MockBackend.
-
-    Usage:
-        with mock_remote_model(ProductoRemoto, seed_data=[...]) as backend:
-            products = ProductoRemoto.objects.all()
-            assert len(products) == len(seed_data)
-
-    Deprecated: it interprets filters itself rather than running the
-    server's code, so a test can pass against behaviour production does not
-    have. ``fake()`` does not; this goes in the next minor version.
-    """
-    warnings.warn(
-        'mock_remote_model() interprets filters itself, so a test can pass against '
-        'behaviour the real service does not have, and it is removed in the next minor '
-        'version. Use remote_framework.testing.fake(Service), which runs the server\'s own '
-        'code.', DeprecationWarning, stacklevel=3)
-    backend = MockBackend()
-    if seed_data:
-        backend.seed(model_class.__name__, seed_data)
-
-    manager = model_class.objects
-    previous = manager._backend_override
-    manager.set_backend(backend)
-
-    try:
-        yield backend
-    finally:
-        manager.set_backend(previous)
 
 
 # --- THE FAKE A CONTRACT GENERATES --------------------------------------------

@@ -4,9 +4,9 @@ Every other test checks one side against a stand-in for the other, and that is
 how four filters shipped returning the wrong rows: the client put a shape on
 the wire that the stand-in accepted and dj-url-filter read differently. Here
 the URL the client builds is handed to a real server over ``auth.User`` --
-both of them: the ``RemoteFrameworkMixin`` view, and the server generated
-from a contract by ``serve()`` -- and the answer is compared with what the
-local ORM gives for the same expression.
+the one ``serve()`` generates from a contract -- and the answer is compared
+with what the local ORM gives for the same expression. (Until 0.5.0 a DRF
+mixin over dj-url-filter was the second server here; it was removed.)
 
 The local ORM is the oracle: ``RemoteUser.objects`` has to mean what
 ``User.objects`` means.
@@ -14,7 +14,6 @@ The local ORM is the oracle: ``RemoteUser.objects`` has to mean what
 import datetime
 import re
 import types
-from typing import Optional
 
 import pytest
 import responses
@@ -23,12 +22,9 @@ from django.contrib.auth.models import User
 from django.test import Client
 from django.urls import include, path
 from django.utils import timezone
-from rest_framework import serializers, viewsets
-from rest_framework.test import APIRequestFactory
 
 from remote_framework import Field, Resource, service
 from remote_framework.exceptions import InvalidFilter, RemoteConnectionError
-from remote_framework.mixins import RemoteFrameworkMixin
 from remote_framework.server import serve
 from tests.models import RemoteUser
 
@@ -44,18 +40,6 @@ def moment(days):
     return value
 
 
-class UserSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = User
-        fields = ['id', 'username', 'is_staff', 'last_login', 'date_joined']
-
-
-class UserViewSet(RemoteFrameworkMixin, viewsets.ReadOnlyModelViewSet):
-    queryset = User.objects.order_by('id')
-    serializer_class = UserSerializer
-    remote_fields = ['id', 'username', 'is_staff', 'last_login', 'date_joined']
-
-
 @service(name='cuentas', version='v1')
 class Cuentas:
     """``auth.User`` as a contract, declaring every filter the queries use."""
@@ -65,21 +49,9 @@ class Cuentas:
         username: str = Field(max_length=150,
                               filterable=['exact', 'in', 'icontains'])
         is_staff: bool = Field(filterable=True)
-        last_login: Optional[datetime.datetime] = Field(filterable=['isnull'])
+        last_login: datetime.datetime | None = Field(filterable=['isnull'])
         date_joined: datetime.datetime = Field(filterable=['gt'],
                                                orderable=True)
-
-
-def mixin_server():
-    view = UserViewSet.as_view({'get': 'list'})
-    factory = APIRequestFactory()
-
-    def answer(request):
-        response = view(factory.get(request.path_url))
-        response.render()
-        return response.status_code, response.content
-
-    return answer
 
 
 def contract_server(settings):
@@ -98,12 +70,11 @@ def contract_server(settings):
     return answer
 
 
-@pytest.fixture(params=['mixin', 'contract'])
-def wire(request, db, settings):
-    """Serve ``auth.User``, behind the mocked HTTP layer, from each server."""
-    if request.param == 'contract':
-        # The contract sends date-times with their offset, which needs it.
-        settings.USE_TZ = True
+@pytest.fixture
+def wire(db, settings):
+    """Serve ``auth.User``, behind the mocked HTTP layer, from the contract."""
+    # The contract sends date-times with their offset, which needs it.
+    settings.USE_TZ = True
     User.objects.create(username='ana', is_staff=True, last_login=moment(0),
                         date_joined=moment(0))
     User.objects.create(username='bea', last_login=None, date_joined=moment(1))
@@ -111,8 +82,7 @@ def wire(request, db, settings):
                         date_joined=moment(2))
     User.objects.create(username='dora', last_login=None, date_joined=moment(3))
 
-    answer = (contract_server(settings) if request.param == 'contract'
-              else mixin_server())
+    answer = contract_server(settings)
 
     def reply(outgoing):
         status, content = answer(outgoing)

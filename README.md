@@ -6,7 +6,7 @@ WSGI app, or gRPC -- and all of them get the same servers, typed client, test fa
 and protobuf from one `@service` class. The core depends on no web framework.
 
 [![CI](https://github.com/joegsuero/remote-framework/actions/workflows/ci.yml/badge.svg)](https://github.com/joegsuero/remote-framework/actions/workflows/ci.yml)
-[![Python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://pypi.org/project/remote-framework/)
+[![Python](https://img.shields.io/badge/python-3.10%20%E2%80%93%203.14-blue)](https://pypi.org/project/remote-framework/)
 [![Frameworks](https://img.shields.io/badge/serves-FastAPI%20%C2%B7%20Flask%20%C2%B7%20Django%20%C2%B7%20ASGI%20%C2%B7%20WSGI%20%C2%B7%20gRPC-orange)](https://joegsuero.github.io/remote-framework/#serving)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/joegsuero/remote-framework/blob/master/LICENSE)
 

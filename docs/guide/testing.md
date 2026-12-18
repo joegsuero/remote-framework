@@ -187,9 +187,10 @@ version can fail a piece that passes today; the changelog says when one is
 added. The library's own pieces run on the same classes, in
 `tests/conformance/test_servers.py` of its repository.
 
-## `mock_remote_model` is on its way out
+## No `mock_remote_model`
 
-The older `mock_remote_model(Model, seed_data=[...])` interprets filters on
-its own instead of running the server's code, so a test can pass against
-behaviour production does not have. It is kept for one more version; use
-`fake()`.
+The older `mock_remote_model(Model, seed_data=[...])` was removed before
+0.5.0: it interpreted filters on its own instead of running the server's
+code, so a test could pass against behaviour production does not have. Use
+`fake()`. A test that needs no contract can still hand a manager a
+`MockBackend` with `Model.objects.set_backend(backend)`.

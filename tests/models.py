@@ -24,7 +24,7 @@ class FakeProduct(RemoteModel):
         return self.name
 
 class RemoteUser(RemoteModel):
-    """The client side of ``auth.User`` served through ``RemoteFrameworkMixin``.
+    """The client side of ``auth.User``, served by ``serve()`` from a contract.
 
     For tests with a real table at the far end, where what the remote ORM
     answers can be checked against what the local ORM answers.

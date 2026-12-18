@@ -13,7 +13,6 @@ import hashlib
 import hmac
 import json
 import logging
-from typing import Optional
 
 import pytest
 from django.test import override_settings
@@ -34,7 +33,7 @@ class Cuentas:
         id: int = Field(pk=True)
         email: str = Field(filterable=True)
         clave: str = Field(write_only=True, min_length=8)
-        pista: Optional[str] = Field(write_only=True, default=None)
+        pista: str | None = Field(write_only=True, default=None)
 
         @action(idempotent=True)
         def autenticar(self, clave: str = Field(write_only=True)) -> None: ...

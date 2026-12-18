@@ -33,12 +33,12 @@ def catalogo(operations=EVERYTHING):
             nombre: str = Field(max_length=100, filterable=['icontains'],
                                 searchable=True, orderable=True)
             precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
-            stock: Optional[int] = Field(filterable=['gt', 'isnull'])
+            stock: int | None = Field(filterable=['gt', 'isnull'])
             activo: bool = Field(filterable=True)
             ratio: float
             alta: datetime.datetime = Field(filterable=['gte'])
-            caduca: Optional[datetime.date]
-            lote: Optional[uuid.UUID]
+            caduca: datetime.date | None
+            lote: uuid.UUID | None
 
     return Catalogo
 
@@ -639,7 +639,7 @@ class TestReferences:
                 nombre: str = Field(max_length=100)
                 precio: Decimal
                 alta: datetime.datetime
-                categoria: Optional[int] = Field(ref='Categoria', filterable=['exact', 'in'],
+                categoria: int | None = Field(ref='Categoria', filterable=['exact', 'in'],
                                                  orderable=True)
 
         return Tienda
@@ -692,7 +692,7 @@ class TestReferences:
         class Tienda:
             class Producto(Resource):
                 id: int = Field(pk=True)
-                categoria: Optional[int]
+                categoria: int | None
 
         with pytest.raises(ImproperlyConfigured, match='only a ForeignKey serving a Field'):
             serve(Tienda, Producto=Producto.objects.all())
@@ -706,7 +706,7 @@ class TestReferences:
 
             class Producto(Resource):
                 id: int = Field(pk=True)
-                categoria: Optional[str] = Field(ref='Categoria')
+                categoria: str | None = Field(ref='Categoria')
 
         with pytest.raises(ImproperlyConfigured, match='points at a'):
             from tests.serverapp.models import Categoria
@@ -730,7 +730,7 @@ class TestReferences:
         class Tienda:
             class Producto(Resource):
                 id: int = Field(pk=True)
-                categoria: Optional[int] = Field(ref='catalogo.Categoria')
+                categoria: int | None = Field(ref='catalogo.Categoria')
 
         with pytest.raises(ImproperlyConfigured, match='Store the key in a plain column'):
             serve(Tienda, Producto=Producto.objects.all())

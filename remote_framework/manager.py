@@ -136,8 +136,9 @@ class RemoteManager(models.Manager):
     def set_backend(self, backend: BaseBackend | None) -> None:
         """Use ``backend`` for every context, ignoring the cache.
 
-        The supported way to inject a double -- what ``mock_remote_model``
-        uses. Pass ``None`` to go back to building normally.
+        The supported way to inject a double, such as a
+        :class:`~remote_framework.testing.MockBackend`. Pass ``None`` to go
+        back to building normally.
         """
         self._backend_override = backend
 

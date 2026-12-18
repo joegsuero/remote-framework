@@ -23,10 +23,9 @@ jobs:
   # missing mark, it only shows up under the wrong name.
   django:
     name: py${{ matrix.python-version }} / Django ${{ matrix.django-version }}
-    # ubuntu-latest no longer carries Python 3.9 (end of life since October
-    # 2025), and requires-python still promises it: that job runs on the last
-    # image that has it. Dropping 3.9 is a support decision, not a CI fix.
-    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-22.04' || 'ubuntu-latest' }}
+    # Python 3.10 to 3.14 (ADR-047: 3.9 reached its end of life in October
+    # 2025 and was dropped before the first release).
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       # So a failing job can say what failed in a place that can be read
@@ -35,29 +34,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         django-version: ["4.2", "5.0", "5.1", "5.2", "6.0", "6.1"]
         exclude:
-          # Django 5.x dropped Python 3.9; Django 4.2 predates Python 3.13;
+          # Django 4.2 and 5.0 predate Python 3.13, 5.1 predates 3.14, and
           # Django 6.x needs Python 3.12.
-          - python-version: "3.9"
-            django-version: "5.0"
-          - python-version: "3.9"
-            django-version: "5.1"
-          - python-version: "3.9"
-            django-version: "5.2"
           - python-version: "3.13"
             django-version: "4.2"
           - python-version: "3.13"
             django-version: "5.0"
-          - python-version: "3.9"
-            django-version: "6.0"
+          - python-version: "3.14"
+            django-version: "4.2"
+          - python-version: "3.14"
+            django-version: "5.0"
+          - python-version: "3.14"
+            django-version: "5.1"
           - python-version: "3.10"
             django-version: "6.0"
           - python-version: "3.11"
             django-version: "6.0"
-          - python-version: "3.9"
-            django-version: "6.1"
           - python-version: "3.10"
             django-version: "6.1"
           - python-version: "3.11"
@@ -119,7 +114,7 @@ jobs:
 
   fastapi:
     name: py${{ matrix.python-version }} / FastAPI ${{ matrix.fastapi }}
-    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-22.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
@@ -132,7 +127,7 @@ jobs:
           # httpx's `app=` argument, which httpx 0.28 removed: that pin is the
           # test client's, not the adapter's, which does not use httpx.
           - fastapi: "0.100"
-            python-version: "3.9"
+            python-version: "3.10"
             requirements: fastapi~=0.100.0 httpx<0.28
           # The last FastAPI on Starlette 0.x.
           - fastapi: "0.115"
@@ -144,7 +139,7 @@ jobs:
             python-version: "3.11"
             requirements: fastapi
           - fastapi: latest
-            python-version: "3.13"
+            python-version: "3.14"
             requirements: fastapi
     steps:
       - uses: actions/checkout@v7
@@ -187,7 +182,7 @@ jobs:
 
   flask:
     name: py${{ matrix.python-version }} / Flask ${{ matrix.flask }}
-    runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-22.04' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
@@ -200,7 +195,7 @@ jobs:
           # gone in 3.0). Each line pins the Werkzeug released with its Flask,
           # as an application on that Flask already has.
           - flask: "2.2"
-            python-version: "3.9"
+            python-version: "3.10"
             requirements: flask~=2.2.0 werkzeug~=2.2.0
           - flask: "2.3"
             python-version: "3.11"
@@ -209,10 +204,10 @@ jobs:
             python-version: "3.12"
             requirements: flask~=3.0.0 werkzeug~=3.0.0
           - flask: "3.1"
-            python-version: "3.9"
+            python-version: "3.10"
             requirements: flask~=3.1.0
           - flask: "3.1"
-            python-version: "3.13"
+            python-version: "3.14"
             requirements: flask~=3.1.0
     steps:
       - uses: actions/checkout@v7
@@ -402,7 +397,7 @@ jobs:
 
           from remote_framework import Field, Resource, service
           from remote_framework.exceptions import ConfigurationError
-          from remote_framework.models import RemoteModel
+          from remote_framework.django import RemoteModel
 
 
           @service(name="inventario", version="v1")
@@ -553,27 +548,16 @@ jobs:
           assert SETTINGS.get_value("REMOTE_MODEL_TIMEOUT") == 30
           HttpBackend(base_url="https://catalog.example/api")
 
-          # remote_framework.models is the Django model's old address
-          # (ADR-032): it imports, and reaching a name through it asks for
-          # Django the same way.
           for name, extra in [("remote_framework.django.models", "[django]"),
                               ("remote_framework.model_fields", "[django]"),
                               ("remote_framework.manager", "[django]"),
-                              ("remote_framework.server", "[server]"),
-                              ("remote_framework.mixins", "[server]")]:
+                              ("remote_framework.server", "[server]")]:
               try:
                   importlib.import_module(name)
               except ImportError as exc:
                   assert "remote-framework" + extra in str(exc), (name, exc)
               else:
                   raise SystemExit(name + " imported without Django")
-          import remote_framework.models as old_address
-          try:
-              old_address.RemoteModel
-          except ImportError as exc:
-              assert "remote-framework[django]" in str(exc), exc
-          else:
-              raise SystemExit("remote_framework.models.RemoteModel reached without Django")
           print("the core works without Django, and the adapter names its extra")
           PY
           set +e

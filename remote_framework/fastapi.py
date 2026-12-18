@@ -30,12 +30,12 @@ authenticate, or ``anonymous=True``. ADR-023 has the reasoning.
 """
 
 # No `from __future__ import annotations` here: FastAPI reads the endpoint and
-# dependency signatures at runtime, so they must stay evaluable (3.9 syntax).
+# dependency signatures at runtime, so they must stay evaluable.
 
 import copy
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Optional, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 try:
     from fastapi import APIRouter, Request, Response
@@ -62,10 +62,10 @@ _App = TypeVar('_App', bound='Starlette')
 
 
 def contract_router(service: Any, stores: Mapping[str, Any],
-                    dependencies: Optional[Sequence[Any]] = None, anonymous: bool = False,
-                    actions: Optional[Mapping[str, Mapping[str, Callable[..., Any]]]] = None,
-                    hooks: Optional[Mapping[str, Any]] = None,
-                    tags: Optional[list[Union[str, Enum]]] = None,
+                    dependencies: Sequence[Any] | None = None, anonymous: bool = False,
+                    actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
+                    hooks: Mapping[str, Any] | None = None,
+                    tags: list[str | Enum] | None = None,
                     idempotency: Any = True) -> APIRouter:
     """An ``APIRouter`` serving ``service`` over ``stores`` (resource name -> Store).
 
@@ -168,8 +168,8 @@ def _inline(value: Any, schemas: Mapping[str, Any]) -> Any:
 
 # --- WHO IS CALLING --------------------------------------------------------------
 
-def signed(keys: Any = None, max_age: Optional[float] = None,
-           nonce_store: Any = None) -> Callable[[Request], Awaitable[Optional[str]]]:
+def signed(keys: Any = None, max_age: float | None = None,
+           nonce_store: Any = None) -> Callable[[Request], Awaitable[str | None]]:
     """A dependency that requires the framework's HMAC signature, as ``serving.signed()``.
 
     ``contract_router(Inventario, stores, dependencies=[Depends(signed())])``,
@@ -186,7 +186,7 @@ def signed(keys: Any = None, max_age: Optional[float] = None,
     from .serving import signed as door_signed
     authenticate = door_signed(keys=keys, max_age=max_age, nonce_store=nonce_store)
 
-    async def dependency(request: Request) -> Optional[str]:
+    async def dependency(request: Request) -> str | None:
         body = await request.body()        # Starlette keeps it for the route
         try:
             request.state.remote_caller = authenticate(ContractRequest(

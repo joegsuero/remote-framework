@@ -84,7 +84,7 @@ depends on it.
 
 Version **0.5.0**, **beta**: the first release meant for PyPI. Until it is
 published there, install it from GitHub ([Installation](installation.md)).
-It supports Python 3.9 to 3.13, tested in CI with FastAPI, Flask, any ASGI or
+It supports Python 3.10 to 3.14, tested in CI with FastAPI, Flask, any ASGI or
 WSGI server, gRPC, and Django 4.2 to 6.1 for the Django adapter. The API may still change
 before 1.0; every change is listed in
 [CHANGELOG.md](https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md).

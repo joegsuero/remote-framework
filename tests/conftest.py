@@ -27,7 +27,7 @@ from remote_framework.observability import (
 from remote_framework.query import RemoteQuerySet
 from remote_framework.resilience import reset_shared_breaker
 from remote_framework.security import clear_dns_cache
-from remote_framework.testing import MockBackend, mock_remote_model
+from remote_framework.testing import MockBackend
 from tests.models import SAMPLE_PRODUCTS, FakeProduct
 
 # --- Fixtures ---
@@ -138,6 +138,11 @@ def queryset(seeded_backend):
 
 @pytest.fixture
 def mock_product_model(seeded_backend):
-    """Context manager fixture that mocks FakeProduct with seeded data."""
-    with mock_remote_model(FakeProduct, seed_data=SAMPLE_PRODUCTS) as backend:
-        yield backend
+    """FakeProduct's manager on the seeded MockBackend, for the test's length."""
+    manager = FakeProduct.objects
+    previous = manager._backend_override
+    manager.set_backend(seeded_backend)
+    try:
+        yield seeded_backend
+    finally:
+        manager.set_backend(previous)

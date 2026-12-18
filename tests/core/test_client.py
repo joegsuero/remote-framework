@@ -6,7 +6,6 @@ import textwrap
 import typing
 import uuid
 from decimal import Decimal
-from typing import Optional
 
 import pytest
 
@@ -25,7 +24,7 @@ class Catalogo:
         nombre: str = Field(max_length=50, filterable=['icontains'], orderable=True)
         precio: Decimal = Field(filterable=['lt'], orderable=True)
         alta: datetime.datetime = Field(read_only=True)
-        lote: Optional[uuid.UUID]
+        lote: uuid.UUID | None
 
         @action(idempotent=True)
         def rebajar(self, porcentaje: int) -> 'Producto': ...  # noqa: F821 -- read by name
@@ -236,7 +235,7 @@ class TestMessages:
             renglones: list[Renglon]
 
             @action()
-            def cobrar(self, propina: Optional[Renglon] = None) -> Recibo: ...
+            def cobrar(self, propina: Renglon | None = None) -> Recibo: ...
 
     @pytest.fixture
     def ventas(self):

@@ -118,7 +118,7 @@ def _definition(spec: FieldSpec, purpose: str) -> tuple[Any, Any]:
     if spec.many:
         annotation = list[annotation]  # type: ignore[valid-type]  # built for pydantic at runtime
     if spec.nullable:
-        annotation = typing.Optional[annotation]
+        annotation = annotation | None
     options: dict[str, Any] = {}
     if spec.many:
         # On a list Pydantic's min_length/max_length count the items, which

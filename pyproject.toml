@@ -8,7 +8,7 @@ version = "0.5.0"
 description = "Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, ASGI, WSGI or gRPC. A typed client, test fakes, OpenAPI."
 readme = "README.md"
 license = { text = "MIT" }
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [
     { name = "José Daniel García Suero" },
 ]
@@ -19,11 +19,11 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Framework :: Django",
     "Framework :: Django :: 4.2",
     "Framework :: Django :: 5.0",
@@ -62,14 +62,10 @@ Issues = "https://github.com/joegsuero/remote-framework/issues"
 django = [
     "Django>=4.2",
 ]
-# Producing side: the DRF mixin that exposes a model as a remote endpoint.
+# Producing side in Django: serve(), DRF views generated from a contract.
 server = [
     "Django>=4.2",
     "djangorestframework>=3.12.0",
-    "dj-url-filter>=0.4.4",
-    # dj-url-filter 0.4.4 imports `six` but does not declare it, so a clean
-    # install of that extra fails on import without this line.
-    "six>=1.16",
 ]
 # JWT authentication.
 jwt = ["PyJWT>=2.0"]
@@ -145,8 +141,7 @@ test = [
 lint = [
     "ruff>=0.6",
     # Type checking (ADR-034). 1.10 is the oldest that reads this
-    # configuration as written; 2.x cannot target Python 3.9, which is why
-    # `python_version` below says 3.10.
+    # configuration as written.
     "mypy>=1.10",
 ]
 # Builds the documentation site (python docs/build.py). Not needed to check it:
@@ -188,11 +183,7 @@ markers = [
 addopts = ["--strict-markers"]
 
 [tool.mypy]
-# ADR-034. The package promises Python 3.9, but mypy 2 refuses to target it.
-# Every module but config.py starts with `from __future__ import annotations`,
-# so no annotation is evaluated at import time; what would break on 3.9 is a
-# runtime expression (an alias, a cast, a base class), and the Python 3.9 job
-# in CI imports every module.
+# ADR-034; the oldest Python the package supports (ADR-047).
 python_version = "3.10"
 packages = ["remote_framework"]
 # Every function carries a signature: an unannotated one is skipped by mypy
@@ -216,7 +207,6 @@ show_error_codes = true
 module = [
     "django.*",
     "rest_framework.*",
-    "url_filter.*",
     "requests.*",
     "urllib3.*",
     "grpc.*",
@@ -232,7 +222,7 @@ ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
+target-version = "py310"
 exclude = [".venv", "build", "dist"]
 
 [tool.ruff.lint]
@@ -244,4 +234,6 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["E402"]
+# UP007/UP045: tests build Optional[X] and Union[...] as values on purpose,
+# since a contract has to read both spellings of an optional field.
+"tests/*" = ["E402", "UP007", "UP045"]

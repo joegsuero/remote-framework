@@ -690,6 +690,8 @@ what they are.
 
 ### Added
 
+- **Python 3.14** is supported and in the CI matrix, with Django 5.2 to 6.1
+  (ADR-047). The settings parser reads `X | None` as it reads `Optional[X]`.
 - **`AsyncSQLAlchemyStore`** (ADR-046, accepted): the SQLAlchemy store over
   an `AsyncEngine`, awaited on the loop by `asgi_app()` and
   `contract_router()` instead of sent to a thread. It shares every check,
@@ -1452,6 +1454,14 @@ what they are.
 
 ### Removed
 
+- **`mock_remote_model()`, the DRF mixin (`remote_framework.mixins`) and the
+  `remote_framework.models` alias** (ADR-047). All three predated the
+  contract, and nothing had been published under either name, so removing
+  them before the first release breaks no installed code. Use
+  `testing.fake(Service)`, or `Model.objects.set_backend(MockBackend())`;
+  `serve()`; and `from remote_framework.django import RemoteModel`. The
+  `server` extra no longer installs `dj-url-filter` and `six`.
+- **Python 3.9** (ADR-047): it reached its end of life in October 2025.
 - `ProtobufBackend` and the `'protobuf'` backend name: a stub that could not
   work under a REST-shaped `RemoteModel`. gRPC is `GrpcBackend` (ADR-025).
 - **`auth_method='session'`.** It never worked: it built a Django
@@ -1469,14 +1479,8 @@ what they are.
 
 ### Known limitations
 
-Documented rather than fixed; these are the next milestones.
+What 0.5.0 does not do yet; the guide's production page has the rest.
 
-- SSRF validation resolves DNS at request time but does not pin the resolved
-  address into the connection, so DNS rebinding has a narrow window between the
-  check and the connect.
-- There is no mTLS: no `cert=`, no `verify=` passthrough, no workload identity,
-  no request signing. Credentials are long-lived and read from settings.
-- The backend is cached on the manager, which is one instance per process, so
-  the HTTP session and its token are shared across threads and requests.
 - `.update()` and `.delete()` on a queryset issue one request per object.
-- The `protobuf` backend is a stub and remains one.
+- A server authenticates a calling service by its HMAC signature
+  (`signed()`); checking an end user's token is the application's job.

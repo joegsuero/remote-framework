@@ -10,13 +10,13 @@
 
 Each resource is served where the binding puts it (``v1/productos/`` and
 ``v1/productos/<id>/``, ADR-005), with the operations the contract declares
-and none other: anything else is a 405. What this adds over
-``RemoteFrameworkMixin``:
+and none other: anything else is a 405. What this added over
+the DRF mixin that came before it (removed before 0.5.0):
 
 - **Only the declared filters, lookup by lookup.** Anything else in the query
-  string is a 400 that names what can be used. The mixin ignores an unknown
+  string is a 400 that names what can be used. The mixin ignored an unknown
   parameter, which is how a filter nobody applied looks exactly like an empty
-  result. dj-url-filter is not used at all.
+  result.
 - **Every answer to ``list`` is a page** of the contract's size,
   ``{count, next, previous, results}`` (ADR-012).
 - **Output validation.** Every record is checked against the contract before

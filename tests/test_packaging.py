@@ -123,7 +123,7 @@ def test_requirements_file_is_utf8_readable():
 
 @pytest.mark.parametrize('name', [
     'RemoteModel', 'RemoteManager', 'RemoteQuerySet',
-    'MockBackend', 'mock_remote_model',
+    'MockBackend',
     'RemoteAPIError', 'RemoteConnectionError', 'SecurityError',
     'deadline', 'Deadline', 'DeadlineExceeded',
     'request_context', 'RequestContext',
@@ -180,12 +180,11 @@ def test_every_public_name_is_visible_to_a_type_checker():
 
 
 def test_every_module_but_three_defers_its_annotations():
-    # Python 3.9 is supported, and `X | None` in an evaluated annotation is a
-    # TypeError there. config.py, fastapi.py and the conformance contract are
-    # the exceptions, because their annotations are read at runtime
+    # Deferred annotations cost nothing at import and keep a forward reference
+    # from failing. config.py, fastapi.py and the conformance contract are the
+    # exceptions, because their annotations are read at runtime
     # (RemoteSettings' types by the environment parser, endpoint signatures by
-    # FastAPI, the fields of a contract by `@service`), and are written in a
-    # form 3.9 evaluates.
+    # FastAPI, the fields of a contract by `@service`).
     evaluated = {'remote_framework/config.py', 'remote_framework/fastapi.py',
                  'remote_framework/conformance/_catalog.py'}
     missing = []

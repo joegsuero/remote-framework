@@ -16,7 +16,7 @@ with it.
 | `fastapi` | a FastAPI service | `contract_router`, `remote_client`, `signed()` for `Depends` |
 | `pydantic` | a service validating with Pydantic | `model_of()`: Pydantic models generated from the contract |
 | `django` | a Django project | the Django `RemoteModel` (`remote_framework.django`), its manager, the Django middlewares |
-| `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
+| `server` | a Django service that serves a contract | `serve()` (DRF) |
 | `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
 | `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore`; `AsyncSQLAlchemyStore` with `sqlalchemy[asyncio]` and an async driver |
 | `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
@@ -24,7 +24,7 @@ with it.
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |
 | `otel` | services sending telemetry | the OpenTelemetry sink |
 | `aws` | services reading AWS Secrets Manager | `AWSSecret` |
-| `toml` | services on Python 3.9 or 3.10 reading a `remote.toml` | `tomli`, for `FileSource`; 3.11 and later read TOML themselves |
+| `toml` | services on Python 3.10 reading a `remote.toml` | `tomli`, for `FileSource`; 3.11 and later read TOML themselves |
 
 Combine them as usual:
 
@@ -43,7 +43,7 @@ pip install "remote-framework[django] @ git+https://github.com/joegsuero/remote-
 
 ## Requirements
 
-- Python 3.9 to 3.13.
+- Python 3.10 to 3.14.
 - Django 4.2 to 6.1, when you use the `django` or `server` extras.
 - The `grpc` extra needs `grpcio>=1.60` and `protobuf>=5.26`.
 
@@ -57,6 +57,6 @@ no types of their own, so what comes from them reads as `Any`.
 ## Check the install
 
 ```bash
-remote --help                       # the CLI: doctor, export, contract
+remote --help                       # the CLI: doctor, export, contract, reconcile
 python -c "import remote_framework; print(remote_framework.__version__)"
 ```
