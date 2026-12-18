@@ -44,7 +44,7 @@ from tests.serverapp.models import Producto as Tabla
 
 # What other test modules import from here.
 __all__ = ['ACTIONS', 'MOUNT', 'PRODUCTO', 'Catalogo', 'Cuenta', 'Direccion', 'cerrar',
-           'contar', 'destino', 'django_store', 'rows', 'sqlalchemy_store']
+           'contar', 'destino', 'django_store', 'productos_table', 'rows', 'sqlalchemy_store']
 
 MOUNT = urlsplit(django_settings.REMOTE_MODEL_BASE_URL).path.rsplit('/v1', 1)[0]   # /api
 
@@ -68,8 +68,20 @@ def sqlalchemy_store(seed=None, url='sqlite://'):
         # only on a file.
         engine = sa.create_engine(url, connect_args={'check_same_thread': False,
                                                      'timeout': 30})
+    metadata, table = productos_table()
+    metadata.create_all(engine)
+    store = SQLAlchemyStore(Catalogo.Producto, table, engine)
+    for row in (rows() if seed is None else seed):
+        store.create(row)
+    return store
+
+
+def productos_table():
+    """The table both SQLAlchemy stores serve ``Producto`` from."""
+    import sqlalchemy as sa
+
     metadata = sa.MetaData()
-    table = sa.Table(
+    return metadata, sa.Table(
         'productos', metadata,
         sa.Column('id', sa.Integer, primary_key=True, autoincrement=True),
         sa.Column('sku', sa.String(20), unique=True, nullable=False),
@@ -82,11 +94,47 @@ def sqlalchemy_store(seed=None, url='sqlite://'):
         sa.Column('estado', sa.String(10), nullable=False),
         sa.Column('etiquetas', sa.JSON, nullable=False),
         sa.Column('envio', sa.JSON, nullable=True))
-    metadata.create_all(engine)
-    store = SQLAlchemyStore(Catalogo.Producto, table, engine)
+
+
+async def async_sqlalchemy_store(path, seed=None):
+    """The rows in a SQLAlchemy table on a SQLite file, through aiosqlite (ADR-046).
+
+    Built and filled on the running loop, by the async store's own create:
+    the engine's pool belongs to this loop from here on. A file, not memory:
+    thirty actions at once need connections of their own, and an in-memory
+    database is one per connection.
+    """
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from remote_framework.sqlalchemy_store import AsyncSQLAlchemyStore
+
+    engine = create_async_engine(f'sqlite+aiosqlite:///{path}',
+                                 connect_args={'timeout': 30})
+    metadata, table = productos_table()
+    async with engine.begin() as connection:
+        await connection.run_sync(metadata.create_all)
+    store = AsyncSQLAlchemyStore(Catalogo.Producto, table, engine)
     for row in (rows() if seed is None else seed):
-        store.create(row)
+        await store.create(row)
     return store
+
+
+def unpooled_async_sqlalchemy_store(path, seed=None):
+    """The async store over a file a blocking store filled, for a door's test.
+
+    Without a pool: a door's test runs each request on a loop of its own, and
+    a pooled connection outlives the loop that opened it -- what the store's
+    docstring warns a real server against.
+    """
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from remote_framework.sqlalchemy_store import AsyncSQLAlchemyStore
+
+    filled = sqlalchemy_store(seed, url=f'sqlite:///{path}')
+    filled.engine.dispose()
+    return AsyncSQLAlchemyStore(Catalogo.Producto, filled.table, create_async_engine(
+        f'sqlite+aiosqlite:///{path}', poolclass=NullPool, connect_args={'timeout': 30}))
 
 
 def django_store(seed):
@@ -276,6 +324,42 @@ class TestASGIOverAnAsyncStore(TestASGI):
 class TestFastAPIOverAnAsyncStore(TestFastAPI):
     def make_store(self, resource, rows):
         return AsyncMemoryStore(resource, rows)
+
+
+class TestAsyncSQLAlchemyStore(AsyncStoreConformance):
+    @pytest.fixture(autouse=True)
+    def _engines(self, _loop, tmp_path):
+        self.tmp_path = tmp_path
+        self.stores = []
+        yield
+        # On the loop that opened them, before it stops: a pool closed from
+        # another loop, or not at all, leaves aiosqlite's threads running.
+        for store in self.stores:
+            self.run(store.engine.dispose())
+
+    async def make_store(self, resource, rows):
+        store = await async_sqlalchemy_store(self.tmp_path / f'{len(self.stores)}.sqlite3',
+                                             rows)
+        self.stores.append(store)
+        return store
+
+
+class TestASGIOverAsyncSQLAlchemy(TestASGI):
+    @pytest.fixture(autouse=True)
+    def _file(self, tmp_path):
+        self.tmp_path = tmp_path
+
+    def make_store(self, resource, rows):
+        return unpooled_async_sqlalchemy_store(self.tmp_path / 'door.sqlite3', rows)
+
+
+class TestFastAPIOverAsyncSQLAlchemy(TestFastAPI):
+    @pytest.fixture(autouse=True)
+    def _file(self, tmp_path):
+        self.tmp_path = tmp_path
+
+    def make_store(self, resource, rows):
+        return unpooled_async_sqlalchemy_store(self.tmp_path / 'door.sqlite3', rows)
 
 
 # --- a key still in use, at every door (ADR-037) ---------------------------------------

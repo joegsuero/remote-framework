@@ -168,7 +168,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
-| `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
+| `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver) |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
 | `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)`, `service_overrides_from_env(environ=None)` |

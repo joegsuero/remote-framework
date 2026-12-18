@@ -18,6 +18,11 @@ what they are.
 
 ### Fixed
 
+- **`SQLAlchemyStore` no longer drops a step it cannot run** (ADR-046). A
+  `with_the_write()` step that returned a coroutine was called and its
+  coroutine thrown away: the record was stored without the event, and
+  nothing said so. It is now refused with `ConfigurationError`, and the
+  write is rolled back with it.
 - **`fastapi.signed()` behind the ASGI signature middleware takes the caller
   the middleware verified.** It checked the signature a second time, which
   spent the request's nonce on the first check: with a nonce store the
@@ -685,6 +690,16 @@ what they are.
 
 ### Added
 
+- **`AsyncSQLAlchemyStore`** (ADR-046, proposed): the SQLAlchemy store over
+  an `AsyncEngine`, awaited on the loop by `asgi_app()` and
+  `contract_router()` instead of sent to a thread. It shares every check,
+  conversion and statement with `SQLAlchemyStore`, so the two answer a query
+  alike, and it passes `AsyncStoreConformance` and the door battery. A
+  `with_the_write()` step that is an `async def` gets the `AsyncConnection`
+  and is awaited; a plain one gets a `Connection` on the same transaction,
+  so an outbox step written for `SQLAlchemyStore` runs unchanged. Needs
+  `sqlalchemy[asyncio]` and an async driver. Each store now refuses the
+  other's engine when built, naming the right store.
 - **Serving on an event loop** (ADR-045, accepted). A store's methods, a
   hook (a coroutine function or an async generator), an action, the
   idempotency store, `authenticate` and an undo step's `undo` and
