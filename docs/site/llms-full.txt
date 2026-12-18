@@ -904,9 +904,9 @@ field to Python value.
 | `SQLAlchemyStore(Catalog.Product, table, engine)` | A SQLAlchemy Core table (`sqlalchemy` extra). Checked against the contract when built |
 | `AsyncSQLAlchemyStore(Catalog.Product, table, async_engine)` | The same table over an `AsyncEngine`, awaited on the loop (see [Async](#async)) |
 | `DjangoStore(Catalog.Product, queryset)` | A Django model; `serve()` builds it for you |
+| your own `Store` subclass | Anything else |
 
 Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
-| your own `Store` subclass | Anything else |
 
 A store of your own implements `list(query, limit, offset)` returning
 `(records, count)`, `get(pk)`, `create(values)`, `update(pk, values,
@@ -918,6 +918,38 @@ write. Read `MemoryStore` and `SQLAlchemyStore` in `remote_framework/` before
 writing one, and run `tests/conformance/` against it.
 
 Lists and messages live in a JSON column (`sa.JSON`, `models.JSONField`).
+
+### The table, from the contract
+
+`table_for` declares the SQLAlchemy table a store checks for, so the contract
+is the one place that says what a record is:
+
+```python
+import sqlalchemy as sa
+from remote_framework.sqlalchemy_store import SQLAlchemyStore, table_for
+
+metadata = sa.MetaData()
+products = table_for(Catalog.Product, metadata, unique=["sku"],
+                     types={"price": sa.Numeric(12, 2)})
+metadata.create_all(engine)       # or Alembic, autogenerating from this metadata
+store = SQLAlchemyStore(Catalog.Product, products, engine)
+```
+
+| Field | Column |
+|:--|:--|
+| `str` | `String(max_length)`, the longest choice of a `Literal`, else `Text` |
+| `int`, `float`, `bool`, `date`, `UUID` | `Integer`, `Float`, `Boolean`, `Date`, `Uuid` |
+| `Decimal` | `Numeric`; set its digits in `types=`, which MySQL needs |
+| `datetime` | `DateTime(timezone=True)` |
+| a list or a message | `JSON` |
+| the key | the primary key: autoincrement for an `int` the server assigns, `uuid4` for a `UUID` |
+
+A column is NULL only where the contract allows it, and every field a client
+may filter or order by is indexed (`index=False` to leave that to you). What
+the contract does not say goes in `unique=` and `types=`. The table is named
+as the URL names the collection (`products`), or `name=`. It is checked as
+any table given to a store is, so a type that cannot hold a field fails
+here, not at the first request.
 
 ## Async
 
