@@ -690,7 +690,7 @@ what they are.
 
 ### Added
 
-- **`AsyncSQLAlchemyStore`** (ADR-046, proposed): the SQLAlchemy store over
+- **`AsyncSQLAlchemyStore`** (ADR-046, accepted): the SQLAlchemy store over
   an `AsyncEngine`, awaited on the loop by `asgi_app()` and
   `contract_router()` instead of sent to a thread. It shares every check,
   conversion and statement with `SQLAlchemyStore`, so the two answer a query
