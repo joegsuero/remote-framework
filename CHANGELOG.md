@@ -685,7 +685,7 @@ what they are.
 
 ### Added
 
-- **Serving on an event loop** (ADR-045, proposed). A store's methods, a
+- **Serving on an event loop** (ADR-045, accepted). A store's methods, a
   hook (a coroutine function or an async generator), an action, the
   idempotency store, `authenticate` and an undo step's `undo` and
   `still_needed` may be `async`. `asgi_app()` and `contract_router()` await
