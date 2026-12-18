@@ -383,7 +383,7 @@ class ContractApp:
                 logger.warning('Refused %s %s: %s', request.method, request.path,
                                error)
                 count(REFUSED_METRIC, {'reason': 'authentication'})
-                return Response(401, {'detail': str(error)})
+                return Response(401, {'detail': str(error)}, challenge_headers(error))
             except HandlerError as error:
                 # A shared nonce store that cannot answer: refused, and said
                 # so, rather than a 500 or a request served without the check.
@@ -628,6 +628,12 @@ def too_large(limit: int) -> Response:
     return Response(413, {'detail': f'The request body is larger than {limit} bytes, the '
                                     f'most this service reads.'},
                     headers=[('Connection', 'close')])
+
+
+def challenge_headers(error: Exception) -> list[tuple[str, str]]:
+    """``WWW-Authenticate`` for a refusal that names one (a bearer token's, RFC 6750)."""
+    challenge = getattr(error, 'challenge', None)
+    return [('WWW-Authenticate', challenge)] if isinstance(challenge, str) else []
 
 
 def refusal(error: HandlerError) -> Response:

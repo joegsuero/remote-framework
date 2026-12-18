@@ -434,6 +434,39 @@ def signed(keys: Any = None, max_age: float | None = None,
     return check
 
 
+def bearer(*, issuer: str, audience: Any, jwks_url: str | None = None,
+           secret: Any = None, algorithms: Any = None, leeway: float | None = None,
+           subject: str = 'sub', **key_set_options: Any) -> Callable[[], Any]:
+    """A ``before_request`` function that requires a bearer token from ``issuer`` (ADR-051).
+
+    ``blueprint.before_request(bearer(issuer=..., audience=..., jwks_url=...))``.
+    The caller -- a :class:`~remote_framework.bearer.Principal`, the token's
+    subject with its claims -- is left in ``g.remote_caller``. A missing or
+    bad token is a 401 with ``WWW-Authenticate``; an identity provider whose
+    keys cannot be fetched, a 503.
+    """
+    from .bearer import DEFAULT_LEEWAY, BearerVerifier
+    from .exceptions import SecurityError
+    from .handler import HandlerError
+    from .serving import challenge_headers, refusal_headers
+    verifier = BearerVerifier(issuer=issuer, audience=audience, jwks_url=jwks_url,
+                              secret=secret, algorithms=algorithms,
+                              leeway=DEFAULT_LEEWAY if leeway is None else leeway,
+                              subject=subject, **key_set_options)
+
+    def check() -> Any:
+        try:
+            g.remote_caller = verifier.verify(request.headers.get('Authorization'))
+        except SecurityError as error:
+            from .observability import REFUSED_METRIC, count
+            count(REFUSED_METRIC, {'reason': 'authentication'})
+            return jsonify(detail=str(error)), 401, challenge_headers(error)
+        except HandlerError as error:       # the identity provider did not answer
+            return jsonify(detail=str(error)), error.status, refusal_headers(error)
+        return None
+    return check
+
+
 # --- ANSWERING FOR ANOTHER SERVICE -------------------------------------------------
 
 def install_error_handlers(app: Flask) -> Flask:
@@ -460,5 +493,5 @@ def install_error_handlers(app: Flask) -> Flask:
     return app
 
 
-__all__ = ['RemoteFramework', 'contract_blueprint', 'install_error_handlers', 'remote_client',
-           'signed']
+__all__ = ['RemoteFramework', 'bearer', 'contract_blueprint', 'install_error_handlers',
+           'remote_client', 'signed']

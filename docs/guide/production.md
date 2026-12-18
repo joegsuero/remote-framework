@@ -12,6 +12,8 @@ For **every service** that calls or serves a contract:
       ([Profiles](#choose-a-profile))
 - [ ] Every caller has an identity: one signing key **per pair of services**,
       or mTLS, or a short-lived service token. ([Identity](#identity-between-services))
+- [ ] Where users call in, the gateway verifies their token with `bearer()`
+      against your identity provider's keys. ([Users' tokens](serving.md#users-tokens-at-the-edge))
 - [ ] Every resource that not every caller should reach says who may:
       `callers=` in the contract. ([Who may call](contracts.md#who-may-call))
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
@@ -100,7 +102,8 @@ Paths are checked when the backend is built, and a rotated certificate is
 picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
 refused rather than half-checked, and certificate rotation needs a restart.
 
-**The end user, across a hop.** A gateway that authenticated a user and
+**The end user, across a hop.** A gateway that authenticated a user -- with
+`bearer()` ([Users' tokens](serving.md#users-tokens-at-the-edge)) -- and
 calls the next service signing with its own key sends the user in
 `X-User-Id`. The next service believes it only from callers you name, and
 only when the signature covers it:

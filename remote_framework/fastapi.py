@@ -263,6 +263,49 @@ def signed(keys: Any = None, max_age: float | None = None,
     return dependency
 
 
+def bearer(*, issuer: str, audience: Any, jwks_url: str | None = None,
+           secret: Any = None, algorithms: Any = None, leeway: float | None = None,
+           subject: str = 'sub', **key_set_options: Any,
+           ) -> Callable[[Request], Awaitable[str]]:
+    """A dependency that requires a bearer token from ``issuer`` (ADR-051).
+
+    ``app.include_router(router, dependencies=[Depends(bearer(issuer=...,
+    audience=..., jwks_url=...))])``, or on any route. The caller -- a
+    :class:`~remote_framework.bearer.Principal`, the token's subject with its
+    claims -- is left in ``request.state.remote_caller``. A missing or bad
+    token is a 401 with ``WWW-Authenticate``; an identity provider whose keys
+    cannot be fetched, a 503. What the shop's gateway wrote by hand.
+    """
+    from fastapi import HTTPException, Request
+
+    from .bearer import DEFAULT_LEEWAY, BearerVerifier
+    from .exceptions import SecurityError
+    from .handler import HandlerError
+    from .serving import challenge_headers, refusal_headers
+    verifier = BearerVerifier(issuer=issuer, audience=audience, jwks_url=jwks_url,
+                              secret=secret, algorithms=algorithms,
+                              leeway=DEFAULT_LEEWAY if leeway is None else leeway,
+                              subject=subject, **key_set_options)
+
+    def dependency(request: Request) -> str:
+        # Not async: fetching the key set blocks, and FastAPI runs a plain
+        # dependency in its thread pool rather than on the loop.
+        try:
+            request.state.remote_caller = verifier.verify(
+                request.headers.get('authorization'))
+        except SecurityError as error:
+            from .observability import REFUSED_METRIC, count
+            count(REFUSED_METRIC, {'reason': 'authentication'})
+            raise HTTPException(status_code=401, detail=str(error),
+                                headers=dict(challenge_headers(error)))
+        except HandlerError as error:       # the identity provider did not answer
+            raise HTTPException(status_code=error.status, detail=str(error),
+                                headers=dict(refusal_headers(error)))
+        caller: str = request.state.remote_caller
+        return caller
+    return dependency       # type: ignore[return-value]
+
+
 # --- ANSWERING FOR ANOTHER SERVICE -------------------------------------------------
 
 def install_error_handlers(app: _App) -> _App:
@@ -327,5 +370,5 @@ async def close_clients() -> None:
             await close()
 
 
-__all__ = ['close_clients', 'contract_router', 'install_error_handlers', 'remote_client',
-           'signed']
+__all__ = ['bearer', 'close_clients', 'contract_router', 'install_error_handlers',
+           'remote_client', 'signed']

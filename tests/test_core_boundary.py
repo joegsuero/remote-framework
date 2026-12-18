@@ -92,6 +92,7 @@ CORE = {
     'remote_framework.sqlalchemy_store',
     'remote_framework.testing',
     'remote_framework.tls',
+    'remote_framework.bearer',
     'remote_framework.tokens',
     'remote_framework.transport',
     'remote_framework.utils',
