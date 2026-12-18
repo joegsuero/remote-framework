@@ -685,5 +685,12 @@ def _viewset(resource: ResourceSpec, queryset: Any,
              idempotency: Any = None) -> type[_ContractViewSet]:
     handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions,
                               hooks=hooks, idempotency=idempotency)
+    if handler.asynchronous:
+        raise ConfigurationError(
+            f'{resource.name} cannot be served by serve(): '
+            f'{", ".join(handler.asynchronous)} '
+            f'{"is" if len(handler.asynchronous) == 1 else "are"} asynchronous, and a DRF '
+            f'view has no event loop to await them on. Serve the contract with '
+            f'asgi_app() or contract_router(), or make them plain functions (ADR-045)')
     return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),
                 {'contract_handler': handler, 'contract_service': service})

@@ -405,6 +405,17 @@ class _FakeTransport:
         self.rotation = None
 
     def send(self, effect: Any) -> _FakeResponse:
+        request = self.request(effect)
+        return _FakeResponse(self.fake.app.handle(request), effect.url)
+
+    async def asend(self, effect: Any) -> _FakeResponse:
+        request = self.request(effect)
+        if not self.fake.app.asynchronous:
+            return _FakeResponse(self.fake.app.handle(request), effect.url)
+        return _FakeResponse(await self.fake.app.ahandle(request), effect.url)
+
+    def request(self, effect: Any) -> Any:
+        """The request ``effect`` would send, as a door would hand it to the app."""
         from .codec import dumps
         from .serving import Headers, Request
         url = urlsplit(effect.url)
@@ -422,10 +433,8 @@ class _FakeTransport:
         if body is not None:
             headers['Content-Type'] = 'application/json'
         self.fake.calls.append(Call(effect.method, path, query, body, dict(headers)))
-        response = self.fake.app.handle(Request(
-            effect.method, path, query, Headers(headers.items()), raw,
-            scheme=url.scheme or 'http', host=url.netloc or 'fake'))
-        return _FakeResponse(response, effect.url)
+        return Request(effect.method, path, query, Headers(headers.items()), raw,
+                       scheme=url.scheme or 'http', host=url.netloc or 'fake')
 
     def close(self) -> None:
         pass
@@ -593,7 +602,9 @@ class Fake:
             rotation = None
 
             async def send(self, effect: Any) -> _FakeResponse:
-                return inner.send(effect)
+                # An async action or hook is awaited; a fake with none is
+                # served as it always was, in this thread (ADR-045).
+                return await inner.asend(effect)
 
             async def aclose(self) -> None:
                 pass

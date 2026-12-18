@@ -17,6 +17,7 @@ ADR-013 has the reasoning.
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import contextlib
 import contextvars
@@ -35,12 +36,13 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from .binding.rest import Query, parse_value
 from .context import current_caller
 from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of, count_problem
 from .deadlines import compensating, remaining_time
+from .effects import Call, Operation, Resume, Wait, is_async, run_async, run_blocking
 from .exceptions import ConfigurationError
 from .wire import record_problems, value_problem
 
@@ -50,7 +52,8 @@ if TYPE_CHECKING:
 
     #: A record as a store keeps it: contract field name -> Python value.
     _Record = dict[str, Any]
-    _Write = Callable[[_Record], _Record]
+    _Write = Callable[[_Record], Generator[Any, Any, _Record]]
+    from .effects import RunSync
 
 _T = TypeVar('_T')
 
@@ -378,13 +381,50 @@ class Store:
         return {}
 
 
+class AsyncStore(Store):
+    """A :class:`Store` whose methods are coroutines: an ``async`` driver, an
+    ``AsyncSession``, an HTTP API awaited with httpx (ADR-045).
+
+    The same protocol, written with ``async def``; a store may also mix the
+    two, and only what is a coroutine is awaited. ``unfilled()``, when a
+    store has it, stays a plain method: the handler asks it once, when it is
+    built, with no loop. Served on an event loop only -- ``asgi_app()``,
+    ``contract_router()``, or the handler's ``a`` methods -- since a door
+    without one has nothing to await with, and refuses to start.
+    """
+
+    async def list(self, query: Query, limit: int,  # type: ignore[override]  # the async form
+                   offset: int) -> tuple[builtins.list[dict[str, Any]], int]:  # pragma: no cover
+        raise NotImplementedError
+
+    async def get(self, pk: Any) -> dict[str, Any] | None:  # type: ignore[override]  # async form
+        raise NotImplementedError  # pragma: no cover - protocol
+
+    async def create(self, values: dict[str, Any]  # type: ignore[override]  # the async form
+                     ) -> dict[str, Any]:  # pragma: no cover - protocol
+        raise NotImplementedError
+
+    async def update(self, pk: Any, values: dict[str, Any],  # type: ignore[override]  # async
+                     expected: dict[str, Any] | None = None
+                     ) -> dict[str, Any] | None:  # pragma: no cover - protocol
+        raise NotImplementedError
+
+    async def delete(self, pk: Any) -> bool:  # type: ignore[override]  # the async form
+        raise NotImplementedError  # pragma: no cover - protocol
+
+    async def check(self, values: dict[str, Any],  # type: ignore[override]  # the async form
+                    pk: Any = None) -> dict[str, builtins.list[str]]:
+        """As :meth:`Store.check`; nothing refused unless a store says otherwise."""
+        return {}
+
+
 #: What a hook can wrap. ``create(values)``, ``update(record, changes)`` and
 #: ``delete(record)``; see :func:`_hooked` (ADR-026).
 HOOKS = ('create', 'update', 'delete')
 
 
 def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
-            write: Callable[[Any], _T]) -> _T:
+            write: Callable[[Any], Operation[_T]]) -> Operation[_T]:
     """Run ``hook(*args)`` around ``write``, settling the undos it recorded.
 
     What the hook recorded with :func:`remote_framework.saga.undo_later` is
@@ -394,23 +434,25 @@ def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
     from . import saga
     committed: list[bool] = []
 
-    def tracked(values: Any) -> _T:
-        written = write(values)
+    def tracked(values: Any) -> Operation[_T]:
+        written = yield from write(values)
         committed.append(True)
         return written
 
     with saga._collecting() as recorded:
         try:
-            written = _run_hook(hook, args, tracked)
+            written = yield from _run_hook(hook, args, tracked)
+        except GeneratorExit:
+            raise           # closed: nothing may be asked for any more
         except BaseException:
-            saga._settle(recorded, undo=not committed)
+            yield from saga._settle(recorded, undo=not committed)
             raise
-        saga._settle(recorded, undo=False)
+        yield from saga._settle(recorded, undo=False)
         return written
 
 
 def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
-              write: Callable[[Any], _T]) -> _T:
+              write: Callable[[Any], Operation[_T]]) -> Operation[_T]:
     """Run ``hook(*args)`` around ``write``: what it returns is what is written.
 
     A plain function returns the values to write (``create``, ``update``) or
@@ -421,39 +463,39 @@ def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
     turn a failed write into a success. On success the ``yield`` gives the
     hook what was written (``record = yield values``), with the key the
     store gave the record (P-06, ADR-044).
+
+    Each may be ``async`` -- a coroutine function, or an async generator --
+    when the request is served on an event loop (ADR-045).
     """
     with _dependencies():
-        produced = hook(*args)
-    if not inspect.isgenerator(produced):
-        return write(produced if produced is not None else args[-1])
-    produced = cast('Generator[Any, Any, Any]', produced)
+        produced = yield Call(hook, *args)
+    if not (inspect.isgenerator(produced) or inspect.isasyncgen(produced)):
+        return (yield from write(produced if produced is not None else args[-1]))
     with _dependencies():
-        try:
-            values = next(produced)
-        except StopIteration:
+        going, values = yield Resume(produced, 'next')
+        if not going:
             raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook ended without '
-                            f'yielding the values to write') from None
+                            f'yielding the values to write')
     try:
-        written = write(values if values is not None else args[-1])
+        written = yield from write(values if values is not None else args[-1])
+    except GeneratorExit:
+        raise
     except BaseException as error:
         # What the hook does with the failure is undo work, and the failure
         # is often the deadline running out: the undo gets a budget of its
         # own, or it is refused before it is sent (P-26).
         with _dependencies(), compensating():
             try:
-                produced.throw(error)
-            except StopIteration:
-                pass
+                yield Resume(produced, 'throw', error)
             except BaseException as raised:
                 if raised is not error:
                     raise
         raise
     with _dependencies():
-        try:
-            # ``record = yield values``: the record as stored, with the key
-            # the store gave it (P-06, ADR-044).
-            produced.send(written)
-        except StopIteration:
+        # ``record = yield values``: the record as stored, with the key the
+        # store gave it (P-06, ADR-044).
+        going, _ = yield Resume(produced, 'send', written)
+        if not going:
             return written
     raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook yielded twice')
 
@@ -848,25 +890,27 @@ class ResourceHandler:
             raise NotAllowed(f'{caller!r} is not among the callers the contract of '
                              f'{what} allows.')
 
+    # --- the operations, each once for both drivers (ADR-045) ---
+
     def list(self, query: Query) -> Page:
         """A :class:`Page` for ``query``, cut to the contract's page sizes."""
-        self._authorize('list')
-        if 'list' not in self.resource.operations:
-            raise HandlerError(f"{self.resource.name} does not allow 'list'")
-        limit = (self.resource.page_size if query.limit is None
-                 else min(query.limit, self.resource.max_page_size))
-        records, count = self.store.list(query, limit, query.offset)
-        return Page([self._out(record) for record in records], count, limit,
-                    query.offset)
+        return run_blocking(self._list(query))
+
+    async def alist(self, query: Query, run_sync: RunSync | None = None) -> Page:
+        """:meth:`list` on the running event loop (ADR-045).
+
+        A coroutine method of the store is awaited; a plain one runs in a
+        thread through ``run_sync`` (``asyncio.to_thread`` by default), so it
+        never stops the loop. The same for every ``a`` method here.
+        """
+        return await run_async(self._list(query), run_sync)
 
     def get(self, pk_text: Any) -> dict[str, Any]:
-        self._authorize('get')
-        record = self.store.get(self._pk(pk_text))
-        if record is None:
-            raise NotFound(self._not_found())
-        return self._out(record)
+        return run_blocking(self._get(pk_text))
 
-    # --- writing ---
+    async def aget(self, pk_text: Any, run_sync: RunSync | None = None) -> dict[str, Any]:
+        """:meth:`get` on the running event loop (ADR-045)."""
+        return await run_async(self._get(pk_text), run_sync)
 
     def create(self, body: Any, idempotency_key: str | None = None,
                caller: str | None = None) -> dict[str, Any]:
@@ -875,74 +919,28 @@ class ResourceHandler:
         With ``idempotency_key`` the create runs once: a repeat of it gets
         the first answer (ADR-028).
         """
-        self._authorize('create')
-        return self._once(idempotency_key, caller, 'create', body,
-                          lambda: self._create(body),
-                          secret=_write_only(self.resource.fields))
+        return run_blocking(self._create_once(body, idempotency_key, caller))
 
-    def _create(self, body: Any) -> dict[str, Any]:
-        values = self._in(body, creating=True, partial=False, pk=None)
-        hook = self.hooks.get('create')
-        if hook is None:
-            return self._out(self.store.create(values))
-        with _write_steps():
-            return self._out(_hooked(hook, (dict(values),), lambda written: self._stored(
-                lambda: self.store.create(written))))
-
-    def _stored(self, write: Callable[[], _T]) -> _T:
-        """``write()``, the store's, with what :func:`with_the_write` asked of it."""
-        steps = _STEPS.get()
-        if steps is not None and steps.pending \
-                and not getattr(self.store, 'runs_steps_with_the_write', False):
-            raise ConfigurationError(
-                f'{self.resource.name}: {type(self.store).__name__} cannot run a step '
-                f'inside its write, and with_the_write() asked for one: written apart, '
-                f'the record could be stored without it. Set runs_steps_with_the_write '
-                f'on the store and run take_steps() inside its transaction (ADR-044)')
-        if steps is not None:
-            steps.armed = True
-        try:
-            return write()
-        finally:
-            if steps is not None:
-                steps.armed = False
-                steps.open = False
-                steps.pending = []
+    async def acreate(self, body: Any, idempotency_key: str | None = None,
+                      caller: str | None = None,
+                      run_sync: RunSync | None = None) -> dict[str, Any]:
+        """:meth:`create` on the running event loop (ADR-045)."""
+        return await run_async(self._create_once(body, idempotency_key, caller), run_sync)
 
     def update(self, pk_text: Any, body: Any, partial: bool = False) -> dict[str, Any]:
-        self._authorize('update')
-        pk = self._pk(pk_text)
-        values = self._in(body, creating=False, partial=partial, pk=pk)
-        hook = self.hooks.get('update')
-        if hook is None:
-            record = self.store.update(pk, values)
-            if record is None:
-                raise NotFound(self._not_found())
-            return self._out(record)
-        # With a hook, a read-decide-write like an action's: the hook decides
-        # on the record it was shown, and the write holds only if it still is.
-        with _attempt():
-            return self._out(self._cycle(
-                pk, 'update', lambda record, write: _hooked(
-                    hook, (dict(record), dict(values)), write)))
+        return run_blocking(self._update(pk_text, body, partial))
+
+    async def aupdate(self, pk_text: Any, body: Any, partial: bool = False,
+                      run_sync: RunSync | None = None) -> dict[str, Any]:
+        """:meth:`update` on the running event loop (ADR-045)."""
+        return await run_async(self._update(pk_text, body, partial), run_sync)
 
     def delete(self, pk_text: Any) -> None:
-        self._authorize('delete')
-        pk = self._pk(pk_text)
-        hook = self.hooks.get('delete')
-        if hook is None:
-            if not self.store.delete(pk):
-                raise NotFound(self._not_found())
-            return
-        record = self.store.get(pk)
-        if record is None:
-            raise NotFound(self._not_found())
+        run_blocking(self._delete(pk_text))
 
-        def remove(_: Any) -> None:
-            if not self._stored(lambda: self.store.delete(pk)):
-                raise NotFound(self._not_found())
-        with _attempt(), _write_steps():
-            _hooked(hook, (dict(record),), remove)
+    async def adelete(self, pk_text: Any, run_sync: RunSync | None = None) -> None:
+        """:meth:`delete` on the running event loop (ADR-045)."""
+        await run_async(self._delete(pk_text), run_sync)
 
     def act(self, pk_text: Any, name: str, body: Any, idempotency_key: str | None = None,
             caller: str | None = None) -> Any:
@@ -963,6 +961,128 @@ class ResourceHandler:
         database transaction's body may: whatever it does besides returning
         the changes has to be safe to repeat (ADR-024).
         """
+        return run_blocking(self._act_once(pk_text, name, body, idempotency_key, caller))
+
+    async def aact(self, pk_text: Any, name: str, body: Any,
+                   idempotency_key: str | None = None, caller: str | None = None,
+                   run_sync: RunSync | None = None) -> Any:
+        """:meth:`act` on the running event loop (ADR-045)."""
+        return await run_async(
+            self._act_once(pk_text, name, body, idempotency_key, caller), run_sync)
+
+    @property
+    def asynchronous(self) -> builtins.list[str]:
+        """What this handler would have to await: its async store methods,
+        hooks, actions and idempotency store, by name. Empty when everything
+        is plain, which is what a door without an event loop can serve."""
+        found = [f'{type(self.store).__name__}.{name}'
+                 for name in ('list', 'get', 'create', 'update', 'delete', 'check')
+                 if is_async(getattr(self.store, name, None))]
+        if is_async(getattr(self.store, 'unfilled', None)):
+            found.append(f'{type(self.store).__name__}.unfilled')
+        found += [f'the {name} hook of {self.resource.name}'
+                  for name, hook in self.hooks.items() if is_async(hook)]
+        found += [f'the {name} action of {self.resource.name}'
+                  for name, action in self.actions.items() if is_async(action)]
+        if self.idempotency is not None:
+            found += [f'{type(self.idempotency).__name__}.{name}'
+                      for name in ('begin', 'finish', 'abandon')
+                      if is_async(getattr(self.idempotency, name, None))]
+        return found
+
+    def _list(self, query: Query) -> Operation[Page]:
+        self._authorize('list')
+        if 'list' not in self.resource.operations:
+            raise HandlerError(f"{self.resource.name} does not allow 'list'")
+        limit = (self.resource.page_size if query.limit is None
+                 else min(query.limit, self.resource.max_page_size))
+        records, count = yield Call(self.store.list, query, limit, query.offset)
+        return Page([self._out(record) for record in records], count, limit,
+                    query.offset)
+
+    def _get(self, pk_text: Any) -> Operation[dict[str, Any]]:
+        self._authorize('get')
+        record = yield Call(self.store.get, self._pk(pk_text))
+        if record is None:
+            raise NotFound(self._not_found())
+        return self._out(record)
+
+    # --- writing ---
+
+    def _create_once(self, body: Any, idempotency_key: str | None,
+                     caller: str | None) -> Operation[dict[str, Any]]:
+        self._authorize('create')
+        return (yield from self._once(idempotency_key, caller, 'create', body,
+                                      lambda: self._create(body),
+                                      secret=_write_only(self.resource.fields)))
+
+    def _create(self, body: Any) -> Operation[dict[str, Any]]:
+        values = yield from self._in(body, creating=True, partial=False, pk=None)
+        hook = self.hooks.get('create')
+        if hook is None:
+            return self._out((yield Call(self.store.create, values)))
+        with _write_steps():
+            return self._out((yield from _hooked(
+                hook, (dict(values),),
+                lambda written: self._stored(Call(self.store.create, written)))))
+
+    def _stored(self, write: Call) -> Operation[Any]:
+        """The store's write, with what :func:`with_the_write` asked of it."""
+        steps = _STEPS.get()
+        if steps is not None and steps.pending \
+                and not getattr(self.store, 'runs_steps_with_the_write', False):
+            raise ConfigurationError(
+                f'{self.resource.name}: {type(self.store).__name__} cannot run a step '
+                f'inside its write, and with_the_write() asked for one: written apart, '
+                f'the record could be stored without it. Set runs_steps_with_the_write '
+                f'on the store and run take_steps() inside its transaction (ADR-044)')
+        if steps is not None:
+            steps.armed = True
+        try:
+            return (yield write)
+        finally:
+            if steps is not None:
+                steps.armed = False
+                steps.open = False
+                steps.pending = []
+
+    def _update(self, pk_text: Any, body: Any, partial: bool) -> Operation[dict[str, Any]]:
+        self._authorize('update')
+        pk = self._pk(pk_text)
+        values = yield from self._in(body, creating=False, partial=partial, pk=pk)
+        hook = self.hooks.get('update')
+        if hook is None:
+            record = yield Call(self.store.update, pk, values)
+            if record is None:
+                raise NotFound(self._not_found())
+            return self._out(record)
+        # With a hook, a read-decide-write like an action's: the hook decides
+        # on the record it was shown, and the write holds only if it still is.
+        with _attempt():
+            return self._out((yield from self._cycle(
+                pk, 'update', lambda record, write: _hooked(
+                    hook, (dict(record), dict(values)), write))))
+
+    def _delete(self, pk_text: Any) -> Operation[None]:
+        self._authorize('delete')
+        pk = self._pk(pk_text)
+        hook = self.hooks.get('delete')
+        if hook is None:
+            if not (yield Call(self.store.delete, pk)):
+                raise NotFound(self._not_found())
+            return
+        record = yield Call(self.store.get, pk)
+        if record is None:
+            raise NotFound(self._not_found())
+
+        def remove(_: Any) -> Operation[None]:
+            if not (yield from self._stored(Call(self.store.delete, pk))):
+                raise NotFound(self._not_found())
+        with _attempt(), _write_steps():
+            yield from _hooked(hook, (dict(record),), remove)
+
+    def _act_once(self, pk_text: Any, name: str, body: Any, idempotency_key: str | None,
+                  caller: str | None) -> Operation[Any]:
         try:
             spec = self.resource.action(name)
         except KeyError:
@@ -977,15 +1097,16 @@ class ResourceHandler:
         if spec.on_collection:
             # '-' is no key: the scope of a collection action's key cannot
             # meet a record's.
-            return self._once(idempotency_key, caller, f'-/{name}', body,
-                              lambda: self._act_on_collection(spec, name, body),
-                              secret=_write_only(spec.params))
+            return (yield from self._once(
+                idempotency_key, caller, f'-/{name}', body,
+                lambda: self._act_on_collection(spec, name, body),
+                secret=_write_only(spec.params)))
         pk = self._pk(pk_text)
-        return self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
-                          lambda: self._act(spec, pk, name, body),
-                          secret=_write_only(spec.params))
+        return (yield from self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
+                                      lambda: self._act(spec, pk, name, body),
+                                      secret=_write_only(spec.params)))
 
-    def _act_on_collection(self, spec: ActionSpec, name: str, body: Any) -> Any:
+    def _act_on_collection(self, spec: ActionSpec, name: str, body: Any) -> Operation[Any]:
         """An action with no record: the parameters in, a message or nothing out.
 
         No read, no conditional write and so no retry on a conflict: there is
@@ -993,7 +1114,7 @@ class ResourceHandler:
         """
         params = self._params(spec, {} if body is None else body)
         with _attempt(), _dependencies():
-            result = self.actions[name](**params)
+            result = yield Call(self.actions[name], **params)
         if spec.message is not None:
             return self._answer(spec, result)
         if result is not None:
@@ -1001,18 +1122,18 @@ class ResourceHandler:
                             f'nothing, as declared; it returned {type(result).__name__}')
         return None
 
-    def _act(self, spec: ActionSpec, pk: Any, name: str, body: Any) -> Any:
+    def _act(self, spec: ActionSpec, pk: Any, name: str, body: Any) -> Operation[Any]:
         params: dict[str, Any] = {}
         answered: dict[str, Any] = {}
 
-        def decide(record: _Record, write: _Write) -> _Record:
+        def decide(record: _Record, write: _Write) -> Operation[_Record]:
             if not params:
                 params.update(self._params(spec, {} if body is None else body))
             with _dependencies():
                 # A deep copy: with no changes returned, `record` is the answer,
                 # and a message edited in place inside a shallow copy would be
                 # shown to the caller without ever being stored.
-                result = self.actions[name](copy.deepcopy(record), **params)
+                result = yield Call(self.actions[name], copy.deepcopy(record), **params)
             changes = result
             if spec.message is not None:
                 # It answers with a message; changes to the record, if any,
@@ -1027,8 +1148,8 @@ class ResourceHandler:
                                 f'it returns the changes to store, as a dict, or None'
                                 + (f', and its {spec.message.name}: (changes, answer)'
                                    if spec.message is not None else ''))
-            return write(changes)
-        record = self._cycle(pk, name, decide)
+            return (yield from write(changes))
+        record = yield from self._cycle(pk, name, decide)
         if spec.message is not None:
             return self._answer(spec, answered.get('message'))
         if spec.returns == 'nothing':
@@ -1049,7 +1170,7 @@ class ResourceHandler:
         return wire
 
     def _once(self, key: str | None, caller: str | None, what: str, body: Any,
-              run: Callable[[], _T], secret: Sequence[str] = ()) -> _T:
+              run: Callable[[], Operation[_T]], secret: Sequence[str] = ()) -> Operation[_T]:
         """``run()`` once per ``Idempotency-Key``; a repeat gets its answer (ADR-028).
 
         The key is scoped by resource, operation, record and caller, so one
@@ -1067,7 +1188,7 @@ class ResourceHandler:
         """
         if key is None or self.idempotency is None:
             with _attempt(self._request(key, caller, what)):
-                return run()
+                return (yield from run())
         if not isinstance(key, str) or not 1 <= len(key) <= 255 \
                 or not key.isascii() or not key.isprintable():
             raise InvalidInput({'Idempotency-Key': [
@@ -1084,10 +1205,10 @@ class ResourceHandler:
                            'again. Set the secret to keep it (ADR-039)',
                            self.resource.name, ', '.join(secret))
             with _attempt(request):
-                return run()
-        state, answer = self.idempotency.begin(scoped, fingerprint)
+                return (yield from run())
+        state, answer = yield Call(self.idempotency.begin, scoped, fingerprint)
         if state == 'running':
-            state, answer = self._await_answer(scoped, fingerprint)
+            state, answer = yield from self._await_answer(scoped, fingerprint)
         if state == 'done':
             return answer
         if state == 'running':
@@ -1098,12 +1219,14 @@ class ResourceHandler:
                             'Each request takes a key of its own.')
         try:
             with _attempt(request):
-                result = run()
+                result = yield from run()
+        except GeneratorExit:
+            raise
         except BaseException:
-            self.idempotency.abandon(scoped)
+            yield Call(self.idempotency.abandon, scoped)
             raise
         try:
-            self.idempotency.finish(scoped, fingerprint, result)
+            yield Call(self.idempotency.finish, scoped, fingerprint, result)
         except Exception:
             # The write happened. Failing the request now would make the
             # client retry it, which is the duplicate this exists to prevent;
@@ -1150,7 +1273,7 @@ class ResourceHandler:
             return None
         return key if isinstance(key, bytes) else str(key).encode()
 
-    def _await_answer(self, scoped: str, fingerprint: str) -> tuple[str, Any]:
+    def _await_answer(self, scoped: str, fingerprint: str) -> Operation[tuple[str, Any]]:
         """Wait for the request that holds ``scoped`` to answer (ADR-037, P-10).
 
         A repeat that arrives while the first request is still running is
@@ -1178,9 +1301,9 @@ class ResourceHandler:
             left = give_up - time.monotonic()
             if left <= 0:
                 return 'running', None
-            time.sleep(min(pause, left))
+            yield Wait(min(pause, left), time.sleep)
             pause = min(pause * 2, 0.25)
-            state, answer = self.idempotency.begin(scoped, fingerprint)
+            state, answer = yield Call(self.idempotency.begin, scoped, fingerprint)
             if state != 'running':
                 return state, answer
 
@@ -1191,28 +1314,29 @@ class ResourceHandler:
         return max(0.0, float(SETTINGS.get_value('REMOTE_MODEL_IDEMPOTENCY_WAIT', 10.0)))
 
     def _cycle(self, pk: Any, what: str,  # type: ignore[return]  # itertools.count() never ends
-               decide: Callable[[_Record, _Write], _Record]) -> _Record:
+               decide: Callable[[_Record, _Write], Operation[_Record]]
+               ) -> Operation[_Record]:
         """Read, ``decide(record, write)``, and write only if nothing changed in
         between; on a conflict, all of it again (ADR-024). The written record."""
         retries = self._conflict_retries()
         patience = self._conflict_patience()
         started = time.monotonic()
         for attempt in itertools.count():
-            record = self.store.get(pk)
+            record = yield Call(self.store.get, pk)
             if record is None:
                 raise NotFound(self._not_found())
             seen = self._seen(record)
 
-            def write(changes: _Record, seen: _Record = seen) -> _Record:
-                written = self._stored(
-                    lambda: self.store.update(pk, changes, expected=seen))
+            def write(changes: _Record, seen: _Record = seen) -> Operation[_Record]:
+                written = yield from self._stored(
+                    Call(self.store.update, pk, changes, expected=seen))
                 if written is None:
                     raise NotFound(self._not_found())
                 return written
             try:
                 # Each run asks again what to write with it (ADR-044).
                 with _write_steps():
-                    return decide(record, write)
+                    return (yield from decide(record, write))
             except Conflict as conflict:
                 if getattr(conflict, 'downstream', False):
                     raise           # another service's 409, not this record's
@@ -1228,7 +1352,7 @@ class ResourceHandler:
                         f'{self.resource.name} {pk}: the record kept changing while '
                         f'{what} ran ({attempt + 1} attempts in {spent:.2f}s); nothing '
                         f'was written. Retry it.')
-                _sleep(pause)
+                yield Wait(pause, _sleep)
 
     def _seen(self, record: Mapping[str, Any]) -> dict[str, Any]:
         # Every scalar field the implementation was shown, not only the ones it
@@ -1294,7 +1418,8 @@ class ResourceHandler:
     def _not_found(self) -> str:
         return f'No {self.resource.name} has that {self.resource.pk.name}.'
 
-    def _in(self, body: Any, creating: bool, partial: bool, pk: Any) -> dict[str, Any]:
+    def _in(self, body: Any, creating: bool, partial: bool,
+            pk: Any) -> Operation[dict[str, Any]]:
         """What a write stores, from its body. ADR-011, field by field.
 
         Read-only fields are ignored rather than refused: hand-written clients
@@ -1339,7 +1464,8 @@ class ResourceHandler:
                 errors[spec.name] = [str(error)]
         # Only the values that passed: a store asked about a value of the
         # wrong type would raise instead of answering.
-        for name, messages in self.store.check(values, pk).items():
+        refused = yield Call(self.store.check, values, pk)
+        for name, messages in refused.items():
             errors.setdefault(name, []).extend(messages)
         if errors:
             raise InvalidInput(errors)
@@ -1598,7 +1724,61 @@ class MemoryStore(Store):
             return [copy.deepcopy(r) for r in self._records]
 
 
-__all__ = ['ContractViolation', 'HandlerError', 'InvalidInput', 'KeyInUse', 'KeyReused',
+class AsyncMemoryStore(AsyncStore):
+    """A :class:`MemoryStore` behind coroutines, for testing an async service.
+
+    The same records, keys, lookups and conditional writes -- it is a
+    :class:`MemoryStore` inside -- with each method a coroutine that lets the
+    loop run other requests before it touches them, as a real driver's await
+    would: two actions on one record interleave here as they do against a
+    database, and a lost race is retried as it is there (ADR-045).
+    """
+
+    #: It runs :func:`with_the_write`'s steps, as the store inside does.
+    runs_steps_with_the_write = True
+
+    def __init__(self, resource: Any, records: Iterable[Mapping[str, Any]] = (),
+                 generate: Mapping[str, Callable[[], Any]] | None = None) -> None:
+        self.memory = MemoryStore(resource, records, generate=generate)
+        self.resource = self.memory.resource
+
+    def unfilled(self) -> builtins.list[str]:
+        return self.memory.unfilled()
+
+    async def check(self, values: dict[str, Any],  # type: ignore[override]  # the async form
+                    pk: Any = None) -> dict[str, builtins.list[str]]:
+        await asyncio.sleep(0)
+        return self.memory.check(values, pk)
+
+    async def list(self, query: Query, limit: int,  # type: ignore[override]  # the async form
+                   offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
+        await asyncio.sleep(0)
+        return self.memory.list(query, limit, offset)
+
+    async def get(self, pk: Any) -> dict[str, Any] | None:  # type: ignore[override]  # async form
+        await asyncio.sleep(0)
+        return self.memory.get(pk)
+
+    async def create(self, values: dict[str, Any]  # type: ignore[override]  # the async form
+                     ) -> dict[str, Any]:
+        await asyncio.sleep(0)
+        return self.memory.create(values)
+
+    async def update(self, pk: Any, values: dict[str, Any],  # type: ignore[override]  # async
+                     expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        await asyncio.sleep(0)
+        return self.memory.update(pk, values, expected=expected)
+
+    async def delete(self, pk: Any) -> bool:  # type: ignore[override]  # the async form
+        await asyncio.sleep(0)
+        return self.memory.delete(pk)
+
+    def records(self) -> builtins.list[dict[str, Any]]:
+        """Every record, for a test to look at."""
+        return self.memory.records()
+
+
+__all__ = ['AsyncMemoryStore', 'AsyncStore', 'ContractViolation', 'HandlerError', 'InvalidInput', 'KeyInUse', 'KeyReused',
            'MemoryStore',
            'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'attempt_key',
            'request_key', 'take_steps', 'to_wire', 'with_the_write']

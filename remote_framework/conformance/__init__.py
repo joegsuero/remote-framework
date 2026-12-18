@@ -38,7 +38,7 @@ from ._catalog import (
     destino,
     rows,
 )
-from ._suite import READS, AdapterConformance, Conformance, StoreConformance
+from ._suite import READS, AdapterConformance, AsyncStoreConformance, Conformance, StoreConformance
 from ._wire import asgi_call, wsgi_call
 
 __all__ = [
@@ -46,6 +46,7 @@ __all__ = [
     'PRODUCTO',
     'READS',
     'AdapterConformance',
+    'AsyncStoreConformance',
     'Catalogo',
     'Conformance',
     'Cuenta',

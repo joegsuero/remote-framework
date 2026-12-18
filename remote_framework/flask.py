@@ -302,6 +302,7 @@ def contract_blueprint(service: Any, stores: Mapping[str, Any],
     app = ContractApp(spec, stores, authenticate=authenticate,
                       anonymous=authenticate is None, actions=actions, hooks=hooks,
                       idempotency=idempotency)
+    app.refuse_without_a_loop('contract_blueprint()')
     blueprint = Blueprint(name or f'remote_{spec.name}_{spec.version}'.replace('.', '_'),
                           __name__)
 

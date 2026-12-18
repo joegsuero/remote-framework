@@ -15,10 +15,14 @@ ASGI, for an app's *own* routes: :class:`RemoteSignatureMiddleware`,
 rules are :mod:`remote_framework.inbound`'s, shared with every other framework.
 
 Everything but the protocol is :class:`~remote_framework.serving.ContractApp`.
-Stores are synchronous, so each request's handler call runs in a thread
-(``asyncio.to_thread``, which carries the request's context with it: the
-deadline, the correlation id and the trace survive the hop). Pass
-``run_sync=`` to run them some other way -- Django's ``sync_to_async`` for a
+When the store, the hooks and the actions are all plain functions, each
+request runs in one thread (``asyncio.to_thread``, which carries the request's
+context with it: the deadline, the correlation id and the trace survive the
+hop). When any of them is ``async`` -- a store over asyncpg, an action that
+awaits another service -- the request is served on the loop
+(:meth:`ContractApp.ahandle`): what is ``async`` is awaited and every plain
+call runs in a thread of its own (ADR-045). Pass ``run_sync=`` to run the
+plain calls some other way -- Django's ``sync_to_async`` for a
 ``DjangoStore``, for instance.
 """
 
@@ -106,7 +110,10 @@ def asgi_app(service: Any, stores: Mapping[str, Any],
                           scheme=scope.get('scheme', 'http'), host=host,
                           signed_by=(scope.get('state') or {}).get(SIGNED_BY_STATE))
 
-        response = await run(app.handle, request)
+        if app.asynchronous:
+            response = await app.ahandle(request, run_sync=run_sync)
+        else:
+            response = await run(app.handle, request)
         await send({'type': 'http.response.start', 'status': response.status,
                     'headers': [(name.lower().encode('latin-1'), value.encode('latin-1'))
                                 for name, value in response.all_headers()]})

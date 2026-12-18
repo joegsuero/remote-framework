@@ -685,6 +685,23 @@ what they are.
 
 ### Added
 
+- **Serving on an event loop** (ADR-045, accepted). A store's methods, a
+  hook (a coroutine function or an async generator), an action, the
+  idempotency store, `authenticate` and an undo step's `undo` and
+  `still_needed` may be `async`. `asgi_app()` and `contract_router()` await
+  them and run every plain call in a thread of its own; an app with nothing
+  `async` is served as before, each request in one thread.
+  `ResourceHandler.alist/aget/acreate/aupdate/adelete/aact` and
+  `ContractApp.ahandle()` are the awaitable forms; `AsyncStore`,
+  `AsyncMemoryStore`, `saga.aundo_later()`, `saga.areconcile()` and
+  `conformance.AsyncStoreConformance` are new. `wsgi_app()`, Flask's
+  `contract_blueprint()`, DRF's `serve()` and `grpc_server()` refuse to start
+  with an `async` part, naming it, as does `ContractApp.handle()`; recording
+  an `async` undo step without a loop is refused before the step is taken.
+  The handler's rules are written once, as a generator of effects with a
+  blocking and an async driver (`remote_framework.effects`), so the two
+  cannot drift apart.
+
 - **A mixed example, `examples/django-fastapi`** (task 4.3). A Django catalog
   (`serve()` over a model, settings from `remote.toml`) and a FastAPI orders
   service (`contract_router` over SQLAlchemy, core `RemoteModel`, the ASGI
