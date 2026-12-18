@@ -23,7 +23,7 @@ class Inventory:
         reserved: int = Field(read_only=True, initial=0)
 
         @action(idempotent=True)
-        def reserve(self, quantity: int) -> "Stock": ...
+        def reserve(self, quantity: int) -> "Inventory.Stock": ...
 
 
 def reserve(record, quantity):

@@ -42,7 +42,7 @@ class Inventory:
         price: Decimal = Field(gt=Decimal("0"), orderable=True)
 
         @action(idempotent=True)
-        def reserve(self, quantity: int) -> "Stock": ...
+        def reserve(self, quantity: int) -> "Inventory.Stock": ...
 ```
 
 | From the contract | |

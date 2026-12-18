@@ -59,6 +59,15 @@ from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar, cast, overlo
 from .exceptions import ContractError
 
 if TYPE_CHECKING:
+    from typing_extensions import dataclass_transform
+elif sys.version_info >= (3, 11):
+    from typing import dataclass_transform
+else:
+    def dataclass_transform(**options: Any) -> Callable[[type], type]:
+        # Only a type checker reads it, and 3.10's typing does not have it.
+        return lambda cls: cls
+
+if TYPE_CHECKING:
     #: Who may call each operation, as a :class:`ResourceSpec` keeps it.
     _CallerTable = tuple[tuple[str, tuple[str, ...]], ...]
     #: A bound of a number field, as :class:`FieldSpec` keeps it.
@@ -1512,7 +1521,7 @@ def _message_name_problems(resources: Sequence[ResourceSpec]) -> list[str]:
 
 
 def _unsupported_type(name: str, value: object) -> str:
-    if isinstance(value, Field):
+    if isinstance(value, FieldOptions):
         return (f"{name}: the annotation resolved to the field itself, which "
                 f"happens when a field shares its name with its type "
                 f"(date: date = Field()). Refer to the type some other way, "
@@ -1533,8 +1542,8 @@ def _unsupported_type(name: str, value: object) -> str:
 # --- THE SYNTAX -------------------------------------------------------------
 
 
-class Field:
-    """The options of one attribute of a :class:`Resource`.
+class FieldOptions:
+    """The options of one attribute of a :class:`Resource`, as :func:`Field` declares them.
 
     Only the options: the type comes from the annotation, so that one place
     says what a field holds, and nullability is ``Optional[...]`` in that same
@@ -1611,6 +1620,26 @@ class Field:
         return f'Field({options})'
 
 
+if TYPE_CHECKING:
+    # What a type checker sees: a function that answers whatever the
+    # annotation says, as ``dataclasses.field()`` does, so that
+    # ``precio: Decimal = Field(ge=0)`` is a Decimal to mypy and not a
+    # FieldOptions assigned to one. At runtime ``Field`` is the class.
+    def Field(*, pk: bool = False, filterable: bool | Sequence[str] = False,
+              searchable: bool = False, orderable: bool = False,
+              max_length: int | None = None, read_only: bool | None = None,
+              default: Any = NO_DEFAULT, ref: str | None = None,
+              deprecated: str | None = None, ge: _Bound | None = None,
+              gt: _Bound | None = None, le: _Bound | None = None,
+              lt: _Bound | None = None, min_length: int | None = None,
+              pattern: str | None = None, initial: Any = NO_DEFAULT,
+              write_only: bool = False, min_items: int | None = None,
+              max_items: int | None = None) -> Any: ...
+else:
+    Field = FieldOptions
+
+
+@dataclass_transform(kw_only_default=True, field_specifiers=(Field,))
 class Resource:
     """A record type in a contract, and what a client may do with it.
 
@@ -1684,6 +1713,7 @@ class Resource:
         return f'<{type(self).__name__} {pk}={getattr(self, pk, None)!r}>'
 
 
+@dataclass_transform(kw_only_default=True, field_specifiers=(Field,))
 class Message:
     """A structure without identity, declared once and used by name (ADR-030)::
 
@@ -1807,7 +1837,7 @@ def _message_from_class(cls: type[Message]) -> MessageSpec:
         declared = cls.__dict__.get(name, _UNSET)
         if declared is _UNSET:
             declared = Field()
-        elif not isinstance(declared, Field):
+        elif not isinstance(declared, FieldOptions):
             problems.append(f"{name} has a plain value ({type(declared).__name__}). A "
                             f"default goes in Field(default=...)")
             continue
@@ -1875,7 +1905,7 @@ def _split_optional(annotation: Any) -> tuple[Any, bool]:
     return None, False
 
 
-def _annotated(name: str, annotation: Any, declared: Field) -> tuple[Any, Field, str | None]:
+def _annotated(name: str, annotation: Any, declared: FieldOptions) -> tuple[Any, FieldOptions, str | None]:
     """``(type, declaration, problem)`` once ``Annotated[T, Field(...)]`` is unwrapped.
 
     The two declarations are merged when they set different options. One
@@ -1885,7 +1915,7 @@ def _annotated(name: str, annotation: Any, declared: Field) -> tuple[Any, Field,
     if typing.get_origin(annotation) is not typing.Annotated:
         return annotation, declared, None
     inner, *extras = typing.get_args(annotation)
-    fields = [extra for extra in extras if isinstance(extra, Field)]
+    fields = [extra for extra in extras if isinstance(extra, FieldOptions)]
     if len(fields) != 1 or len(extras) != 1:
         # Other metadata -- annotated_types.Ge(1), a pydantic Field -- would
         # be read by nothing here, and a bound the reader sees in it would
@@ -1900,14 +1930,14 @@ def _annotated(name: str, annotation: Any, declared: Field) -> tuple[Any, Field,
         return inner, declared, (f"{name}: {', '.join(both)} set both in Annotated[...] "
                                  f"and after the '=': say it once")
     merged = Field()
-    for option in Field._DEFAULTS:
+    for option in FieldOptions._DEFAULTS:
         source = written if option in written._given() else declared
         setattr(merged, option, getattr(source, option))
     return inner, merged, None
 
 
 def _field_from_declaration(cls: type, name: str, annotation: object,
-                            declared: Field) -> tuple[FieldSpec | None, list[str]]:
+                            declared: FieldOptions) -> tuple[FieldSpec | None, list[str]]:
     """Return ``(FieldSpec or None, problems)`` for one annotated attribute."""
     problem: str | None
     try:
@@ -1994,7 +2024,7 @@ def _stray_attribute_problem(attr: str, value: object) -> str | None:
     """
     if isinstance(value, _METHOD_TYPES):
         return None   # methods, and actions among them, belong in a resource
-    if isinstance(value, Field):
+    if isinstance(value, FieldOptions):
         return (f"{attr} = Field(...) has no annotation, so it has no type. "
                 f"Write {attr}: <type> = Field(...)")
     if attr == 'operations':
@@ -2039,7 +2069,7 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
         declared = cls.__dict__.get(name, _UNSET)
         if declared is _UNSET:
             declared = Field()
-        elif not isinstance(declared, Field):
+        elif not isinstance(declared, FieldOptions):
             problems.append(
                 f"{name} has a plain value ({type(declared).__name__}). A "
                 f"default goes in Field(default=...), so that a contract "
@@ -2140,7 +2170,7 @@ def _actions_from_class(cls: type[Resource]) -> tuple[tuple[ActionSpec, ...], li
                 continue
             # `cantidad: int = Field(ge=1, default=1)` declares as a field
             # does; `cantidad: Annotated[int, Field(ge=1)] = 1` as a function does.
-            if isinstance(parameter.default, Field):
+            if isinstance(parameter.default, FieldOptions):
                 declared = parameter.default
             else:
                 declared = (Field() if parameter.default is parameter.empty
@@ -2171,7 +2201,12 @@ def _action_returns(cls: type[Resource], attr: str, function: object,
     annotation = signature.return_annotation
     if annotation in (signature.empty, None, 'None', type(None)):
         return 'nothing'
-    if annotation is cls or annotation == cls.__name__:
+    # The resource by its own name, by the name a type checker can resolve
+    # from the module ('Catalogo.Producto': a resource is declared inside its
+    # service), or as typing's Self.
+    qualified = cls.__qualname__.rsplit('<locals>.', 1)[-1]
+    if annotation is cls or annotation in (cls.__name__, qualified, 'Self') \
+            or getattr(annotation, '_name', None) == 'Self':
         return 'record'
     if isinstance(annotation, str):
         # A forward reference to a message: looked up where the resource is
