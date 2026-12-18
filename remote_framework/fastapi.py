@@ -252,6 +252,8 @@ def signed(keys: Any = None, max_age: float | None = None,
                 # store -- the one the guide asks for behind several workers.
                 signed_by=getattr(request.state, SIGNED_BY_STATE, None)))
         except SecurityError as error:
+            from .observability import REFUSED_METRIC, count
+            count(REFUSED_METRIC, {'reason': 'signature'})
             raise HTTPException(status_code=401, detail=str(error))
         except HandlerError as error:       # the shared nonce store did not answer
             from .serving import refusal_headers

@@ -2332,6 +2332,14 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 | `remote_framework.client.retries` | Which service is flaky rather than down |
 | `remote_framework.circuit.state_changes` | When a breaker opened or closed |
 | `remote_framework.circuit.state` | Whether it is open right now |
+| `http.server.request.duration` | Latency and errors of what this service answers, per route template, method and status |
+| `remote_framework.server.refused` | Requests refused before the contract ran, by `reason`: `signature`, `authentication`, `caller` |
+| `remote_framework.server.idempotency` | Keyed writes that did not run again, by `outcome`: `replayed`, `waited`, `in_use`, `reused` |
+| `remote_framework.server.conflicts` | Actions that lost a race to a concurrent write, by `resource` and `outcome`: `retried`, `exhausted` |
+
+The server metrics are what a request-rate, error-rate and latency dashboard
+and its alerts read. None is labelled by path, caller or user: each would be
+a time series per value.
 
 Every door opens a **server span** for the request it serves (`SERVER`
 kind, a child of the caller's): the contract doors, the Django, ASGI and WSGI
@@ -2362,6 +2370,37 @@ LOGGING = {
     "root": {"handlers": ["console"], "level": "INFO"},
 }
 ```
+
+**Every line can say which request wrote it.** `ContextFilter` puts on each
+record the `correlation_id` (the same in every service a request crossed),
+the `trace_id` and `span_id` (OpenTelemetry's when it is configured, so a
+line links to its trace), the `caller` (the service whose key signed the
+request) and the `user_id` it carries; each is `None` outside a request.
+`JsonFormatter` writes one JSON object per line with them, which is what
+Loki, CloudWatch or Datadog read. Configuring logging stays the
+application's job:
+
+```python
+LOGGING = {
+    "version": 1,
+    "filters": {
+        "context": {"()": "remote_framework.logging.ContextFilter"},
+        "redact": {"()": "remote_framework.logging.RedactingFilter"},
+    },
+    "formatters": {"json": {"()": "remote_framework.logging.JsonFormatter",
+                            "service": "orders"}},
+    "handlers": {"console": {"class": "logging.StreamHandler", "formatter": "json",
+                             "filters": ["context", "redact"]}},
+    "root": {"handlers": ["console"], "level": "INFO"},
+}
+```
+
+```json
+{"ts": "2026-12-18T22:31:04.512Z", "level": "INFO", "logger": "orders", "message": "order 7 placed", "service": "orders", "correlation_id": "9f1c...", "trace_id": "4bf92f35...", "span_id": "00f067aa...", "caller": "gateway", "user_id": "42"}
+```
+
+Extra keys go in `extra={"data": {"order": 7}}`. Outside Django, pass the
+same dictionary to `logging.config.dictConfig`.
 
 ## CI gates
 

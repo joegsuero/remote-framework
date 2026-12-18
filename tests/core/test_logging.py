@@ -204,3 +204,81 @@ class TestTheFilter:
 
         RedactingFilter().filter(record)
         assert SECRET not in record.getMessage()
+
+
+# --- which request a line belongs to (ADR-049) -------------------------------------
+
+def _record(message='hecho', **extra):
+    record = logging.LogRecord('pedidos', logging.INFO, __file__, 1, message, None, None)
+    for name, value in extra.items():
+        setattr(record, name, value)
+    return record
+
+
+class TestContextFilter:
+    def test_outside_a_request_every_field_is_none(self):
+        from remote_framework.logging import CONTEXT_FIELDS, ContextFilter
+        record = _record()
+
+        assert ContextFilter().filter(record) is True
+        assert {name: getattr(record, name) for name in CONTEXT_FIELDS} == dict.fromkeys(
+            CONTEXT_FIELDS)
+
+    def test_inside_a_request_it_names_the_request_the_trace_and_the_caller(self):
+        from remote_framework.context import calling_as, request_context
+        from remote_framework.logging import ContextFilter
+        from remote_framework.observability import TraceContext, reset_trace, set_trace
+        trace = TraceContext.start()
+        token = set_trace(trace)
+        try:
+            with request_context(correlation_id='c-1', user_id='u-7'), \
+                    calling_as('tienda'):
+                record = _record()
+                ContextFilter().filter(record)
+        finally:
+            reset_trace(token)
+
+        assert (record.correlation_id, record.user_id, record.caller) == ('c-1', 'u-7',
+                                                                           'tienda')
+        assert (record.trace_id, record.span_id) == (trace.trace_id, trace.span_id)
+
+    def test_a_field_the_record_already_has_is_kept(self):
+        from remote_framework.logging import ContextFilter
+        record = _record(correlation_id='set-by-the-app')
+
+        ContextFilter().filter(record)
+
+        assert record.correlation_id == 'set-by-the-app'
+
+
+class TestJsonFormatter:
+    def test_one_object_per_line_with_the_fields_that_are_set(self):
+        import json
+
+        from remote_framework.logging import JsonFormatter
+        record = _record('pedido %s', correlation_id='c-1', trace_id=None,
+                         data={'pedido': 7})
+        record.args = (7,)
+
+        line = json.loads(JsonFormatter(service='pedidos').format(record))
+
+        assert line['message'] == 'pedido 7'
+        assert (line['level'], line['logger'], line['service']) == ('INFO', 'pedidos',
+                                                                    'pedidos')
+        assert (line['correlation_id'], line['pedido']) == ('c-1', 7)
+        assert 'trace_id' not in line
+        assert line['ts'].endswith('Z')
+
+    def test_an_exception_goes_with_its_traceback(self):
+        import json
+        import sys
+
+        from remote_framework.logging import JsonFormatter
+        try:
+            raise ValueError('sin stock')
+        except ValueError:
+            record = _record()
+            record.exc_info = sys.exc_info()
+
+        assert 'ValueError: sin stock' in json.loads(JsonFormatter().format(record))[
+            'exception']

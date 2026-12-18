@@ -130,6 +130,105 @@ class RedactingFilter(logging.Filter):
         return True
 
 
+# --- WHICH REQUEST A LINE BELONGS TO (ADR-049) ------------------------------------
+
+#: The attributes :class:`ContextFilter` sets on every record, and the JSON
+#: key :class:`JsonFormatter` writes each under.
+CONTEXT_FIELDS = ('correlation_id', 'trace_id', 'span_id', 'caller', 'user_id')
+
+
+def _trace_ids() -> tuple[str | None, str | None]:
+    """``(trace_id, span_id)`` of the code running now: OpenTelemetry's, else ours."""
+    try:
+        from opentelemetry import trace
+    except ImportError:
+        pass
+    else:
+        span = trace.get_current_span().get_span_context()
+        if span.is_valid:
+            return format(span.trace_id, '032x'), format(span.span_id, '016x')
+    from .observability import current_trace
+    current = current_trace()
+    return (current.trace_id, current.span_id) if current is not None else (None, None)
+
+
+class ContextFilter(logging.Filter):
+    """Puts on every record which request it was written for.
+
+    ``record.correlation_id`` (``X-Correlation-Id``, the same in every
+    service a request crossed), ``trace_id`` and ``span_id`` (the trace's, as
+    a collector shows it), ``caller`` (the service whose key signed the
+    request) and ``user_id`` (the end user it carries), each ``None`` outside
+    a request. With them, a log aggregator joins the lines of one purchase
+    across four services. Put it on a handler, as ``RedactingFilter``::
+
+        'filters': {'context': {'()': 'remote_framework.logging.ContextFilter'}},
+        'handlers': {'console': {'class': 'logging.StreamHandler',
+                                 'filters': ['context']}},
+
+    Use the fields in any format (``%(correlation_id)s``), or write JSON with
+    :class:`JsonFormatter`. Never fails a record: a filter that raises loses
+    the line it was meant to explain.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            from .context import current_caller, current_context
+            context = current_context()
+            trace_id, span_id = _trace_ids()
+            values = {'correlation_id': context.correlation_id, 'trace_id': trace_id,
+                      'span_id': span_id, 'caller': current_caller(),
+                      'user_id': context.user_id}
+        except Exception:       # pragma: no cover - a broken context must not lose a line
+            values = dict.fromkeys(CONTEXT_FIELDS)
+        for name, value in values.items():
+            if not hasattr(record, name):
+                setattr(record, name, value)
+        return True
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line: what an aggregator (Loki, CloudWatch, Datadog) reads.
+
+    ``ts`` (UTC, milliseconds), ``level``, ``logger``, ``message``, the fields
+    :class:`ContextFilter` set that are not ``None``, ``service`` when given,
+    anything passed as ``extra={'data': {...}}``, and ``exception`` with the
+    traceback. Credentials are not redacted here: add
+    :class:`RedactingFilter` to the handler, which runs before the format::
+
+        'formatters': {'json': {'()': 'remote_framework.logging.JsonFormatter',
+                                'service': 'orders'}},
+    """
+
+    def __init__(self, service: str | None = None) -> None:
+        super().__init__()
+        self.service = service
+
+    def format(self, record: logging.LogRecord) -> str:
+        import datetime
+        import json
+        line: dict[str, object] = {
+            'ts': datetime.datetime.fromtimestamp(record.created, datetime.timezone.utc)
+            .isoformat(timespec='milliseconds').replace('+00:00', 'Z'),
+            'level': record.levelname,
+            'logger': record.name,
+            'message': record.getMessage(),
+        }
+        if self.service:
+            line['service'] = self.service
+        for name in CONTEXT_FIELDS:
+            value = getattr(record, name, None)
+            if value is not None:
+                line[name] = value
+        data = getattr(record, 'data', None)
+        if isinstance(data, dict):
+            for key, value in data.items():
+                line.setdefault(str(key), value)
+        if record.exc_info:
+            line['exception'] = self.formatException(record.exc_info)
+        return json.dumps(line, ensure_ascii=False, default=str)
+
+
 def get_logger(name: str = 'remote_framework') -> logging.Logger:
     """Return a logger inside the ``remote_framework`` namespace.
 

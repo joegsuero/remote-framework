@@ -878,6 +878,9 @@ class ResourceHandler:
             return
         what = f"{self.resource.name}.{getattr(operation, 'name', operation)}"
         caller = current_caller()
+        if caller is None or caller not in allowed:
+            from .observability import REFUSED_METRIC, count
+            count(REFUSED_METRIC, {'reason': 'caller'})
         if caller is None:
             raise NotAuthenticated(
                 f'{what} is only for the callers its contract names, and this request '
@@ -1207,8 +1210,13 @@ class ResourceHandler:
             with _attempt(request):
                 return (yield from run())
         state, answer = yield Call(self.idempotency.begin, scoped, fingerprint)
-        if state == 'running':
+        waited = state == 'running'
+        if waited:
             state, answer = yield from self._await_answer(scoped, fingerprint)
+        if state != 'new':
+            from .observability import IDEMPOTENCY_METRIC, count
+            count(IDEMPOTENCY_METRIC, {'outcome': {'done': 'waited' if waited else 'replayed',
+                                                   'running': 'in_use'}.get(state, state)})
         if state == 'done':
             return answer
         if state == 'running':
@@ -1346,12 +1354,16 @@ class ResourceHandler:
                 pause = _conflict_pause(attempt)
                 spent = time.monotonic() - started
                 left = remaining_time()
+                from .observability import CONFLICT_METRIC, count
                 if attempt >= retries or spent + pause > patience \
                         or (left is not None and pause >= left):
+                    count(CONFLICT_METRIC, {'resource': self.resource.name,
+                                            'outcome': 'exhausted'})
                     raise Conflict(
                         f'{self.resource.name} {pk}: the record kept changing while '
                         f'{what} ran ({attempt + 1} attempts in {spent:.2f}s); nothing '
                         f'was written. Retry it.')
+                count(CONFLICT_METRIC, {'resource': self.resource.name, 'outcome': 'retried'})
                 yield Wait(pause, _sleep)
 
     def _seen(self, record: Mapping[str, Any]) -> dict[str, Any]:

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="89448adaa63c18f198562cfab7a6286f0ada7049e725f81e1f14e8cbabd0da80">
+<meta name="docs-source-digest" content="740143d804e19bd80bcedbdae58902d4ab2443d5e85ca03a1a05862f77ee9f7e">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -3121,8 +3121,27 @@ trace across services, even with no collector. To export spans and metrics:</p>
 <td style="text-align: left;"><code>remote_framework.circuit.state</code></td>
 <td style="text-align: left;">Whether it is open right now</td>
 </tr>
+<tr>
+<td style="text-align: left;"><code>http.server.request.duration</code></td>
+<td style="text-align: left;">Latency and errors of what this service answers, per route template, method and status</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.server.refused</code></td>
+<td style="text-align: left;">Requests refused before the contract ran, by <code>reason</code>: <code>signature</code>, <code>authentication</code>, <code>caller</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.server.idempotency</code></td>
+<td style="text-align: left;">Keyed writes that did not run again, by <code>outcome</code>: <code>replayed</code>, <code>waited</code>, <code>in_use</code>, <code>reused</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.server.conflicts</code></td>
+<td style="text-align: left;">Actions that lost a race to a concurrent write, by <code>resource</code> and <code>outcome</code>: <code>retried</code>, <code>exhausted</code></td>
+</tr>
 </tbody>
 </table></div>
+<p>The server metrics are what a request-rate, error-rate and latency dashboard
+and its alerts read. None is labelled by path, caller or user: each would be
+a time series per value.</p>
 <p>Every door opens a <strong>server span</strong> for the request it serves (<code>SERVER</code>
 kind, a child of the caller&rsquo;s): the contract doors, the Django, ASGI and WSGI
 middlewares and gRPC. It is named after the route, never the id
@@ -3149,6 +3168,33 @@ the application&rsquo;s own records, add the same rule to a handler:</p>
 <span class="p">}</span>
 </code></pre></div>
 
+<p><strong>Every line can say which request wrote it.</strong> <code>ContextFilter</code> puts on each
+record the <code>correlation_id</code> (the same in every service a request crossed),
+the <code>trace_id</code> and <code>span_id</code> (OpenTelemetry&rsquo;s when it is configured, so a
+line links to its trace), the <code>caller</code> (the service whose key signed the
+request) and the <code>user_id</code> it carries; each is <code>None</code> outside a request.
+<code>JsonFormatter</code> writes one JSON object per line with them, which is what
+Loki, CloudWatch or Datadog read. Configuring logging stays the
+application&rsquo;s job:</p>
+<div class="hl"><pre><span></span><code><span class="n">LOGGING</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s2">"version"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span>
+    <span class="s2">"filters"</span><span class="p">:</span> <span class="p">{</span>
+        <span class="s2">"context"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"()"</span><span class="p">:</span> <span class="s2">"remote_framework.logging.ContextFilter"</span><span class="p">},</span>
+        <span class="s2">"redact"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"()"</span><span class="p">:</span> <span class="s2">"remote_framework.logging.RedactingFilter"</span><span class="p">},</span>
+    <span class="p">},</span>
+    <span class="s2">"formatters"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"json"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"()"</span><span class="p">:</span> <span class="s2">"remote_framework.logging.JsonFormatter"</span><span class="p">,</span>
+                            <span class="s2">"service"</span><span class="p">:</span> <span class="s2">"orders"</span><span class="p">}},</span>
+    <span class="s2">"handlers"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"console"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"class"</span><span class="p">:</span> <span class="s2">"logging.StreamHandler"</span><span class="p">,</span> <span class="s2">"formatter"</span><span class="p">:</span> <span class="s2">"json"</span><span class="p">,</span>
+                             <span class="s2">"filters"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"context"</span><span class="p">,</span> <span class="s2">"redact"</span><span class="p">]}},</span>
+    <span class="s2">"root"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"handlers"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"console"</span><span class="p">],</span> <span class="s2">"level"</span><span class="p">:</span> <span class="s2">"INFO"</span><span class="p">},</span>
+<span class="p">}</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="p">{</span><span class="nt">"ts"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-12-18T22:31:04.512Z"</span><span class="p">,</span><span class="w"> </span><span class="nt">"level"</span><span class="p">:</span><span class="w"> </span><span class="s2">"INFO"</span><span class="p">,</span><span class="w"> </span><span class="nt">"logger"</span><span class="p">:</span><span class="w"> </span><span class="s2">"orders"</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"order 7 placed"</span><span class="p">,</span><span class="w"> </span><span class="nt">"service"</span><span class="p">:</span><span class="w"> </span><span class="s2">"orders"</span><span class="p">,</span><span class="w"> </span><span class="nt">"correlation_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"9f1c..."</span><span class="p">,</span><span class="w"> </span><span class="nt">"trace_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"4bf92f35..."</span><span class="p">,</span><span class="w"> </span><span class="nt">"span_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"00f067aa..."</span><span class="p">,</span><span class="w"> </span><span class="nt">"caller"</span><span class="p">:</span><span class="w"> </span><span class="s2">"gateway"</span><span class="p">,</span><span class="w"> </span><span class="nt">"user_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"42"</span><span class="p">}</span>
+</code></pre></div>
+
+<p>Extra keys go in <code>extra={"data": {"order": 7}}</code>. Outside Django, pass the
+same dictionary to <code>logging.config.dictConfig</code>.</p>
 <h2 id="production-ci-gates">CI gates</h2>
 <div class="hl"><pre><span></span><code>pytest<span class="w">                                                       </span><span class="c1"># your tests, with fake() for every service you call</span>
 remote<span class="w"> </span>contract<span class="w"> </span>diff<span class="w"> </span>contracts/catalog.v1.json<span class="w"> </span>contracts.catalog:Catalog

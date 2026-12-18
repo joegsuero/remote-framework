@@ -10,6 +10,10 @@ import pytest
 from django.test import override_settings
 
 from remote_framework.observability import (
+    CONFLICT_METRIC,
+    IDEMPOTENCY_METRIC,
+    REFUSED_METRIC,
+    SERVER_DURATION_METRIC,
     TRACEPARENT_HEADER,
     TRACESTATE_HEADER,
     Instrumentation,
@@ -390,3 +394,107 @@ class TestTheOtelAdapterIsOptional:
             instrumentation.inject(headers)
 
         assert TRACEPARENT_HEADER in headers
+
+
+# --- the serving side's metrics (ADR-049) -------------------------------------------
+
+class TestServerMetrics:
+    @pytest.fixture
+    def spy(self):
+        from remote_framework.observability import reset_instrumentation, set_instrumentation
+        recorded = SpyInstrumentation()
+        set_instrumentation(recorded)
+        yield recorded
+        reset_instrumentation()
+
+    def served(self, **options):
+        from decimal import Decimal
+
+        from remote_framework import Field, Resource, service
+        from remote_framework.handler import MemoryStore
+        from remote_framework.serving import ContractApp
+
+        @service(name='taller', version='v1')
+        class Taller:
+            class Pieza(Resource, operations=['list', 'get', 'create'],
+                        callers=options.pop('callers', None)):
+                id: int = Field(pk=True)
+                nombre: str = Field(max_length=50)
+                precio: Decimal = Field(default=Decimal('0'))
+        options.setdefault('anonymous', True)
+        store = MemoryStore(Taller.Pieza, [{'id': 1, 'nombre': 'eje', 'precio': Decimal('1')}])
+        return ContractApp(Taller, {'Pieza': store}, **options)
+
+    def call(self, app, method, path, body=b'', headers=()):
+        from remote_framework.serving import Headers, Request
+        return app.handle(Request(method, path, '', Headers(list(headers)), body,
+                                  host='testserver'))
+
+    def test_each_request_is_timed_by_method_route_and_status_never_by_path(self, spy):
+        app = self.served()
+
+        self.call(app, 'GET', '/v1/piezas/1/')
+        self.call(app, 'GET', '/v1/piezas/999/')
+
+        (first, _, labels), (second, _, missing) = [
+            entry for entry in spy.histograms if entry[0] == SERVER_DURATION_METRIC]
+        assert labels['http.response.status_code'] == 200
+        assert missing['http.response.status_code'] == 404
+        assert labels['http.request.method'] == 'GET'
+        assert '1' not in str(labels.get('http.route', '')).replace('v1', '')
+        assert 'error.type' not in missing          # a 404 is the server saying no
+
+    def test_a_refused_signature_and_a_refused_caller_are_counted_by_reason(self, spy):
+        from remote_framework.serving import signed
+        app = self.served(anonymous=False, authenticate=signed(keys={'k': 's' * 32}))
+        assert self.call(app, 'GET', '/v1/piezas/').status == 401
+
+        app = self.served(callers=['tienda'])
+        assert self.call(app, 'GET', '/v1/piezas/').status in (401, 403)
+
+        reasons = [labels['reason'] for name, _, labels in spy.counters
+                   if name == REFUSED_METRIC]
+        assert reasons == ['authentication', 'caller']
+
+    def test_a_replayed_key_is_counted_and_a_first_one_is_not(self, spy):
+        import json
+        app = self.served()
+        body = json.dumps({'nombre': 'rueda'}).encode()
+        keyed = [('Idempotency-Key', 'k-1'), ('Content-Type', 'application/json')]
+
+        assert self.call(app, 'POST', '/v1/piezas/', body, keyed).status == 201
+        assert spy.counter_values(IDEMPOTENCY_METRIC) == []
+        assert self.call(app, 'POST', '/v1/piezas/', body, keyed).status == 201
+
+        assert spy.attributes_of(IDEMPOTENCY_METRIC) == {'outcome': 'replayed'}
+
+    def test_a_5xx_is_labelled_an_error(self, spy):
+        from remote_framework.observability import answered, server_span
+        with server_span('GET', '/v1/piezas/{id}/'):
+            answered(503)
+
+        assert spy.attributes_of(SERVER_DURATION_METRIC) == {
+            'http.request.method': 'GET', 'http.route': '/v1/piezas/{id}/',
+            'http.response.status_code': 503, 'error.type': '503'}
+
+    def test_a_lost_race_is_counted_each_retry_and_once_when_it_runs_out(self, spy):
+        from remote_framework.conformance import ACTIONS, PRODUCTO, rows
+        from remote_framework.handler import Conflict, MemoryStore, ResourceHandler
+        store = MemoryStore(PRODUCTO, rows())
+        calls = []
+
+        def always_interrupted(record, motivo=''):
+            calls.append(1)
+            store.update(4, {'nombre': f'cambio {len(calls)}'})
+            return {'stock': 0}
+        handler = ResourceHandler(PRODUCTO, store, actions={
+            **ACTIONS['Producto'], 'cerrar': always_interrupted})
+        handler.conflict_retries = 2
+
+        with pytest.raises(Conflict):
+            handler.act('4', 'cerrar', {'motivo': ''})
+
+        outcomes = [labels['outcome'] for name, _, labels in spy.counters
+                    if name == CONFLICT_METRIC]
+        assert outcomes == ['retried', 'retried', 'exhausted']
+        assert spy.attributes_of(CONFLICT_METRIC)['resource'] == 'Producto'
