@@ -18,7 +18,7 @@ with it.
 | `django` | a Django project | the Django `RemoteModel` (`remote_framework.django`), its manager, the Django middlewares |
 | `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
 | `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
-| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |
+| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore`; `AsyncSQLAlchemyStore` with `sqlalchemy[asyncio]` and an async driver |
 | `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
 | `async` | an async caller outside FastAPI | `AsyncHttpBackend` |
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |

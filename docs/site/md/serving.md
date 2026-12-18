@@ -239,6 +239,7 @@ field to Python value.
 |:--|:--|
 | `MemoryStore(Catalog.Product)` | Tests, prototypes |
 | `SQLAlchemyStore(Catalog.Product, table, engine)` | A SQLAlchemy Core table (`sqlalchemy` extra). Checked against the contract when built |
+| `AsyncSQLAlchemyStore(Catalog.Product, table, async_engine)` | The same table over an `AsyncEngine`, awaited on the loop (see [Async](#async)) |
 | `DjangoStore(Catalog.Product, queryset)` | A Django model; `serve()` builds it for you |
 
 Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
@@ -316,6 +317,12 @@ retries the ones that lost the race, as it does across threads.
   `AsyncStore` to say so); it may mix plain and `async` methods. `unfilled()`,
   if it has one, stays plain. `AsyncMemoryStore` is the one to test with;
   `remote_framework.conformance.AsyncStoreConformance` certifies your own.
+- **A SQL database, awaited:** `AsyncSQLAlchemyStore(resource, table,
+  engine)` over `create_async_engine(...)`. It needs `sqlalchemy[asyncio]`
+  and your async driver (`pip install "sqlalchemy[asyncio]" asyncpg`), and
+  answers every query as `SQLAlchemyStore` does. Build the engine and the
+  store on the loop that serves them, in the app's lifespan: an async
+  driver's pool belongs to the loop that opened it.
 - **An async hook** is an `async def` that returns the values, or an async
   generator that yields them, gets the record back (`record = yield values`)
   and compensates in its `except`. Record an undo from it with
@@ -467,7 +474,11 @@ def place_order(values):
 
 - **The connection** is the store's: a SQLAlchemy `Connection` for
   `SQLAlchemyStore`, Django's for `DjangoStore`, where the ORM is in the same
-  transaction anyway, `None` for `MemoryStore`.
+  transaction anyway, `None` for `MemoryStore`. `AsyncSQLAlchemyStore` gives
+  an `async def` step its `AsyncConnection` and awaits it, and a plain step a
+  `Connection` on the same transaction, so the step above runs there
+  unchanged. A plain step that returns a coroutine is refused, and the write
+  with it.
 - **The record** is the one written; for a delete, the one removed.
 - **Ask before the write:** in a hook, before it returns or yields the
   values; in an action, before it returns. Called after the write, it raises

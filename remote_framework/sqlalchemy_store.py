@@ -27,6 +27,19 @@ with a Django table's and with memory's:
 Everything that can be checked against the table is checked when the store is
 built, all at once, as ``serve()`` does against a model. ADR-022 has the
 reasoning. Needs the ``sqlalchemy`` extra.
+
+:class:`AsyncSQLAlchemyStore` is the same store over an ``AsyncEngine``, for a
+service served on an event loop (ADR-045, ADR-046)::
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    engine = create_async_engine('postgresql+asyncpg://...')
+    store = AsyncSQLAlchemyStore(Catalogo.Producto, productos_table, engine)
+
+Both are one set of rules -- the checks, the conversions, every statement --
+written once in :class:`_OnATable`; only how a statement reaches the database
+differs, so the two cannot answer one query differently. The async one also
+needs ``sqlalchemy[asyncio]`` (greenlet) and an async driver.
 """
 
 from __future__ import annotations
@@ -47,10 +60,13 @@ except ImportError as error:  # pragma: no cover - depends on the extras
     ) from error
 
 from .contract import _TYPE_NAMES, ResourceSpec, contract_of
+from .effects import is_async
 from .exceptions import ConfigurationError
-from .handler import Conflict, InvalidInput, Store, from_json, take_steps, to_wire
+from .handler import AsyncStore, Conflict, InvalidInput, Store, from_json, take_steps, to_wire
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
+
     from .binding.rest import Condition, Query
     from .contract import MessageSpec
 
@@ -70,19 +86,23 @@ _COLUMN_TYPES: dict[type, tuple[type, ...]] = {
 _UTC = datetime.timezone.utc
 
 
-class SQLAlchemyStore(Store):
-    """Records of ``resource`` in ``table``, through ``engine``.
+class _OnATable:
+    """What both stores are: the table's checks, the conversions and every statement.
 
-    ``resource`` is a :class:`~remote_framework.contract.Resource` or its
-    spec. Each contract field is the column of the same name.
+    No method here touches a connection. Each store sends these statements
+    its own way, blocking or awaited; keeping them here is what keeps the
+    two stores' answers the same (ADR-046).
     """
 
-    def __init__(self, resource: Any, table: sa.Table, engine: sa.Engine) -> None:
+    resource: ResourceSpec
+    table: sa.Table
+    _pk: sa.Column[Any]
+
+    def _on(self, resource: Any, table: sa.Table) -> None:
         if not isinstance(resource, ResourceSpec):
             resource = contract_of(resource)
         self.resource = resource
         self.table = table
-        self.engine = engine
         problems = _problems(resource, table)
         if problems:
             raise ConfigurationError(
@@ -160,55 +180,26 @@ class SQLAlchemyStore(Store):
                                     for name in query.searched_fields]))
         return clauses
 
-    def list(self, query: Query, limit: int,
-             offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
+    # --- the statements ---------------------------------------------------------
+
+    def _counted(self, query: Query) -> tuple[sa.Select[Any], sa.Select[Any]]:
+        """The count of ``query``, and its rows, unpaged."""
         where = self._where(query)
         order = [self.table.c[name.lstrip('-')].desc() if name.startswith('-')
                  else self.table.c[name].asc() for name in query.ordering]
-        with self.engine.connect() as connection:
-            count = connection.execute(
-                sa.select(sa.func.count()).select_from(self.table).where(*where)).scalar_one()
-            if limit == 0:
-                return [], count
-            rows = connection.execute(
-                sa.select(self.table).where(*where).order_by(*order)
-                .limit(limit).offset(offset)).all()
-        return [self._out(row) for row in rows], count
+        return (sa.select(sa.func.count()).select_from(self.table).where(*where),
+                sa.select(self.table).where(*where).order_by(*order))
 
-    # --- one record ----------------------------------------------------------------
+    def _one(self, pk: Any) -> sa.Select[Any]:
+        return sa.select(self.table).where(self._pk == pk)
 
-    def get(self, pk: Any) -> dict[str, Any] | None:
-        with self.engine.connect() as connection:
-            return self._read(connection, pk)
+    def _inserted(self, values: Mapping[str, Any], result: sa.CursorResult[Any]) -> Any:
+        # An INSERT always has an inserted_primary_key; SQLAlchemy types it Optional.
+        return (values.get(self.resource.pk.name)
+                or cast(Any, result.inserted_primary_key)[0])
 
-    def _read(self, connection: sa.Connection, pk: Any) -> dict[str, Any] | None:
-        row = connection.execute(sa.select(self.table).where(self._pk == pk)).first()
-        return None if row is None else self._out(row)
-
-    #: What :func:`~remote_framework.handler.with_the_write` asks is run in
-    #: the same transaction as the row: an outbox's event is written with
-    #: the record or not at all (P-09, ADR-044).
-    runs_steps_with_the_write = True
-
-    def _run_steps(self, steps: builtins.list[Callable[[Any, Any], Any]],
-                   connection: sa.Connection, record: dict[str, Any] | None) -> None:
-        for step in steps:
-            step(record, connection)
-
-    def create(self, values: dict[str, Any]) -> dict[str, Any]:
-        with self.engine.begin() as connection:
-            steps = take_steps()
-            result = connection.execute(sa.insert(self.table).values(**self._in(values)))
-            # An INSERT always has an inserted_primary_key; SQLAlchemy types it Optional.
-            pk = (values.get(self.resource.pk.name)
-                  or cast(Any, result.inserted_primary_key)[0])
-            if steps:
-                self._run_steps(steps, connection, self._read(connection, pk))
-        # The row was inserted just above.
-        return cast('dict[str, Any]', self.get(pk))
-
-    def update(self, pk: Any, values: dict[str, Any],
-               expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    def _conditional(self, pk: Any, values: Mapping[str, Any],
+                     expected: Mapping[str, Any] | None) -> sa.Update:
         """The write, and with ``expected`` only where the row still holds it.
 
         One ``UPDATE ... WHERE pk = ? AND col = ?``: atomic in every database,
@@ -225,15 +216,114 @@ class SQLAlchemyStore(Store):
             # a null read back has to match (`= NULL` is never true).
             condition += [self.table.c[name] == value
                           for name, value in self._in(scalars).items()]
+        return sa.update(self.table).where(*condition).values(**self._in(values))
+
+    def _uniques(self, values: Mapping[str, Any],
+                 pk: Any) -> builtins.list[tuple[str, sa.Select[Any]]]:
+        """For each key or unique column ``values`` sets: a query that finds it taken."""
+        asked = []
+        for column in self.table.columns:
+            if not (column.primary_key or column.unique):
+                continue
+            if column.name not in values or values[column.name] is None:
+                continue
+            taken = sa.select(sa.literal(1)).select_from(self.table).where(
+                column == self._in({column.name: values[column.name]})[column.name])
+            if pk is not None:
+                taken = taken.where(self._pk != pk)
+            asked.append((column.name, taken))
+        return asked
+
+    def _changed(self, pk: Any) -> Conflict:
+        return Conflict(f'{self.resource.name} {pk} changed since it was read')
+
+    def _not_awaited(self, step: Any, outcome: Any) -> None:
+        """A step that handed back something to await, where nothing awaits it."""
+        if hasattr(outcome, '__await__'):
+            close = getattr(outcome, 'close', None)
+            if close is not None:
+                close()     # never awaited: no "coroutine was never awaited" later
+            raise ConfigurationError(
+                f'{self.resource.name}: a step given to with_the_write() returned something '
+                f'to await, and {type(self).__name__} runs it on a plain connection, so it '
+                f'would never run and the record would be stored without it. Make it a plain '
+                f'function, or an `async def` served by AsyncSQLAlchemyStore (ADR-046)')
+
+    @staticmethod
+    def _unique_message(name: str) -> builtins.list[str]:
+        return [f'a record with this {name} already exists']
+
+
+class SQLAlchemyStore(_OnATable, Store):
+    """Records of ``resource`` in ``table``, through ``engine``.
+
+    ``resource`` is a :class:`~remote_framework.contract.Resource` or its
+    spec. Each contract field is the column of the same name.
+    """
+
+    def __init__(self, resource: Any, table: sa.Table, engine: sa.Engine) -> None:
+        if not isinstance(engine, sa.Engine):
+            # An AsyncEngine has no execute that returns rows: refused here,
+            # not as an AttributeError on the first request.
+            hint = (' Over an AsyncEngine, use AsyncSQLAlchemyStore.'
+                    if hasattr(engine, 'sync_engine') else '')
+            raise ConfigurationError(
+                f'SQLAlchemyStore needs an Engine (sqlalchemy.create_engine), and was given '
+                f'{type(engine).__name__}.{hint}')
+        self._on(resource, table)
+        self.engine = engine
+
+    def list(self, query: Query, limit: int,
+             offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
+        count_of, rows_of = self._counted(query)
+        with self.engine.connect() as connection:
+            count = connection.execute(count_of).scalar_one()
+            if limit == 0:
+                return [], count
+            rows = connection.execute(rows_of.limit(limit).offset(offset)).all()
+        return [self._out(row) for row in rows], count
+
+    # --- one record ----------------------------------------------------------------
+
+    def get(self, pk: Any) -> dict[str, Any] | None:
+        with self.engine.connect() as connection:
+            return self._read(connection, pk)
+
+    def _read(self, connection: sa.Connection, pk: Any) -> dict[str, Any] | None:
+        row = connection.execute(self._one(pk)).first()
+        return None if row is None else self._out(row)
+
+    #: What :func:`~remote_framework.handler.with_the_write` asks is run in
+    #: the same transaction as the row: an outbox's event is written with
+    #: the record or not at all (P-09, ADR-044).
+    runs_steps_with_the_write = True
+
+    def _run_steps(self, steps: builtins.list[Callable[[Any, Any], Any]],
+                   connection: sa.Connection, record: dict[str, Any] | None) -> None:
+        for step in steps:
+            self._not_awaited(step, step(record, connection))
+
+    def create(self, values: dict[str, Any]) -> dict[str, Any]:
         with self.engine.begin() as connection:
             steps = take_steps()
-            result = connection.execute(
-                sa.update(self.table).where(*condition).values(**self._in(values)))
+            result = connection.execute(sa.insert(self.table).values(**self._in(values)))
+            pk = self._inserted(values, result)
+            if steps:
+                self._run_steps(steps, connection, self._read(connection, pk))
+        # The row was inserted just above.
+        return cast('dict[str, Any]', self.get(pk))
+
+    def update(self, pk: Any, values: dict[str, Any],
+               expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """The write, and with ``expected`` only where the row still holds it (ADR-024)."""
+        with self.engine.begin() as connection:
+            steps = take_steps()
+            result = connection.execute(self._conditional(pk, values, expected))
             if steps and result.rowcount:
                 self._run_steps(steps, connection, self._read(connection, pk))
         if result.rowcount == 0:
             if expected and self.get(pk) is not None:
-                raise Conflict(f'{self.resource.name} {pk} changed since it was read')
+                raise self._changed(pk)
             return None
         return self.get(pk)
 
@@ -252,18 +342,130 @@ class SQLAlchemyStore(Store):
               pk: Any = None) -> dict[str, builtins.list[str]]:
         """A key or a unique column already holding the value: a 400, asked first."""
         errors: dict[str, builtins.list[str]] = {}
-        unique = [column for column in self.table.columns
-                  if column.primary_key or column.unique]
         with self.engine.connect() as connection:
-            for column in unique:
-                if column.name not in values or values[column.name] is None:
-                    continue
-                taken = sa.select(sa.literal(1)).select_from(self.table).where(
-                    column == self._in({column.name: values[column.name]})[column.name])
-                if pk is not None:
-                    taken = taken.where(self._pk != pk)
+            for name, taken in self._uniques(values, pk):
                 if connection.execute(taken).first() is not None:
-                    errors[column.name] = [f'a record with this {column.name} already exists']
+                    errors[name] = self._unique_message(name)
+        return errors
+
+
+class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
+    """Records of ``resource`` in ``table``, through an ``AsyncEngine`` (ADR-046).
+
+    The :class:`SQLAlchemyStore`, awaited: the same checks when it is built,
+    the same statements, the same answers. Each method is a coroutine, so
+    ``asgi_app()`` and ``contract_router()`` await it on the loop instead of
+    sending the request to a thread (ADR-045); a door without a loop refuses
+    to start with it.
+
+    A step given to :func:`~remote_framework.handler.with_the_write` runs
+    inside the write's transaction, as with the blocking store: an ``async
+    def`` step gets the ``AsyncConnection`` and is awaited; a plain one gets
+    a plain ``Connection`` on the same transaction, through ``run_sync``, so
+    a step written for :class:`SQLAlchemyStore` runs here unchanged.
+
+    The engine's pool is bound to the event loop that first used it, as any
+    async driver's is: build the engine and the store on the loop that
+    serves them (in the app's lifespan, or at import if the server starts
+    the loop after it), not on one loop and serve from another.
+    """
+
+    #: As :attr:`SQLAlchemyStore.runs_steps_with_the_write` (ADR-044).
+    runs_steps_with_the_write = True
+
+    def __init__(self, resource: Any, table: sa.Table, engine: AsyncEngine) -> None:
+        try:
+            from sqlalchemy.ext.asyncio import AsyncEngine
+        except ImportError as error:  # pragma: no cover - depends on the extras
+            raise ImportError(
+                'AsyncSQLAlchemyStore needs SQLAlchemy\'s asyncio support, which needs '
+                'greenlet, and it is not installed. Install it with your async driver: '
+                "pip install 'sqlalchemy[asyncio]' asyncpg (or aiosqlite, aiomysql...)"
+            ) from error
+        if not isinstance(engine, AsyncEngine):
+            hint = (' Over an Engine, use SQLAlchemyStore.'
+                    if isinstance(engine, sa.Engine) else '')
+            raise ConfigurationError(
+                f'AsyncSQLAlchemyStore needs an AsyncEngine '
+                f'(sqlalchemy.ext.asyncio.create_async_engine), and was given '
+                f'{type(engine).__name__}.{hint}')
+        self._on(resource, table)
+        self.engine = engine
+
+    async def list(self, query: Query, limit: int,  # type: ignore[override]  # the async form
+                   offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
+        count_of, rows_of = self._counted(query)
+        async with self.engine.connect() as connection:
+            count = (await connection.execute(count_of)).scalar_one()
+            if limit == 0:
+                return [], count
+            rows = (await connection.execute(rows_of.limit(limit).offset(offset))).all()
+        return [self._out(row) for row in rows], count
+
+    # --- one record ----------------------------------------------------------------
+
+    async def get(self, pk: Any) -> dict[str, Any] | None:  # type: ignore[override]  # async form
+        async with self.engine.connect() as connection:
+            return await self._read(connection, pk)
+
+    async def _read(self, connection: AsyncConnection, pk: Any) -> dict[str, Any] | None:
+        row = (await connection.execute(self._one(pk))).first()
+        return None if row is None else self._out(row)
+
+    async def _run_steps(self, steps: builtins.list[Callable[[Any, Any], Any]],
+                         connection: AsyncConnection, record: dict[str, Any] | None) -> None:
+        for step in steps:
+            if is_async(step):
+                await step(record, connection)
+            else:
+                def plain(sync: sa.Connection, step: Callable[[Any, Any], Any] = step) -> None:
+                    self._not_awaited(step, step(record, sync))
+                await connection.run_sync(plain)
+
+    async def create(self, values: dict[str, Any]  # type: ignore[override]  # the async form
+                     ) -> dict[str, Any]:
+        async with self.engine.begin() as connection:
+            steps = take_steps()
+            result = await connection.execute(sa.insert(self.table).values(**self._in(values)))
+            pk = self._inserted(values, result)
+            if steps:
+                await self._run_steps(steps, connection, await self._read(connection, pk))
+        # The row was inserted just above.
+        return cast('dict[str, Any]', await self.get(pk))
+
+    async def update(self, pk: Any, values: dict[str, Any],  # type: ignore[override]  # async
+                     expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        """As :meth:`SQLAlchemyStore.update`: one conditional ``UPDATE`` (ADR-024)."""
+        async with self.engine.begin() as connection:
+            steps = take_steps()
+            result = await connection.execute(self._conditional(pk, values, expected))
+            if steps and result.rowcount:
+                await self._run_steps(steps, connection, await self._read(connection, pk))
+        if result.rowcount == 0:
+            if expected and await self.get(pk) is not None:
+                raise self._changed(pk)
+            return None
+        return await self.get(pk)
+
+    async def delete(self, pk: Any) -> bool:  # type: ignore[override]  # the async form
+        async with self.engine.begin() as connection:
+            steps = take_steps()
+            # As it was, for the steps: after the DELETE there is no row to read.
+            record = await self._read(connection, pk) if steps else None
+            deleted = (await connection.execute(
+                sa.delete(self.table).where(self._pk == pk))).rowcount > 0
+            if steps and deleted:
+                await self._run_steps(steps, connection, record)
+            return deleted
+
+    async def check(self, values: dict[str, Any],  # type: ignore[override]  # the async form
+                    pk: Any = None) -> dict[str, builtins.list[str]]:
+        """As :meth:`SQLAlchemyStore.check`: a duplicate key or unique value, asked first."""
+        errors: dict[str, builtins.list[str]] = {}
+        async with self.engine.connect() as connection:
+            for name, taken in self._uniques(values, pk):
+                if (await connection.execute(taken)).first() is not None:
+                    errors[name] = self._unique_message(name)
         return errors
 
 
@@ -309,4 +511,4 @@ def _problems(resource: ResourceSpec, table: sa.Table) -> list[str]:
     return problems
 
 
-__all__ = ['SQLAlchemyStore', 'InvalidInput']
+__all__ = ['AsyncSQLAlchemyStore', 'InvalidInput', 'SQLAlchemyStore']

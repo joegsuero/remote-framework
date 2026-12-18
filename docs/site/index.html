@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="26d91fc9bc4d152ca1ae0826cc39173471cd2a69281428428cb2feea6155531e">
+<meta name="docs-source-digest" content="900b5f24f1674fda77ee819fb149ba9fc7680a4524856e6f45f51a4b7af49e36">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -644,7 +644,7 @@ with it.</p>
 <tr>
 <td style="text-align: left;"><code>sqlalchemy</code></td>
 <td style="text-align: left;">a service storing in SQLAlchemy</td>
-<td style="text-align: left;"><code>SQLAlchemyStore</code></td>
+<td style="text-align: left;"><code>SQLAlchemyStore</code>; <code>AsyncSQLAlchemyStore</code> with <code>sqlalchemy[asyncio]</code> and an async driver</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>redis</code></td>
@@ -1556,6 +1556,10 @@ field to Python value.</p>
 <td style="text-align: left;">A SQLAlchemy Core table (<code>sqlalchemy</code> extra). Checked against the contract when built</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>AsyncSQLAlchemyStore(Catalog.Product, table, async_engine)</code></td>
+<td style="text-align: left;">The same table over an <code>AsyncEngine</code>, awaited on the loop (see <a href="#serving-async">Async</a>)</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>DjangoStore(Catalog.Product, queryset)</code></td>
 <td style="text-align: left;">A Django model; <code>serve()</code> builds it for you</td>
 </tr>
@@ -1630,6 +1634,12 @@ retries the ones that lost the race, as it does across threads.</p>
   <code>AsyncStore</code> to say so); it may mix plain and <code>async</code> methods. <code>unfilled()</code>,
   if it has one, stays plain. <code>AsyncMemoryStore</code> is the one to test with;
   <code>remote_framework.conformance.AsyncStoreConformance</code> certifies your own.</li>
+<li><strong>A SQL database, awaited:</strong> <code>AsyncSQLAlchemyStore(resource, table,
+  engine)</code> over <code>create_async_engine(...)</code>. It needs <code>sqlalchemy[asyncio]</code>
+  and your async driver (<code>pip install "sqlalchemy[asyncio]" asyncpg</code>), and
+  answers every query as <code>SQLAlchemyStore</code> does. Build the engine and the
+  store on the loop that serves them, in the app&rsquo;s lifespan: an async
+  driver&rsquo;s pool belongs to the loop that opened it.</li>
 <li><strong>An async hook</strong> is an <code>async def</code> that returns the values, or an async
   generator that yields them, gets the record back (<code>record = yield values</code>)
   and compensates in its <code>except</code>. Record an undo from it with
@@ -1760,7 +1770,11 @@ write and before it commits; if the step raises, neither is written.</p>
 <ul>
 <li><strong>The connection</strong> is the store&rsquo;s: a SQLAlchemy <code>Connection</code> for
   <code>SQLAlchemyStore</code>, Django&rsquo;s for <code>DjangoStore</code>, where the ORM is in the same
-  transaction anyway, <code>None</code> for <code>MemoryStore</code>.</li>
+  transaction anyway, <code>None</code> for <code>MemoryStore</code>. <code>AsyncSQLAlchemyStore</code> gives
+  an <code>async def</code> step its <code>AsyncConnection</code> and awaits it, and a plain step a
+  <code>Connection</code> on the same transaction, so the step above runs there
+  unchanged. A plain step that returns a coroutine is refused, and the write
+  with it.</li>
 <li><strong>The record</strong> is the one written; for a delete, the one removed.</li>
 <li><strong>Ask before the write:</strong> in a hook, before it returns or yields the
   values; in an action, before it returns. Called after the write, it raises
@@ -3960,7 +3974,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.sqlalchemy_store</code></td>
-<td style="text-align: left;"><code>SQLAlchemyStore(resource, table, engine)</code> (<code>sqlalchemy</code> extra)</td>
+<td style="text-align: left;"><code>SQLAlchemyStore(resource, table, engine)</code> (<code>sqlalchemy</code> extra); <code>AsyncSQLAlchemyStore(resource, table, async_engine)</code> (also <code>sqlalchemy[asyncio]</code> and an async driver)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.serving</code></td>
@@ -4103,6 +4117,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Store in SQL</td>
 <td style="text-align: left;"><code>SQLAlchemyStore(Service.Resource, table, engine)</code></td>
 <td style="text-align: left;"><a href="#serving-stores">Serving</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Store in SQL, awaited</td>
+<td style="text-align: left;"><code>AsyncSQLAlchemyStore(Service.Resource, table, async_engine)</code></td>
+<td style="text-align: left;"><a href="#serving-async">Serving</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Side effect on create</td>

@@ -138,7 +138,7 @@ with it.
 | `django` | a Django project | the Django `RemoteModel` (`remote_framework.django`), its manager, the Django middlewares |
 | `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
 | `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
-| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore` |
+| `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore`; `AsyncSQLAlchemyStore` with `sqlalchemy[asyncio]` and an async driver |
 | `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
 | `async` | an async caller outside FastAPI | `AsyncHttpBackend` |
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |
@@ -871,6 +871,7 @@ field to Python value.
 |:--|:--|
 | `MemoryStore(Catalog.Product)` | Tests, prototypes |
 | `SQLAlchemyStore(Catalog.Product, table, engine)` | A SQLAlchemy Core table (`sqlalchemy` extra). Checked against the contract when built |
+| `AsyncSQLAlchemyStore(Catalog.Product, table, async_engine)` | The same table over an `AsyncEngine`, awaited on the loop (see [Async](#async)) |
 | `DjangoStore(Catalog.Product, queryset)` | A Django model; `serve()` builds it for you |
 
 Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
@@ -948,6 +949,12 @@ retries the ones that lost the race, as it does across threads.
   `AsyncStore` to say so); it may mix plain and `async` methods. `unfilled()`,
   if it has one, stays plain. `AsyncMemoryStore` is the one to test with;
   `remote_framework.conformance.AsyncStoreConformance` certifies your own.
+- **A SQL database, awaited:** `AsyncSQLAlchemyStore(resource, table,
+  engine)` over `create_async_engine(...)`. It needs `sqlalchemy[asyncio]`
+  and your async driver (`pip install "sqlalchemy[asyncio]" asyncpg`), and
+  answers every query as `SQLAlchemyStore` does. Build the engine and the
+  store on the loop that serves them, in the app's lifespan: an async
+  driver's pool belongs to the loop that opened it.
 - **An async hook** is an `async def` that returns the values, or an async
   generator that yields them, gets the record back (`record = yield values`)
   and compensates in its `except`. Record an undo from it with
@@ -1099,7 +1106,11 @@ def place_order(values):
 
 - **The connection** is the store's: a SQLAlchemy `Connection` for
   `SQLAlchemyStore`, Django's for `DjangoStore`, where the ORM is in the same
-  transaction anyway, `None` for `MemoryStore`.
+  transaction anyway, `None` for `MemoryStore`. `AsyncSQLAlchemyStore` gives
+  an `async def` step its `AsyncConnection` and awaits it, and a plain step a
+  `Connection` on the same transaction, so the step above runs there
+  unchanged. A plain step that returns a coroutine is refused, and the write
+  with it.
 - **The record** is the one written; for a delete, the one removed.
 - **Ask before the write:** in a hook, before it returns or yields the
   values; in an action, before it returns. Called after the write, it raises
@@ -2726,7 +2737,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
-| `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra) |
+| `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver) |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
 | `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)`, `service_overrides_from_env(environ=None)` |
@@ -2791,6 +2802,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Signature, context and deadline on your own routes | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` from `remote_framework.asgi`, `.wsgi` or `.middleware` (Django) | [Serving](serving.md#your-own-routes-the-middlewares) |
 | Serve over gRPC | `remote contract lock`, commit, then `grpc_server(...)` | [Serving](serving.md#grpc) |
 | Store in SQL | `SQLAlchemyStore(Service.Resource, table, engine)` | [Serving](serving.md#stores) |
+| Store in SQL, awaited | `AsyncSQLAlchemyStore(Service.Resource, table, async_engine)` | [Serving](serving.md#async) |
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
 | An event written with the record (outbox) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
