@@ -21,7 +21,8 @@ For **every service** that calls or serves a contract:
 - [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
       doctor` reports no `resilience.worst-case` warning you have not
       accepted. ([Resilience](#resilience))
-- [ ] Probes point at `/_health` (HTTP) or `grpc.health.v1` (gRPC). ([Health](#health-checks))
+- [ ] Liveness probes point at `/_health`, readiness probes at `/_ready` (HTTP), or `grpc.health.v1` (gRPC). ([Health](#health-checks))
+- [ ] `REMOTE_MODEL_MAX_BODY_SIZE` fits the largest request you accept (1 MiB by default). ([Request size](#request-size))
 - [ ] Traces and metrics go somewhere: `REMOTE_MODEL_INSTRUMENTATION`. ([Observability](#observability))
 - [ ] CI runs the tests, `remote contract diff`, `remote contract lock
       --check` and `remote doctor --strict`. ([CI gates](#ci-gates))
@@ -304,7 +305,7 @@ circuit breakers; that is intended.
 livenessProbe:
   httpGet: {path: /api/_health, port: 8000}
 readinessProbe:
-  httpGet: {path: /api/_health, port: 8000}
+  httpGet: {path: /api/_ready, port: 8000}
 ---
 # gRPC door
 livenessProbe:
@@ -314,8 +315,31 @@ livenessProbe:
 Both answer without authentication and say which service and version
 answered. Kubernetes' built-in gRPC probe does not speak TLS: on a TLS gRPC
 port, probe the HTTP door, or use an `exec` probe with `grpc_health_probe
--tls`. Readiness that should depend on a database belongs in a route of
-your own.
+-tls`.
+
+`/_health` says the process is up, and asks nothing. `/_ready` asks the
+service's own state: each store's `ready()` (`SQLAlchemyStore`,
+`AsyncSQLAlchemyStore` and `DjangoStore` run one query on their table), the
+idempotency store, and the nonce store and undo journal the settings name
+(the Redis ones send a `PING`). It answers `200 {"status": "ready"}`, or
+`503` with `"failing": ["Producto store", "nonce store"]`; the error itself
+goes to the log, by its class only. A store of your own takes part by
+having a `ready()` method, plain or `async`, that raises or returns `False`.
+
+It never asks another service. If it did, one service down would take
+every service that calls it out of its load balancer too, and a failure
+would spread instead of staying where it is. A dependency that is down is
+answered request by request, with a 503 and `X-Remote-Dependency: failed`.
+
+## Request size
+
+Every HTTP door reads at most `REMOTE_MODEL_MAX_BODY_SIZE` bytes of a
+request body, 1 MiB by default, and answers a bigger one with
+`413 Content Too Large`: before reading it when `Content-Length` says so,
+and as soon as a chunked body passes the limit otherwise. Without a limit
+one request could fill the process's memory. `None` reads any size. Django's
+own `DATA_UPLOAD_MAX_MEMORY_SIZE` (2.5 MB) still applies under `serve()`;
+gRPC has its own limit, 4 MB.
 
 ## Observability
 

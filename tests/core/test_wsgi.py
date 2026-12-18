@@ -260,3 +260,30 @@ class TestADoorBehindTheSignatureMiddleware:
                             headers=[('Remote.Signed-By', 'pedidos')])
 
         assert status == 401
+
+
+# --- the size of a body (ADR-048) ----------------------------------------------------
+
+class TestTheBodyHasALimit:
+    def test_a_declared_length_over_the_limit_is_refused_before_reading(self, settings):
+        from remote_framework.wsgi import read_body
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 10
+        stream = io.BytesIO(b'x' * 11)
+
+        assert read_body({'wsgi.input': stream, 'CONTENT_LENGTH': '11'}) is None
+        assert stream.tell() == 0
+
+    def test_a_chunked_body_is_read_one_byte_past_the_limit_at_most(self, settings):
+        from remote_framework.wsgi import read_body
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 10
+        stream = io.BytesIO(b'x' * 1000)
+
+        assert read_body({'wsgi.input': stream, 'wsgi.input_terminated': True}) is None
+        assert stream.tell() == 11
+
+    def test_a_chunked_body_within_the_limit_is_read_whole(self, settings):
+        from remote_framework.wsgi import read_body
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 10
+
+        assert read_body({'wsgi.input': io.BytesIO(b'x' * 10),
+                          'wsgi.input_terminated': True}) == b'x' * 10

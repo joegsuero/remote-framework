@@ -37,7 +37,16 @@ from . import inbound
 from .context import calling_as, current_context
 from .deadlines import deadline
 from .observability import answered, routed
-from .serving import ContractApp, Headers, Request, reason  # noqa: F401
+from .serving import (  # noqa: F401
+    ContractApp,
+    Headers,
+    Request,
+    Response,
+    declared_too_large,
+    max_body_size,
+    reason,
+    too_large,
+)
 
 #: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified, in
 #: ``scope['state']``. ``remote_caller`` is also what
@@ -87,14 +96,15 @@ def asgi_app(service: Any, stores: Mapping[str, Any],
         if scope['type'] != 'http':
             raise ValueError(f"cannot serve an ASGI {scope['type']!r} connection")
 
-        body = b''
-        while True:
-            message = await receive()
-            body += message.get('body', b'')
-            if not message.get('more_body', False):
-                break
-
         headers = headers_of(scope)
+        try:
+            body = await read_body(receive, headers)
+        except _Disconnected:
+            return                      # nobody left to answer
+        if body is None:
+            await _answer_response(send, too_large(cast(int, max_body_size())))
+            return
+
         root = scope.get('root_path', '') or ''
         path = scope['path']
         # Servers and frameworks disagree on whether `path` includes the mount
@@ -170,6 +180,43 @@ def _paths(scope: Scope) -> tuple[str, str]:
         path = root + path
     query = scope.get('query_string', b'').decode('latin-1')
     return path, (f'{path}?{query}' if query else path)
+
+
+class _Disconnected(Exception):
+    """The client went away before its body arrived."""
+
+
+async def read_body(receive: Receive, headers: Headers) -> bytes | None:
+    """The request's body, or ``None`` when it is over ``REMOTE_MODEL_MAX_BODY_SIZE``.
+
+    A ``Content-Length`` over the limit is refused before a byte is read; a
+    body without one (chunked) is refused as soon as it passes the limit,
+    with the rest left unread (ADR-048). Raises :class:`_Disconnected` when
+    the client leaves first.
+    """
+    limit = max_body_size()
+    if declared_too_large(headers.get('content-length'), limit):
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        message = await receive()
+        if message['type'] == 'http.disconnect':
+            raise _Disconnected
+        chunk = message.get('body', b'')
+        size += len(chunk)
+        if limit is not None and size > limit:
+            return None
+        chunks.append(chunk)
+        if not message.get('more_body', False):
+            return b''.join(chunks)
+
+
+async def _answer_response(send: Send, response: Response) -> None:
+    await send({'type': 'http.response.start', 'status': response.status,
+                'headers': [(name.lower().encode('latin-1'), value.encode('latin-1'))
+                            for name, value in response.all_headers()]})
+    await send({'type': 'http.response.body', 'body': response.body})
 
 
 async def _answer(send: Send, status: int, data: Any,
@@ -317,14 +364,13 @@ class RemoteSignatureMiddleware(_HTTPMiddleware):
             await self.app(scope, receive, send)
             return
 
-        body = b''
-        while True:
-            message = await receive()
-            if message['type'] == 'http.disconnect':
-                return                  # nobody left to answer
-            body += message.get('body', b'')
-            if not message.get('more_body', False):
-                break
+        try:
+            body = await read_body(receive, headers_of(scope))
+        except _Disconnected:
+            return                      # nobody left to answer
+        if body is None:
+            await _answer_response(send, too_large(cast(int, max_body_size())))
+            return
 
         # The nonce store may be Redis: its round trip must not block the loop.
         signed_by, refusal = await asyncio.to_thread(

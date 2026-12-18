@@ -418,3 +418,20 @@ def test_the_adapter_is_four_calls():
     # anything more here would be a second implementation to keep in step.
     assert {name for name in vars(RedisCache) if not name.startswith('_')} == {
         'add', 'get', 'set', 'delete'}
+
+
+class TestReady:
+    """What GET /_ready asks a shared store (ADR-048)."""
+
+    def test_each_store_is_ready_while_its_redis_answers(self, server):
+        from remote_framework.redis import RedisUndoJournal
+        for store in (RedisNonceStore(client=connected(server)),
+                      RedisIdempotencyStore(client=connected(server)),
+                      RedisUndoJournal(client=connected(server))):
+            assert store.ready() is True
+
+    def test_a_redis_that_does_not_answer_raises_without_its_address(self):
+        with pytest.raises(SharedStoreUnavailable) as caught:
+            RedisIdempotencyStore(client=unreachable()).ready()
+
+        assert PASSWORD not in str(caught.value)

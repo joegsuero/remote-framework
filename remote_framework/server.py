@@ -62,6 +62,7 @@ try:
     from django.urls import path
     from django.utils.timezone import now as django_now
     from rest_framework import viewsets
+    from rest_framework.exceptions import APIException
     from rest_framework.parsers import JSONParser
     from rest_framework.renderers import JSONRenderer
     from rest_framework.response import Response
@@ -72,7 +73,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "framework, and one of them is not installed. Install the server extra: "
         "pip install 'remote-framework[server]'") from error
 
-from .binding.rest import HEALTH_PATH, QueryRefused, parse_list
+from .binding.rest import HEALTH_PATH, READY_PATH, QueryRefused, parse_list
 from .context import reset_caller, set_caller
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
 from .exceptions import ConfigurationError
@@ -200,6 +201,8 @@ def serve(service: Any,
                 name=f'{name}-{act.name}'))
     patterns.append(path(HEALTH_PATH.lstrip('/'), _health_view(spec),
                          name=f'{spec.name}-{spec.version}-health'))
+    patterns.append(path(READY_PATH.lstrip('/'), _ready_view(spec, querysets, kept),
+                         name=f'{spec.name}-{spec.version}-ready'))
     return patterns
 
 
@@ -218,6 +221,38 @@ def _health_view(spec: ServiceSpec) -> Callable[[Any], Any]:
     def health(request: Any) -> Any:
         return JsonResponse({'status': 'ok', 'service': spec.name, 'version': spec.version})
     return health
+
+
+def _ready_view(spec: ServiceSpec, querysets: Mapping[str, Any],
+                idempotency: Any) -> Callable[[Any], Any]:
+    """``GET <mount>/_ready``, as the other doors answer it (ADR-048).
+
+    Each resource's table, and the shared stores the settings name. A
+    request body is limited by Django itself, ``DATA_UPLOAD_MAX_MEMORY_SIZE``.
+    """
+    from django.http import JsonResponse
+    from django.views.decorators.http import require_safe
+
+    from .effects import run_blocking
+    from .serving import ReadyChecks, readiness
+
+    stores = {resource.name: DjangoStore(resource, querysets[resource.name])
+              for resource in spec.resources}
+    built: list[tuple[str, Callable[[], Any]]] | None = None
+
+    @require_safe
+    def ready(request: Any) -> Any:
+        nonlocal built
+        if built is None:
+            checks = ReadyChecks()
+            for name, store in stores.items():
+                checks.add(f'{name} store', store)
+            checks.add('idempotency store', idempotency)
+            checks.add_shared()
+            built = checks.found
+        answer = run_blocking(readiness(spec, built))
+        return JsonResponse(answer.data, status=answer.status)
+    return ready
 
 
 # --- CHECKS AT STARTUP ---------------------------------------------------------
@@ -407,6 +442,11 @@ class DjangoStore(Store):
             self._attnames[spec.name] = (column.attname if column.is_relation
                                          else spec.name)
 
+    def ready(self) -> bool:
+        """Whether the queryset's database answers, and has the table (ADR-048)."""
+        self.queryset.exists()
+        return True
+
     def _record(self, instance: Any) -> dict[str, Any]:
         return {spec.name: self._stored(spec, getattr(instance, self._attnames[spec.name]))
                 for spec in self.resource.fields}
@@ -567,6 +607,11 @@ class DjangoStore(Store):
 # --- THE VIEWS: A DRF SHELL OVER THE HANDLER -------------------------------------
 
 
+class _BodyTooLarge(APIException):
+    status_code = 413
+    default_code = 'body_too_large'
+
+
 class _ContractViewSet(viewsets.ViewSet):
     """Turns a DRF request into a handler call, and the result into a response.
 
@@ -586,6 +631,14 @@ class _ContractViewSet(viewsets.ViewSet):
         return kwargs[self.contract_handler.resource.pk.name]
 
     def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
+        # Before anything reads the body: a declared length over the limit is
+        # answered 413 as at every other door (ADR-048). Django's own
+        # DATA_UPLOAD_MAX_MEMORY_SIZE still bounds what it reads.
+        from .serving import declared_too_large, max_body_size
+        limit = max_body_size()
+        if declared_too_large(request.META.get('CONTENT_LENGTH'), limit):
+            raise _BodyTooLarge(f'The request body is larger than {limit} bytes, the most '
+                                f'this service reads.')
         super().initial(request, *args, **kwargs)
         # DRF authenticates in initial(); the handler runs after it, inside
         # dispatch, so the caller is known by then and cleared by

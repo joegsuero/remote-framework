@@ -336,3 +336,37 @@ class TestTheBlockingStoreRefusesAStepItCannotAwait:
         with pytest.raises(ConfigurationError, match='AsyncSQLAlchemyStore'):
             hooked.create({'codigo': 'z', 'texto': 'x', 'cuando': '2024-01-01T00:00:00Z'})
         assert codigos(handler) == ['a', 'b', 'c', 'd']
+
+
+class TestReady:
+    """What GET /_ready asks the store (ADR-048): the database, and the table."""
+
+    def test_the_blocking_store_is_ready_with_its_table_and_not_without(self):
+        engine = sa.create_engine('sqlite://')
+        metadata, notas = table()
+        store = SQLAlchemyStore(Nota, notas, engine)
+        with pytest.raises(sa.exc.OperationalError):
+            store.ready()                         # no table yet
+
+        metadata.create_all(engine)
+        assert store.ready() is True
+
+    @needs_aiosqlite
+    def test_the_async_store_is_ready_with_its_table_and_not_without(self):
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from sqlalchemy.pool import StaticPool
+
+        async def scenario():
+            engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)
+            metadata, notas = table()
+            store = AsyncSQLAlchemyStore(Nota, notas, engine)
+            try:
+                with pytest.raises(sa.exc.OperationalError):
+                    await store.ready()
+                async with engine.begin() as connection:
+                    await connection.run_sync(metadata.create_all)
+                return await store.ready()
+            finally:
+                await engine.dispose()
+
+        assert asyncio.run(scenario()) is True

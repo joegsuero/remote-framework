@@ -812,3 +812,38 @@ def test_the_key_id_that_signed_is_who_callers_is_checked_against(
 
 def test_without_an_identity_a_restricted_resource_is_a_401(mount):
     assert mount(despacho()).get(COLLECTION).status_code == 401
+
+
+class TestReadyAndTheBodyLimit:
+    """ADR-048 in serve(): /_ready asks the tables, and a declared length over
+    the limit is a 413 before DRF reads anything."""
+
+    def test_ready_is_200_while_the_table_answers(self, mount):
+        answer = mount().get('/api/_ready')
+
+        assert (answer.status_code, answer.json()['status']) == (200, 'ready')
+
+    def test_a_declared_length_over_the_limit_is_413_and_nothing_is_created(self, mount,
+                                                                            settings):
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 20
+        client = mount()
+
+        answer = client.post('/api/v1/productos/', data='{"sku": "' + 'x' * 30 + '"}',
+                             content_type='application/json')
+
+        assert answer.status_code == 413
+        assert Producto.objects.count() == 0
+
+    def test_ready_is_503_when_a_table_does_not_answer(self, mount, monkeypatch):
+        from django.db import DatabaseError
+        from django.db.models import QuerySet
+
+        def down(self):
+            raise DatabaseError('could not connect to postgres://u:pw@db/x')
+        client = mount()
+        monkeypatch.setattr(QuerySet, 'exists', down)
+
+        answer = client.get('/api/_ready')
+
+        assert (answer.status_code, answer.json()['failing']) == (503, ['Producto store'])
+        assert 'pw' not in answer.content.decode()

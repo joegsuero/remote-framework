@@ -46,7 +46,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "fastapi extra: pip install 'remote-framework[fastapi]'") from error
 
 from .asgi import SIGNED_BY_STATE
-from .binding.rest import HEALTH_PATH
+from .binding.rest import HEALTH_PATH, READY_PATH
 from .contract import ServiceSpec, contract_of
 from .exceptions import ConfigurationError
 from .openapi import to_openapi
@@ -91,6 +91,8 @@ def contract_router(service: Any, stores: Mapping[str, Any],
     router = APIRouter(tags=tags)
     router.add_api_route(HEALTH_PATH, lambda: app.health(), methods=['GET'],
                          include_in_schema=False)
+    router.add_api_route(READY_PATH, _ready_endpoint(app), methods=['GET'],
+                         include_in_schema=False)
     for path, item in document['paths'].items():
         for method, operation in item.items():
             if method == 'parameters':
@@ -107,8 +109,54 @@ def contract_router(service: Any, stores: Mapping[str, Any],
     return router
 
 
+def _ready_endpoint(app: ContractApp) -> Callable[[], Awaitable[Response]]:
+    """``GET <prefix>/_ready``: the stores' checks, each plain one in a thread (ADR-048)."""
+    async def ready() -> Response:
+        answer = await app.aready(run_sync=run_in_threadpool)
+        return Response(content=answer.body, status_code=answer.status,
+                        headers=dict(answer.all_headers()))
+    return ready
+
+
+async def limited_body(request: Request) -> bytes | None:
+    """The request's body, or None when it is over ``REMOTE_MODEL_MAX_BODY_SIZE``.
+
+    Read from the stream, so a chunked body is refused once it passes the
+    limit rather than after it has all arrived (ADR-048). What was read is
+    kept where Starlette keeps the body, so ``await request.body()`` after
+    this -- in a route of the app's own -- gets the same bytes.
+    """
+    from .serving import declared_too_large, max_body_size
+    if hasattr(request, '_body'):
+        body: bytes = request._body
+        limit = max_body_size()
+        return None if limit is not None and len(body) > limit else body
+    limit = max_body_size()
+    if declared_too_large(request.headers.get('content-length'), limit):
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if limit is not None and size > limit:
+            return None
+        chunks.append(chunk)
+    request._body = b''.join(chunks)
+    return request._body
+
+
+def _too_large() -> Response:
+    from .serving import max_body_size, too_large
+    answer = too_large(cast(int, max_body_size()))
+    return Response(content=answer.body, status_code=answer.status,
+                    headers=dict(answer.all_headers()))
+
+
 def _endpoint(app: ContractApp, template: str) -> Callable[[Request], Awaitable[Response]]:
     async def endpoint(request: Request) -> Response:
+        body = await limited_body(request)
+        if body is None:
+            return _too_large()
         full = request.url.path
         # The root is whatever the route was mounted under -- a router
         # prefix, a mounted sub-app, a proxy's root_path -- and the contract's
@@ -121,7 +169,7 @@ def _endpoint(app: ContractApp, template: str) -> Callable[[Request], Awaitable[
         contract_request = ContractRequest(
             method=request.method, path=full[at:], root=full[:at],
             query_string=request.url.query, headers=Headers(request.headers.items()),
-            body=await request.body(), scheme=request.url.scheme,
+            body=body, scheme=request.url.scheme,
             host=request.headers.get('host', 'localhost'),
             # Whoever the router's dependencies authenticated: signed() leaves
             # the key id here, and so may any dependency of the project's own.
@@ -187,7 +235,12 @@ def signed(keys: Any = None, max_age: float | None = None,
     authenticate = door_signed(keys=keys, max_age=max_age, nonce_store=nonce_store)
 
     async def dependency(request: Request) -> str | None:
-        body = await request.body()        # Starlette keeps it for the route
+        body = await limited_body(request)     # kept for the route, as Starlette does
+        if body is None:
+            from .serving import max_body_size
+            raise HTTPException(status_code=413, detail=(
+                f'The request body is larger than {max_body_size()} bytes, the most this '
+                f'service reads.'))
         try:
             request.state.remote_caller = authenticate(ContractRequest(
                 method=request.method, path=request.url.path,

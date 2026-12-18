@@ -690,6 +690,17 @@ what they are.
 
 ### Added
 
+- **A limit on the request body** (ADR-048). Every HTTP door reads at most
+  `REMOTE_MODEL_MAX_BODY_SIZE` bytes, 1 MiB by default, and answers a bigger
+  body `413`: before reading it when `Content-Length` says so, and as soon as
+  a chunked body passes the limit otherwise. The signature middlewares and
+  the FastAPI and Flask `signed()` check it too. `None` reads any size.
+- **`GET <mount>/_ready`**, a readiness probe at every HTTP door (ADR-048):
+  `200` when the service's own stores, its idempotency store and the shared
+  nonce store and undo journal answer, `503` naming those that do not. It
+  never asks another service. `SQLAlchemyStore`, `AsyncSQLAlchemyStore`,
+  `DjangoStore` and the Redis stores have `ready()`; a store of your own
+  takes part by having one.
 - **Python 3.14** is supported and in the CI matrix, with Django 5.2 to 6.1
   (ADR-047). The settings parser reads `X | None` as it reads `Optional[X]`.
 - **`AsyncSQLAlchemyStore`** (ADR-046, accepted): the SQLAlchemy store over

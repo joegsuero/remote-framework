@@ -1,4 +1,5 @@
 """The Flask adapter: one extension, a blueprint over the contract, a client per app."""
+import io
 import json
 from decimal import Decimal
 
@@ -436,3 +437,39 @@ class TestInstallErrorHandlers:
         assert answer.status_code == status
         if status == 400:
             assert answer.get_json() == {'detail': {'cantidad': ['solo 2']}}
+
+
+class TestTheBodyHasALimit:
+    """ADR-048, in the blueprint and in signed(), before the body is read whole."""
+
+    def test_a_chunked_body_over_the_limit_is_413_and_nothing_is_created(self, settings):
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 40
+        pieces = store()
+        app = flask.Flask(__name__)
+        app.register_blueprint(contract_blueprint(Taller, {'Pieza': pieces}, anonymous=True),
+                               url_prefix='/api')
+        body = b'{"nombre": "' + b'x' * 60 + b'"}'
+
+        # Chunked: no Content-Length, and the server says the input ends.
+        answer = app.test_client().post(
+            '/api/v1/piezas/', input_stream=io.BytesIO(body),
+            headers={'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked'},
+            environ_overrides={'wsgi.input_terminated': True})
+
+        assert answer.status_code == 413
+        assert '40 bytes' in answer.get_json()['detail']
+        assert len(pieces.records()) == 1
+
+    def test_signed_refuses_a_body_over_the_limit_before_checking_it(self, settings):
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 10
+        with override_settings(REMOTE_MODEL_SIGNING_KEYS=KEYS):
+            app = app_with(before_request=[signed()])
+
+            answer = app.test_client().post('/api/v1/piezas/', data=b'x' * 11)
+
+        assert answer.status_code == 413
+
+    def test_ready_is_served_without_the_before_request_checks(self):
+        answer = app_with(before_request=[api_key]).test_client().get('/api/_ready')
+
+        assert (answer.status_code, answer.get_json()['status']) == (200, 'ready')

@@ -48,7 +48,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "remote_framework.flask needs Flask, which is not installed. Install the "
         "flask extra: pip install 'remote-framework[flask]'") from error
 
-from .binding.rest import HEALTH_PATH
+from .binding.rest import HEALTH_PATH, READY_PATH
 from .contract import ServiceSpec, contract_of
 from .exceptions import ConfigurationError
 from .serving import ContractApp, Headers
@@ -310,7 +310,7 @@ def contract_blueprint(service: Any, stores: Mapping[str, Any],
     def run_checks() -> Any:
         # Not on the liveness route, which a probe that cannot authenticate
         # has to reach. The first check that answers refuses the request.
-        if request.endpoint == f'{blueprint.name}.health':
+        if request.endpoint in (f'{blueprint.name}.health', f'{blueprint.name}.ready'):
             return None
         for check in checks:
             refusal = check()
@@ -320,14 +320,59 @@ def contract_blueprint(service: Any, stores: Mapping[str, Any],
 
     blueprint.add_url_rule(HEALTH_PATH, 'health', lambda: jsonify(app.health()),
                            methods=['GET'])
+    blueprint.add_url_rule(READY_PATH, 'ready', lambda: _answered(app.ready()),
+                           methods=['GET'])
     blueprint.add_url_rule('/<path:path>', 'contract', _view(app), methods=_METHODS)
     contract = cast('ContractBlueprint', blueprint)
     contract.contract_app = app
     return contract
 
 
+def limited_body() -> bytes | None:
+    """This request's body, or None when it is over ``REMOTE_MODEL_MAX_BODY_SIZE``.
+
+    A ``Content-Length`` over the limit is refused before reading; a chunked
+    body is read one byte past the limit at most (ADR-048). Kept on ``g``, so
+    a signature check and the view read the same bytes once.
+    """
+    from .serving import max_body_size
+    if 'remote_body' in g:
+        return cast('bytes | None', g.remote_body)
+    limit = max_body_size()
+    length = request.content_length
+    if limit is not None and length is not None and length > limit:
+        body: bytes | None = None
+    elif limit is None or length is not None:
+        body = request.get_data(cache=True)
+    else:
+        body = request.stream.read(limit + 1)
+        if len(body) > limit:
+            body = None
+    g.remote_body = body
+    return body
+
+
+def _answered(answer: Any) -> Response:
+    """A contract :class:`~remote_framework.serving.Response` as Flask's."""
+    headers = answer.all_headers()
+    response = current_app.response_class(answer.body, status=answer.status,
+                                          headers=headers)
+    if not any(key.lower() == 'content-type' for key, _ in headers):
+        # Flask would call an empty 204 text/html; the other doors send none.
+        del response.headers['Content-Type']
+    return response
+
+
+def _too_large() -> Response:
+    from .serving import max_body_size, too_large
+    return _answered(too_large(cast(int, max_body_size())))
+
+
 def _view(app: ContractApp) -> Callable[[str], Response]:
     def view(path: str) -> Response:
+        body = limited_body()
+        if body is None:
+            return _too_large()
         full = request.path
         routed = '/' + path
         # The blueprint's prefix, and the script root of a mounted app, are
@@ -338,17 +383,11 @@ def _view(app: ContractApp) -> Callable[[str], Response]:
             method=request.method, path=routed, root=request.script_root + root,
             query_string=request.environ.get('QUERY_STRING', ''),
             headers=Headers(request.headers.items()),
-            body=request.get_data(cache=True), scheme=request.scheme, host=request.host,
+            body=body, scheme=request.scheme, host=request.host,
             # Whoever a before_request function authenticated; never a header.
             identity=g.get('remote_caller'),
             signed_by=request.environ.get(SIGNED_BY_ENVIRON)))
-        headers = answer.all_headers()
-        response = current_app.response_class(answer.body, status=answer.status,
-                                              headers=headers)
-        if not any(key.lower() == 'content-type' for key, _ in headers):
-            # Flask would call an empty 204 text/html; the other doors send none.
-            del response.headers['Content-Type']
-        return response
+        return _answered(answer)
     return view
 
 
@@ -372,14 +411,17 @@ def signed(keys: Any = None, max_age: float | None = None,
     from .serving import signed as door_signed
     authenticate = door_signed(keys=keys, max_age=max_age, nonce_store=nonce_store)
 
-    def check() -> tuple[Response, int] | tuple[Response, int, list[tuple[str, str]]] | None:
+    def check() -> Any:
+        body = limited_body()
+        if body is None:
+            return _too_large()
         try:
             g.remote_caller = authenticate(ContractRequest(
                 method=request.method, path=request.path, root=request.script_root,
                 query_string=request.environ.get('QUERY_STRING', ''),
                 headers=Headers(request.headers.items()),
-                # Cached: the view reads the same bytes the signature covered.
-                body=request.get_data(cache=True),
+                # Kept: the view reads the same bytes the signature covered.
+                body=body,
                 signed_by=request.environ.get(SIGNED_BY_ENVIRON)))
         except SecurityError as error:
             return jsonify(detail=str(error)), 401

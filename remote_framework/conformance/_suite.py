@@ -434,6 +434,35 @@ class AdapterConformance(Conformance):
             return None
         return _client(_backend(awaitable, self.base_url, asynchronous=True))
 
+    # --- before the contract: the body's size and readiness (ADR-048) ------------
+
+    def test_a_body_over_the_limit_is_413_and_nothing_is_written(self) -> None:
+        import json
+
+        from ..contract import contract_of
+        from ..openapi import collection_path
+        from ..serving import max_body_size
+        limit = max_body_size()
+        if limit is None:
+            pytest.skip('REMOTE_MODEL_MAX_BODY_SIZE is None: every size is read')
+        call = self._calls(rows())[0]
+        body = json.dumps({'sku': 'Z-1', 'nombre': 'x' * limit}).encode('utf-8')
+        path = (f'{self.mount}{self.prefix}'
+                f'{collection_path(contract_of(Catalogo), PRODUCTO)}')
+        status, _, answer = call('POST', path, '',
+                                 {'Content-Type': 'application/json',
+                                  'Content-Length': str(len(body)), 'Host': HOST}, body)
+        assert status == 413, answer
+        assert str(limit) in json.loads(answer)['detail']
+
+    def test_ready_answers_200_when_its_stores_answer(self) -> None:
+        import json
+        call = self._calls(rows())[0]
+        status, _, answer = call('GET', f'{self.mount}{self.prefix}/_ready', '',
+                                 {'Host': HOST}, b'')
+        assert status == 200, answer
+        assert json.loads(answer)['status'] == 'ready'
+
 
 class StoreConformance(Conformance):
     """Certifies a :class:`~remote_framework.handler.Store`.
