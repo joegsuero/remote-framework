@@ -59,7 +59,7 @@ from .handler import (
     deprecation_headers,
 )
 from .idempotency import store_for
-from .observability import answered
+from .observability import REFUSED_METRIC, answered, count
 from .openapi import collection_path
 
 if TYPE_CHECKING:
@@ -382,6 +382,7 @@ class ContractApp:
             except SecurityError as error:
                 logger.warning('Refused %s %s: %s', request.method, request.path,
                                error)
+                count(REFUSED_METRIC, {'reason': 'authentication'})
                 return Response(401, {'detail': str(error)})
             except HandlerError as error:
                 # A shared nonce store that cannot answer: refused, and said

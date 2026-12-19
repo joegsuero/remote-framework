@@ -424,6 +424,8 @@ def signed(keys: Any = None, max_age: float | None = None,
                 body=body,
                 signed_by=request.environ.get(SIGNED_BY_ENVIRON)))
         except SecurityError as error:
+            from .observability import REFUSED_METRIC, count
+            count(REFUSED_METRIC, {'reason': 'signature'})
             return jsonify(detail=str(error)), 401
         except HandlerError as error:       # the shared nonce store did not answer
             from .serving import refusal_headers

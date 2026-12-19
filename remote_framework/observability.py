@@ -38,6 +38,7 @@ roots, so exactly one of them gets to be the authority: the sink.
 from __future__ import annotations
 
 import os
+import time
 import typing as t
 from collections.abc import Iterator, Mapping, MutableMapping
 from contextlib import contextmanager
@@ -62,6 +63,30 @@ _INVALID_SPAN_ID = '0' * 16
 DURATION_METRIC = 'http.client.request.duration'
 RETRY_METRIC = 'remote_framework.client.retries'
 CIRCUIT_METRIC = 'remote_framework.circuit.state_changes'
+#: The serving side (ADR-049). The duration is OpenTelemetry's semantic name,
+#: in seconds, by method, route template and status: never the path, the
+#: caller or the user, each a time series per value.
+SERVER_DURATION_METRIC = 'http.server.request.duration'
+#: Requests refused before the contract ran, by ``reason``: ``signature`` (the
+#: signature middleware), ``authentication`` (a door's ``authenticate``) and
+#: ``caller`` (a caller the contract does not name).
+REFUSED_METRIC = 'remote_framework.server.refused'
+#: Keyed writes that did not run again, by ``outcome``: ``replayed`` (the
+#: stored answer), ``waited`` (for the first to finish), ``in_use`` (still
+#: running, a 409) and ``reused`` (another request with the same key, a 422).
+IDEMPOTENCY_METRIC = 'remote_framework.server.idempotency'
+#: Actions that lost a race to a concurrent write, by ``resource`` and
+#: ``outcome``: ``retried``, or ``exhausted`` when the retries ran out (a 409).
+CONFLICT_METRIC = 'remote_framework.server.conflicts'
+
+
+def count(name: str, attributes: Mapping[str, t.Any]) -> None:
+    """Add one to ``name`` in the configured sink. Never raises: a metric that
+    fails must not fail the request it counts."""
+    try:
+        get_instrumentation().counter(name, 1, attributes)
+    except Exception:  # pragma: no cover - a broken sink must not break serving
+        pass
 
 
 def generate_trace_id() -> str:
@@ -322,12 +347,40 @@ def server_span(method: str, route: str | None = None,
     named = {'http.request.method': method, **(attributes or {})}
     if route:
         named['http.route'] = route
+    started = time.monotonic()
+    error_type: str | None = None
     with start(f'{method} {route}' if route else method, named) as span:
         token = _server_span.set(span)
         try:
             yield span
+        except BaseException as error:
+            error_type = type(error).__name__
+            raise
         finally:
             _server_span.reset(token)
+            _record_duration(span, time.monotonic() - started, error_type)
+
+
+def _record_duration(span: Span, seconds: float, error_type: str | None) -> None:
+    """``http.server.request.duration`` for the request ``span`` served (ADR-049).
+
+    Labelled by what the span learned while serving -- the route a router
+    matched, the status :func:`answered` recorded -- and nothing else: a
+    path, a caller or a user would each be a time series per value.
+    """
+    attributes: dict[str, t.Any] = {key: span.attributes[key]
+                  for key in ('http.request.method', 'http.route',
+                              'http.response.status_code')
+                  if key in span.attributes}
+    status = attributes.get('http.response.status_code')
+    if error_type is not None:
+        attributes['error.type'] = error_type
+    elif isinstance(status, int) and status >= 500:
+        attributes['error.type'] = str(status)
+    try:
+        get_instrumentation().histogram(SERVER_DURATION_METRIC, seconds, attributes)
+    except Exception:  # pragma: no cover - a broken sink must not break serving
+        pass
 
 
 def routed(method: str, route: str) -> None:

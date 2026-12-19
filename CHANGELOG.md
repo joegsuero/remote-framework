@@ -690,6 +690,18 @@ what they are.
 
 ### Added
 
+- **Log lines that say which request wrote them** (ADR-049).
+  `logging.ContextFilter` adds `correlation_id`, `trace_id`, `span_id`
+  (OpenTelemetry's when it is configured), `caller` and `user_id` to every
+  record, and `logging.JsonFormatter` writes one JSON object per line with
+  them. Configuring logging stays the application's; the production guide
+  has a `dictConfig`.
+- **Server metrics** (ADR-049): `http.server.request.duration` by method,
+  route template and status for every request a door serves, and the
+  counters `remote_framework.server.refused` (by reason),
+  `remote_framework.server.idempotency` (by outcome) and
+  `remote_framework.server.conflicts` (by resource and outcome). No metric is
+  labelled by path, caller or user.
 - **A limit on the request body** (ADR-048). Every HTTP door reads at most
   `REMOTE_MODEL_MAX_BODY_SIZE` bytes, 1 MiB by default, and answers a bigger
   body `413`: before reading it when `Content-Length` says so, and as soon as

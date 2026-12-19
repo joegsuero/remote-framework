@@ -316,6 +316,8 @@ class SignatureGate:
         except SecurityError as error:
             signature_logger.warning(
                 'Refused an unsigned or invalid request to %s: %s', path, error)
+            from .observability import REFUSED_METRIC, count
+            count(REFUSED_METRIC, {'reason': 'signature'})
             return None, (401, {'detail': str(error)}, [])
 
 
