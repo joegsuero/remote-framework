@@ -15,8 +15,7 @@ chooses certifies only what that implementation chose to show.
 # mypy: disable-error-code="assignment, name-defined, empty-body"
 #
 # No `from __future__ import annotations`, as in config.py and fastapi.py:
-# the contract reads these annotations at import time, so they are written in
-# a form Python 3.9 evaluates (t.Optional, not `X | None`).
+# the contract reads these annotations at import time.
 
 import datetime
 import typing as t
@@ -32,7 +31,7 @@ UTC = datetime.timezone.utc
 class Direccion(Message):
     """A structure without identity (ADR-030), kept whole by the store."""
     calle: str = Field(min_length=1)
-    cp: t.Optional[str] = Field(default=None, pattern=r'^[0-9]{5}$')
+    cp: str | None = Field(default=None, pattern=r'^[0-9]{5}$')
 
 
 class Cuenta(Message):
@@ -51,12 +50,12 @@ class Catalogo:
                          orderable=True)
         nombre: str = Field(max_length=100, filterable=['icontains'], searchable=True)
         precio: Decimal = Field(filterable=['lt', 'gte'], orderable=True)
-        stock: t.Optional[int] = Field(ge=0, filterable=['gt', 'isnull'])
+        stock: int | None = Field(ge=0, filterable=['gt', 'isnull'])
         activo: bool = Field(default=True, filterable=True)
         alta: datetime.datetime = Field(filterable=['gte'])
         estado: t.Literal['abierto', 'cerrado'] = Field(default='abierto', filterable=True)
         etiquetas: list[str] = Field(default=[])
-        envio: t.Optional[Direccion] = Field(default=None)
+        envio: Direccion | None = Field(default=None)
 
         @action(idempotent=True)
         def cerrar(self, motivo: str) -> 'Producto': ...  # noqa: F821 -- read by name

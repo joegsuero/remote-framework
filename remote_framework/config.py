@@ -16,8 +16,9 @@ test with ``override_settings`` -- behaves as a caller would expect.
 
 # No `from __future__ import annotations` here, unlike every other module:
 # the annotations of RemoteSettings are read at runtime, to parse a setting out
-# of the environment (_declared_type). Everything in this file is therefore
-# written in a form Python 3.9 evaluates: t.Optional, not `X | None`.
+# of the environment (_declared_type), which reads both `X | None` and
+# t.Optional[X].
+import types
 import typing as t
 from collections.abc import Callable, Mapping
 
@@ -43,13 +44,13 @@ class RemoteSettings:
     REMOTE_MODEL_SECURITY_PROFILE: str = 'public'
     #: None means "whatever the security profile says". Setting it explicitly
     #: overrides the profile.
-    REMOTE_MODEL_REQUIRE_HTTPS: t.Optional[bool] = None
-    REMOTE_MODEL_ALLOWED_HOSTS: t.Optional[list] = None  # None = all hosts allowed
+    REMOTE_MODEL_REQUIRE_HTTPS: bool | None = None
+    REMOTE_MODEL_ALLOWED_HOSTS: list | None = None  # None = all hosts allowed
     #: Send traffic through a proxy named in the environment. None means
     #: "whatever the security profile says": no under 'internal', where a
     #: proxied connection would bypass the address pin, yes elsewhere. Setting
     #: it explicitly overrides the profile.
-    REMOTE_MODEL_TRUST_ENV_PROXIES: t.Optional[bool] = None
+    REMOTE_MODEL_TRUST_ENV_PROXIES: bool | None = None
     #: Maximum redirects to follow. Each hop is revalidated.
     REMOTE_MODEL_MAX_REDIRECTS: int = 5
     #: Connect to the address the validator approved instead of resolving the
@@ -58,51 +59,51 @@ class RemoteSettings:
     REMOTE_MODEL_PIN_ADDRESS: bool = True
     #: Path to the client certificate presented for mTLS. May hold the private
     #: key too, which is how a SPIFFE helper usually writes it.
-    REMOTE_MODEL_TLS_CLIENT_CERT: t.Optional[str] = None
+    REMOTE_MODEL_TLS_CLIENT_CERT: str | None = None
     #: Path to the private key, when it lives in its own file.
-    REMOTE_MODEL_TLS_CLIENT_KEY: t.Optional[str] = None
+    REMOTE_MODEL_TLS_CLIENT_KEY: str | None = None
     #: Verify the peer's certificate. False is refused outside the 'dev'
     #: profile: unverified TLS accepts any host that can answer.
     REMOTE_MODEL_TLS_VERIFY: bool = True
     #: CA bundle (file or directory) used to verify the peer. None uses the
     #: system trust store, via certifi.
-    REMOTE_MODEL_TLS_CA_BUNDLE: t.Optional[str] = None
+    REMOTE_MODEL_TLS_CA_BUNDLE: str | None = None
     #: Require the peer's certificate to carry a SPIFFE ID from this trust
     #: domain. Replaces the hostname check with an identity check.
-    REMOTE_MODEL_SPIFFE_TRUST_DOMAIN: t.Optional[str] = None
+    REMOTE_MODEL_SPIFFE_TRUST_DOMAIN: str | None = None
     #: Exact SPIFFE IDs the peer may present. Combines with the trust domain.
-    REMOTE_MODEL_SPIFFE_ALLOWED_IDS: t.Optional[list] = None
+    REMOTE_MODEL_SPIFFE_ALLOWED_IDS: list | None = None
     #: File the platform rewrites with a short-lived service token. This is
     #: the shape of a projected Kubernetes service account token.
-    REMOTE_MODEL_TOKEN_FILE: t.Optional[str] = None
+    REMOTE_MODEL_TOKEN_FILE: str | None = None
     #: Dotted path to a callable returning a token, for any flow this library
     #: does not implement itself.
-    REMOTE_MODEL_TOKEN_SOURCE: t.Optional[str] = None
+    REMOTE_MODEL_TOKEN_SOURCE: str | None = None
     #: Audience the token must carry. A token minted for another service is
     #: not sent: the callee could replay it against the one it was meant for.
-    REMOTE_MODEL_TOKEN_AUDIENCE: t.Optional[str] = None
+    REMOTE_MODEL_TOKEN_AUDIENCE: str | None = None
     #: Seconds before expiry at which a token is replaced.
     REMOTE_MODEL_TOKEN_LEEWAY: float = 30.0
     #: Shared secret used to sign outbound requests. A signing key authorises
     #: whoever holds it, so one key belongs to exactly one pair of services.
-    REMOTE_MODEL_SIGNING_KEY: t.Optional[str] = None
+    REMOTE_MODEL_SIGNING_KEY: str | None = None
     #: Key id sent alongside the signature, so the callee can rotate keys and
     #: tell its callers apart.
-    REMOTE_MODEL_SIGNING_KEY_ID: t.Optional[str] = None
+    REMOTE_MODEL_SIGNING_KEY_ID: str | None = None
     #: Answering side: {key id: secret, or a list of secrets while a key rotates}. Required by RemoteSignatureMiddleware.
-    REMOTE_MODEL_SIGNING_KEYS: t.Optional[dict] = None
+    REMOTE_MODEL_SIGNING_KEYS: dict | None = None
     #: How old an inbound signature may be, in seconds.
     REMOTE_MODEL_SIGNATURE_MAX_AGE: float = 300.0
     #: Path prefixes that require a signature. Default: every path.
-    REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES: t.Optional[list] = None
+    REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES: list | None = None
     #: Dotted path to a nonce store class. The default is per-process, which
     #: behind several workers means a replay can land on a different one; use
     #: ``remote_framework.redis.RedisNonceStore`` there. Every door reads it.
-    REMOTE_MODEL_SIGNATURE_NONCE_STORE: t.Optional[str] = None
+    REMOTE_MODEL_SIGNATURE_NONCE_STORE: str | None = None
     #: Dotted path to the store a door's ``idempotency=True`` keeps answers in.
     #: The default is per-process, which behind several workers runs a retried
     #: write again; use ``remote_framework.redis.RedisIdempotencyStore`` there.
-    REMOTE_MODEL_IDEMPOTENCY_STORE: t.Optional[str] = None
+    REMOTE_MODEL_IDEMPOTENCY_STORE: str | None = None
     #: Seconds a repeat of a write waits for the request still running under
     #: its ``Idempotency-Key``, never past its own deadline, before answering
     #: 409 with ``Retry-After`` (ADR-037). 0 answers at once.
@@ -113,7 +114,7 @@ class RemoteSettings:
     #: short value (ADR-039). A body that carries a write-only field (a
     #: password) is not remembered at all without it. Every worker of the
     #: service shares one; a secret reference is the usual way to give it.
-    REMOTE_MODEL_IDEMPOTENCY_SECRET: t.Optional[str] = None
+    REMOTE_MODEL_IDEMPOTENCY_SECRET: str | None = None
     #: Seconds the code that undoes a failed write gets, from the moment it
     #: starts, whatever was left of the request's deadline: a serving hook's
     #: code after its ``yield`` when the write fails, and any block under
@@ -123,17 +124,17 @@ class RemoteSettings:
     #: (P-13, ADR-041). None keeps them in this process, which survives an
     #: undo that failed but not a process that died; name
     #: ``remote_framework.redis.RedisUndoJournal`` to survive both.
-    REMOTE_MODEL_UNDO_JOURNAL: t.Optional[str] = None
+    REMOTE_MODEL_UNDO_JOURNAL: str | None = None
     #: Seconds a recorded undo waits before ``remote reconcile`` runs it: a
     #: younger one may belong to a write still running in another process.
     REMOTE_MODEL_UNDO_AFTER: float = 300.0
     #: Query parameters, beyond the built-in ones (``token``, ``api_key``,
     #: ``signature``, ``sig``, ``code`` ...), whose values are masked wherever
     #: the library logs a URL or puts one in an exception.
-    REMOTE_MODEL_REDACTED_QUERY_PARAMS: t.Optional[list] = None
+    REMOTE_MODEL_REDACTED_QUERY_PARAMS: list | None = None
     #: The Redis the shared stores use: ``redis://``, ``rediss://`` (TLS) or
     #: ``unix://``. It usually carries a password, so prefer a secret reference.
-    REMOTE_MODEL_REDIS_URL: t.Optional[str] = None
+    REMOTE_MODEL_REDIS_URL: str | None = None
     #: What every key the Redis stores write starts with, so two environments
     #: or two systems can share one Redis without reading each other's nonces
     #: and answers (HALLAZGOS_PRODUCCION P-21).
@@ -145,7 +146,7 @@ class RemoteSettings:
     REMOTE_MODEL_RETRY_BACKOFF_MAX: float = 30.0
     #: Dotted path to an Instrumentation subclass or factory. None keeps the
     #: default: trace context is propagated, spans and metrics are dropped.
-    REMOTE_MODEL_INSTRUMENTATION: t.Optional[str] = None
+    REMOTE_MODEL_INSTRUMENTATION: str | None = None
     #: Send `traceparent` so the callee joins the same trace.
     REMOTE_MODEL_PROPAGATE_TRACE: bool = True
     #: Send the request context (tenant, user, correlation id) to the callee.
@@ -159,7 +160,7 @@ class RemoteSettings:
     #: mesh that strips and re-sets it. A list of callers (`['gateway']`)
     #: believes only those, for requests they signed with the identity
     #: headers inside (P-14, ADR-038).
-    REMOTE_MODEL_TRUST_IDENTITY_HEADERS: t.Union[bool, list] = False
+    REMOTE_MODEL_TRUST_IDENTITY_HEADERS: bool | list = False
     #: Differently-configured backends one model keeps alive at once. Each owns
     #: a connection pool, so this bounds a real resource.
     REMOTE_MODEL_BACKEND_CACHE_SIZE: int = 32
@@ -167,7 +168,7 @@ class RemoteSettings:
     #: ``RemoteDeadlineMiddleware``. None = no deadline unless the caller sets
     #: one. Doubles as the ceiling for an inbound deadline header: an upstream
     #: service can shrink this service's budget, never inflate it.
-    REMOTE_MODEL_DEADLINE: t.Optional[float] = None
+    REMOTE_MODEL_DEADLINE: float | None = None
     #: How many times a server runs an action again when the record changed
     #: between reading and writing it, before answering 409 (ADR-024). Each
     #: run waits a random, growing moment first (P-15).
@@ -192,13 +193,13 @@ class RemoteSettings:
     #: name -- the ``name`` of its contract. Each key is one of the settings
     #: above, lower-case and without the prefix (``signing_key``), plus
     #: ``url`` and ``profile``. See :func:`service_settings`.
-    REMOTE_SERVICES: t.Optional[dict] = None
+    REMOTE_SERVICES: dict | None = None
     #: How the generated client reaches a service: 'http' or 'grpc'. None
     #: means "what the URL says": grpc:// and grpcs:// are gRPC (ADR-025).
-    REMOTE_MODEL_TRANSPORT: t.Optional[str] = None
+    REMOTE_MODEL_TRANSPORT: str | None = None
     #: The protobuf lock of the contract, a path, when it is not the file
     #: committed next to the contract's module.
-    REMOTE_MODEL_PROTOBUF_LOCK: t.Optional[str] = None
+    REMOTE_MODEL_PROTOBUF_LOCK: str | None = None
 
     def __init__(self, **kwargs: t.Any) -> None:
         """Override the defaults. A name the library does not read is refused.
@@ -233,7 +234,7 @@ class RemoteSettings:
             return getattr(self, setting_name)
         return default
 
-    def origin(self, setting_name: str) -> t.Optional[str]:
+    def origin(self, setting_name: str) -> str | None:
         """The label of the source that set ``setting_name``, or ``None``."""
         return self._origins.get(setting_name)
 
@@ -278,7 +279,7 @@ AGNOSTIC_SETTINGS = RemoteSettings()
 
 
 def configure(*sources: "Source", from_env: bool = False,
-              environ: t.Optional[Mapping[str, str]] = None, **settings: t.Any) -> None:
+              environ: Mapping[str, str] | None = None, **settings: t.Any) -> None:
     """Configure the library in a process without Django settings.
 
     FastAPI, Flask, a worker, a script::
@@ -337,7 +338,7 @@ MERGED = ' + '
 
 
 def read_sources(chain: t.Iterable[t.Any], base_services: t.Any = None,
-                 base_origin: t.Optional[str] = None
+                 base_origin: str | None = None
                  ) -> tuple[dict[str, t.Any], dict[str, str]]:
     """Read and check ``chain`` in order: ``({name: value}, {name: source label})``.
 
@@ -432,7 +433,7 @@ def _env_form(name: str) -> str:
     return name.upper().replace('-', '_')
 
 
-def service_overrides_from_env(environ: t.Optional[Mapping[str, str]] = None
+def service_overrides_from_env(environ: Mapping[str, str] | None = None
                                ) -> ServiceOverrides:
     """Every ``REMOTE_SERVICES__<NAME>__<KEY>`` in the environment, parsed.
 
@@ -460,12 +461,12 @@ def service_overrides_from_env(environ: t.Optional[Mapping[str, str]] = None
     return found
 
 
-def _from(label: str, error: t.Union[str, Exception]) -> str:
+def _from(label: str, error: str | Exception) -> str:
     """An error, prefixed with the source it came from unless that is the call itself."""
     return str(error) if label == _Arguments.label else f'{label}: {error}'
 
 
-def settings_from_env(environ: t.Optional[Mapping[str, str]] = None) -> dict[str, t.Any]:
+def settings_from_env(environ: Mapping[str, str] | None = None) -> dict[str, t.Any]:
     """Every setting of the library present in the environment, parsed.
 
     A variable has the setting's own name (``REMOTE_MODEL_TIMEOUT=5``).
@@ -510,13 +511,15 @@ def _parse_env(variable: str, name: str, raw: str) -> t.Any:
 def _declared_type(name: str) -> t.Any:
     """The type ``name`` is declared with on RemoteSettings, ``Optional`` taken off.
 
-    ``REMOTE_MODEL_REQUIRE_HTTPS: t.Optional[bool]`` is a boolean to read out
+    ``REMOTE_MODEL_REQUIRE_HTTPS: bool | None`` is a boolean to read out
     of the environment: compared with ``bool`` as written, ``"false"`` would
     be read as the text ``"false"``, which is true.
     """
     kind: t.Any = RemoteSettings.__annotations__.get(name, str)
     origin: t.Any = t.get_origin(kind)
-    if origin is t.Union:
+    # `X | None` is a types.UnionType, t.Optional[X] a typing.Union: the two
+    # spellings of one optional setting, read alike.
+    if origin is t.Union or origin is types.UnionType:
         others = [argument for argument in t.get_args(kind) if argument is not type(None)]
         if len(others) == 1:
             return others[0]
@@ -584,7 +587,7 @@ class EnvironmentSource(Source):
 
     label = 'environment'
 
-    def __init__(self, environ: t.Optional[Mapping[str, str]] = None) -> None:
+    def __init__(self, environ: Mapping[str, str] | None = None) -> None:
         self.environ = environ
 
     def read(self) -> dict[str, t.Any]:
@@ -786,7 +789,7 @@ class LazySettings:
                 return value
         return AGNOSTIC_SETTINGS.get_raw(setting_name, default)
 
-    def origin(self, setting_name: str) -> t.Optional[str]:
+    def origin(self, setting_name: str) -> str | None:
         """Where the value in force came from, for ``remote doctor``.
 
         ``'Django settings'``, the label of the source :func:`configure` read
@@ -963,9 +966,9 @@ class ServiceSettings:
         """Whether the section itself sets ``setting_name_``."""
         return setting_name_ in self._values
 
-    def origin(self, setting_name_: str) -> t.Optional[str]:
+    def origin(self, setting_name_: str) -> str | None:
         """Where the value came from: wherever REMOTE_SERVICES did, for the section's."""
-        find: t.Optional[Callable[[str], t.Optional[str]]] = getattr(self.base, 'origin', None)
+        find: Callable[[str], str | None] | None = getattr(self.base, 'origin', None)
         if find is None:
             return None
         return find('REMOTE_SERVICES' if setting_name_ in self._values else setting_name_)

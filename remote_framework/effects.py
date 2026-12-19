@@ -31,7 +31,7 @@ import contextvars
 import functools
 import inspect
 from collections.abc import Awaitable, Callable, Generator
-from typing import Any, TypeVar, Union, cast
+from typing import Any, TypeVar, cast
 
 from .exceptions import ConfigurationError
 
@@ -69,7 +69,7 @@ class Wait:
         self.seconds, self.sleep = seconds, sleep
 
 
-Effect = Union[Call, Resume, Wait]
+Effect = Call | Resume | Wait
 
 #: What an operation of the server is: a generator of effects ending in its answer.
 Operation = Generator[Effect, Any, _T]

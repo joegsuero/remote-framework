@@ -164,7 +164,7 @@ UTC = datetime.timezone.utc
 
 class Destino(Message):
     calle: str = Field(min_length=1)
-    cp: typing.Optional[str] = Field(default=None, pattern=r'^[0-9]{5}$')
+    cp: str | None = Field(default=None, pattern=r'^[0-9]{5}$')
 
 
 @service(name='almacen', version='v2')
@@ -174,9 +174,9 @@ class Almacen:
                          filterable=['exact', 'in'], orderable=True)
         cantidad: int = Field(ge=0, filterable=['gt'])
         precio: Decimal = Field(gt=Decimal('0'))
-        alta: typing.Optional[datetime.datetime]
+        alta: datetime.datetime | None
         etiquetas: list[str] = Field(default=[])
-        destino: typing.Optional[Destino] = Field(default=None)
+        destino: Destino | None = Field(default=None)
         reservada: int = Field(read_only=True, initial=0)
 
         @action(idempotent=True)
@@ -495,31 +495,3 @@ class TestWrittenByHand:
 
         with pytest.raises(Exception, match='written by hand, which speaks HTTP'):
             PorGrpc.objects.get_backend()
-
-
-class TestTheOldAddress:
-    def test_importing_the_module_alone_does_not_warn(self):
-        # Django imports an app's models module on setup; that is not a use
-        # of the old name.
-        import importlib
-        import warnings
-
-        import remote_framework.models as old
-
-        with warnings.catch_warnings():
-            warnings.simplefilter('error')
-            importlib.reload(old)
-
-    def test_the_old_name_is_the_django_model_and_says_where_it_went(self):
-        with pytest.warns(DeprecationWarning,
-                          match='from remote_framework.django import RemoteModel') as caught:
-            from remote_framework.models import RemoteModel as Old
-
-        assert Old is RemoteModel
-        assert caught[0].filename == __file__
-
-    def test_a_name_it_never_had_is_still_an_attribute_error(self):
-        import remote_framework.models as old
-
-        with pytest.raises(AttributeError):
-            getattr(old, "NoSuchThing")  # noqa: B009

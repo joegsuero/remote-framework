@@ -10,7 +10,7 @@ way once already: ``utils/serializers.py`` inherited from
 until task 1.1 replaced it with :mod:`remote_framework.codec`.
 
 So every module of the package is classified, and the classification is
-checked in a subprocess where Django, DRF and ``dj-url-filter`` cannot be
+checked in a subprocess where Django and DRF cannot be
 imported at all. Installed-but-unconfigured would not do: a module that
 imports ``django.conf`` at the top passes that and fails under FastAPI.
 """
@@ -113,10 +113,7 @@ DJANGO = {
     'remote_framework.manager',      # a models.Manager
     'remote_framework.django',       # the Django adapter's package
     'remote_framework.django.models',  # a models.Model
-    # The Django model's old address, which warns until 1.0 (ADR-032).
-    'remote_framework.models',
     'remote_framework.model_fields',  # the Django field of each contract field
-    'remote_framework.mixins',       # a DRF ViewSet mixin
     'remote_framework.server',       # serve(): DRF views over querysets
     # Imports without Django, but reads request.META and builds an
     # HttpResponse: a Django middleware that happens to import lazily. The
@@ -125,7 +122,7 @@ DJANGO = {
 }
 
 #: Top-level packages a core module may not need.
-FRAMEWORKS = ('django', 'rest_framework', 'url_filter')
+FRAMEWORKS = ('django', 'rest_framework')
 
 _PROBE = """
 import importlib, json, sys

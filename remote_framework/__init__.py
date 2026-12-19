@@ -17,7 +17,6 @@ __all__ = [
     'RemoteManager',
     'RemoteQuerySet',
     'MockBackend',
-    'mock_remote_model',
     # The contract
     'service',
     'Resource',
@@ -131,7 +130,6 @@ if TYPE_CHECKING:
     from .signing import RequestSigner as RequestSigner
     from .signing import SignatureVerifier as SignatureVerifier
     from .testing import MockBackend as MockBackend
-    from .testing import mock_remote_model as mock_remote_model
     from .tls import SpiffeVerifier as SpiffeVerifier
     from .tls import TLSConfig as TLSConfig
     from .tokens import ServiceToken as ServiceToken
@@ -166,7 +164,7 @@ def __getattr__(name: str) -> Any:
     if name in ('RemoteQuerySet',):
         from .query import RemoteQuerySet
         return RemoteQuerySet
-    if name in ('MockBackend', 'mock_remote_model'):
+    if name == 'MockBackend':
         from . import testing
         return getattr(testing, name)
     if name in ('service', 'Resource', 'Message', 'Field', 'contract_of', 'action'):

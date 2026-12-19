@@ -45,13 +45,13 @@ import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Union, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from .exceptions import ConfigurationError, SecurityError
 from .secret import SecretRef, is_ref, reveal
 
 #: One secret as settings hold it: the value, or a reference to it.
-Secret = Union[str, bytes, SecretRef]
+Secret = str | bytes | SecretRef
 
 if TYPE_CHECKING:
     from typing import Protocol

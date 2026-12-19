@@ -152,13 +152,3 @@ class TestItKnowsWhoIsCalling:
             with served.calling_as('tienda'):
                 assert envios.get(1).id == 1
             assert served.caller is None       # restored after the block
-
-
-def test_mock_remote_model_says_it_is_leaving_and_what_replaces_it():
-    from remote_framework.testing import mock_remote_model
-    from tests.models import FakeProduct
-    with pytest.warns(DeprecationWarning, match=r'fake\(Service\)') as warned:
-        with mock_remote_model(FakeProduct, seed_data=[]):
-            pass
-    # Pointed at the test that called it, not at contextlib's internals.
-    assert warned[0].filename == __file__

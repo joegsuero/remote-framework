@@ -28,7 +28,7 @@ class Tienda:
         total: Decimal = Field(ge=0)
         unidades: int = Field(gt=0, default=1)
         estado: typing.Literal['abierto', 'enviado'] = Field(default='abierto')
-        notas: typing.Optional[str]
+        notas: str | None
         etiquetas: list[str] = Field(default=[])
         envio: Direccion
         alta: datetime.datetime = Field(read_only=True)

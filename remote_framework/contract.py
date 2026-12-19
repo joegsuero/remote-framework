@@ -204,7 +204,7 @@ def _type_name(value: object) -> str:
         return _TYPE_NAMES[value]
     if isinstance(value, MessageSpec):
         return value.name
-    # A generic alias such as list[int] pretends to be a class on 3.9 and 3.10,
+    # A generic alias such as list[int] pretends to be a class on 3.10,
     # and would print as plain "list".
     if typing.get_origin(value) is None and isinstance(value, type):
         return value.__qualname__
@@ -1824,11 +1824,9 @@ def _message_from_class(cls: type[Message]) -> MessageSpec:
 
 
 def _own_annotations(cls: type) -> dict[str, Any]:
-    # From the class itself: on Python 3.9, `cls.__annotations__` falls
-    # through to a base class's when the class declares none of its own.
-    if hasattr(inspect, 'get_annotations'):
-        return dict(inspect.get_annotations(cls))
-    return dict(cls.__dict__.get('__annotations__', {}))
+    # From the class itself, not a base class's: inspect.get_annotations
+    # reads only what the class declares, and on 3.14 evaluates them lazily.
+    return dict(inspect.get_annotations(cls))
 
 
 def _resolve(cls: type, name: str, annotation: object) -> Any:
@@ -1917,9 +1915,6 @@ def _field_from_declaration(cls: type, name: str, annotation: object,
     except Exception as error:
         problem = (f"{name}: its annotation {annotation!r} could not be "
                    f"evaluated ({type(error).__name__}: {error})")
-        if (sys.version_info < (3, 10) and isinstance(annotation, str)
-                and '|' in annotation):
-            problem += ". Python 3.9 cannot evaluate X | None: write Optional[X]"
         # Without a type nothing else about the field can be checked, but its
         # name can.
         return None, _field_name_problems(name) + [problem]

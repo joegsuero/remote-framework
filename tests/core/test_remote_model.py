@@ -46,7 +46,7 @@ class Almacen:
     class Movimiento(Resource):              # list and get, nothing else
         id: int = Field(pk=True)
         alta: datetime.datetime = Field(read_only=True)
-        nota: typing.Optional[str]
+        nota: str | None
 
 
 class Existencia(RemoteModel, contract=Almacen.Existencia):

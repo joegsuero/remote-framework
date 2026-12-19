@@ -271,7 +271,7 @@ Know these before relying on it:
   `pk`...) is refused when the class is declared. The client then answers
   plain records for that resource.
 - The Django model is `remote_framework.django.RemoteModel`. Its old address,
-  `remote_framework.models`, still works until 1.0 and warns. A class written
+  `remote_framework.models`, was removed before 0.5.0. A class written
   for the Django model but importing this one (a `Meta`, or Django fields) is
   refused when it is declared, with the import to change.
 

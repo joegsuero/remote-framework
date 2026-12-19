@@ -9,7 +9,6 @@ lies about production.
 import datetime
 import uuid
 from decimal import Decimal
-from typing import Optional
 
 import pytest
 
@@ -31,12 +30,12 @@ class Producto(Resource, operations=['list', 'get', 'create', 'update', 'delete'
                                                     'endswith'],
                         searchable=True, orderable=True)
     precio: Decimal = Field(filterable=['lt', 'lte', 'gt', 'gte'], orderable=True)
-    stock: Optional[int] = Field(filterable=['gt', 'isnull', 'exact'])
+    stock: int | None = Field(filterable=['gt', 'isnull', 'exact'])
     activo: bool = Field(default=True, filterable=True)
     ratio: float = Field(default=0.0)
     alta: datetime.datetime = Field(filterable=['gte', 'lt'], orderable=True)
-    caduca: Optional[datetime.date] = Field(filterable=['isnull'])
-    lote: Optional[uuid.UUID] = Field(filterable=['exact'])
+    caduca: datetime.date | None = Field(filterable=['isnull'])
+    lote: uuid.UUID | None = Field(filterable=['exact'])
 
 
 RESOURCE = contract_of(Producto)

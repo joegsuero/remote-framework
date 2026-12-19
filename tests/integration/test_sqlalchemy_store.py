@@ -3,7 +3,6 @@ import asyncio
 import datetime
 import importlib.util
 from decimal import Decimal
-from typing import Optional
 
 import pytest
 
@@ -28,7 +27,7 @@ class Nota(Resource, operations=['list', 'get', 'create', 'update']):
     codigo: str = Field(max_length=20, filterable=['exact'])
     texto: str = Field(max_length=200, filterable=['contains', 'startswith'])
     cuando: datetime.datetime = Field(filterable=['gte'], orderable=True)
-    importe: Optional[Decimal] = Field(filterable=['gt'])
+    importe: Decimal | None = Field(filterable=['gt'])
 
 
 def table(**overrides):

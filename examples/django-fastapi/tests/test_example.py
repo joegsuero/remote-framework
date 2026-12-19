@@ -96,7 +96,8 @@ class Services:
                  '--port', str(port), '--lifespan', 'auto'],
                 cwd=HERE / service, env=env, stdout=log, stderr=subprocess.STDOUT))
         for (service, url), process in zip(
-                (('catalog', self.catalog_url), ('orders', self.orders_url)), self.processes):
+                (('catalog', self.catalog_url), ('orders', self.orders_url)), self.processes,
+                strict=True):
             wait_until_healthy(f'{url}/_health', process, self.logs[service])
 
     def stop(self) -> None:

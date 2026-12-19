@@ -8,7 +8,6 @@ import datetime
 import typing
 import uuid
 from decimal import Decimal
-from typing import Optional
 
 import pytest
 
@@ -33,7 +32,7 @@ class Producto(Resource, operations=['list', 'get', 'create', 'update', 'delete'
     nombre: str = Field(max_length=20, filterable=['icontains', 'startswith'],
                         searchable=True, orderable=True)
     precio: Decimal = Field(filterable=['lt', 'gte'], orderable=True)
-    stock: Optional[int] = Field(filterable=['gt', 'isnull'])
+    stock: int | None = Field(filterable=['gt', 'isnull'])
     activo: bool = Field(default=True, filterable=True)
     alta: datetime.datetime = Field(read_only=True)
 
@@ -406,7 +405,7 @@ class Linea(Message):
 
 class Direccion(Message):
     calle: str
-    cp: Optional[str]
+    cp: str | None
 
 
 class Cotizacion(Message):
@@ -420,7 +419,7 @@ class TestMessages:
     class Pedido(Resource, operations=['get', 'create', 'update']):
         id: int = Field(pk=True)
         lineas: list[Linea]
-        envio: Optional[Direccion] = Field(default=None)
+        envio: Direccion | None = Field(default=None)
 
         @action()
         def cotizar(self, recargo: Decimal = Decimal('0')) -> Cotizacion: ...

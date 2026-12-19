@@ -23,7 +23,6 @@ import textwrap
 import typing
 import uuid
 from decimal import Decimal
-from typing import Optional
 
 import jsonschema
 import pytest
@@ -68,12 +67,12 @@ def catalogo():
             nombre: str = Field(max_length=100, filterable=True, searchable=True,
                                 orderable=True)
             precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
-            stock: Optional[int] = Field(filterable=['gt', 'isnull'])
+            stock: int | None = Field(filterable=['gt', 'isnull'])
             activo: bool = Field(filterable=True)
             ratio: float
             alta: datetime.datetime = Field(filterable=['gte'])
-            caduca: Optional[datetime.date]
-            lote: Optional[uuid.UUID]
+            caduca: datetime.date | None
+            lote: uuid.UUID | None
 
         class Categoria(Resource):
             slug: str = Field(pk=True)
@@ -248,10 +247,10 @@ class TestWriteSemantics:
             class Pedido(Resource, operations=['get', 'create', 'update']):
                 codigo: str = Field(pk=True, read_only=False, max_length=20)
                 total: Decimal = Field(default=Decimal('0.00'))
-                notas: Optional[str] = Field(default=None)
+                notas: str | None = Field(default=None)
                 estado: str = Field(default='abierto')
                 alta: datetime.datetime = Field(read_only=True)
-                entrega: Optional[datetime.date] = Field(
+                entrega: datetime.date | None = Field(
                     default=datetime.date(2024, 1, 1))
 
         return contract_of(Pedidos)
@@ -320,7 +319,7 @@ class TestEnumerationsAndLists:
         class Pedidos:
             class Pedido(Resource, operations=['list', 'get', 'create']):
                 id: int = Field(pk=True)
-                estado: Optional[typing.Literal['abierto', 'cerrado']] = Field(
+                estado: typing.Literal['abierto', 'cerrado'] | None = Field(
                     filterable=['exact', 'in', 'isnull'])
                 notas: list[Decimal] = Field(default=[Decimal('1.50')])
 
@@ -392,7 +391,7 @@ class TestValueConstraints:
                                  pattern=r'^[A-Z]{3}-[0-9]+$', filterable=['startswith'])
                 cantidad: int = Field(ge=0, filterable=['lt', 'gt'])
                 precio: Decimal = Field(gt=Decimal('0'), le=Decimal('9999.99'))
-                descuento: Optional[float] = Field(ge=0, lt=1)
+                descuento: float | None = Field(ge=0, lt=1)
                 medidas: list[int] = Field(default=[], ge=1)
                 reservada: int = Field(read_only=True, initial=0)
 
@@ -479,7 +478,7 @@ class Linea(Message):
 
 class Direccion(Message):
     calle: str
-    cp: Optional[str]
+    cp: str | None
 
 
 class Cotizacion(Message):
@@ -497,8 +496,8 @@ class TestMessages:
             class Pedido(Resource, operations=['list', 'get', 'create', 'update']):
                 id: int = Field(pk=True)
                 lineas: list[Linea]
-                envio: Optional[Direccion] = Field(default=None)
-                historial: Optional[list[Direccion]] = Field(read_only=True)
+                envio: Direccion | None = Field(default=None)
+                historial: list[Direccion] | None = Field(read_only=True)
 
                 @action()
                 def cotizar(self, destino: Direccion) -> Cotizacion: ...

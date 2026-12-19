@@ -132,14 +132,12 @@ class TestADeclarationReadsBackAsWritten:
     def test_optional_makes_a_field_nullable(self):
         class Producto(Resource):
             id: int = Field(pk=True)
-            stock: Optional[int]
+            stock: int | None
 
         stock = contract_of(Producto).field('stock')
 
         assert (stock.type, stock.nullable) == (int, True)
 
-    @pytest.mark.skipif(sys.version_info < (3, 10),
-                        reason='X | None exists from Python 3.10')
     def test_the_pipe_form_of_optional_is_the_same_field(self, declare):
         module = declare("""
             from remote_framework.contract import Field, Resource
@@ -295,7 +293,7 @@ class TestTypes:
         pass
 
     @pytest.mark.parametrize('annotation', [
-        list[typing.Optional[int]],      # a list holds values, never nulls
+        list[int | None],      # a list holds values, never nulls
         list[dict[str, int]],
         dict[str, int],
         typing.Any,
@@ -424,22 +422,6 @@ class TestEnumerationsAndLists:
                                       "not be evaluated (NameError")
         assert problems[1].startswith('stock: only text can be searchable')
 
-    @pytest.mark.skipif(sys.version_info >= (3, 10),
-                        reason='only Python 3.9 cannot evaluate X | None')
-    def test_on_python_39_the_pipe_form_says_to_write_optional(
-            self, declare):  # pragma: no cover - run by the 3.9 CI job
-        with pytest.raises(ContractError) as caught:
-            declare("""
-                from __future__ import annotations
-
-                from remote_framework.contract import Field, Resource
-
-                class Producto(Resource):
-                    id: int = Field(pk=True)
-                    stock: int | None
-            """)
-
-        assert 'write Optional[X]' in only_problem(caught)
 
     def test_a_field_named_like_its_type_says_how_to_fix_it(self, declare):
         # Without `from __future__ import annotations` the value is bound
@@ -807,7 +789,7 @@ class TestConstrainedParameters:
     def test_annotated_also_declares_a_field(self):
         class Existencia(Resource):
             sku: str = Field(pk=True, read_only=False)
-            cantidad: Optional[typing.Annotated[int, Field(ge=0)]] = Field(filterable=True)
+            cantidad: typing.Annotated[int, Field(ge=0)] | None = Field(filterable=True)
 
         cantidad = contract_of(Existencia).field('cantidad')
         assert (cantidad.ge, cantidad.nullable, cantidad.lookups) == (0, True, ('exact', 'in'))
@@ -874,7 +856,7 @@ class Linea(Message):
 
 class Direccion(Message):
     calle: str
-    cp: Optional[str]
+    cp: str | None
 
 
 class Cotizacion(Message):
@@ -892,7 +874,7 @@ class TestMessages:
             class Pedido(Resource, operations=['list', 'get', 'create']):
                 id: int = Field(pk=True)
                 lineas: list[Linea]
-                envio: Optional[Direccion] = Field(default=None)
+                envio: Direccion | None = Field(default=None)
 
                 @action()
                 def cotizar(self, destino: Direccion) -> Cotizacion: ...

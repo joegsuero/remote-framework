@@ -2,8 +2,8 @@
 
 The ORM call and the server's filter backend each had their own idea of what a
 filter looks like on the wire, and where they disagreed the result was wrong
-rows rather than an error. Against the library's own server
-(``RemoteFrameworkMixin`` with ``dj-url-filter``):
+rows rather than an error. Against the library's own server as
+it then was (a DRF mixin over ``dj-url-filter``, since removed):
 
 - ``.filter(id__in=[1, 2])`` went out as ``id__in=1&id__in=2``. The server
   reads each repeated key as a filter of its own and kept the last, so the

@@ -88,7 +88,7 @@ depends on it.
 
 Version **0.5.0**, **beta**: the first release meant for PyPI. Until it is
 published there, install it from GitHub ([Installation](installation.md)).
-It supports Python 3.9 to 3.13, tested in CI with FastAPI, Flask, any ASGI or
+It supports Python 3.10 to 3.14, tested in CI with FastAPI, Flask, any ASGI or
 WSGI server, gRPC, and Django 4.2 to 6.1 for the Django adapter. The API may still change
 before 1.0; every change is listed in
 [CHANGELOG.md](https://github.com/joegsuero/remote-framework/blob/master/CHANGELOG.md).
@@ -136,7 +136,7 @@ with it.
 | `fastapi` | a FastAPI service | `contract_router`, `remote_client`, `signed()` for `Depends` |
 | `pydantic` | a service validating with Pydantic | `model_of()`: Pydantic models generated from the contract |
 | `django` | a Django project | the Django `RemoteModel` (`remote_framework.django`), its manager, the Django middlewares |
-| `server` | a Django service that serves a contract | `serve()` (DRF), the DRF mixin |
+| `server` | a Django service that serves a contract | `serve()` (DRF) |
 | `grpc` | either side of a gRPC call | `grpc_server`, the gRPC backend (no `protoc` needed) |
 | `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore`; `AsyncSQLAlchemyStore` with `sqlalchemy[asyncio]` and an async driver |
 | `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
@@ -144,7 +144,7 @@ with it.
 | `jwt` | callers authenticating with JWT | the `jwt` auth method |
 | `otel` | services sending telemetry | the OpenTelemetry sink |
 | `aws` | services reading AWS Secrets Manager | `AWSSecret` |
-| `toml` | services on Python 3.9 or 3.10 reading a `remote.toml` | `tomli`, for `FileSource`; 3.11 and later read TOML themselves |
+| `toml` | services on Python 3.10 reading a `remote.toml` | `tomli`, for `FileSource`; 3.11 and later read TOML themselves |
 
 Combine them as usual:
 
@@ -163,7 +163,7 @@ pip install "remote-framework[django] @ git+https://github.com/joegsuero/remote-
 
 ## Requirements
 
-- Python 3.9 to 3.13.
+- Python 3.10 to 3.14.
 - Django 4.2 to 6.1, when you use the `django` or `server` extras.
 - The `grpc` extra needs `grpcio>=1.60` and `protobuf>=5.26`.
 
@@ -177,7 +177,7 @@ no types of their own, so what comes from them reads as `Any`.
 ## Check the install
 
 ```bash
-remote --help                       # the CLI: doctor, export, contract
+remote --help                       # the CLI: doctor, export, contract, reconcile
 python -c "import remote_framework; print(remote_framework.__version__)"
 ```
 
@@ -1542,7 +1542,7 @@ Know these before relying on it:
   `pk`...) is refused when the class is declared. The client then answers
   plain records for that resource.
 - The Django model is `remote_framework.django.RemoteModel`. Its old address,
-  `remote_framework.models`, still works until 1.0 and warns. A class written
+  `remote_framework.models`, was removed before 0.5.0. A class written
   for the Django model but importing this one (a `Meta`, or Django fields) is
   refused when it is declared, with the import to change.
 
@@ -1866,12 +1866,13 @@ version can fail a piece that passes today; the changelog says when one is
 added. The library's own pieces run on the same classes, in
 `tests/conformance/test_servers.py` of its repository.
 
-## `mock_remote_model` is on its way out
+## No `mock_remote_model`
 
-The older `mock_remote_model(Model, seed_data=[...])` interprets filters on
-its own instead of running the server's code, so a test can pass against
-behaviour production does not have. It is kept for one more version; use
-`fake()`.
+The older `mock_remote_model(Model, seed_data=[...])` was removed before
+0.5.0: it interpreted filters on its own instead of running the server's
+code, so a test could pass against behaviour production does not have. Use
+`fake()`. A test that needs no contract can still hand a manager a
+`MockBackend` with `Model.objects.set_backend(backend)`.
 
 
 <!-- evolving-contracts.md -->
@@ -2445,7 +2446,7 @@ still the maintainer's to decide. This page is for whoever ships the library.
 |:--|:--|
 | Name | `remote-framework` on PyPI; `import remote_framework` |
 | Version | `0.5.0`, beta (`Development Status :: 4 - Beta`). `0.4.0` was never published; its changes ship in `0.5.0` |
-| Test suite | About 2600 tests, green on every supported pair: Python 3.9 to 3.13 by Django 4.2 to 6.1 (19 CI jobs, plus lint and the clean-wheel job) |
+| Test suite | About 3900 tests, meant to be green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job). CI has not run since 2026-12-16, because of the account's billing |
 | Lint | `ruff check .` clean, in CI |
 | Package | The wheel installs into a clean virtualenv and passes the `package` CI job: extras, imports without Django, a contract served and called, a Django model declared from a contract |
 | Real use | A four-service shop (Django, FastAPI, Flask; HTTP and gRPC) built on it: [microservices-demo](https://github.com/joegsuero/microservices-demo). Its findings are fixed |
@@ -2462,12 +2463,14 @@ The distribution name is settled: `remote-framework` (decided on
 no longer described a library that serves FastAPI, Flask and gRPC too). The
 import name is `remote_framework`, as it was.
 
-1. **Python 3.9.** It reached end of life in October 2025. CI keeps it on an
-   older runner image so the current promise holds. Dropping it would be its
-   own change: `requires-python`, classifiers, the CI matrix.
-2. **`mock_remote_model` and the DRF mixin.** Both predate the contract. The
-   docs mark `mock_remote_model` as leaving in the next version; deciding when
-   is a CHANGELOG line.
+Both were taken on 2026-12-18 (ADR-047):
+
+1. **Python 3.10 to 3.14.** 3.9 reached end of life in October 2025 and is
+   not supported; 3.14 is.
+2. **No `mock_remote_model`, no DRF mixin, no `remote_framework.models`
+   alias.** All three predated the contract, and nothing was ever published
+   under either name, so removing them before the first release breaks no
+   installed code.
 
 ## One-time setup
 
@@ -2553,8 +2556,8 @@ with confidence:
 - **Nothing is removed without a warning first.** What is leaving raises a
   `DeprecationWarning` for at least one minor version, naming what replaces
   it, and the changelog lists it under **Deprecated** before it appears under
-  **Removed**. `mock_remote_model()` is the one leaving now: it warns in
-  0.5.0 and goes in 0.6.0.
+  **Removed**. The three pieces removed before 0.5.0 are the exception:
+  nothing had been published yet.
 - **Security fixes** go to the latest minor version (and, from 1.0, the one
   before it). See [SECURITY.md](https://github.com/joegsuero/remote-framework/blob/master/SECURITY.md).
 - **Python and Django versions** follow their own support windows: one that
