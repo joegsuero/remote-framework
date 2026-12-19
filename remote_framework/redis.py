@@ -27,7 +27,7 @@ twice. The URL, which usually carries a password, never appears in an error.
 from __future__ import annotations
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from .exceptions import ConfigurationError
 from .handler import HandlerError
@@ -130,6 +130,10 @@ class RedisNonceStore(DjangoCacheNonceStore):
         super().__init__(prefix=prefix if prefix is not None else key_prefix('nonce'),
                          cache=RedisCache(client or redis_client(url)))
 
+    def ready(self) -> bool:
+        """Whether its Redis answers (ADR-048)."""
+        return bool(cast('RedisCache', self.cache)._call('ping'))
+
 
 class RedisIdempotencyStore(DjangoCacheIdempotencyStore):
     """Answers to keyed writes, which every process shares.
@@ -142,6 +146,10 @@ class RedisIdempotencyStore(DjangoCacheIdempotencyStore):
                  prefix: str | None = None, **kwargs: Any) -> None:
         super().__init__(prefix=prefix if prefix is not None else key_prefix('idempotency'),
                          cache=RedisCache(client or redis_client(url)), **kwargs)
+
+    def ready(self) -> bool:
+        """Whether its Redis answers (ADR-048)."""
+        return bool(cast('RedisCache', self.cache)._call('ping'))
 
 
 class RedisUndoJournal:
@@ -156,6 +164,10 @@ class RedisUndoJournal:
                  key: str | None = None) -> None:
         self.cache = RedisCache(client or redis_client(url))
         self.key = key if key is not None else key_prefix('undo').rstrip(':')
+
+    def ready(self) -> bool:
+        """Whether its Redis answers (ADR-048)."""
+        return bool(self.cache._call('ping'))
 
     def add(self, entry_id: str, data: dict[str, Any]) -> None:
         self.cache._call('hset', self.key, entry_id, json.dumps(data))

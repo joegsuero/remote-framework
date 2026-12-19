@@ -105,8 +105,8 @@ The blueprint authenticates in one of three ways, and one has to be chosen:
 `authenticate=` as for any door, `before_request=[...]` with Flask functions
 that return a response to refuse a caller (`remote_framework.flask.signed()`
 is one; whoever a function leaves in `g.remote_caller` is the caller), or
-`anonymous=True`. `<prefix>/_health` answers without authentication, for a
-probe.
+`anonymous=True`. `<prefix>/_health` and `<prefix>/_ready` answer without
+authentication, for a probe.
 
 ## Any WSGI server
 
@@ -631,5 +631,9 @@ in your own FastAPI and Flask routes ([Calling](calling.md#errors)).
 ## Health
 
 Every HTTP door answers `GET <mount>/_health` without authentication (`200`
-and `{"status": "ok"}`), for liveness and readiness probes. gRPC doors answer
-`grpc.health.v1.Health/Check`.
+and `{"status": "ok"}`), for a liveness probe, and `GET <mount>/_ready`, for a
+readiness probe: `200` when the service's stores answer, `503` naming the
+ones that do not ([Production](production.md#health-checks)). gRPC doors
+answer `grpc.health.v1.Health/Check`. A request body over
+`REMOTE_MODEL_MAX_BODY_SIZE` (1 MiB) is answered `413` before it is read
+([Production](production.md#request-size)).

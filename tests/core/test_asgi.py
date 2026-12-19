@@ -292,3 +292,47 @@ class TestADoorBehindTheSignatureMiddleware:
                             headers=[('Remote-Signed-By', 'pedidos')])
 
         assert status == 401
+
+
+# --- the size of a body (ADR-048) ----------------------------------------------------
+
+class TestTheBodyHasALimit:
+    def chunks(self, *parts):
+        """An ASGI receive() that hands out ``parts`` and counts what it gave."""
+        given = []
+
+        async def receive():
+            index = len(given)
+            given.append(index)
+            return {'type': 'http.request', 'body': parts[index],
+                    'more_body': index < len(parts) - 1}
+        return receive, given
+
+    def test_a_declared_length_over_the_limit_is_refused_before_reading(self, settings):
+        from remote_framework.asgi import read_body
+        from remote_framework.serving import Headers as H
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 10
+        receive, given = self.chunks(b'x' * 11)
+
+        assert asyncio.run(read_body(receive, H([('content-length', '11')]))) is None
+        assert given == []
+
+    def test_a_chunked_body_is_refused_once_it_passes_the_limit(self, settings):
+        from remote_framework.asgi import read_body
+        from remote_framework.serving import Headers as H
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 10
+        receive, given = self.chunks(b'x' * 6, b'x' * 6, b'x' * 6, b'x' * 6)
+
+        assert asyncio.run(read_body(receive, H([]))) is None
+        assert len(given) == 2          # the rest was never asked for
+
+    def test_none_reads_any_size_and_the_limit_itself_is_allowed(self, settings):
+        from remote_framework.asgi import read_body
+        from remote_framework.serving import Headers as H
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 10
+        receive, _ = self.chunks(b'x' * 4, b'x' * 6)
+        assert asyncio.run(read_body(receive, H([]))) == b'x' * 10
+
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = None
+        receive, _ = self.chunks(b'x' * 4000, b'x' * 4000)
+        assert asyncio.run(read_body(receive, H([]))) == b'x' * 8000

@@ -32,7 +32,7 @@ from . import inbound
 from .context import calling_as, current_context
 from .deadlines import deadline
 from .observability import answered
-from .serving import ContractApp, Headers, Request, reason
+from .serving import ContractApp, Headers, Request, Response, max_body_size, reason, too_large
 
 #: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified:
 #: ``request.environ['remote.signed_by']`` in Flask.
@@ -88,11 +88,9 @@ def wsgi_app(service: Any, stores: Mapping[str, Any],
 
     def application(environ: WSGIEnvironment,
                     start_response: StartResponse) -> Iterable[bytes]:
-        try:
-            length = int(environ.get('CONTENT_LENGTH') or 0)
-        except ValueError:
-            length = 0
-        body = environ['wsgi.input'].read(length) if length > 0 else b''
+        body = read_body(environ)
+        if body is None:
+            return _respond(start_response, too_large(cast(int, max_body_size())))
         host = environ.get('HTTP_HOST') or (
             f"{environ.get('SERVER_NAME', 'localhost')}:{environ.get('SERVER_PORT', '80')}")
         request = Request(method=environ['REQUEST_METHOD'],
@@ -102,10 +100,7 @@ def wsgi_app(service: Any, stores: Mapping[str, Any],
                           headers=Headers(_header_pairs(environ)), body=body,
                           scheme=environ.get('wsgi.url_scheme', 'http'), host=host,
                           signed_by=environ.get(SIGNED_BY_ENVIRON))
-        response = app.handle(request)
-        start_response(f'{response.status} {reason(response.status)}',
-                       response.all_headers())
-        return [response.body]
+        return _respond(start_response, app.handle(request))
 
     wsgi = cast('ContractWSGIApp', application)
     wsgi.contract_app = app
@@ -132,7 +127,18 @@ def _paths(environ: WSGIEnvironment) -> tuple[str, str]:
     return path, (f'{path}?{query}' if query else path)
 
 
-def _read_body(environ: WSGIEnvironment) -> bytes:
+def _respond(start_response: StartResponse, response: Response) -> list[bytes]:
+    start_response(f'{response.status} {reason(response.status)}', response.all_headers())
+    return [response.body]
+
+
+def read_body(environ: WSGIEnvironment) -> bytes | None:
+    """The request's body, or ``None`` when it is over ``REMOTE_MODEL_MAX_BODY_SIZE``.
+
+    A ``CONTENT_LENGTH`` over the limit is refused before a byte is read, and
+    a chunked body is read at most one byte past the limit (ADR-048).
+    """
+    limit = max_body_size()
     stream = environ.get('wsgi.input')
     if stream is None:
         return b''
@@ -140,11 +146,16 @@ def _read_body(environ: WSGIEnvironment) -> bytes:
         length = int(environ.get('CONTENT_LENGTH') or 0)
     except ValueError:
         length = 0
+    if limit is not None and length > limit:
+        return None
     if length > 0:
         return stream.read(length)
     # A chunked body has no length; the server says when reading to the end
     # is safe (werkzeug, gunicorn and waitress set this).
-    return stream.read() if environ.get('wsgi.input_terminated') else b''
+    if not environ.get('wsgi.input_terminated'):
+        return b''
+    body = stream.read() if limit is None else stream.read(limit + 1)
+    return None if limit is not None and len(body) > limit else body
 
 
 class RemoteDeadlineMiddleware:
@@ -262,7 +273,9 @@ class RemoteSignatureMiddleware:
         if not self.gate.applies_to(path):
             return self.app(environ, start_response)
 
-        body = _read_body(environ)
+        body = read_body(environ)
+        if body is None:
+            return _respond(start_response, too_large(cast(int, max_body_size())))
         signed_by, refusal = self.gate.check(environ['REQUEST_METHOD'], path, full_path,
                                              headers_of(environ), body)
         if refusal is not None:

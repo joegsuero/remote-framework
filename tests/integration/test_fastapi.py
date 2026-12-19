@@ -241,3 +241,43 @@ class TestInstallErrorHandlers:
         assert answer.status_code == status
         if status == 400:
             assert answer.json() == {'detail': {'cantidad': ['solo 2']}}
+
+
+class TestTheBodyHasALimit:
+    """ADR-048, in the router and in signed(): before the body is read whole."""
+
+    def test_a_chunked_body_over_the_limit_is_413_and_nothing_is_created(self, settings):
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 40
+        pieces = store()
+        application = FastAPI()
+        application.include_router(contract_router(Taller, {'Pieza': pieces}, anonymous=True),
+                                   prefix='/api')
+
+        def chunked():          # no Content-Length: httpx sends it chunked
+            yield b'{"nombre": "'
+            yield b'x' * 60
+            yield b'"}'
+        answer = TestClient(application).post('/api/v1/piezas/', content=chunked(),
+                                              headers={'Content-Type': 'application/json'})
+
+        assert answer.status_code == 413
+        assert '40 bytes' in answer.json()['detail']
+        assert len(pieces.records()) == 1
+
+    def test_signed_refuses_a_body_over_the_limit_before_checking_it(self, settings):
+        from remote_framework.fastapi import signed
+        settings.REMOTE_MODEL_MAX_BODY_SIZE = 10
+        settings.REMOTE_MODEL_SIGNING_KEYS = {'k': 's' * 32}
+        application = FastAPI()
+        application.include_router(contract_router(Taller, {'Pieza': store()},
+                                                   dependencies=[Depends(signed())]),
+                                   prefix='/api')
+
+        answer = TestClient(application).post('/api/v1/piezas/', content=b'x' * 11)
+
+        assert answer.status_code == 413
+
+    def test_ready_is_served_without_the_dependencies(self):
+        answer = TestClient(app_with(dependencies=[Depends(api_key)])).get('/api/_ready')
+
+        assert (answer.status_code, answer.json()['status']) == (200, 'ready')

@@ -299,3 +299,86 @@ class TestAKeyStillInUse:
             first.join(5)
         assert status == 409 and headers['Retry-After'] == '1'
         assert 'still being served' in body['detail']
+
+
+# --- readiness (ADR-048) -------------------------------------------------------------
+
+class WithACheck(MemoryStore):
+    """A memory store whose ready() answers what the test sets."""
+
+    def __init__(self, answer):
+        super().__init__(PIEZA, [])
+        self.answer = answer
+        self.asked = 0
+
+    def ready(self):
+        self.asked += 1
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+class ADownNonceStore:
+    """What REMOTE_MODEL_SIGNATURE_NONCE_STORE can name: a shared store that is down."""
+
+    def ready(self):
+        raise ConnectionError('redis://:hunter2@10.0.0.1:6379 is down')
+
+
+class TestReady:
+    def test_it_is_ready_when_every_store_answers(self):
+        store = WithACheck(True)
+
+        status, body, _ = call(ContractApp(Taller, {'Pieza': store}, anonymous=True),
+                               'GET', '/_ready')
+
+        assert (status, body['status'], store.asked) == (200, 'ready', 1)
+
+    @pytest.mark.parametrize('answer', [False, ConnectionError('postgres://u:pw@db/x')])
+    def test_a_store_that_fails_or_says_no_makes_it_503_and_names_the_store(self, answer):
+        application = ContractApp(Taller, {'Pieza': WithACheck(answer)}, anonymous=True)
+
+        status, body, _ = call(application, 'GET', '/_ready')
+
+        assert status == 503
+        assert body['failing'] == ['Pieza store']
+        # The error is logged by its class, never answered: its text can hold
+        # the address, and the password, it failed to reach.
+        assert 'pw' not in json.dumps(body)
+
+    def test_a_store_without_a_check_is_not_asked_and_liveness_asks_nothing(self):
+        store = WithACheck(False)
+        application = app()           # a MemoryStore, which has no ready()
+
+        assert call(application, 'GET', '/_ready')[0] == 200
+        assert call(ContractApp(Taller, {'Pieza': store}, anonymous=True),
+                    'GET', '/_health')[0] == 200
+        assert store.asked == 0
+
+    def test_a_shared_store_the_settings_name_is_checked_too(self):
+        with override_settings(
+                REMOTE_MODEL_SIGNATURE_NONCE_STORE='tests.core.test_serving.ADownNonceStore'):
+            status, body, _ = call(app(), 'GET', '/_ready')
+
+        assert (status, body['failing']) == (503, ['nonce store'])
+        assert 'hunter2' not in json.dumps(body)
+
+    def test_it_needs_no_authentication(self):
+        # An orchestrator's probe cannot sign.
+        application = app(anonymous=False, authenticate=signed(keys={'k': 's' * 32}))
+
+        assert call(application, 'GET', '/_ready')[0] == 200
+        assert call(application, 'GET', '/v1/piezas/')[0] == 401
+
+    def test_an_async_check_is_awaited_on_the_loop(self):
+        import asyncio
+
+        class Awaited(WithACheck):
+            async def ready(self):
+                await asyncio.sleep(0)
+                return False
+
+        application = ContractApp(Taller, {'Pieza': Awaited(None)}, anonymous=True)
+        answer = asyncio.run(application.aready())
+
+        assert (answer.status, answer.data['failing']) == (503, ['Pieza store'])

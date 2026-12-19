@@ -125,6 +125,10 @@ class RemoteSettings:
     #: undo that failed but not a process that died; name
     #: ``remote_framework.redis.RedisUndoJournal`` to survive both.
     REMOTE_MODEL_UNDO_JOURNAL: str | None = None
+    #: The largest request body an HTTP door reads, in bytes (ADR-048). A
+    #: bigger one is answered 413 before the rest is read: unbounded, one
+    #: request could fill the memory of the process. None reads any size.
+    REMOTE_MODEL_MAX_BODY_SIZE: int | None = 1048576
     #: Seconds a recorded undo waits before ``remote reconcile`` runs it: a
     #: younger one may belong to a write still running in another process.
     REMOTE_MODEL_UNDO_AFTER: float = 300.0

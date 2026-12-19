@@ -273,6 +273,12 @@ class SQLAlchemyStore(_OnATable, Store):
         self._on(resource, table)
         self.engine = engine
 
+    def ready(self) -> bool:
+        """Whether the database answers, and has the table: ``GET /_ready`` (ADR-048)."""
+        with self.engine.connect() as connection:
+            connection.execute(sa.select(sa.literal(1)).select_from(self.table).limit(1))
+        return True
+
     def list(self, query: Query, limit: int,
              offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
         count_of, rows_of = self._counted(query)
@@ -391,6 +397,13 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
                 f'{type(engine).__name__}.{hint}')
         self._on(resource, table)
         self.engine = engine
+
+    async def ready(self) -> bool:
+        """As :meth:`SQLAlchemyStore.ready`, awaited (ADR-048)."""
+        async with self.engine.connect() as connection:
+            await connection.execute(
+                sa.select(sa.literal(1)).select_from(self.table).limit(1))
+        return True
 
     async def list(self, query: Query, limit: int,  # type: ignore[override]  # the async form
                    offset: int) -> tuple[builtins.list[dict[str, Any]], int]:

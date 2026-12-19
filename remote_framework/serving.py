@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 from urllib.parse import parse_qsl, urlencode
 
 from . import inbound
-from .binding.rest import HEALTH_PATH, QueryRefused, parse_list
+from .binding.rest import HEALTH_PATH, READY_PATH, QueryRefused, parse_list
 from .config import SETTINGS
 from .context import calling_as
 from .contract import ServiceSpec, contract_of
@@ -156,7 +156,8 @@ class Response:
 
 _REASONS = {200: 'OK', 201: 'Created', 204: 'No Content', 400: 'Bad Request',
             401: 'Unauthorized', 404: 'Not Found', 405: 'Method Not Allowed',
-            415: 'Unsupported Media Type', 500: 'Internal Server Error'}
+            413: 'Content Too Large', 415: 'Unsupported Media Type',
+            500: 'Internal Server Error', 503: 'Service Unavailable'}
 
 
 def reason(status: int) -> str:
@@ -245,6 +246,7 @@ class ContractApp:
 
         self.spec = spec
         self.authenticate = authenticate
+        self._ready_checks: list[tuple[str, Callable[[], Any]]] | None = None
         #: Resource name -> its handler: what another door (gRPC) serves through.
         self.handlers: dict[str, ResourceHandler] = {}
         self._collections: dict[str, ResourceHandler] = {}
@@ -332,11 +334,44 @@ class ContractApp:
         """What ``GET <mount>/_health`` answers: the service is up, and which it is."""
         return {'status': 'ok', 'service': self.spec.name, 'version': self.spec.version}
 
+    # --- readiness (ADR-048) ---
+
+    def ready_checks(self) -> list[tuple[str, Callable[[], Any]]]:
+        """``(name, check)`` for each store this service keeps its state in.
+
+        Its own stores, the idempotency store, and the shared nonce store and
+        undo journal its settings name -- each one that has a ``ready()``
+        method. Never another service: that one's failure would take this
+        one, and every service that calls it, out of their load balancers.
+        """
+        if self._ready_checks is None:
+            checks = ReadyChecks()
+            for name, handler in self.handlers.items():
+                checks.add(f'{name} store', handler.store)
+            for handler in self.handlers.values():
+                checks.add('idempotency store', handler.idempotency)
+            checks.add_shared()
+            self._ready_checks = checks.found
+        return self._ready_checks
+
+    def _ready(self) -> Operation[Response]:
+        return (yield from readiness(self.spec, self.ready_checks()))
+
+    def ready(self) -> Response:
+        """``GET <mount>/_ready``'s answer, in this thread (for a door without a loop)."""
+        return run_blocking(self._ready())
+
+    async def aready(self, run_sync: RunSync | None = None) -> Response:
+        """``GET <mount>/_ready``'s answer, on the running loop: async checks awaited."""
+        return await run_async(self._ready(), run_sync)
+
     def _handle(self, request: Request) -> Operation[Response]:
         # Before authentication: an orchestrator's liveness probe cannot sign,
         # and the answer says nothing the OpenAPI document does not.
         if request.path == HEALTH_PATH and request.method in ('GET', 'HEAD'):
             return Response(200, self.health())
+        if request.path == READY_PATH and request.method in ('GET', 'HEAD'):
+            return (yield from self._ready())
         if self.authenticate is None and request.identity is None:
             # Anonymous, as far as this door is concerned, but a signature
             # middleware in front may have said who it is.
@@ -508,6 +543,90 @@ class ContractApp:
 #: caller's breaker does not count it against a service that is up (P-19).
 DEPENDENCY_HEADER = 'X-Remote-Dependency'
 DEPENDENCY_FAILED = 'failed'
+
+
+# --- readiness (ADR-048) -------------------------------------------------------------
+
+class ReadyChecks:
+    """The ``ready()`` checks of a service's stores, each store once."""
+
+    def __init__(self) -> None:
+        self.found: list[tuple[str, Callable[[], Any]]] = []
+        self._seen: set[int] = set()
+
+    def add(self, name: str, target: Any) -> None:
+        """``target.ready`` under ``name``, if it has one and was not added."""
+        check = getattr(target, 'ready', None)
+        if target is None or id(target) in self._seen or not callable(check):
+            return
+        self._seen.add(id(target))
+        self.found.append((name, check))
+
+    def add_shared(self) -> None:
+        """The nonce store and the undo journal the settings name, when they do."""
+        from .config import instance_from_setting
+        self.add('nonce store', instance_from_setting('REMOTE_MODEL_SIGNATURE_NONCE_STORE'))
+        if SETTINGS.get_value('REMOTE_MODEL_UNDO_JOURNAL', None):
+            from .saga import journal
+            self.add('undo journal', journal())
+
+
+def readiness(spec: ServiceSpec,
+              checks: Iterable[tuple[str, Callable[[], Any]]]) -> Operation[Response]:
+    """What ``GET <mount>/_ready`` answers: 200, or 503 naming what failed.
+
+    A check fails by raising or by answering ``False``. The answer names the
+    store, never the error: a connection error can repeat the URL, and the
+    password in it, that it failed to reach. The class of the error is logged.
+    """
+    failing: list[str] = []
+    for name, check in checks:
+        try:
+            answer = yield Call(check)
+        except Exception as error:
+            logger.warning('Not ready: %s failed its check (%s)', name, type(error).__name__)
+            failing.append(name)
+            continue
+        if answer is False:
+            logger.warning('Not ready: %s answered that it is not', name)
+            failing.append(name)
+    data: dict[str, Any] = {'status': 'not ready' if failing else 'ready',
+                            'service': spec.name, 'version': spec.version}
+    if failing:
+        data['failing'] = failing
+    return Response(503 if failing else 200, data)
+
+
+# --- the size of a body (ADR-048) ---------------------------------------------------
+
+def max_body_size() -> int | None:
+    """``REMOTE_MODEL_MAX_BODY_SIZE``: the largest body a door reads, or ``None``."""
+    limit = SETTINGS.get_value('REMOTE_MODEL_MAX_BODY_SIZE', 1048576)
+    if limit is None or limit == '':
+        return None
+    limit = int(limit)
+    return limit if limit > 0 else None
+
+
+def declared_too_large(length: Any, limit: int | None) -> bool:
+    """Whether a ``Content-Length`` already says the body is over ``limit``.
+
+    Asked before reading anything, so a door answers 413 without taking the
+    body in. A length that is not a number is left to the read itself.
+    """
+    if limit is None or length in (None, ''):
+        return False
+    try:
+        return int(length) > limit
+    except (TypeError, ValueError):
+        return False
+
+
+def too_large(limit: int) -> Response:
+    """The answer to a body over ``limit`` bytes: 413, with the limit named."""
+    return Response(413, {'detail': f'The request body is larger than {limit} bytes, the '
+                                    f'most this service reads.'},
+                    headers=[('Connection', 'close')])
 
 
 def refusal(error: HandlerError) -> Response:

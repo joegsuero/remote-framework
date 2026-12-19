@@ -34,12 +34,18 @@ if TYPE_CHECKING:
 
 __all__ = ['EXCLUDE_PREFIX', 'MatchesNothing', 'collection_url', 'item_url',
            'list_params', 'page', 'Condition', 'Query', 'QueryRefused',
-           'parse_list', 'parse_value']
+           'parse_list', 'parse_value', 'HEALTH_PATH', 'READY_PATH']
 
 #: Where every door answers a liveness probe, under its mount point and outside
 #: any version (``GET /api/_health``), and where ``ping()`` asks. Not
 #: authenticated: an orchestrator's probe cannot sign.
 HEALTH_PATH = '/_health'
+
+#: Where every HTTP door answers a readiness probe (ADR-048): 200 when the
+#: service's own stores and the shared stores it uses answer, 503 otherwise.
+#: Never another service: one service down would take every caller of it out
+#: of its load balancer too. Not authenticated, as the liveness route.
+READY_PATH = '/_ready'
 
 
 def collection_url(base_url: str, endpoint: str) -> str:
