@@ -24,12 +24,12 @@ class Catalog:
         # Only the orders service may move stock: a key held by anyone else
         # is refused with a 403 before the implementation runs.
         @action(callers=['orders'])
-        def reserve(self, quantity: Annotated[int, Field(gt=0)]) -> 'Product': ...  # noqa: F821
+        def reserve(self, quantity: Annotated[int, Field(gt=0)]) -> 'Catalog.Product': ...
 
         @action(callers=['orders'])
-        def release(self, quantity: Annotated[int, Field(gt=0)]) -> 'Product': ...  # noqa: F821
+        def release(self, quantity: Annotated[int, Field(gt=0)]) -> 'Catalog.Product': ...
 
         # Retiring asks the orders service whether anything is still placed:
         # the call that goes from Django to FastAPI.
         @action()
-        def retire(self) -> 'Product': ...  # noqa: F821
+        def retire(self) -> 'Catalog.Product': ...

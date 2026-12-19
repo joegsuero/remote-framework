@@ -690,6 +690,15 @@ what they are.
 
 ### Added
 
+- **Contracts that mypy and pyright read as written** (ADR-052). `Field` is
+  typed as a function answering the annotation's type, as
+  `dataclasses.field()` is, and `Resource` and `Message` carry
+  `dataclass_transform`, so `precio: Decimal = Field(ge=0)` is a `Decimal`
+  and a record or a message built with a wrong type, an unknown field or a
+  missing one is a type error. An action may return its resource as
+  `'Catalogo.Producto'` or `typing.Self`, which a type checker resolves. At
+  runtime the class is `FieldOptions` and `Field` its alias; nothing else
+  changes.
 - **Users' bearer tokens verified at the edge** (ADR-051).
   `remote_framework.bearer.bearer(issuer=, audience=, jwks_url=)` is an
   `authenticate` for any door, and `remote_framework.fastapi.bearer` and

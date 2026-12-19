@@ -23,4 +23,4 @@ class Orders:
                                                        filterable=True)
 
         @action()
-        def cancel(self) -> 'Order': ...  # noqa: F821
+        def cancel(self) -> 'Orders.Order': ...

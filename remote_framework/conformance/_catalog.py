@@ -8,11 +8,10 @@ and one on the collection (ADR-043), bounds (ADR-027) and a page smaller than th
 It is fixed on purpose. A suite whose contract the implementation under test
 chooses certifies only what that implementation chose to show.
 """
-# A contract declaration, which mypy reads as plain classes: `sku: str =
-# Field(...)` is a str assigned a Field, an action's `...` body returns
-# nothing, and `-> Producto` names the resource being declared. All three are
-# what the contract machinery reads, not what runs (ADR-036).
-# mypy: disable-error-code="assignment, name-defined, empty-body"
+# An action is declared, not run: its body is `...`, which mypy calls a
+# missing return. Everything else here is what mypy reads as written
+# (ADR-052).
+# mypy: disable-error-code="empty-body"
 #
 # No `from __future__ import annotations`, as in config.py and fastapi.py:
 # the contract reads these annotations at import time.
@@ -58,7 +57,7 @@ class Catalogo:
         envio: Direccion | None = Field(default=None)
 
         @action(idempotent=True)
-        def cerrar(self, motivo: str) -> 'Producto': ...  # noqa: F821 -- read by name
+        def cerrar(self, motivo: str) -> 'Catalogo.Producto': ...
 
         @action()
         def destino(self) -> Direccion: ...

@@ -35,7 +35,7 @@ class Catalog:
         notes: Optional[str] = Field(default=None)
 
         @action()
-        def retire(self, reason: str) -> "Product": ...
+        def retire(self, reason: str) -> "Catalog.Product": ...
 ```
 
 What this says, and every side enforces:

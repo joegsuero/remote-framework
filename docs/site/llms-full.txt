@@ -221,7 +221,7 @@ class Catalog:
         notes: Optional[str] = Field(default=None)
 
         @action()
-        def retire(self, reason: str) -> "Product": ...
+        def retire(self, reason: str) -> "Catalog.Product": ...
 ```
 
 What this says, and every side enforces:
@@ -430,7 +430,7 @@ class Orders:
                                           filterable=["gte", "lt"])
 
         @action(idempotent=True)
-        def cancel(self, reason: Annotated[str, Field(max_length=200)] = "") -> "Order": ...
+        def cancel(self, reason: Annotated[str, Field(max_length=200)] = "") -> "Orders.Order": ...
 
         @action()
         def quote(self) -> Quote: ...
@@ -535,7 +535,9 @@ ellipsis body: the contract declares, the server implements.
 - Parameters are annotated like fields. Constraints go in
   `Annotated[int, Field(ge=1)]`; a default makes a parameter optional.
 - The return annotation says what the action answers: the resource
-  (`-> "Order"`), a `Message` (`-> Quote`), or nothing (`-> None`).
+  (`-> "Orders.Order"`, its service's name in front so a type checker can
+  find it; `-> "Order"` and `typing.Self` work too), a `Message`
+  (`-> Quote`), or nothing (`-> None`).
 - `@action(idempotent=True)` makes the client send an `Idempotency-Key`, so
   a retry after a timeout runs the action once.
 
@@ -558,6 +560,34 @@ method on that path is the item's, with the action's name as its key: only
 `POST` runs it. Moving an action between the record and the collection is a
 breaking change for `contract diff`, because a client still calls it where
 it was.
+
+## Type checking
+
+mypy and pyright read a contract as it is written: `price: Decimal =
+Field(ge=0)` is a `Decimal`, and a record or a message is built by name with
+the types its annotations give,
+
+```python
+line = Line(product=3, quantity=2)
+total: Decimal = quote.total             # quote: Quote, as an action answered it
+Line(product=3, quantity="two")          # error: "quantity" is an int
+```
+
+so the records the generated client answers are checked like any other class
+of yours. One thing to tell mypy: an action is declared, never run, so its
+`...` body is not a missing return. In the contract's module,
+
+```python
+# mypy: disable-error-code="empty-body"
+```
+
+or for every contract module at once, in `pyproject.toml`:
+
+```toml
+[[tool.mypy.overrides]]
+module = "shop_contracts.*"
+disable_error_code = ["empty-body"]
+```
 
 ## Who may call
 
@@ -583,10 +613,10 @@ class Shipping:
         address: str = Field(max_length=200)
 
         @action(callers=["orders"])           # its own list wins over the resource's
-        def cancel(self) -> "Shipment": ...
+        def cancel(self) -> "Shipping.Shipment": ...
 
         @action()                             # "actions": backoffice only
-        def reroute(self, address: str) -> "Shipment": ...
+        def reroute(self, address: str) -> "Shipping.Shipment": ...
 
 
 shipment = contract_of(Shipping).resource("Shipment")
@@ -912,7 +942,7 @@ class Warehouse:
         quantity: int = Field(ge=0)
 
         @action()
-        def reserve(self, quantity: int) -> "Stock": ...
+        def reserve(self, quantity: int) -> "Warehouse.Stock": ...
 
 
 async def reserve(record, quantity):
@@ -1751,7 +1781,7 @@ class Inventory:
         reserved: int = Field(read_only=True, initial=0)
 
         @action(idempotent=True)
-        def reserve(self, quantity: int) -> "Stock": ...
+        def reserve(self, quantity: int) -> "Inventory.Stock": ...
 
 
 def reserve(record, quantity):

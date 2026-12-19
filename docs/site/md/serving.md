@@ -280,7 +280,7 @@ class Warehouse:
         quantity: int = Field(ge=0)
 
         @action()
-        def reserve(self, quantity: int) -> "Stock": ...
+        def reserve(self, quantity: int) -> "Warehouse.Stock": ...
 
 
 async def reserve(record, quantity):

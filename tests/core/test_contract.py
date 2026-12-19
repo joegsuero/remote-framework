@@ -1205,6 +1205,34 @@ class TestActions:
             ('motivo', True), ('urgente', False)]
         assert (avisar.returns, avisar.params) == ('nothing', ())
 
+    def test_the_resource_can_be_named_as_a_type_checker_resolves_it(self):
+        # Inside its service, the bare name is not one mypy can find; the
+        # service's name in front of it, or Self, is (ADR-052).
+        @service(name='ventas', version='v1')
+        class Ventas:
+            class Pedido(Resource, operations=['get']):
+                id: int = Field(pk=True)
+
+                @action()
+                def cerrar(self) -> 'Ventas.Pedido': ...
+
+                @action()
+                def abrir(self) -> 'Self': ...  # noqa: F821 -- read by name
+
+        assert [a.returns for a in contract_of(Ventas.Pedido).actions] == ['record', 'record']
+
+    @pytest.mark.skipif(sys.version_info < (3, 11), reason='typing.Self is 3.11')
+    def test_typing_self_is_the_resource(self):
+        from typing import Self
+
+        class Pedido(Resource, operations=['get']):
+            id: int = Field(pk=True)
+
+            @action()
+            def cerrar(self) -> Self: ...
+
+        assert contract_of(Pedido).action('cerrar').returns == 'record'
+
     @pytest.mark.parametrize('method, expected', [
         ('def x(self, motivo) -> None: ...', 'motivo has no annotation'),
         ('def x(self, *motivos: str) -> None: ...', 'have no wire form'),
