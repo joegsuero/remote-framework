@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, cast
@@ -292,5 +293,37 @@ class RemoteSignatureMiddleware:
             return self.app(environ, start_response)
 
 
-__all__ = ['RemoteContextMiddleware', 'RemoteDeadlineMiddleware', 'RemoteSignatureMiddleware',
+class RemoteErrorMiddleware:
+    """Answer another service's error that escapes the app's own views (ADR-050).
+
+    The WSGI form of :class:`remote_framework.asgi.RemoteErrorMiddleware`,
+    by the same rules (``inbound.remote_error_answer``). An error raised while
+    the response is being streamed, after its status was sent, is the
+    server's: it cannot be answered any more.
+    """
+
+    def __init__(self, app: WSGIApplication) -> None:
+        self.app = app
+
+    def __call__(self, environ: WSGIEnvironment,
+                 start_response: StartResponse) -> Iterable[bytes]:
+        from .inbound import remote_error_answer
+        try:
+            return self.app(environ, start_response)
+        except Exception as error:
+            answer = remote_error_answer(error)
+            if answer is None:
+                raise
+            status, data, headers = answer
+            answered(status)
+            payload = json.dumps(data).encode('utf-8')
+            start_response(f'{status} {HTTPStatus(status).phrase}',
+                           [('Content-Type', 'application/json'),
+                            ('Content-Length', str(len(payload))), *headers],
+                           sys.exc_info())
+            return [payload]
+
+
+__all__ = ['RemoteContextMiddleware', 'RemoteDeadlineMiddleware', 'RemoteErrorMiddleware',
+           'RemoteSignatureMiddleware',
            'headers_of', 'wsgi_app']

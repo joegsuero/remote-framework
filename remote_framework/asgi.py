@@ -394,5 +394,43 @@ class RemoteSignatureMiddleware(_HTTPMiddleware):
             await self.app({**scope, 'state': state}, replay, send)
 
 
-__all__ = ['RemoteContextMiddleware', 'RemoteDeadlineMiddleware', 'RemoteSignatureMiddleware',
+class RemoteErrorMiddleware(_HTTPMiddleware):
+    """Answer another service's error that escapes the app's own routes (ADR-050).
+
+    A route that calls another service with the generated client and lets its
+    error out gets a 500 from the server. Behind this middleware it is
+    answered by whose fault it is, by the rules FastAPI's and Flask's
+    ``install_error_handlers`` answer with: the other service's 400 or 422 is
+    the same, with its errors by field, its 404 a 404, its 409 a 409; down,
+    out of time or cut by the breaker, a 503 or 504 with
+    ``X-Remote-Dependency: failed``; anything else a 502. What the other
+    service said goes to the log, not to the caller.
+
+    Any other error is left to the server, as is one raised after the
+    response started: the status is on the wire by then.
+    """
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        from .inbound import remote_error_answer
+        started = False
+
+        async def tracking(message: Message) -> None:
+            nonlocal started
+            if message['type'] == 'http.response.start':
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, receive, tracking)
+        except Exception as error:
+            answer = None if started else remote_error_answer(error)
+            if answer is None:
+                raise
+            status, data, headers = answer
+            answered(status)
+            await _answer(send, status, data, headers)
+
+
+__all__ = ['RemoteContextMiddleware', 'RemoteDeadlineMiddleware', 'RemoteErrorMiddleware',
+           'RemoteSignatureMiddleware',
            'asgi_app', 'headers_of']

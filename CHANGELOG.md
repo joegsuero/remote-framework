@@ -690,6 +690,12 @@ what they are.
 
 ### Added
 
+- **Another service's errors answered in Django and in any ASGI or WSGI app**
+  (ADR-050). `RemoteErrorMiddleware` in `remote_framework.middleware`,
+  `remote_framework.asgi` and `remote_framework.wsgi` answers an error of the
+  generated client that escapes a view by whose fault it is, as FastAPI's and
+  Flask's `install_error_handlers` already did: 400 or 422 by field, 404, 409,
+  503 or 504 with `X-Remote-Dependency: failed`, or 502.
 - **Log lines that say which request wrote them** (ADR-049).
   `logging.ContextFilter` adds `correlation_id`, `trace_id`, `span_id`
   (OpenTelemetry's when it is configured), `caller` and `user_id` to every

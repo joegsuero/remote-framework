@@ -287,3 +287,41 @@ class TestTheBodyHasALimit:
 
         assert read_body({'wsgi.input': io.BytesIO(b'x' * 10),
                           'wsgi.input_terminated': True}) == b'x' * 10
+
+
+# --- another service's errors on the app's own views (ADR-050) ----------------------
+
+class TestRemoteErrorMiddleware:
+    @pytest.mark.parametrize('raised, status', [
+        (lambda e: e.RemoteValidationError('no', 400, {'cantidad': ['solo 2']}), 400),
+        (lambda e: e.RemoteNotFound('gone', 404), 404),
+        (lambda e: e.RemoteUnavailable('down', 503), 503),
+        (lambda e: e.RemoteTimeout('slow'), 504),
+        (lambda e: e.RemoteAuthenticationError('bad key', 401), 502),
+    ])
+    def test_it_is_answered_by_whose_fault_it_is(self, raised, status):
+        from remote_framework import exceptions
+        from remote_framework.wsgi import RemoteErrorMiddleware
+        started = []
+
+        def app(environ, start_response):
+            raise raised(exceptions)
+
+        def start_response(status_line, headers, exc_info=None):
+            started.append((status_line, dict(headers)))
+
+        body = b''.join(RemoteErrorMiddleware(app)({}, start_response))
+
+        assert started[0][0].startswith(str(status))
+        assert (started[0][1].get('X-Remote-Dependency') == 'failed') == (status >= 500)
+        if status == 400:
+            assert json.loads(body) == {'detail': {'cantidad': ['solo 2']}}
+
+    def test_any_other_error_is_the_servers(self):
+        from remote_framework.wsgi import RemoteErrorMiddleware
+
+        def app(environ, start_response):
+            raise RuntimeError('a bug of this service')
+
+        with pytest.raises(RuntimeError):
+            RemoteErrorMiddleware(app)({}, lambda *args: None)

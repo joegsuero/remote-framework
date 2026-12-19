@@ -336,3 +336,64 @@ class TestTheBodyHasALimit:
         settings.REMOTE_MODEL_MAX_BODY_SIZE = None
         receive, _ = self.chunks(b'x' * 4000, b'x' * 4000)
         assert asyncio.run(read_body(receive, H([]))) == b'x' * 8000
+
+
+# --- another service's errors on the app's own routes (ADR-050) ---------------------
+
+ESCAPED = [
+    (lambda e: e.RemoteValidationError('no', 400, {'cantidad': ['solo 2']}), 400),
+    (lambda e: e.RemoteNotFound('gone', 404), 404),
+    (lambda e: e.RemoteConflict('taken', 409), 409),
+    (lambda e: e.RemoteUnavailable('down', 503), 503),
+    (lambda e: e.RemoteConnectionError('refused'), 503),
+    (lambda e: e.RemoteTimeout('slow'), 504),
+    (lambda e: e.RemoteAuthenticationError('bad key', 401), 502),
+]
+
+
+class TestRemoteErrorMiddleware:
+    def serve(self, app):
+        from remote_framework.asgi import RemoteErrorMiddleware
+        sent = []
+
+        async def receive():
+            return {'type': 'http.request', 'body': b'', 'more_body': False}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {'type': 'http', 'method': 'GET', 'path': '/escaparate', 'headers': [],
+                 'query_string': b''}
+        asyncio.run(RemoteErrorMiddleware(app)(scope, receive, send))
+        start = next(m for m in sent if m['type'] == 'http.response.start')
+        body = b''.join(m.get('body', b'') for m in sent if m['type'] == 'http.response.body')
+        return start['status'], dict(start['headers']), json.loads(body)
+
+    @pytest.mark.parametrize('raised, status', ESCAPED)
+    def test_it_is_answered_by_whose_fault_it_is(self, raised, status):
+        from remote_framework import exceptions
+
+        async def app(scope, receive, send):
+            raise raised(exceptions)
+
+        answer_status, headers, body = self.serve(app)
+
+        assert answer_status == status
+        if status == 400:
+            assert body == {'detail': {'cantidad': ['solo 2']}}
+        assert (headers.get(b'x-remote-dependency') == b'failed') == (status >= 500)
+
+    def test_any_other_error_and_one_after_the_response_started_are_the_servers(self):
+        from remote_framework import exceptions
+
+        async def broken(scope, receive, send):
+            raise RuntimeError('a bug of this service')
+
+        async def late(scope, receive, send):
+            await send({'type': 'http.response.start', 'status': 200, 'headers': []})
+            raise exceptions.RemoteTimeout('slow')
+
+        with pytest.raises(RuntimeError):
+            self.serve(broken)
+        with pytest.raises(exceptions.RemoteTimeout):
+            self.serve(late)
