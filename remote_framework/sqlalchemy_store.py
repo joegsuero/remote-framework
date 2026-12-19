@@ -48,7 +48,7 @@ import builtins
 import datetime
 import decimal
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 try:
@@ -482,6 +482,81 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
         return errors
 
 
+def table_for(resource: Any, metadata: sa.MetaData, name: str | None = None, *,
+              types: Mapping[str, Any] | None = None,
+              unique: Iterable[str] = (), index: bool = True) -> sa.Table:
+    """The table a contract's resource is served from, declared from the contract (ADR-053).
+
+    ::
+
+        metadata = sa.MetaData()
+        productos = table_for(Catalogo.Producto, metadata)
+        metadata.create_all(engine)       # or Alembic, from the same metadata
+
+    One column per field, of the type the store checks for: text with the
+    field's ``max_length`` (unbounded without one), ``Numeric`` for a decimal,
+    a time-zone-aware ``DateTime``, ``Uuid``, and ``JSON`` for a list or a
+    message. NULL only where the contract allows it. The key is the primary
+    key; an integer one the server assigns autoincrements, and a UUID one
+    gets ``uuid4``.
+
+    What the contract does not say is said here: ``types`` sets a column's
+    type (``{'total': sa.Numeric(12, 2)}``: a decimal's digits, which MySQL
+    needs and the contract does not state); ``unique`` names the columns that
+    take one value each; ``index`` indexes every field a client may filter or
+    order by. The name defaults to the resource's, in lower case, plural, as
+    its URL. The table is checked as any table given to a store is, so a type
+    in ``types`` that cannot hold the field fails here.
+    """
+    if not isinstance(resource, ResourceSpec):
+        resource = contract_of(resource)
+    types = dict(types or {})
+    unique = set(unique)
+    unknown = sorted((set(types) | unique) - {spec.name for spec in resource.fields})
+    if unknown:
+        raise ConfigurationError(f'{resource.name} has no field {", ".join(unknown)}')
+    columns = []
+    for spec in resource.fields:
+        options: dict[str, Any] = {'nullable': spec.nullable and not spec.pk}
+        if spec.pk:
+            options['primary_key'] = True
+            server_assigns = spec.read_only is not False
+            if spec.type is int:
+                options['autoincrement'] = server_assigns
+            elif spec.type is uuid.UUID and server_assigns:
+                options['default'] = uuid.uuid4
+        elif spec.name in unique:
+            options['unique'] = True
+        elif index and not spec.stored_as_json and (spec.lookups or spec.orderable):
+            options['index'] = True
+        columns.append(sa.Column(spec.name, types.get(spec.name) or _column_type(spec),
+                                 **options))
+    table = sa.Table(name or _table_name(resource), metadata, *columns)
+    problems = _problems(resource, table)
+    if problems:
+        metadata.remove(table)
+        raise ConfigurationError(f'{resource.name}: ' + '; '.join(problems))
+    return table
+
+
+def _column_type(spec: Any) -> Any:
+    if spec.stored_as_json:
+        return sa.JSON()
+    if spec.type is str:
+        longest = spec.max_length or max((len(str(c)) for c in spec.choices), default=0)
+        return sa.String(longest) if longest else sa.Text()
+    if spec.type is datetime.datetime:
+        # Aware, so the offset the wire form needs is the database's to keep.
+        return sa.DateTime(timezone=True)
+    return {bool: sa.Boolean, int: sa.Integer, float: sa.Float, decimal.Decimal: sa.Numeric,
+            datetime.date: sa.Date, uuid.UUID: sa.Uuid}[spec.type]()
+
+
+def _table_name(resource: ResourceSpec) -> str:
+    # What the URL already calls the collection (openapi.collection_path).
+    return f'{resource.name.lower()}s'
+
+
 def _problems(resource: ResourceSpec, table: sa.Table) -> list[str]:
     """What the table could not honour of the contract, as sentences."""
     problems: list[str] = []
@@ -524,4 +599,4 @@ def _problems(resource: ResourceSpec, table: sa.Table) -> list[str]:
     return problems
 
 
-__all__ = ['AsyncSQLAlchemyStore', 'InvalidInput', 'SQLAlchemyStore']
+__all__ = ['AsyncSQLAlchemyStore', 'InvalidInput', 'SQLAlchemyStore', 'table_for']

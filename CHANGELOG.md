@@ -690,6 +690,13 @@ what they are.
 
 ### Added
 
+- **The SQLAlchemy table, declared from the contract** (ADR-053).
+  `table_for(Catalogo.Producto, metadata)` returns the table
+  `SQLAlchemyStore` checks for: a column per field of the type it needs, NULL
+  only where the contract allows it, the key as primary key (autoincrement or
+  `uuid4` when the server assigns it), and an index on every field a client
+  may filter or order by. `types=`, `unique=` and `name=` say what the
+  contract does not. Then `metadata.create_all(engine)`, or Alembic.
 - **Contracts that mypy and pyright read as written** (ADR-052). `Field` is
   typed as a function answering the annotation's type, as
   `dataclasses.field()` is, and `Resource` and `Message` carry

@@ -51,8 +51,12 @@ MOUNT = urlsplit(django_settings.REMOTE_MODEL_BASE_URL).path.rsplit('/v1', 1)[0]
 
 # --- the stores -----------------------------------------------------------------
 
-def sqlalchemy_store(seed=None, url='sqlite://'):
-    """The rows in a SQLAlchemy table, on its own SQLite database."""
+def sqlalchemy_store(seed=None, url='sqlite://', from_the_contract=False):
+    """The rows in a SQLAlchemy table, on its own SQLite database.
+
+    ``from_the_contract`` declares the table with ``table_for`` (ADR-053)
+    rather than by hand.
+    """
     import sqlalchemy as sa
     from sqlalchemy.pool import StaticPool
 
@@ -68,7 +72,12 @@ def sqlalchemy_store(seed=None, url='sqlite://'):
         # only on a file.
         engine = sa.create_engine(url, connect_args={'check_same_thread': False,
                                                      'timeout': 30})
-    metadata, table = productos_table()
+    if from_the_contract:
+        from remote_framework.sqlalchemy_store import table_for
+        metadata = sa.MetaData()
+        table = table_for(Catalogo.Producto, metadata, unique=['sku'])
+    else:
+        metadata, table = productos_table()
     metadata.create_all(engine)
     store = SQLAlchemyStore(Catalogo.Producto, table, engine)
     for row in (rows() if seed is None else seed):
@@ -196,6 +205,22 @@ class TestSQLAlchemyStore(StoreConformance):
 
     def make_concurrent_store(self, resource, rows):
         return sqlalchemy_store(rows, url=f'sqlite:///{self.tmp_path}/contention.sqlite3')
+
+
+class TestSQLAlchemyStoreOnATableFromTheContract(StoreConformance):
+    """The whole suite on the table ``table_for`` declares (ADR-053): what it
+    builds is a table the store serves exactly as a hand-written one."""
+
+    @pytest.fixture(autouse=True)
+    def _file(self, tmp_path):
+        self.tmp_path = tmp_path
+
+    def make_store(self, resource, rows):
+        return sqlalchemy_store(rows, from_the_contract=True)
+
+    def make_concurrent_store(self, resource, rows):
+        return sqlalchemy_store(rows, url=f'sqlite:///{self.tmp_path}/contention.sqlite3',
+                                from_the_contract=True)
 
 
 # --- the doors, over memory --------------------------------------------------------

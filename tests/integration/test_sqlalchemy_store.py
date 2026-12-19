@@ -19,7 +19,11 @@ from remote_framework import Field, Resource, contract_of  # noqa: E402
 from remote_framework.binding.rest import parse_list  # noqa: E402
 from remote_framework.exceptions import ConfigurationError  # noqa: E402
 from remote_framework.handler import InvalidInput, ResourceHandler, with_the_write  # noqa: E402
-from remote_framework.sqlalchemy_store import AsyncSQLAlchemyStore, SQLAlchemyStore  # noqa: E402
+from remote_framework.sqlalchemy_store import (  # noqa: E402
+    AsyncSQLAlchemyStore,
+    SQLAlchemyStore,
+    table_for,
+)
 
 
 class Nota(Resource, operations=['list', 'get', 'create', 'update']):
@@ -370,3 +374,92 @@ class TestReady:
                 await engine.dispose()
 
         assert asyncio.run(scenario()) is True
+
+
+class TestTheTableFromTheContract:
+    """``table_for`` (ADR-053): the table the store checks for, declared once."""
+
+    def test_has_a_column_of_the_type_each_field_needs(self):
+        notas = table_for(Nota, sa.MetaData())
+
+        assert notas.name == 'notas'
+        assert [c.name for c in notas.columns] == ['id', 'codigo', 'texto', 'cuando', 'importe']
+        assert isinstance(notas.c.codigo.type, sa.String) and notas.c.codigo.type.length == 20
+        assert isinstance(notas.c.cuando.type, sa.DateTime) and notas.c.cuando.type.timezone
+        assert isinstance(notas.c.importe.type, sa.Numeric)
+
+    def test_null_only_where_the_contract_allows_it(self):
+        notas = table_for(Nota, sa.MetaData())
+
+        assert [c.name for c in notas.columns if c.nullable] == ['importe']
+
+    def test_the_key_the_server_assigns_autoincrements(self):
+        notas = table_for(Nota, sa.MetaData())
+
+        assert notas.c.id.primary_key and notas.c.id.autoincrement is True
+
+    def test_a_uuid_key_the_server_assigns_gets_one(self):
+        import uuid
+
+        class Ficha(Resource, operations=['create']):
+            id: uuid.UUID = Field(pk=True)
+            nombre: str = Field(max_length=10)
+
+        fichas = table_for(Ficha, sa.MetaData())
+        engine = sa.create_engine('sqlite://')
+        fichas.metadata.create_all(engine)
+        created = SQLAlchemyStore(Ficha, fichas, engine).create({'nombre': 'a'})
+
+        assert isinstance(created['id'], uuid.UUID)
+
+    def test_what_a_client_filters_or_orders_by_is_indexed(self):
+        notas = table_for(Nota, sa.MetaData())
+
+        indexed = sorted(c.name for c in notas.columns if c.index)
+        assert indexed == ['codigo', 'cuando', 'importe', 'texto']
+        assert not any(c.index for c in table_for(Nota, sa.MetaData(), index=False).columns)
+
+    def test_unique_and_types_say_what_the_contract_does_not(self):
+        notas = table_for(Nota, sa.MetaData(), unique=['codigo'],
+                          types={'importe': sa.Numeric(12, 2)})
+
+        assert notas.c.codigo.unique and notas.c.importe.type.scale == 2
+
+    def test_a_type_that_cannot_hold_the_field_is_refused_here(self):
+        with pytest.raises(ConfigurationError, match='codigo'):
+            table_for(Nota, sa.MetaData(), types={'codigo': sa.Integer()})
+
+    def test_a_refused_table_is_not_left_in_the_metadata(self):
+        metadata = sa.MetaData()
+        with pytest.raises(ConfigurationError):
+            table_for(Nota, metadata, types={'codigo': sa.Integer()})
+
+        assert table_for(Nota, metadata).name == 'notas'
+
+    def test_a_field_it_does_not_have_is_refused(self):
+        with pytest.raises(ConfigurationError, match='color'):
+            table_for(Nota, sa.MetaData(), unique=['color'])
+
+    def test_text_with_no_length_is_unbounded_and_choices_bound_it(self):
+        from typing import Literal
+
+        class Aviso(Resource, operations=['list']):
+            id: int = Field(pk=True)
+            cuerpo: str
+            nivel: Literal['info', 'aviso', 'error']
+
+        avisos = table_for(Aviso, sa.MetaData())
+
+        assert isinstance(avisos.c.cuerpo.type, sa.Text)
+        assert avisos.c.nivel.type.length == len('error')
+
+    def test_a_store_serves_it(self, tmp_path):
+        engine = sa.create_engine('sqlite://')
+        metadata = sa.MetaData()
+        notas = table_for(Nota, metadata, unique=['codigo'])
+        metadata.create_all(engine)
+        handler = ResourceHandler(contract_of(Nota), SQLAlchemyStore(Nota, notas, engine))
+        handler.create({'codigo': 'a', 'texto': 'x', 'cuando': '2024-01-01T12:00:00+02:00',
+                        'importe': '1.50'})
+
+        assert codigos(handler, cuando__gte='2024-01-01T09:00:00Z') == ['a']
