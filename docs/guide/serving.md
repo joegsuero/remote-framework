@@ -552,6 +552,9 @@ A door does not start until it knows how to authenticate:
   `signed({"shop": secret})` explicitly. The key id that signed becomes the
   caller's identity, and scopes idempotency keys.
 - In FastAPI, `Depends(remote_framework.fastapi.signed())` does the same.
+- `authenticate=bearer(issuer=..., audience=..., jwks_url=...)`, from
+  `remote_framework.bearer`, verifies a bearer token from an identity
+  provider: where users call in, the gateway. See below.
 - `anonymous=True` serves without authentication. Only behind something that
   authenticates for you.
 
@@ -563,7 +566,7 @@ against ([Who may call](contracts.md#who-may-call)):
 
 | Door | The caller |
 |:--|:--|
-| `wsgi_app`, `asgi_app`, `grpc_server` | What `authenticate` returned, if it is a string: the key id, with `signed()` |
+| `wsgi_app`, `asgi_app`, `grpc_server` | What `authenticate` returned, if it is a string: the key id, with `signed()`; the token's subject, with `bearer()` |
 | `wsgi_app`, `asgi_app` behind `RemoteSignatureMiddleware` | The key id the middleware verified ([Your own routes](#your-own-routes-the-middlewares)) |
 | `contract_router` (FastAPI) | `request.state.remote_caller`, which `signed()` and the ASGI `RemoteSignatureMiddleware` set; a dependency of your own can set it too |
 | `serve()` (Django) | The key id `RemoteSignatureMiddleware` verified, else the pk of the user DRF authenticated |
@@ -574,6 +577,44 @@ from the peer certificate, a token's subject. Anything else (`True`) admits
 the request without naming a caller, and a resource with `callers=` refuses
 it. `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` makes a gateway's `X-User-Id` the
 request's user, never its caller.
+
+### Users' tokens, at the edge
+
+Between services, signatures. Where a user calls in -- the gateway a browser
+or an app reaches -- the request carries a token from your identity provider
+(Keycloak, Auth0, Cognito, Entra ID), and `bearer()` checks it:
+
+```python
+# pip install "remote-framework[jwt]"
+from remote_framework.bearer import bearer
+
+users = bearer(issuer="https://idp.example/realms/shop",
+               audience="shop-gateway",
+               jwks_url="https://idp.example/realms/shop/protocol/openid-connect/certs")
+
+app = asgi_app(Gateway, stores, authenticate=users)
+```
+
+In FastAPI, `Depends(remote_framework.fastapi.bearer(...))`; in Flask,
+`before_request(remote_framework.flask.bearer(...))`, with the same
+arguments. Each leaves the caller in `request.state.remote_caller` or
+`g.remote_caller`.
+
+| What it checks | How |
+|:--|:--|
+| The signature | With the provider's keys, fetched from `jwks_url` and cached for `cache_ttl` (300 s). A key id it does not have fetches them again, at most once per `min_refresh` (30 s) |
+| The algorithm | One of `algorithms` (RS256, ES256), whatever the token says. `none` is refused, and HS256 cannot be listed beside a key set |
+| `exp`, `iss`, `aud` | Required, not checked only when present, with `leeway` (30 s) for clock skew |
+| The caller | The token's `sub`, or the claim `subject=` names, as a `Principal`: a string with the token's `claims` |
+
+A missing or bad token is a 401 with `WWW-Authenticate: Bearer error=...`.
+A provider whose keys cannot be fetched, and none in hand, is a 503 marked
+`X-Remote-Dependency: failed`, not a 401 that tells a good client to throw
+its token away; keys already fetched keep working while it is down.
+
+`secret=` in place of `jwks_url=` checks HS256 tokens signed with a shared
+secret, for a provider that has no key set. A hook reads the claims from the
+caller: `current_caller().claims["roles"]`.
 
 ## Idempotency
 

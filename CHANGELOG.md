@@ -690,6 +690,16 @@ what they are.
 
 ### Added
 
+- **Users' bearer tokens verified at the edge** (ADR-051).
+  `remote_framework.bearer.bearer(issuer=, audience=, jwks_url=)` is an
+  `authenticate` for any door, and `remote_framework.fastapi.bearer` and
+  `remote_framework.flask.bearer` its dependency and `before_request`. The
+  algorithms are the service's (RS256 and ES256; never `none`, never HMAC
+  beside a key set), `exp`, `iss` and `aud` are required, the provider's keys
+  are cached and fetched again for an unknown key id at most once per 30
+  seconds, and a provider that is down is a 503 from a dependency, not a 401.
+  The caller is the token's subject, with its claims. `secret=` checks HS256
+  tokens instead. A refused token's 401 carries `WWW-Authenticate`.
 - **Another service's errors answered in Django and in any ASGI or WSGI app**
   (ADR-050). `RemoteErrorMiddleware` in `remote_framework.middleware`,
   `remote_framework.asgi` and `remote_framework.wsgi` answers an error of the

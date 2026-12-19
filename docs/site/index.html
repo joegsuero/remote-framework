@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="3c2b7ff350ffde0338865ec6ce9e37a78540d99ad5f68611336a8303896c3213">
+<meta name="docs-source-digest" content="dbe37f1641d716219c956de1041ff9286c0960572ee57f4a469781865333a143">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -658,8 +658,8 @@ with it.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>jwt</code></td>
-<td style="text-align: left;">callers authenticating with JWT</td>
-<td style="text-align: left;">the <code>jwt</code> auth method</td>
+<td style="text-align: left;">JWT on either side</td>
+<td style="text-align: left;">the <code>jwt</code> auth method when calling; <code>bearer()</code> to verify users&rsquo; tokens when serving</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>otel</code></td>
@@ -1845,6 +1845,9 @@ that died; <code>remote_framework.redis.RedisUndoJournal</code> covers both
   <code>signed({"shop": secret})</code> explicitly. The key id that signed becomes the
   caller&rsquo;s identity, and scopes idempotency keys.</li>
 <li>In FastAPI, <code>Depends(remote_framework.fastapi.signed())</code> does the same.</li>
+<li><code>authenticate=bearer(issuer=..., audience=..., jwks_url=...)</code>, from
+  <code>remote_framework.bearer</code>, verifies a bearer token from an identity
+  provider: where users call in, the gateway. See below.</li>
 <li><code>anonymous=True</code> serves without authentication. Only behind something that
   authenticates for you.</li>
 </ul>
@@ -1862,7 +1865,7 @@ against (<a href="#contracts-who-may-call">Who may call</a>):</p>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>wsgi_app</code>, <code>asgi_app</code>, <code>grpc_server</code></td>
-<td style="text-align: left;">What <code>authenticate</code> returned, if it is a string: the key id, with <code>signed()</code></td>
+<td style="text-align: left;">What <code>authenticate</code> returned, if it is a string: the key id, with <code>signed()</code>; the token&rsquo;s subject, with <code>bearer()</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>wsgi_app</code>, <code>asgi_app</code> behind <code>RemoteSignatureMiddleware</code></td>
@@ -1887,6 +1890,57 @@ from the peer certificate, a token&rsquo;s subject. Anything else (<code>True</c
 the request without naming a caller, and a resource with <code>callers=</code> refuses
 it. <code>REMOTE_MODEL_TRUST_IDENTITY_HEADERS</code> makes a gateway&rsquo;s <code>X-User-Id</code> the
 request&rsquo;s user, never its caller.</p>
+<h3 id="serving-users-tokens-at-the-edge">Users&rsquo; tokens, at the edge</h3>
+<p>Between services, signatures. Where a user calls in &ndash; the gateway a browser
+or an app reaches &ndash; the request carries a token from your identity provider
+(Keycloak, Auth0, Cognito, Entra ID), and <code>bearer()</code> checks it:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># pip install "remote-framework[jwt]"</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.bearer</span><span class="w"> </span><span class="kn">import</span> <span class="n">bearer</span>
+
+<span class="n">users</span> <span class="o">=</span> <span class="n">bearer</span><span class="p">(</span><span class="n">issuer</span><span class="o">=</span><span class="s2">"https://idp.example/realms/shop"</span><span class="p">,</span>
+               <span class="n">audience</span><span class="o">=</span><span class="s2">"shop-gateway"</span><span class="p">,</span>
+               <span class="n">jwks_url</span><span class="o">=</span><span class="s2">"https://idp.example/realms/shop/protocol/openid-connect/certs"</span><span class="p">)</span>
+
+<span class="n">app</span> <span class="o">=</span> <span class="n">asgi_app</span><span class="p">(</span><span class="n">Gateway</span><span class="p">,</span> <span class="n">stores</span><span class="p">,</span> <span class="n">authenticate</span><span class="o">=</span><span class="n">users</span><span class="p">)</span>
+</code></pre></div>
+
+<p>In FastAPI, <code>Depends(remote_framework.fastapi.bearer(...))</code>; in Flask,
+<code>before_request(remote_framework.flask.bearer(...))</code>, with the same
+arguments. Each leaves the caller in <code>request.state.remote_caller</code> or
+<code>g.remote_caller</code>.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">What it checks</th>
+<th style="text-align: left;">How</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">The signature</td>
+<td style="text-align: left;">With the provider&rsquo;s keys, fetched from <code>jwks_url</code> and cached for <code>cache_ttl</code> (300 s). A key id it does not have fetches them again, at most once per <code>min_refresh</code> (30 s)</td>
+</tr>
+<tr>
+<td style="text-align: left;">The algorithm</td>
+<td style="text-align: left;">One of <code>algorithms</code> (RS256, ES256), whatever the token says. <code>none</code> is refused, and HS256 cannot be listed beside a key set</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>exp</code>, <code>iss</code>, <code>aud</code></td>
+<td style="text-align: left;">Required, not checked only when present, with <code>leeway</code> (30 s) for clock skew</td>
+</tr>
+<tr>
+<td style="text-align: left;">The caller</td>
+<td style="text-align: left;">The token&rsquo;s <code>sub</code>, or the claim <code>subject=</code> names, as a <code>Principal</code>: a string with the token&rsquo;s <code>claims</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>A missing or bad token is a 401 with <code>WWW-Authenticate: Bearer error=...</code>.
+A provider whose keys cannot be fetched, and none in hand, is a 503 marked
+<code>X-Remote-Dependency: failed</code>, not a 401 that tells a good client to throw
+its token away; keys already fetched keep working while it is down.</p>
+<p><code>secret=</code> in place of <code>jwks_url=</code> checks HS256 tokens signed with a shared
+secret, for a provider that has no key set. A hook reads the claims from the
+caller: <code>current_caller().claims["roles"]</code>.</p>
 <h2 id="serving-idempotency">Idempotency</h2>
 <p>Every door keeps the answer to a <code>create</code> or an action sent with an
 <code>Idempotency-Key</code>, and answers a repeat with it instead of running it again.
@@ -2716,6 +2770,8 @@ each item links to the section that explains it.</p>
       (<a href="#production-choose-a-profile">Profiles</a>)</li>
 <li><span class="box"></span> Every caller has an identity: one signing key <strong>per pair of services</strong>,
       or mTLS, or a short-lived service token. (<a href="#production-identity-between-services">Identity</a>)</li>
+<li><span class="box"></span> Where users call in, the gateway verifies their token with <code>bearer()</code>
+      against your identity provider&rsquo;s keys. (<a href="#serving-users-tokens-at-the-edge">Users&rsquo; tokens</a>)</li>
 <li><span class="box"></span> Every resource that not every caller should reach says who may:
       <code>callers=</code> in the contract. (<a href="#contracts-who-may-call">Who may call</a>)</li>
 <li><span class="box"></span> No secret is written in settings or code: <code>EnvSecret</code>, <code>FileSecret</code>,
@@ -2829,7 +2885,8 @@ so how long a refusal takes does not say which secret came close.</p>
 <p>Paths are checked when the backend is built, and a rotated certificate is
 picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
 refused rather than half-checked, and certificate rotation needs a restart.</p>
-<p><strong>The end user, across a hop.</strong> A gateway that authenticated a user and
+<p><strong>The end user, across a hop.</strong> A gateway that authenticated a user &ndash; with
+<code>bearer()</code> (<a href="#serving-users-tokens-at-the-edge">Users&rsquo; tokens</a>) &ndash; and
 calls the next service signing with its own key sends the user in
 <code>X-User-Id</code>. The next service believes it only from callers you name, and
 only when the signature covers it:</p>

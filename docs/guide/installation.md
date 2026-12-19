@@ -21,7 +21,7 @@ with it.
 | `sqlalchemy` | a service storing in SQLAlchemy | `SQLAlchemyStore`; `AsyncSQLAlchemyStore` with `sqlalchemy[asyncio]` and an async driver |
 | `redis` | services with more than one worker or replica | `RedisNonceStore`, `RedisIdempotencyStore` |
 | `async` | an async caller outside FastAPI | `AsyncHttpBackend` |
-| `jwt` | callers authenticating with JWT | the `jwt` auth method |
+| `jwt` | JWT on either side | the `jwt` auth method when calling; `bearer()` to verify users' tokens when serving |
 | `otel` | services sending telemetry | the OpenTelemetry sink |
 | `aws` | services reading AWS Secrets Manager | `AWSSecret` |
 | `toml` | services on Python 3.10 reading a `remote.toml` | `tomli`, for `FileSource`; 3.11 and later read TOML themselves |
