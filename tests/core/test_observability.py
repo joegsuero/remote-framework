@@ -478,23 +478,23 @@ class TestServerMetrics:
             'http.response.status_code': 503, 'error.type': '503'}
 
     def test_a_lost_race_is_counted_each_retry_and_once_when_it_runs_out(self, spy):
-        from remote_framework.conformance import ACTIONS, PRODUCTO, rows
+        from remote_framework.conformance import ACTIONS, PRODUCT, rows
         from remote_framework.handler import Conflict, MemoryStore, ResourceHandler
-        store = MemoryStore(PRODUCTO, rows())
+        store = MemoryStore(PRODUCT, rows())
         calls = []
 
-        def always_interrupted(record, motivo=''):
+        def always_interrupted(record, reason=''):
             calls.append(1)
-            store.update(4, {'nombre': f'cambio {len(calls)}'})
+            store.update(4, {'name': f'change {len(calls)}'})
             return {'stock': 0}
-        handler = ResourceHandler(PRODUCTO, store, actions={
-            **ACTIONS['Producto'], 'cerrar': always_interrupted})
+        handler = ResourceHandler(PRODUCT, store, actions={
+            **ACTIONS['Product'], 'close': always_interrupted})
         handler.conflict_retries = 2
 
         with pytest.raises(Conflict):
-            handler.act('4', 'cerrar', {'motivo': ''})
+            handler.act('4', 'close', {'reason': ''})
 
         outcomes = [labels['outcome'] for name, _, labels in spy.counters
                     if name == CONFLICT_METRIC]
         assert outcomes == ['retried', 'retried', 'exhausted']
-        assert spy.attributes_of(CONFLICT_METRIC)['resource'] == 'Producto'
+        assert spy.attributes_of(CONFLICT_METRIC)['resource'] == 'Product'

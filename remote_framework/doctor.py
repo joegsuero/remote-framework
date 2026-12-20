@@ -1644,7 +1644,7 @@ def services_are_well_formed(audit: Audit) -> Iterator[Finding]:
             CRITICAL, 'services.malformed',
             'REMOTE_SERVICES is not a dict of {service name: settings}.',
             'No model with remote_service can build a backend.',
-            "REMOTE_SERVICES = {'catalogo': {'url': 'https://...'}}")
+            "REMOTE_SERVICES = {'catalog': {'url': 'https://...'}}")
         return
     for name, section in services.items():
         for problem in service_section_problems(name, section):

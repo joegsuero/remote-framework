@@ -580,7 +580,7 @@ It is what a step **kept** when the write fails takes,
     by resource, operation and caller, as the stored answer is. A request
     that carries no key cannot be told from a new one, so then it is the
     attempt's own, as :func:`attempt_key` gives it. ``step`` is appended,
-    ``request_key('cobro')``.
+    ``request_key('charge')``.
 
     Raises :class:`RuntimeError` outside a write a server is running.
     """
@@ -1138,7 +1138,7 @@ class ResourceHandler:
             changes = result
             if spec.message is not None:
                 # It answers with a message; changes to the record, if any,
-                # come first: `return changes, Cotizacion(...)`.
+                # come first: `return changes, Quote(...)`.
                 changes, answered['message'] = (
                     result if isinstance(result, tuple) and len(result) == 2
                     else (None, result))

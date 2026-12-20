@@ -17,7 +17,7 @@ from remote_framework import Field, Message, Resource, action, service
 
 class Address(Message):
     street: str = Field(min_length=1)
-    postcode: Optional[str] = Field(default=None, pattern=r'^[0-9]{5}$')
+    zip: Optional[str] = Field(default=None, pattern=r'^[0-9]{5}$')
 
 
 class Line(Message):

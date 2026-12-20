@@ -221,11 +221,11 @@ def compensating(grace: float | None = None) -> Iterator[Deadline]:
     steps in an ``except`` before the ``yield`` wraps that undo::
 
         try:
-            reserva = inventario.Existencia.reservar(..., idempotency_key=attempt_key('reservar'))
-            cobro = pagos.Cobro.create(..., idempotency_key=attempt_key('cobro'))
+            reservation = inventory.Stock.reserve(..., idempotency_key=attempt_key('reserve'))
+            charge = payments.Charge.create(..., idempotency_key=attempt_key('charge'))
         except BaseException:
             with compensating():
-                inventario.Existencia.liberar(..., idempotency_key=attempt_key('liberar'))
+                inventory.Stock.release(..., idempotency_key=attempt_key('release'))
             raise
     """
     if grace is None:

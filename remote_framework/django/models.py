@@ -56,7 +56,7 @@ _DERIVED = {
 class RemoteModelBase(ModelBase):
     """The metaclass of :class:`RemoteModel`: ``contract=`` becomes fields.
 
-    ``class Existencia(RemoteModel, contract=Inventario.Existencia)`` adds a
+    ``class Stock(RemoteModel, contract=Inventory.Stock)`` adds a
     Django field per field of the contract, and the key, the endpoint, the
     service and a method per action, before ``ModelBase`` reads the class:
     Django collects fields while it builds the class, so adding them after,
@@ -82,7 +82,7 @@ def _from_contract(name: str, attrs: dict[str, Any], contract: object) -> dict[s
             and contract is not Resource):
         raise TypeError(
             f'{name}: contract= takes a Resource of a service, such as '
-            f'Inventario.Existencia, not {contract!r}')
+            f'Inventory.Stock, not {contract!r}')
     service_class = contract.__dict__.get('__remote_service__')
     if service_class is None:
         raise TypeError(

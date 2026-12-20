@@ -1144,7 +1144,7 @@ class TestReferences:
                     categoria: int = Field(ref='tienda.Categoria')
 
     def test_a_target_the_service_does_not_declare_is_refused(self):
-        with pytest.raises(ContractError, match="ref='catalogo.Marca'"):
+        with pytest.raises(ContractError, match="ref='catalog.Marca'"):
             @service(name='tienda', version='v1')
             class Tienda:
                 class Producto(Resource):
@@ -1493,9 +1493,9 @@ class TestTheService:
 
         problems = caught.value.problems
         assert problems == (
-            "the service has no name: @service(name='catalogo', version='v1')",
+            "the service has no name: @service(name='catalog', version='v1')",
             "the service has no version: "
-            "@service(name='catalogo', version='v1')")
+            "@service(name='catalog', version='v1')")
 
     @pytest.mark.parametrize('name', ['Catalogo', 'catalogo-v1', '1catalogo',
                                       '', 'catálogo', 'catalogo '])
@@ -1524,7 +1524,7 @@ class TestTheService:
         assert 'the major number alone' in only_problem(caught)
 
     def test_the_decorator_has_to_be_called(self):
-        with pytest.raises(TypeError, match=r"@service\(name='catalogo'"):
+        with pytest.raises(TypeError, match=r"@service\(name='catalog'"):
             @service
             class Catalogo:
                 Producto = producto()

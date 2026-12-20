@@ -290,7 +290,7 @@ def configure(*sources: "Source", from_env: bool = False,
 
         configure(FileSource('remote.toml'), from_env=True)
         configure(REMOTE_MODEL_SECURITY_PROFILE='internal',
-                  REMOTE_SERVICES={'catalogo': {'url': ..., 'signing_key': ...}})
+                  REMOTE_SERVICES={'catalog': {'url': ..., 'signing_key': ...}})
 
     Each positional argument is a :class:`Source`, read once, here. Later
     ones win over earlier ones; ``from_env=True`` reads the environment
@@ -628,8 +628,8 @@ class FileSource(Source):
 
         REMOTE_MODEL_SECURITY_PROFILE = "internal"
 
-        [REMOTE_SERVICES.catalogo]
-        url = "https://catalogo.internal/api"
+        [REMOTE_SERVICES.catalog]
+        url = "https://catalog.internal/api"
         signing_key = { env = "CATALOGO_SIGNING_KEY" }
 
     A file is committed, so a secret in it is in the repository. Where the

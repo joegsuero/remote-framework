@@ -167,7 +167,7 @@ class TestStarletteMount(AdapterConformance):
 ```
 
 The exam runs the real generated client against your piece, in the same
-process: no server, no sockets. Its contract (`Catalogo.Producto`, with a
+process: no server, no sockets. Its contract (`Catalog.Product`, with a
 nested message, two actions on a record and one on the collection) and its
 five rows are fixed, and every answer it expects is written out by hand, so a
 piece passes by answering like the library, not by agreeing with another piece.

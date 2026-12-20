@@ -116,7 +116,7 @@ def _build_parser() -> argparse.ArgumentParser:
             'contract, so it can be committed and its diff reviewed.'))
     export.add_argument(
         'target', metavar='TARGET',
-        help='the service class, such as contracts.catalogo:Catalogo')
+        help='the service class, such as contracts.catalog:Catalog')
     formats = export.add_mutually_exclusive_group(required=True)
     formats.add_argument(
         '--openapi', action='store_const', const='openapi', dest='format',
@@ -169,7 +169,7 @@ def _build_parser() -> argparse.ArgumentParser:
             'and exit 1 if the lock is missing or behind the contract, for CI.'))
     lock.add_argument(
         'target', metavar='TARGET',
-        help='the service class, such as contracts.catalogo:Catalogo')
+        help='the service class, such as contracts.catalog:Catalog')
     lock.add_argument('--check', action='store_true',
                       help='exit 1 if the lock is missing or out of date; write nothing')
     lock.add_argument('-o', '--output', metavar='FILE',
@@ -483,7 +483,7 @@ def _import_target(target: str) -> Any:
     if not colon or not module_name or not attribute:
         raise LookupError(
             f"{target!r} is not a target. Name the class as module:Class, "
-            f"such as contracts.catalogo:Catalogo")
+            f"such as contracts.catalog:Catalog")
 
     _make_working_directory_importable()
     try:

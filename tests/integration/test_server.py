@@ -777,10 +777,10 @@ def test_a_writes_caller_is_who_signed_it_else_the_user():
 
 def test_a_django_store_takes_the_resource_class_as_the_sqlalchemy_store_does(db):
     from remote_framework.server import DjangoStore
-    from tests.conformance.test_servers import PRODUCTO, Catalogo
-    from tests.serverapp.models import Producto as Tabla
+    from tests.conformance.test_servers import PRODUCT, Catalog
+    from tests.serverapp.models import Product as Tabla
 
-    assert DjangoStore(Catalogo.Producto, Tabla.objects.all()).resource == PRODUCTO
+    assert DjangoStore(Catalog.Product, Tabla.objects.all()).resource == PRODUCT
 
 
 def despacho():

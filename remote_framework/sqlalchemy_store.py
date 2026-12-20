@@ -6,8 +6,8 @@ without Django::
     from remote_framework.asgi import asgi_app
     from remote_framework.sqlalchemy_store import SQLAlchemyStore
 
-    store = SQLAlchemyStore(Catalogo.Producto, productos_table, engine)
-    app.mount('/api', asgi_app(Catalogo, {'Producto': store}, authenticate=signed()))
+    store = SQLAlchemyStore(Catalog.Product, products_table, engine)
+    app.mount('/api', asgi_app(Catalog, {'Product': store}, authenticate=signed()))
 
 It is built on SQLAlchemy Core -- a ``Table`` and an ``Engine`` -- not the ORM:
 the contract already says what a record is, and a mapped class would be a
@@ -34,7 +34,7 @@ service served on an event loop::
     from sqlalchemy.ext.asyncio import create_async_engine
 
     engine = create_async_engine('postgresql+asyncpg://...')
-    store = AsyncSQLAlchemyStore(Catalogo.Producto, productos_table, engine)
+    store = AsyncSQLAlchemyStore(Catalog.Product, products_table, engine)
 
 Both are one set of rules -- the checks, the conversions, every statement --
 written once in :class:`_OnATable`; only how a statement reaches the database
@@ -490,7 +490,7 @@ def table_for(resource: Any, metadata: sa.MetaData, name: str | None = None, *,
     ::
 
         metadata = sa.MetaData()
-        productos = table_for(Catalogo.Producto, metadata)
+        products = table_for(Catalog.Product, metadata)
         metadata.create_all(engine)       # or Alembic, from the same metadata
 
     One column per field, of the type the store checks for: text with the

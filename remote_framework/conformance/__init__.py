@@ -29,33 +29,33 @@ except ImportError as error:   # pragma: no cover - exercised without pytest
 
 from ._catalog import (
     ACTIONS,
-    PRODUCTO,
-    Catalogo,
-    Cuenta,
-    Direccion,
-    cerrar,
-    contar,
-    destino,
+    PRODUCT,
+    Address,
+    Catalog,
+    Tally,
+    close,
+    destination,
     rows,
+    tally,
 )
 from ._suite import READS, AdapterConformance, AsyncStoreConformance, Conformance, StoreConformance
 from ._wire import asgi_call, wsgi_call
 
 __all__ = [
     'ACTIONS',
-    'PRODUCTO',
+    'PRODUCT',
     'READS',
     'AdapterConformance',
     'AsyncStoreConformance',
-    'Catalogo',
+    'Catalog',
     'Conformance',
-    'Cuenta',
-    'Direccion',
+    'Tally',
+    'Address',
     'StoreConformance',
     'asgi_call',
-    'cerrar',
-    'contar',
-    'destino',
+    'close',
+    'tally',
+    'destination',
     'rows',
     'wsgi_call',
 ]

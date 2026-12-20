@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="3f322e9bcdc58ac58371b15fdfac0118e302fdcbe27cd5f5a4a0da16fc19cc58">
+<meta name="docs-source-digest" content="d603639a92d37fa588eb825f4e9250ad608036af3f3889665b4305af0a023e8e">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2690,7 +2690,7 @@ says how it is called:</p>
 </code></pre></div>
 
 <p>The exam runs the real generated client against your piece, in the same
-process: no server, no sockets. Its contract (<code>Catalogo.Producto</code>, with a
+process: no server, no sockets. Its contract (<code>Catalog.Product</code>, with a
 nested message, two actions on a record and one on the collection) and its
 five rows are fixed, and every answer it expects is written out by hand, so a
 piece passes by answering like the library, not by agreeing with another piece.</p>
@@ -3218,7 +3218,7 @@ service&rsquo;s own state: each store&rsquo;s <code>ready()</code> (<code>SQLAlc
 <code>AsyncSQLAlchemyStore</code> and <code>DjangoStore</code> run one query on their table), the
 idempotency store, and the nonce store and undo journal the settings name
 (the Redis ones send a <code>PING</code>). It answers <code>200 {"status": "ready"}</code>, or
-<code>503</code> with <code>"failing": ["Producto store", "nonce store"]</code>; the error itself
+<code>503</code> with <code>"failing": ["Product store", "nonce store"]</code>; the error itself
 goes to the log, by its class only. A store of your own takes part by
 having a <code>ready()</code> method, plain or <code>async</code>, that raises or returns <code>False</code>.</p>
 <p>It never asks another service. If it did, one service down would take

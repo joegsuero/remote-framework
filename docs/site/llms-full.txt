@@ -1957,7 +1957,7 @@ class TestStarletteMount(AdapterConformance):
 ```
 
 The exam runs the real generated client against your piece, in the same
-process: no server, no sockets. Its contract (`Catalogo.Producto`, with a
+process: no server, no sockets. Its contract (`Catalog.Product`, with a
 nested message, two actions on a record and one on the collection) and its
 five rows are fixed, and every answer it expects is written out by hand, so a
 piece passes by answering like the library, not by agreeing with another piece.
@@ -2407,7 +2407,7 @@ service's own state: each store's `ready()` (`SQLAlchemyStore`,
 `AsyncSQLAlchemyStore` and `DjangoStore` run one query on their table), the
 idempotency store, and the nonce store and undo journal the settings name
 (the Redis ones send a `PING`). It answers `200 {"status": "ready"}`, or
-`503` with `"failing": ["Producto store", "nonce store"]`; the error itself
+`503` with `"failing": ["Product store", "nonce store"]`; the error itself
 goes to the log, by its class only. A store of your own takes part by
 having a `ready()` method, plain or `async`, that raises or returns `False`.
 

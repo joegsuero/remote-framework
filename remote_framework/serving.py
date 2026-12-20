@@ -5,8 +5,8 @@ each turns its protocol's request into a :class:`Request`, hands it to a
 :class:`ContractApp`, and writes the :class:`Response` back. Everything else
 is here, once:
 
-- **Routing** by the REST binding: ``/v1/productos/`` and
-  ``/v1/productos/{pk}/``; a 405 with ``Allow`` for an operation the contract
+- **Routing** by the REST binding: ``/v1/products/`` and
+  ``/v1/products/{pk}/``; a 405 with ``Allow`` for an operation the contract
   does not declare, a 404 for anything else.
 - **Authentication is not optional.** A door serves whoever reaches it, so
   one has to be told how to know who that is (``authenticate=``) or told, in
@@ -455,7 +455,7 @@ class ContractApp:
             match = pattern.match(request.path)
             if match and request.method == 'POST' \
                     and match.group(1) in _collection_actions(handler):
-                # An item never takes POST, so .../pedidos/cotizar/ is the
+                # An item never takes POST, so .../orders/quote/ is the
                 # collection's action and never hides a record's key.
                 return (yield from self._act(request, handler, None, match.group(1)))
             if match:
