@@ -438,19 +438,19 @@ class TestTheDoors:
 
 
     def test_drf_refuses_to_start_with_async_parts(self):
-        from remote_framework.conformance import Catalogo
+        from remote_framework.conformance import Catalog
         from remote_framework.server import serve
-        from tests.serverapp.models import Producto as Tabla
+        from tests.serverapp.models import Product as Tabla
 
-        async def cerrar(record, motivo=''):
-            return {'estado': 'cerrado'}
+        async def close(record, reason=''):
+            return {'status': 'closed'}
         from django.core.exceptions import ImproperlyConfigured
         from django.test import override_settings
         with override_settings(USE_TZ=True), \
                 pytest.raises(ImproperlyConfigured, match='no event loop'):
-            serve(Catalogo, actions={'Producto': {'cerrar': cerrar, 'destino': cerrar,
-                                                  'contar': cerrar}},
-                  Producto=Tabla.objects.all())
+            serve(Catalog, actions={'Product': {'close': close, 'destination': close,
+                                                'tally': close}},
+                  Product=Tabla.objects.all())
 
 
 class TestTheFake:

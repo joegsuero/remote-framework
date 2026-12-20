@@ -1,6 +1,6 @@
 """The gRPC door: a contract served over gRPC, from the same stores.
 
-    server = grpc_server(Inventario, {'Existencia': store}, '0.0.0.0:9002',
+    server = grpc_server(Inventory, {'Stock': store}, '0.0.0.0:9002',
                          authenticate=signed(), actions=ACTIONS)
 
 or, into a ``grpc.Server`` of your own, ``server.add_generic_rpc_handlers(
@@ -17,7 +17,7 @@ two transports cannot disagree about what a contract allows.
 
 - **Authentication** is ``authenticate(request)``, as at the HTTP doors, with a
   request whose method is ``POST``, whose path is the method's
-  (``/inventario.v1.Inventario/ReservarExistencia``) and whose body is the
+  (``/inventory.v1.Inventory/ReserveStock``) and whose body is the
   message's bytes. ``serving.signed()`` works unchanged, and the signature
   covers the method called and the message.
 - **Context, trace, deadline**: the call runs under ``ContractApp.ambient``.

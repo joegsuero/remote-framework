@@ -7,12 +7,12 @@
 
     app = FastAPI()
     app.include_router(
-        contract_router(Catalogo, {'Producto': store}, dependencies=[Depends(api_key)]),
+        contract_router(Catalog, {'Product': store}, dependencies=[Depends(api_key)]),
         prefix='/api')
 
-    @app.get('/escaparate')
-    async def escaparate(catalogo=Depends(remote_client(Catalogo))):
-        return [p.nombre async for p in catalogo.Producto.objects.filter(activo=True)]
+    @app.get('/showcase')
+    async def showcase(catalog=Depends(remote_client(Catalog))):
+        return [p.name async for p in catalog.Product.objects.filter(active=True)]
 
 The router's routes are FastAPI's own, so ``Depends`` -- authentication,
 permissions -- and ``/docs`` work as in any FastAPI app. What each route does
@@ -220,7 +220,7 @@ def signed(keys: Any = None, max_age: float | None = None,
            nonce_store: Any = None) -> Callable[[Request], Awaitable[str | None]]:
     """A dependency that requires the framework's HMAC signature, as ``serving.signed()``.
 
-    ``contract_router(Inventario, stores, dependencies=[Depends(signed())])``,
+    ``contract_router(Inventory, stores, dependencies=[Depends(signed())])``,
     or on any route of the app. ``keys`` defaults to
     ``REMOTE_MODEL_SIGNING_KEYS``; the caller -- the key id it signed with --
     is left in ``request.state.remote_caller``. A missing or bad signature is

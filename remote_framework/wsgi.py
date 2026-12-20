@@ -5,7 +5,7 @@
     from remote_framework.wsgi import wsgi_app
     from remote_framework.serving import signed
 
-    application = wsgi_app(Catalogo, {'Producto': store}, authenticate=signed())
+    application = wsgi_app(Catalog, {'Product': store}, authenticate=signed())
 
     # Flask: under /api, beside the app's own routes
     from werkzeug.middleware.dispatcher import DispatcherMiddleware

@@ -43,3 +43,19 @@ class Producto(models.Model):
 
     class Meta:
         app_label = 'serverapp'
+
+
+class Product(models.Model):
+    """The table behind ``remote_framework.conformance``'s ``Catalog.Product``."""
+    sku = models.CharField(max_length=20, unique=True)
+    name = models.CharField(max_length=100)
+    price = models.DecimalField(max_digits=20, decimal_places=10)
+    stock = models.IntegerField(null=True, blank=True)
+    active = models.BooleanField(default=True)
+    created = models.DateTimeField()
+    status = models.CharField(max_length=10, default='open')
+    tags = models.JSONField(default=list)
+    address = models.JSONField(null=True, blank=True)
+
+    class Meta:
+        app_label = 'serverapp'

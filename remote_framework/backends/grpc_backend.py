@@ -1,7 +1,7 @@
 """The gRPC backend: the generated client over gRPC, through the same policy.
 
-    REMOTE_SERVICES = {'inventario': {'url': 'grpcs://inventario:9002', ...}}
-    inventario = client(Inventario)          # the scheme picks this backend
+    REMOTE_SERVICES = {'inventory': {'url': 'grpcs://inventory:9002', ...}}
+    inventory = client(Inventory)          # the scheme picks this backend
 
 Everything that makes the HTTP backend safe is reused, not rewritten. It *is*
 an ``HttpBackend`` -- the same settings, security profile, TLS material,
@@ -17,7 +17,7 @@ How a call maps onto the policy:
   ``DELETE``, ``POST`` for a create or an action) because the verb is what the
   policy decides retries by; an idempotent action carries an
   ``Idempotency-Key``, as over HTTP. The URL is the method's
-  (``https://inventario:9002/inventario.v1.Inventario/GetExistencia``), so
+  (``https://inventory:9002/inventory.v1.Inventory/GetStock``), so
   the destination is validated, the address pinned and the breaker keyed as
   for any other request.
 - The transport signs ``POST`` + that path + the message bytes, which is what

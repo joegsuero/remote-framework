@@ -2,27 +2,27 @@
 
 ::
 
-    catalogo = client(Catalogo)              # its URL from REMOTE_SERVICES['catalogo']
-    baratos = catalogo.Producto.objects.filter(precio__lt=Decimal('10'))
-    for producto in baratos:                 # each one a Catalogo.Producto record
-        producto.precio                      # a Decimal, not a string
-    catalogo.Producto.get(7)                 # by key, at the item URL
-    catalogo.Producto.create(nombre='eje', precio=Decimal('2.50'))
+    catalog = client(Catalog)              # its URL from REMOTE_SERVICES['catalog']
+    cheap = catalog.Product.objects.filter(price__lt=Decimal('10'))
+    for product in cheap:                 # each one a Catalog.Product record
+        product.price                      # a Decimal, not a string
+    catalog.Product.get(7)                 # by key, at the item URL
+    catalog.Product.create(name='axle', price=Decimal('2.50'))
 
 Nothing is generated as code: the records are instances of the resource the
-contract declares (``Catalogo.Producto``), so an editor and a type checker
+contract declares (``Catalog.Product``), so an editor and a type checker
 know their fields from the declaration itself. They are also records of a
 :class:`~remote_framework.remote_model.RemoteModel` bound to this client, so
 they save and act on themselves::
 
-    producto = catalogo.Producto.get(7)
-    producto.precio = Decimal('2.75')
-    producto.save()                          # PATCH {"precio": "2.75"}
+    product = catalog.Product.get(7)
+    product.price = Decimal('2.75')
+    product.save()                          # PATCH {"price": "2.75"}
 
 Three things a hand-written ``RemoteModel`` cannot do:
 
 - **A query the contract does not allow fails before it leaves**, with the
-  message the server would give: ``filter(nombre__startswith=...)`` on a field
+  message the server would give: ``filter(name__startswith=...)`` on a field
   that only declares ``icontains`` raises :class:`InvalidFilter` with no
   request made.
 - **Values come back as their types.** A ``Decimal`` from its string, a
@@ -82,7 +82,7 @@ def _from_wire(spec: FieldSpec, value: Any) -> Any:
 def _one_from_wire(spec: FieldSpec, value: Any) -> Any:
     if spec.message is not None:
         # An instance of the declared Message, as a record is one of its
-        # Resource: `pedido.lineas[0].cantidad`.
+        # Resource: `order.lines[0].quantity`.
         values = {field.name: _from_wire(field, value.get(field.name))
                   for field in spec.message.fields}
         return _value_class(spec.message)(**values)
@@ -182,7 +182,7 @@ def _out_of_bounds(spec: FieldSpec, value: Any) -> str | None:
     items = value if spec.many and isinstance(value, (list, tuple)) else [value]
     for index, item in enumerate(items):
         if spec.message is not None:
-            # Inside a message too: a line with cantidad=0 never leaves.
+            # Inside a message too: a line with quantity=0 never leaves.
             if hasattr(item, 'as_dict'):
                 item = item.as_dict()
             if not isinstance(item, dict):
@@ -283,7 +283,7 @@ class ContractQuerySet(RemoteQuerySet):
     def search(self, *terms: object) -> ContractQuerySet:
         """Records where every word appears in some ``searchable`` field.
 
-        ``catalogo.Producto.objects.search('martillo acero')``; terms of
+        ``catalog.Product.objects.search('hammer steel')``; terms of
         several calls add up. Refused before the request on a resource with
         no searchable field. The server always accepted ``?search=``; the
         client had no way to send it.
@@ -412,7 +412,7 @@ class ResourceClient:
         ``idempotency_key`` makes it safe to send again: the request is
         retried after a network failure, and the service answers a repeat
         with the record it created the first time. Derive it from
-        what makes the write one write -- ``f'pedido-{pedido.id}'`` -- so that
+        what makes the write one write -- ``f'order-{order.id}'`` -- so that
         a repeat from your own code is recognised too.
         """
         self._require('create')
@@ -468,8 +468,8 @@ class ResourceClient:
         caller gives its own ``idempotency_key``, after which any action is
         retried, and a repeat is answered without running again::
 
-            inventario.Existencia.reservar(sku, cantidad=2,
-                                           idempotency_key=f'pedido-{pedido.id}')
+            inventory.Stock.reserve(sku, quantity=2,
+                                           idempotency_key=f'order-{order.id}')
         """
         spec = self._action(name, params, pk)
         return self._acted(spec, self._backend.act(self._model, pk, spec, params,
@@ -477,18 +477,18 @@ class ResourceClient:
 
     async def aact(self, name: str, pk: Any, idempotency_key: str | None = None,
                    **params: Any) -> Any:
-        """:meth:`act`, awaited: ``await catalogo.Pedido.aact('cancelar', 7)``."""
+        """:meth:`act`, awaited: ``await catalog.Order.aact('cancel', 7)``."""
         spec = self._action(name, params, pk)
         return self._acted(spec, await self._backend.aact(self._model, pk, spec, params,
                                                           **_keyed(idempotency_key)))
 
     def __getattr__(self, name: str) -> Callable[..., Any]:
-        # catalogo.Pedido.cancelar(7, motivo='...') for each declared action,
+        # catalog.Order.cancel(7, reason='...') for each declared action,
         # and acancelar(...) awaited, the a- prefix of aget and acreate.
         resource = self.__dict__.get('resource')
         if resource is not None:
             actions = {a.name: a for a in resource.actions}
-            # One on the collection takes no key: catalogo.Pedido.cotizar(lineas=...).
+            # One on the collection takes no key: catalog.Order.quote(lines=...).
             if name in actions:
                 if actions[name].on_collection:
                     return lambda **params: self.act(name, None, **params)
@@ -501,7 +501,7 @@ class ResourceClient:
 
 
 class ServiceClient:
-    """Every resource of a service: ``catalogo.Producto``, ``catalogo.Categoria``."""
+    """Every resource of a service: ``catalog.Product``, ``catalog.Category``."""
 
     def __init__(self, service: type | ServiceSpec, backend: Any) -> None:
         spec = (service if isinstance(service, ServiceSpec)

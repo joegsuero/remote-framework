@@ -11,21 +11,21 @@ from remote_framework import Field, Resource, contract_of
 from remote_framework.exceptions import ConfigurationError
 from remote_framework.handler import MemoryStore, ResourceHandler, Store, with_the_write
 from remote_framework.server import DjangoStore
-from tests.conformance.test_servers import ACTIONS, PRODUCTO, rows, sqlalchemy_store
-from tests.serverapp.models import Producto as Tabla
+from tests.conformance.test_servers import ACTIONS, PRODUCT, rows, sqlalchemy_store
+from tests.serverapp.models import Product as Tabla
 
-NUEVO = {'sku': 'Z-1', 'nombre': 'Nuevo', 'precio': '1.00', 'stock': 5,
-         'alta': '2024-01-01T10:00:00Z'}
+NUEVO = {'sku': 'Z-1', 'name': 'Nuevo', 'price': '1.00', 'stock': 5,
+         'created': '2024-01-01T10:00:00Z'}
 
 
 def memory():
-    return MemoryStore(PRODUCTO, rows())
+    return MemoryStore(PRODUCT, rows())
 
 
 def django():
     for row in rows():
         Tabla.objects.create(**row)
-    return DjangoStore(PRODUCTO, Tabla.objects.all())
+    return DjangoStore(PRODUCT, Tabla.objects.all())
 
 
 STORES = {'memory': memory, 'sqlalchemy': sqlalchemy_store, 'django': django}
@@ -38,7 +38,7 @@ def store(request, db, settings):
 
 
 def handler(store, **hooks):
-    return ResourceHandler(PRODUCTO, store, hooks=hooks, actions=ACTIONS['Producto'])
+    return ResourceHandler(PRODUCT, store, hooks=hooks, actions=ACTIONS['Product'])
 
 
 def broken(record, connection):
@@ -97,18 +97,18 @@ class TestTheStepRunsWithTheWrite:
     def test_an_action_runs_it_once_even_when_a_conflict_runs_the_action_again(self, store):
         seen, runs = [], []
 
-        def cerrar(record, motivo):
+        def close(record, reason):
             runs.append(1)
             if len(runs) == 1:
                 # What a concurrent request does: write behind the handler's back.
                 store.update(4, {'stock': 2})
-            with_the_write(lambda written, connection: seen.append(written['estado']))
-            return {'estado': 'cerrado'}
-        served = ResourceHandler(PRODUCTO, store, actions={**ACTIONS['Producto'],
-                                                            'cerrar': cerrar})
-        served.act('4', 'cerrar', {'motivo': ''})
+            with_the_write(lambda written, connection: seen.append(written['status']))
+            return {'status': 'closed'}
+        served = ResourceHandler(PRODUCT, store, actions={**ACTIONS['Product'],
+                                                            'close': close})
+        served.act('4', 'close', {'reason': ''})
 
-        assert len(runs) == 2 and seen == ['cerrado']
+        assert len(runs) == 2 and seen == ['closed']
 
     def test_a_generator_hook_asks_before_it_yields_and_not_after(self, store):
         def al_crear(values):

@@ -243,17 +243,17 @@ class TestTheGrpcDoor:
         pytest.importorskip('grpc')
         from remote_framework.exceptions import RemoteNotFound
         from tests.conformance.test_grpc import over_grpc
-        from tests.conformance.test_servers import PRODUCTO, rows
+        from tests.conformance.test_servers import PRODUCT, rows
 
-        remote, server = over_grpc(MemoryStore(PRODUCTO, rows()))
+        remote, server = over_grpc(MemoryStore(PRODUCT, rows()))
         try:
-            remote.Producto.get(1)
+            remote.Product.get(1)
             with pytest.raises(RemoteNotFound):
-                remote.Producto.get(999)
+                remote.Product.get(999)
         finally:
             server.stop(0)
         served = [s for s in spans.get_finished_spans() if s.kind == trace.SpanKind.SERVER]
         assert [s.attributes['rpc.grpc.status_code'] for s in served] == [0, 5]
-        assert served[0].name == 'catalogo.v1.Catalogo/GetProducto'
+        assert served[0].name == 'catalog.v1.Catalog/GetProduct'
         # NOT_FOUND is the caller's doing: the span is not a failure.
         assert all(s.status.status_code != trace.StatusCode.ERROR for s in served)

@@ -4,13 +4,13 @@
 
     from remote_framework.pydantic import model_of
 
-    ProductoOut = model_of(Catalogo.Producto)                     # a record, whole
-    ProductoIn = model_of(Catalogo.Producto, purpose='create')    # what a create carries
-    ProductoCambio = model_of(Catalogo.Producto, purpose='update')   # a PATCH
+    ProductOut = model_of(Catalog.Product)                     # a record, whole
+    ProductIn = model_of(Catalog.Product, purpose='create')    # what a create carries
+    ProductUpdate = model_of(Catalog.Product, purpose='update')   # a PATCH
 
-    @app.get('/escaparate/{pk}', response_model=ProductoOut)
-    def escaparate(pk: int, catalogo=Depends(remote_client(Catalogo))):
-        return catalogo.Producto.get(pk)          # a record validates as it is
+    @app.get('/showcase/{pk}', response_model=ProductOut)
+    def showcase(pk: int, catalog=Depends(remote_client(Catalog))):
+        return catalog.Product.get(pk)          # a record validates as it is
 
 The contract stays the source: a model is generated from it and
 never the other way round, so that a fake, a Django server and a FastAPI one

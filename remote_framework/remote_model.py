@@ -4,19 +4,19 @@
 
     from remote_framework import RemoteModel
 
-    class Existencia(RemoteModel, contract=Inventario.Existencia):
+    class Stock(RemoteModel, contract=Inventory.Stock):
         def libre(self):                       # methods of your own
-            return self.cantidad - self.reservada
+            return self.quantity - self.reservada
 
-    existencia = Existencia.objects.get(pk='eje-8')
-    existencia.cantidad = 12
-    existencia.save()                          # PATCH {"cantidad": 12}, and nothing else
-    existencia.reservar(cantidad=2)            # the contract's action, on the record
-    existencia.refresh()
-    Existencia(sku='eje-9', cantidad=3).save()   # a create
+    stock = Stock.objects.get(pk='axle-8')
+    stock.quantity = 12
+    stock.save()                          # PATCH {"quantity": 12}, and nothing else
+    stock.reserve(quantity=2)            # the contract's action, on the record
+    stock.refresh()
+    Stock(sku='axle-9', quantity=3).save()   # a create
 
-The model is also the declaration: ``Existencia`` subclasses
-``Inventario.Existencia``, so ``isinstance(existencia, Inventario.Existencia)``
+The model is also the declaration: ``Stock`` subclasses
+``Inventory.Stock``, so ``isinstance(stock, Inventory.Stock)``
 holds and an editor knows its fields from the annotations the contract was
 declared with. Nothing is generated as code. :func:`~remote_framework.client.client`
 answers records of a model built the same way, bound to its backend, so a
@@ -65,7 +65,7 @@ MODEL_NAMES = frozenset({
     'MultipleObjectsReturned',
 })
 
-#: The models declared with ``contract=``, for ``with fake(Inventario):`` to
+#: The models declared with ``contract=``, for ``with fake(Inventory):`` to
 #: find, as it finds Django's in the app registry. Weak: a model defined in a
 #: test goes when the test does. Models that client() builds are not here:
 #: they are bound to the backend they were built with.
@@ -115,7 +115,7 @@ def _declared(name: str, contract: object) -> tuple[Any, ResourceSpec, type]:
             and '__remote_contract__' in contract.__dict__):
         raise TypeError(
             f'{name}: contract= takes a Resource of a service, such as '
-            f'Inventario.Existencia, not {contract!r}')
+            f'Inventory.Stock, not {contract!r}')
     service_class = contract.__dict__.get('__remote_service__')
     if service_class is None:
         raise TypeError(
@@ -235,8 +235,8 @@ class RemoteModelMeta(type):
                 bases = bases + (declaration,)
         cls = super().__new__(mcs, name, bases, attrs)
         if cls.resource is not None:
-            # Each model its own, so that catching Existencia.DoesNotExist
-            # does not catch Pedido's, as with Django's models.
+            # Each model its own, so that catching Stock.DoesNotExist
+            # does not catch Order's, as with Django's models.
             cls.DoesNotExist = type('DoesNotExist', (cls.DoesNotExist,), {
                 '__module__': cls.__module__, '__qualname__': f'{cls.__qualname__}.DoesNotExist'})
             cls.objects = RecordManager(cast('type[RemoteModel]', cls), backend)
@@ -336,7 +336,7 @@ class RemoteModel(metaclass=RemoteModelMeta):
 
     Declared with the resource it is a record of::
 
-        class Existencia(RemoteModel, contract=Inventario.Existencia):
+        class Stock(RemoteModel, contract=Inventory.Stock):
             pass
 
     The fields, the key, the actions and the service (whose name picks the
@@ -367,7 +367,7 @@ class RemoteModel(metaclass=RemoteModelMeta):
     def __new__(cls: type[_M], *args: Any, **values: Any) -> _M:
         if cls.resource is None:
             raise TypeError(f'{cls.__name__} is not a model of any resource; declare one '
-                            f'with class Existencia(RemoteModel, contract=Inventario.Existencia)')
+                            f'with class Stock(RemoteModel, contract=Inventory.Stock)')
         return object.__new__(cls)
 
     def __init__(self, *args: Any, **values: Any) -> None:

@@ -20,7 +20,7 @@ contract, talking to a server that now serves the new one.
   client: it is called at another path.
 - Adding anything, or loosening it, is compatible.
 - A Message is compared field by field wherever it is used, with the same
-  rules, under ``Pedido.lineas.cantidad``; renaming it is compatible, since
+  rules, under ``Order.lines.quantity``; renaming it is compatible, since
   neither JSON nor protobuf carries the name.
 
 Within one version a breaking change fails; that is what ``remote contract

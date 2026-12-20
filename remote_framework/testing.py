@@ -9,9 +9,9 @@ server would refuse, the fake refuses; a filter the client would encode
 wrongly, the fake receives wrongly. Nothing here interprets a filter a second
 time, which is how a mock comes to pass tests that production fails::
 
-    with fake(Catalogo, seed={'Producto': [{'id': 1, 'nombre': 'eje', ...}]}) as catalogo:
-        assert Producto.objects.filter(nombre='eje').count() == 1
-        assert catalogo.calls[-1].path == '/v1/productos/'
+    with fake(Catalog, seed={'Product': [{'id': 1, 'name': 'axle', ...}]}) as catalog:
+        assert Product.objects.filter(name='axle').count() == 1
+        assert catalog.calls[-1].path == '/v1/products/'
 
 :class:`MockBackend` predates the contract: it interprets filters itself and
 accepts forms the server reads differently. It is what
@@ -537,7 +537,7 @@ class Fake:
         """An ``HttpBackend`` whose requests reach this fake instead of a network.
 
         ``versioned``: whether the base URL ends in the version, as a
-        hand-written ``RemoteModel``'s does (its endpoint is ``productos/``).
+        hand-written ``RemoteModel``'s does (its endpoint is ``products/``).
         The generated client's endpoints carry the version themselves.
         """
         from .backends.http import HttpBackend
@@ -650,7 +650,7 @@ def fake(service: type | ServiceSpec,
     name to ``{action: implementation}``, as a server takes them. Repeats of
     an ``Idempotency-Key`` write are answered once, as a server answers them.
     ``caller`` is who every request comes from, for a contract that names its
-    ``callers=``: a resource restricted to ``['tienda']`` answers 401 to a fake
+    ``callers=``: a resource restricted to ``['shop']`` answers 401 to a fake
     with no caller and 403 to ``caller='otro'``, as the real service would.
     """
     return Fake(service, seed=seed, generate=generate, actions=actions, hooks=hooks,

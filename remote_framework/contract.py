@@ -6,18 +6,18 @@ parameters, and they only mean something if the server is DRF with
 filtered or with which lookups, and nothing can tell a compatible change from
 a breaking one. This module is where the contract becomes an artefact::
 
-    @service(name='catalogo', version='v1')
-    class Catalogo:
+    @service(name='catalog', version='v1')
+    class Catalog:
 
-        class Producto(Resource, operations=['list', 'get', 'create']):
+        class Product(Resource, operations=['list', 'get', 'create']):
             id: int = Field(pk=True)
-            nombre: str = Field(max_length=100, filterable=True, searchable=True)
-            precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
+            name: str = Field(max_length=100, filterable=True, searchable=True)
+            price: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
             stock: Optional[int] = Field(ge=0, filterable=['gt', 'isnull'])
-            # `coste` is not declared, so it is not in the contract: nobody
+            # `cost` is not declared, so it is not in the contract: nobody
             # can read it, filter on it or order by it.
 
-    contract_of(Catalogo)            # -> ServiceSpec
+    contract_of(Catalog)            # -> ServiceSpec
 
 There are two layers. ``Resource`` and ``Field`` are the syntax a person
 writes. ``ServiceSpec``, ``ResourceSpec`` and ``FieldSpec`` are the contract
@@ -243,7 +243,7 @@ def _field_name_problems(name: object) -> list[str]:
     problems: list[str] = []
     if '__' in name:
         problems.append(
-            f"{name}: '__' separates a field from its lookup (precio__lt), so "
+            f"{name}: '__' separates a field from its lookup (price__lt), so "
             f"a name containing it could never be filtered on unambiguously")
     if name.endswith('_'):
         problems.append(
@@ -282,7 +282,7 @@ def _operations(operations: Any) -> tuple[tuple[str, ...], list[str]]:
 def _names_problems(where: str, names: Any) -> list[str]:
     """Problems with a list of caller identities, or ``[]``."""
     if not _is_collection(names) or isinstance(names, (str, bytes)):
-        return [f"{where}: callers takes a list of identities, such as ['tienda'], "
+        return [f"{where}: callers takes a list of identities, such as ['shop'], "
                 f"not {names!r}"]
     if not names:
         return [f"{where}: callers is empty, so nobody could call it. Leave the "
@@ -508,7 +508,7 @@ def _deprecation_problems(name: str, message: object) -> list[str]:
         return []
     if not (isinstance(message, str) and message.strip()):
         return [f"{name}: deprecated takes the reason and what to use instead, "
-                f"as text: deprecated='use precio_neto'"]
+                f"as text: deprecated='use price_neto'"]
     return []
 
 
@@ -562,9 +562,9 @@ class FieldSpec:
     choices: Sequence[Any] = ()
     #: A list of values of ``type`` rather than one (``list[int]``).
     many: bool = False
-    #: The resource whose key this field holds, or ``None``: ``'Categoria'``
+    #: The resource whose key this field holds, or ``None``: ``'Category'``
     #: in this service, whose key type the service checks, or
-    #: ``'catalogo.Producto'`` in another one, which nothing here can check
+    #: ``'catalog.Product'`` in another one, which nothing here can check
     #: and the schema documents.
     ref: str | None = None
     #: Why the field is on its way out, and what to use instead; ``None`` when
@@ -891,13 +891,13 @@ class FieldSpec:
         if ref is None:
             return []
         if not isinstance(ref, str):
-            return [f"{name}: ref names a resource, as text: ref='Categoria', or "
-                    f"ref='catalogo.Producto' for one of another service"]
+            return [f"{name}: ref names a resource, as text: ref='Category', or "
+                    f"ref='catalog.Product' for one of another service"]
         service_name, _, resource_name = ref.rpartition('.')
         problems = _resource_name_problems(resource_name)
         if '.' in ref and not _SERVICE_NAME.fullmatch(service_name):
             problems.append(f"ref {ref!r}: before the dot goes the other service's "
-                            f"name, lowercase as in @service(name=...): 'catalogo.Producto'")
+                            f"name, lowercase as in @service(name=...): 'catalog.Product'")
         if problems:
             return [f"{name}: {problem}" for problem in problems]
         if self.pk is True:
@@ -1185,11 +1185,11 @@ def action(_function: object = None, *, idempotent: bool = False,
            callers: Sequence[str] | None = None, on: str = 'record') -> Callable[[_F], _F]:
     """Mark a method of a resource as an action of the contract::
 
-        class Pedido(Resource, operations=['list', 'get']):
+        class Order(Resource, operations=['list', 'get']):
             id: int = Field(pk=True)
 
             @action(idempotent=True)
-            def cancelar(self, motivo: str) -> 'Pedido': ...
+            def cancel(self, reason: str) -> 'Order': ...
 
     Its annotated parameters are the body; it returns the resource (the record
     after the action) or ``None``. The body is never run by the contract: a
@@ -1199,11 +1199,11 @@ def action(_function: object = None, *, idempotent: bool = False,
     over the resource's own ``callers=`` -- see :class:`Resource`.
 
     ``on='collection'`` declares a verb of the resource as a whole, with no
-    record and no key: ``POST /v1/pedidos/cotizar/``. Its implementation is
+    record and no key: ``POST /v1/orders/quote/``. Its implementation is
     called with the parameters alone, and it answers a Message or nothing::
 
         @action(on='collection')
-        def cotizar(self, lineas: list[Linea]) -> Cotizacion: ...
+        def quote(self, lines: list[Line]) -> Quote: ...
     """
     if _function is not None:
         raise TypeError('@action takes its options as keywords: @action() or '
@@ -1404,20 +1404,20 @@ def _service_identity_problems(name: object, version: object) -> list[str]:
     problems: list[str] = []
     if name is None:
         problems.append("the service has no name: "
-                        "@service(name='catalogo', version='v1')")
+                        "@service(name='catalog', version='v1')")
     elif not (isinstance(name, str) and _SERVICE_NAME.fullmatch(name)):
         problems.append(
             f"service name {name!r}: it becomes a URL segment and a protobuf "
             f"package, so it has to be lowercase ASCII letters, digits and "
-            f"underscores, starting with a letter (catalogo, order_history)")
+            f"underscores, starting with a letter (catalog, order_history)")
 
     if version is None:
         problems.append("the service has no version: "
-                        "@service(name='catalogo', version='v1')")
+                        "@service(name='catalog', version='v1')")
     elif not (isinstance(version, str) and _VERSION.fullmatch(version)):
         problems.append(
             f"version {version!r}: a version is the major number alone -- v1, "
-            f"v2 -- because it becomes /v1/ in a URL and catalogo.v1 as a "
+            f"v2 -- because it becomes /v1/ in a URL and catalog.v1 as a "
             f"protobuf package. A compatible change keeps the version; a "
             f"breaking one takes the next")
     return problems
@@ -1453,7 +1453,7 @@ def _reference_problems(resources: Sequence[ResourceSpec],
             problems.append(
                 f"{where} refers to {field.ref}, which this service does not "
                 f"declare. A resource of another service is named with its "
-                f"service: ref='catalogo.{field.ref}'")
+                f"service: ref='catalog.{field.ref}'")
         elif target.pk.type is not field.type:
             problems.append(
                 f"{where} holds a {_TYPE_NAMES[field.type]}, and "
@@ -1548,7 +1548,7 @@ class FieldOptions:
     says what a field holds, and nullability is ``Optional[...]`` in that same
     annotation for the same reason::
 
-        precio: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
+        price: Decimal = Field(filterable=['lt', 'gt'], orderable=True)
 
     ``filterable=True`` allows ``exact`` and ``in``; any other lookup has to be
     named. Everything is keyword-only, so a misspelt option is a ``TypeError``
@@ -1563,7 +1563,7 @@ class FieldOptions:
     ``min_length`` and ``max_length`` do not: on a ``list[str]`` those bound
     each text. An order with no lines is refused by its contract::
 
-        lineas: list[Linea] = Field(min_items=1)
+        lines: list[Line] = Field(min_items=1)
     """
 
     __slots__ = ('pk', 'filterable', 'searchable', 'orderable', 'max_length',
@@ -1622,7 +1622,7 @@ class FieldOptions:
 if TYPE_CHECKING:
     # What a type checker sees: a function that answers whatever the
     # annotation says, as ``dataclasses.field()`` does, so that
-    # ``precio: Decimal = Field(ge=0)`` is a Decimal to mypy and not a
+    # ``price: Decimal = Field(ge=0)`` is a Decimal to mypy and not a
     # FieldOptions assigned to one. At runtime ``Field`` is the class.
     def Field(*, pk: bool = False, filterable: bool | Sequence[str] = False,
               searchable: bool = False, orderable: bool = False,
@@ -1644,9 +1644,9 @@ class Resource:
 
     Declared inside the class decorated with :func:`service`::
 
-        class Producto(Resource, operations=['list', 'get', 'create']):
+        class Product(Resource, operations=['list', 'get', 'create']):
             id: int = Field(pk=True)
-            nombre: str = Field(max_length=100, filterable=True)
+            name: str = Field(max_length=100, filterable=True)
 
     Every annotated attribute is a field, and ``Field(...)`` gives it options.
     ``operations`` defaults to ``['list', 'get']``: writing is opt-in.
@@ -1716,13 +1716,13 @@ class Resource:
 class Message:
     """A structure without identity, declared once and used by name::
 
-        class Linea(Message):
-            producto: int = Field(ref='catalogo.Producto')
-            cantidad: int = Field(ge=1)
+        class Line(Message):
+            product: int = Field(ref='catalog.Product')
+            quantity: int = Field(ge=1)
 
-        class Pedido(Resource, operations=['list', 'get', 'create']):
+        class Order(Resource, operations=['list', 'get', 'create']):
             id: int = Field(pk=True)
-            lineas: list[Linea]
+            lines: list[Line]
 
     Declared at module level, not inside the service: a class body does not
     see the names of the class around it. A field, an action parameter and an
@@ -2167,8 +2167,8 @@ def _actions_from_class(cls: type[Resource]) -> tuple[tuple[ActionSpec, ...], li
                 problems.append(f'{attr}: {parameter.name} has no annotation, '
                                 f'so it has no type')
                 continue
-            # `cantidad: int = Field(ge=1, default=1)` declares as a field
-            # does; `cantidad: Annotated[int, Field(ge=1)] = 1` as a function does.
+            # `quantity: int = Field(ge=1, default=1)` declares as a field
+            # does; `quantity: Annotated[int, Field(ge=1)] = 1` as a function does.
             if isinstance(parameter.default, FieldOptions):
                 declared = parameter.default
             else:
@@ -2201,7 +2201,7 @@ def _action_returns(cls: type[Resource], attr: str, function: object,
     if annotation in (signature.empty, None, 'None', type(None)):
         return 'nothing'
     # The resource by its own name, by the name a type checker can resolve
-    # from the module ('Catalogo.Producto': a resource is declared inside its
+    # from the module ('Catalog.Product': a resource is declared inside its
     # service), or as typing's Self.
     qualified = cls.__qualname__.rsplit('<locals>.', 1)[-1]
     if annotation is cls or annotation in (cls.__name__, qualified, 'Self') \
@@ -2222,19 +2222,19 @@ def service(_cls: object = None, *, name: str | None = None, version: str | None
 
     ::
 
-        @service(name='catalogo', version='v1')
-        class Catalogo:
-            class Producto(Resource):
+        @service(name='catalog', version='v1')
+        class Catalog:
+            class Product(Resource):
                 ...
 
-    Returns the class unchanged, so ``Catalogo.Producto`` is still there; the
+    Returns the class unchanged, so ``Catalog.Product`` is still there; the
     contract is what :func:`contract_of` returns. The class holds resources and
     nothing else, and each resource belongs to one service only.
     """
     if _cls is not None:
         raise TypeError(
             "@service takes its name and version as keywords: "
-            "@service(name='catalogo', version='v1')")
+            "@service(name='catalog', version='v1')")
 
     def decorate(cls: _T) -> _T:
         _declare_service(cls, name, version, deprecated, sunset)

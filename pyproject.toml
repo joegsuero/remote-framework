@@ -36,6 +36,7 @@ classifiers = [
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: System :: Distributed Computing",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Typing :: Typed",
 ]
 # Django is an extra: the contract, the HTTP
 # client, the security and resilience layers and the CLI work without it, and

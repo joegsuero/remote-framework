@@ -5,11 +5,11 @@
     from remote_framework.server import serve
 
     urlpatterns = [
-        path('api/', include(serve(Catalogo, Producto=Producto.objects.all()))),
+        path('api/', include(serve(Catalog, Product=Product.objects.all()))),
     ]
 
-Each resource is served where the binding puts it (``v1/productos/`` and
-``v1/productos/<id>/``), with the operations the contract declares
+Each resource is served where the binding puts it (``v1/products/`` and
+``v1/products/<id>/``), with the operations the contract declares
 and none other: anything else is a 405. What this added over
 the DRF mixin that came before it (removed before 0.5.0):
 
@@ -434,7 +434,7 @@ class DjangoStore(Store):
         self.queryset = queryset
         self.model = queryset.model
         # A reference served by a ForeignKey is the key itself on the wire:
-        # read and written through the column's attname (categoria_id), never
+        # read and written through the column's attname (category_id), never
         # as the related instance, which would cost a query per row.
         self._attnames: dict[str, str] = {}
         for spec in resource.fields:

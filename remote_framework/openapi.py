@@ -6,14 +6,14 @@ API catalogues, a reviewer looking at a diff. It is also the specification a
 server generated from the contract will have to meet, so each rule here is one
 the server, the client and the fakes share.
 
-- Paths are ``/v1/productos/`` and ``/v1/productos/{id}/``: the major version,
+- Paths are ``/v1/products/`` and ``/v1/products/{id}/``: the major version,
   then the resource name lower-cased with an ``s``, as ``RemoteModel`` already
   derives an endpoint.
 - ``list`` is a GET on the collection and always answers a page:
   ``{count, next, previous, results}``. ``create`` is a POST there; ``get``,
   ``update`` (PUT and PATCH) and ``delete`` act on the item.
 - Each allowed lookup is one query parameter: the bare field name for
-  ``exact``, ``precio__lt`` for the rest, and the same with ``exclude__`` in
+  ``exact``, ``price__lt`` for the rest, and the same with ``exclude__`` in
   front to negate it. A sequence travels comma-separated, as
   :mod:`remote_framework.querystring` sends it.
 - A ``Decimal`` is a string, a ``datetime`` is RFC 3339 with its offset, and a
@@ -237,7 +237,7 @@ _BOUND_KEYWORDS = {'ge': 'minimum', 'gt': 'exclusiveMinimum',
 def _item_schema(field: FieldSpec, constraints: bool = True) -> dict[str, Any]:
     """The schema of one value: the field's, or one element of a list.
 
-    ``constraints=False`` for a filter's value: ``cantidad__lt=0`` is a fair
+    ``constraints=False`` for a filter's value: ``quantity__lt=0`` is a fair
     question about a field that is never below 1, with an empty answer.
     """
     if field.message is not None:

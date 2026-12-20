@@ -6,8 +6,8 @@
     from remote_framework.handler import MemoryStore
     from remote_framework.serving import signed
 
-    catalogo = asgi_app(Catalogo, {'Producto': store}, authenticate=signed())
-    app.mount('/api', catalogo)          # FastAPI or Starlette
+    catalog = asgi_app(Catalog, {'Product': store}, authenticate=signed())
+    app.mount('/api', catalog)          # FastAPI or Starlette
 
 The same module has the three middlewares the Django adapter has, as plain
 ASGI, for an app's *own* routes: :class:`RemoteSignatureMiddleware`,

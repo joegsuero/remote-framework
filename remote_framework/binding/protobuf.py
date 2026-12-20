@@ -7,14 +7,14 @@ stable, for consumers in other languages.
 
 What each resource becomes::
 
-    message Producto { ... }                   the record
-    message ProductoInput { ... }              what a write may carry, all present-able
+    message Product { ... }                   the record
+    message ProductInput { ... }              what a write may carry, all present-able
     message ListProductoRequest { <one field per declared filter>, limit, offset,
                                   ordering, search }
-    message ProductoPage { int64 count; repeated Producto results; }
+    message ProductoPage { int64 count; repeated Product results; }
     message GetProductoRequest { pk }          and Delete-
-    message CreateProductoRequest { ProductoInput values; repeated string fields; }
-    message UpdateProductoRequest { pk; ProductoInput values; repeated string fields;
+    message CreateProductoRequest { ProductInput values; repeated string fields; }
+    message UpdateProductoRequest { pk; ProductInput values; repeated string fields;
                                     bool partial; }
     message <Action>ProductoRequest { pk; <its parameters> }   (no pk on the collection)
 
@@ -104,7 +104,7 @@ def package(spec: ServiceSpec) -> str:
 
 
 def service_name(spec: ServiceSpec) -> str:
-    """The gRPC service's full name: ``catalogo.v1.Catalogo``."""
+    """The gRPC service's full name: ``catalog.v1.Catalog``."""
     return f'{package(spec)}.{spec.name[:1].upper()}{spec.name[1:]}'
 
 
@@ -405,7 +405,7 @@ class ProtobufBinding:
         return self._classes[name]
 
     def path(self, rpc: str) -> str:
-        """``/catalogo.v1.Catalogo/ListProducto``: what is called, and signed."""
+        """``/catalog.v1.Catalog/ListProducto``: what is called, and signed."""
         return f'/{self.service}/{rpc}'
 
     def rpc_for(self, resource: ResourceSpec, operation: _Operation) -> str:

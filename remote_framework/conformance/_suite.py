@@ -28,7 +28,7 @@ import pytest
 
 from ..exceptions import InvalidFilter, RemoteAPIError, RemoteNotFound, RemoteValidationError
 from ..handler import Conflict, InvalidInput, MemoryStore, ResourceHandler, Store
-from ._catalog import ACTIONS, PRODUCTO, UTC, Catalogo, Cuenta, Direccion, contar, destino, rows
+from ._catalog import ACTIONS, PRODUCT, UTC, Address, Catalog, Tally, destination, rows, tally
 from ._wire import (
     HOST,
     AsyncInProcessTransport,
@@ -40,7 +40,7 @@ from ._wire import (
 )
 
 #: The resource's collection, below the client's base URL.
-COLLECTION = f'{Catalogo.__remote_contract__.version}/productos/'  # type: ignore[attr-defined]
+COLLECTION = f'{Catalog.__remote_contract__.version}/products/'  # type: ignore[attr-defined]
 
 
 def skus(records: Any) -> list[str]:
@@ -48,7 +48,7 @@ def skus(records: Any) -> list[str]:
 
 
 #: Every read the client can make, and the one answer every implementation
-#: gives. Each query takes a manager -- ``client.Producto.objects`` -- so the
+#: gives. Each query takes a manager -- ``client.Product.objects`` -- so the
 #: same table serves any client with that queryset API.
 READS: dict[str, tuple[Callable[[Any], Any], Any]] = {
     'all, across pages': (lambda o: skus(o.order_by('id')),
@@ -57,37 +57,37 @@ READS: dict[str, tuple[Callable[[Any], Any], Any]] = {
                  ['B-1', 'B-2']),
     'in': (lambda o: skus(o.filter(id__in=[1, 4, 5]).order_by('id')),
            ['A-1', 'B-2', 'C-1']),
-    'a decimal comparison': (lambda o: skus(o.filter(precio__lt=Decimal('0.5'))
-                                            .order_by('precio')), ['C-1', 'B-1']),
-    'a boolean': (lambda o: skus(o.filter(activo=False).order_by('id')), ['A-2', 'C-1']),
+    'a decimal comparison': (lambda o: skus(o.filter(price__lt=Decimal('0.5'))
+                                            .order_by('price')), ['C-1', 'B-1']),
+    'a boolean': (lambda o: skus(o.filter(active=False).order_by('id')), ['A-2', 'C-1']),
     'null': (lambda o: skus(o.filter(stock=None)), ['A-2']),
     'exclude over a null keeps it, as the ORM does': (
         lambda o: skus(o.exclude(stock__gt=5).order_by('id')), ['A-2', 'B-1', 'B-2']),
     'a date-time': (lambda o: skus(o.filter(
-        alta__gte=datetime.datetime(2024, 1, 4, tzinfo=UTC)).order_by('id')),
+        created__gte=datetime.datetime(2024, 1, 4, tzinfo=UTC)).order_by('id')),
         ['B-2', 'C-1']),
     'a date-time in another zone is the same instant': (lambda o: skus(o.filter(
-        alta__gte=datetime.datetime(2024, 1, 4, 6,
+        created__gte=datetime.datetime(2024, 1, 4, 6,
                                     tzinfo=datetime.timezone(datetime.timedelta(hours=-4))))
         .order_by('id')), ['B-2', 'C-1']),
-    'icontains': (lambda o: skus(o.filter(nombre__icontains='tuerca').order_by('id')),
+    'icontains': (lambda o: skus(o.filter(name__icontains='nut').order_by('id')),
                   ['A-2', 'B-2']),
-    'ordering, reversed': (lambda o: skus(o.order_by('-precio'))[:3], ['A-1', 'B-2', 'A-2']),
+    'ordering, reversed': (lambda o: skus(o.order_by('-price'))[:3], ['A-1', 'B-2', 'A-2']),
     'a slice spanning pages': (lambda o: skus(o.order_by('id')[1:4]),
                                ['A-2', 'B-1', 'B-2']),
-    'count': (lambda o: o.filter(activo=True).count(), 3),
-    'get': (lambda o: o.get(sku='C-1').nombre, 'Clavo'),
-    'an enumeration': (lambda o: skus(o.filter(estado='cerrado').order_by('id')),
+    'count': (lambda o: o.filter(active=True).count(), 3),
+    'get': (lambda o: o.get(sku='C-1').name, 'Nail'),
+    'an enumeration': (lambda o: skus(o.filter(status='closed').order_by('id')),
                        ['A-1', 'B-1']),
-    'an enumeration, in': (lambda o: skus(o.filter(estado__in=['cerrado']).order_by('id')),
+    'an enumeration, in': (lambda o: skus(o.filter(status__in=['closed']).order_by('id')),
                            ['A-1', 'B-1']),
-    'a list comes back whole': (lambda o: o.get(sku='A-1').etiquetas, ['acero', 'm8']),
+    'a list comes back whole': (lambda o: o.get(sku='A-1').tags, ['steel', 'm8']),
 }
 
 
 def _expected_records() -> list[dict[str, Any]]:
     """The rows as the generated client gives them back: a message as its class."""
-    return [{**row, 'envio': None if row['envio'] is None else Direccion(**row['envio'])}
+    return [{**row, 'address': None if row['address'] is None else Address(**row['address'])}
             for row in rows()]
 
 
@@ -99,7 +99,7 @@ class Conformance:
     """
 
     def connect(self, rows: list[dict[str, Any]]) -> Any:
-        """The generated client of :class:`Catalogo`, reaching what is under test,
+        """The generated client of :class:`Catalog`, reaching what is under test,
         which holds ``rows`` and serves :data:`ACTIONS`."""
         raise NotImplementedError(f'{type(self).__name__} has to say how the client '
                                   'reaches what it certifies: define connect(rows)')
@@ -126,190 +126,190 @@ class Conformance:
     def test_it_reads_as_every_implementation_reads(self, remote: Any, name: str) -> None:
         query, expected = READS[name]
 
-        assert query(remote.Producto.objects) == expected
+        assert query(remote.Product.objects) == expected
 
     def test_it_answers_whole_records_with_every_type(self, remote: Any) -> None:
-        assert [p.as_dict() for p in remote.Producto.objects.order_by('id')] == \
+        assert [p.as_dict() for p in remote.Product.objects.order_by('id')] == \
             _expected_records()
-        assert remote.Producto.get(1).as_dict() == _expected_records()[0]
+        assert remote.Product.get(1).as_dict() == _expected_records()[0]
 
     def test_it_searches(self, remote: Any) -> None:
-        assert skus(remote.Producto.objects.search('tuerca').order_by('id')) == ['A-2', 'B-2']
+        assert skus(remote.Product.objects.search('nut').order_by('id')) == ['A-2', 'B-2']
 
     def test_an_empty_in_matches_nothing(self, remote: Any) -> None:
-        assert skus(remote.Producto.objects.filter(id__in=[])) == []
+        assert skus(remote.Product.objects.filter(id__in=[])) == []
 
     def test_it_reads_a_repeated_in_member_by_member(self, remote: Any) -> None:
         # A member with a comma in it travels whole, and is one member.
-        remote.Producto.create(sku='G,1', nombre='Grapa', precio=Decimal('0.2'),
-                               alta=datetime.datetime(2024, 5, 1, tzinfo=UTC))
+        remote.Product.create(sku='G,1', name='Staple', price=Decimal('0.2'),
+                               created=datetime.datetime(2024, 5, 1, tzinfo=UTC))
 
-        assert skus(remote.Producto.objects.filter(sku__in=['G,1', 'A-1']).order_by('sku')
+        assert skus(remote.Product.objects.filter(sku__in=['G,1', 'A-1']).order_by('sku')
                     ) == ['A-1', 'G,1']
-        assert skus(remote.Producto.objects.filter(sku__in=['G,1'])) == ['G,1']
+        assert skus(remote.Product.objects.filter(sku__in=['G,1'])) == ['G,1']
 
     # --- writing --------------------------------------------------------------
 
     def test_it_writes_as_every_implementation_writes(self, remote: Any) -> None:
-        created = remote.Producto.create(sku='D-1', nombre='Perno', precio=Decimal('1.25'),
+        created = remote.Product.create(sku='D-1', name='Bolt', price=Decimal('1.25'),
                                          stock=None,
-                                         alta=datetime.datetime(2024, 5, 1, tzinfo=UTC))
+                                         created=datetime.datetime(2024, 5, 1, tzinfo=UTC))
         assert created.id == 6
 
-        assert remote.Producto.update(created.id, stock=7).stock == 7
-        assert remote.Producto.objects.get(sku='D-1').stock == 7
+        assert remote.Product.update(created.id, stock=7).stock == 7
+        assert remote.Product.objects.get(sku='D-1').stock == 7
 
-        remote.Producto.delete(1)
-        assert skus(remote.Producto.objects.order_by('id')) == [
+        remote.Product.delete(1)
+        assert skus(remote.Product.objects.order_by('id')) == [
             'A-2', 'B-1', 'B-2', 'C-1', 'D-1']
         with pytest.raises(RemoteNotFound):
-            remote.Producto.get(1)
+            remote.Product.get(1)
 
     def test_an_update_leaves_the_fields_it_does_not_name(self, remote: Any) -> None:
-        remote.Producto.update(1, etiquetas=['x'])
-        remote.Producto.update(1, nombre='Tornillo largo')
-        after = remote.Producto.get(1)
+        remote.Product.update(1, tags=['x'])
+        remote.Product.update(1, name='Long screw')
+        after = remote.Product.get(1)
 
-        assert (after.nombre, after.etiquetas, after.stock, after.envio) == (
-            'Tornillo largo', ['x'], 10, Direccion(calle='Mayor 1', cp='28001'))
-        assert remote.Producto.update(1, etiquetas=[], stock=None).as_dict()['etiquetas'] == []
-        assert remote.Producto.get(1).stock is None
+        assert (after.name, after.tags, after.stock, after.address) == (
+            'Long screw', ['x'], 10, Address(street='1 Main St', zip='28001'))
+        assert remote.Product.update(1, tags=[], stock=None).as_dict()['tags'] == []
+        assert remote.Product.get(1).stock is None
 
     def test_it_stores_a_list_and_fills_the_defaults(self, remote: Any) -> None:
-        created = remote.Producto.create(sku='E-1', nombre='Grapa', precio=Decimal('0.01'),
-                                         stock=1, etiquetas=['inox', 'caja'],
-                                         alta=datetime.datetime(2024, 5, 2, tzinfo=UTC))
-        fetched = remote.Producto.objects.get(sku='E-1')
+        created = remote.Product.create(sku='E-1', name='Staple', price=Decimal('0.01'),
+                                         stock=1, tags=['inox', 'caja'],
+                                         created=datetime.datetime(2024, 5, 2, tzinfo=UTC))
+        fetched = remote.Product.objects.get(sku='E-1')
 
-        assert fetched.etiquetas == ['inox', 'caja']
-        assert (created.estado, fetched.estado) == ('abierto', 'abierto')
-        assert (created.activo, fetched.activo) == (True, True)
+        assert fetched.tags == ['inox', 'caja']
+        assert (created.status, fetched.status) == ('open', 'open')
+        assert (created.active, fetched.active) == (True, True)
 
     def test_it_answers_a_repeated_write_once(self, remote: Any) -> None:
         # A retry under the same Idempotency-Key gets the first
         # answer, and the record is created once.
-        values = {'sku': 'G-1', 'nombre': 'Grapa', 'precio': Decimal('0.20'), 'stock': 1,
-                  'alta': datetime.datetime(2024, 5, 2, tzinfo=UTC)}
-        first = remote.Producto.create(idempotency_key='alta-g-1', **values)
-        again = remote.Producto.create(idempotency_key='alta-g-1', **values)
+        values = {'sku': 'G-1', 'name': 'Staple', 'price': Decimal('0.20'), 'stock': 1,
+                  'created': datetime.datetime(2024, 5, 2, tzinfo=UTC)}
+        first = remote.Product.create(idempotency_key='created-g-1', **values)
+        again = remote.Product.create(idempotency_key='created-g-1', **values)
 
         assert first.as_dict() == again.as_dict()
-        assert skus(remote.Producto.objects.filter(sku__startswith='G')) == ['G-1']
+        assert skus(remote.Product.objects.filter(sku__startswith='G')) == ['G-1']
 
     # --- messages -------------------------------------------------------------
 
     def test_it_stores_and_answers_a_message(self, remote: Any) -> None:
         # Whole, with the defaults of its own fields filled.
-        created = remote.Producto.create(sku='M-1', nombre='Grapa', precio=Decimal('1'),
-                                         alta=datetime.datetime(2024, 5, 2, tzinfo=UTC),
-                                         envio=Direccion(calle='Sol 2'))
+        created = remote.Product.create(sku='M-1', name='Staple', price=Decimal('1'),
+                                         created=datetime.datetime(2024, 5, 2, tzinfo=UTC),
+                                         address=Address(street='Sol 2'))
 
-        assert created.envio == Direccion(calle='Sol 2', cp=None)
-        assert remote.Producto.objects.get(sku='M-1').envio == Direccion(calle='Sol 2')
-        assert remote.Producto.get(1).envio == Direccion(calle='Mayor 1', cp='28001')
-        assert remote.Producto.get(2).envio is None
+        assert created.address == Address(street='Sol 2', zip=None)
+        assert remote.Product.objects.get(sku='M-1').address == Address(street='Sol 2')
+        assert remote.Product.get(1).address == Address(street='1 Main St', zip='28001')
+        assert remote.Product.get(2).address is None
 
     def test_it_judges_a_message_field_by_field(self, remote: Any) -> None:
         # Past the client's own check, as another client would send it.
         with pytest.raises(RemoteValidationError) as caught:
             remote.backend.request('POST', COLLECTION, json={
-                'sku': 'M-2', 'nombre': 'Grapa', 'precio': '1',
-                'alta': '2024-05-02T00:00:00Z', 'envio': {'calle': '', 'cp': '5'}})
+                'sku': 'M-2', 'name': 'Staple', 'price': '1',
+                'created': '2024-05-02T00:00:00Z', 'address': {'street': '', 'zip': '5'}})
 
-        problem = caught.value.error_dict['envio'][0]
-        assert 'calle: shorter than its min_length of 1' in problem
-        assert 'cp: not a match for its pattern' in problem
+        problem = caught.value.error_dict['address'][0]
+        assert 'street: shorter than its min_length of 1' in problem
+        assert 'zip: not a match for its pattern' in problem
 
     # --- actions --------------------------------------------------------------
 
     def test_it_runs_an_action(self, remote: Any) -> None:
-        after = remote.Producto.cerrar(2, motivo='roto')
+        after = remote.Product.close(2, reason='broken')
 
-        assert after.estado == 'cerrado'
-        assert remote.Producto.get(2).estado == 'cerrado'
+        assert after.status == 'closed'
+        assert remote.Product.get(2).status == 'closed'
 
     def test_it_answers_a_refusal_of_the_implementation(self, remote: Any) -> None:
         with pytest.raises(RemoteValidationError) as caught:
-            remote.Producto.cerrar(1, motivo='otra vez')
+            remote.Product.close(1, reason='again')
 
         assert caught.value.status_code == 400
-        assert caught.value.error_dict == {'estado': ['ya está cerrado']}
+        assert caught.value.error_dict == {'status': ['is already closed']}
 
     def test_it_refuses_an_action_missing_a_parameter(self, remote: Any) -> None:
         with pytest.raises(RemoteAPIError) as caught:
-            remote.backend.request('POST', f'{COLLECTION}2/cerrar/', json={})
+            remote.backend.request('POST', f'{COLLECTION}2/close/', json={})
 
         assert caught.value.status_code == 400
 
     def test_it_answers_an_action_with_a_message(self, remote: Any) -> None:
-        assert remote.Producto.destino(1) == Direccion(calle='Mayor 1', cp='28001')
-        assert remote.Producto.destino(2) == Direccion(calle='Recogida en tienda')
+        assert remote.Product.destination(1) == Address(street='1 Main St', zip='28001')
+        assert remote.Product.destination(2) == Address(street='Store pickup')
 
     def test_it_runs_an_action_on_the_collection(self, remote: Any) -> None:
         # No record and no key in the path, only the parameters.
-        assert remote.Producto.contar(skus=['A-1', 'B-2', 'Z-9']) == Cuenta(lineas=3)
-        assert remote.backend.request('POST', f'{COLLECTION}contar/',
-                                      json={'skus': ['A-1']}) == {'lineas': 1}
+        assert remote.Product.tally(skus=['A-1', 'B-2', 'Z-9']) == Tally(lines=3)
+        assert remote.backend.request('POST', f'{COLLECTION}tally/',
+                                      json={'skus': ['A-1']}) == {'lines': 1}
 
     def test_it_judges_an_action_on_the_collection_by_its_contract(self, remote: Any) -> None:
         with pytest.raises(RemoteValidationError) as caught:     # the client, before sending
-            remote.Producto.contar(skus=[])
+            remote.Product.tally(skus=[])
         assert 'skus' in caught.value.error_dict
         with pytest.raises(RemoteValidationError) as sent:       # and the server, sent anyway
-            remote.backend.request('POST', f'{COLLECTION}contar/', json={'skus': []})
+            remote.backend.request('POST', f'{COLLECTION}tally/', json={'skus': []})
         assert sent.value.status_code == 400
         assert 'skus' in sent.value.error_dict
         # Any other method on that path is the record's, with the action's
         # name for a key: there is no record by that name.
         with pytest.raises(RemoteAPIError) as other:
-            remote.backend.request('GET', f'{COLLECTION}contar/')
+            remote.backend.request('GET', f'{COLLECTION}tally/')
         assert other.value.status_code == 404
 
     # --- refusing -------------------------------------------------------------
 
     def test_it_refuses_a_lookup_the_contract_does_not_offer(self, remote: Any) -> None:
         with pytest.raises(InvalidFilter):          # the client, before the request
-            list(remote.Producto.objects.filter(nombre='Clavo'))
+            list(remote.Product.objects.filter(name='Nail'))
         with pytest.raises(RemoteAPIError) as caught:   # and the server, sent anyway
-            remote.backend.request('GET', COLLECTION, params={'nombre': 'Clavo'})
+            remote.backend.request('GET', COLLECTION, params={'name': 'Nail'})
 
         assert caught.value.status_code == 400
 
     def test_it_refuses_a_value_outside_the_enumeration(self, remote: Any) -> None:
         with pytest.raises(RemoteValidationError) as caught:
-            list(remote.Producto.objects.filter(estado='perdido'))
+            list(remote.Product.objects.filter(status='lost'))
 
         assert caught.value.status_code == 400
-        assert 'estado' in caught.value.error_dict
+        assert 'status' in caught.value.error_dict
 
     def test_it_refuses_a_value_outside_its_bounds(self, remote: Any) -> None:
         # The bound is the contract's, so no server needs telling.
         with pytest.raises(RemoteValidationError) as caught:
             remote.backend.request('POST', COLLECTION, json={
-                'sku': 'F-1', 'nombre': 'Grapa', 'precio': '1', 'stock': -1,
-                'alta': '2024-05-02T00:00:00Z'})
+                'sku': 'F-1', 'name': 'Staple', 'price': '1', 'stock': -1,
+                'created': '2024-05-02T00:00:00Z'})
 
         assert caught.value.status_code == 400
         assert 'less than its minimum of 0' in caught.value.error_dict['stock'][0]
         # A filter is a question, not a write: below the bound it matches nothing.
-        assert skus(remote.Producto.objects.filter(stock__gt=-5).order_by('id')) == [
+        assert skus(remote.Product.objects.filter(stock__gt=-5).order_by('id')) == [
             'A-1', 'B-1', 'B-2', 'C-1']
 
     def test_it_refuses_a_record_missing_a_required_field(self, remote: Any) -> None:
         with pytest.raises(RemoteValidationError) as caught:
             remote.backend.request('POST', COLLECTION, json={
-                'sku': 'X', 'nombre': 'sin precio', 'alta': '2024-05-02T00:00:00Z'})
+                'sku': 'X', 'name': 'no price', 'created': '2024-05-02T00:00:00Z'})
 
         assert caught.value.status_code == 400
-        assert 'precio' in caught.value.error_dict
+        assert 'price' in caught.value.error_dict
 
     def test_it_answers_404_for_a_record_it_does_not_have(self, remote: Any) -> None:
         with pytest.raises(RemoteNotFound):
-            remote.Producto.get(999)
+            remote.Product.get(999)
         with pytest.raises(RemoteNotFound):
-            remote.Producto.update(999, stock=1)
+            remote.Product.update(999, stock=1)
         with pytest.raises(RemoteNotFound):
-            remote.Producto.delete(999)
+            remote.Product.delete(999)
 
     # --- awaiting -------------------------------------------------------------
 
@@ -319,16 +319,16 @@ class Conformance:
             pytest.skip(f'{type(self).__name__} serves no asynchronous client')
 
         async def scenario() -> tuple[Any, ...]:
-            found = [p.sku async for p in client.Producto.objects.filter(activo=True)
+            found = [p.sku async for p in client.Product.objects.filter(active=True)
                      .order_by('id')]
-            return (found, await client.Producto.objects.acount(),
-                    (await client.Producto.aget(5)).nombre,
-                    (await client.Producto.acerrar(4, motivo='x')).estado,
-                    (await client.Producto.aupdate(4, stock=9)).stock)
+            return (found, await client.Product.objects.acount(),
+                    (await client.Product.aget(5)).name,
+                    (await client.Product.aclose(4, reason='x')).status,
+                    (await client.Product.aupdate(4, stock=9)).stock)
 
         try:
-            assert asyncio.run(scenario()) == (['A-1', 'B-1', 'B-2'], 5, 'Clavo',
-                                               'cerrado', 9)
+            assert asyncio.run(scenario()) == (['A-1', 'B-1', 'B-2'], 5, 'Nail',
+                                               'closed', 9)
         finally:
             self.disconnect(client)
 
@@ -358,7 +358,7 @@ def _backend(transport: Any, base_url: str, asynchronous: bool = False) -> Any:
 
 def _client(backend: Any) -> Any:
     from ..client import client
-    return None if backend is None else client(Catalogo, backend=backend)
+    return None if backend is None else client(Catalog, backend=backend)
 
 
 class AdapterConformance(Conformance):
@@ -418,8 +418,8 @@ class AdapterConformance(Conformance):
 
     def _calls(self, rows: list[dict[str, Any]]) -> tuple[Callable[..., Any],
                                                           Callable[..., Any] | None]:
-        stores = {'Producto': self.make_store(PRODUCTO, rows)}
-        return self.calls(self.make_app(Catalogo, stores, ACTIONS))
+        stores = {'Product': self.make_store(PRODUCT, rows)}
+        return self.calls(self.make_app(Catalog, stores, ACTIONS))
 
     @property
     def base_url(self) -> str:
@@ -446,9 +446,9 @@ class AdapterConformance(Conformance):
         if limit is None:
             pytest.skip('REMOTE_MODEL_MAX_BODY_SIZE is None: every size is read')
         call = self._calls(rows())[0]
-        body = json.dumps({'sku': 'Z-1', 'nombre': 'x' * limit}).encode('utf-8')
+        body = json.dumps({'sku': 'Z-1', 'name': 'x' * limit}).encode('utf-8')
         path = (f'{self.mount}{self.prefix}'
-                f'{collection_path(contract_of(Catalogo), PRODUCTO)}')
+                f'{collection_path(contract_of(Catalog), PRODUCT)}')
         status, _, answer = call('POST', path, '',
                                  {'Content-Type': 'application/json',
                                   'Content-Length': str(len(body)), 'Host': HOST}, body)
@@ -471,7 +471,7 @@ class StoreConformance(Conformance):
 
         class TestPeeweeStore(StoreConformance):
             def make_store(self, resource, rows):
-                store = PeeweeStore(resource, Producto)
+                store = PeeweeStore(resource, Product)
                 for row in rows:
                     store.create(row)
                 return store
@@ -499,7 +499,7 @@ class StoreConformance(Conformance):
 
     def _call(self, rows: list[dict[str, Any]]) -> Callable[..., Any]:
         from ..serving import ContractApp, Headers, Request
-        app = ContractApp(Catalogo, {'Producto': self.make_store(PRODUCTO, rows)},
+        app = ContractApp(Catalog, {'Product': self.make_store(PRODUCT, rows)},
                           anonymous=True, actions=ACTIONS)
 
         def call(method: str, path: str, query: str, headers: dict[str, str],
@@ -518,21 +518,21 @@ class StoreConformance(Conformance):
 
     @pytest.fixture
     def store(self) -> Store:
-        return self.make_store(PRODUCTO, rows())
+        return self.make_store(PRODUCT, rows())
 
     # --- the conditional write -------------------------------------------------
 
     def test_a_conditional_write_happens_when_the_record_is_what_was_read(
             self, store: Store) -> None:
-        assert store.update(4, {'stock': 2}, expected={'stock': 3, 'estado': 'abierto'}
+        assert store.update(4, {'stock': 2}, expected={'stock': 3, 'status': 'open'}
                             )['stock'] == 2  # type: ignore[index]
 
     def test_a_conditional_write_refuses_and_writes_nothing_when_the_record_changed(
             self, store: Store) -> None:
         with pytest.raises(Conflict):
-            store.update(4, {'stock': 2, 'activo': False}, expected={'stock': 99})
+            store.update(4, {'stock': 2, 'active': False}, expected={'stock': 99})
         record = store.get(4)
-        assert record is not None and (record['stock'], record['activo']) == (3, True)
+        assert record is not None and (record['stock'], record['active']) == (3, True)
 
     def test_a_conditional_write_compares_a_null_as_null(self, store: Store) -> None:
         # `stock = NULL` is never true in SQL; it has to be IS NULL.
@@ -547,14 +547,14 @@ class StoreConformance(Conformance):
             self, store: Store) -> None:
         seen: list[int] = []
 
-        def take_one_interrupted(record: dict[str, Any], motivo: str = '') -> Any:
+        def take_one_interrupted(record: dict[str, Any], reason: str = '') -> Any:
             seen.append(record['stock'])
             if len(seen) == 1:
                 # Another request takes one while this one is deciding.
                 store.update(4, {'stock': record['stock'] - 1})
             return _take_one(record)
 
-        after = _handler(store, take_one_interrupted).act('4', 'cerrar', {'motivo': 'x'})
+        after = _handler(store, take_one_interrupted).act('4', 'close', {'reason': 'x'})
 
         # 3 -> the other request took one (2) -> this one, run again, took one.
         assert seen == [3, 2]
@@ -565,40 +565,40 @@ class StoreConformance(Conformance):
             self, store: Store) -> None:
         calls: list[int] = []
 
-        def always_interrupted(record: dict[str, Any], motivo: str = '') -> Any:
+        def always_interrupted(record: dict[str, Any], reason: str = '') -> Any:
             calls.append(1)
-            store.update(4, {'nombre': f'cambio {len(calls)}'})
+            store.update(4, {'name': f'change {len(calls)}'})
             return {'stock': 0}
 
         with pytest.raises(Conflict, match='3 attempts'):
-            _handler(store, always_interrupted, retries=2).act('4', 'cerrar', {'motivo': ''})
+            _handler(store, always_interrupted, retries=2).act('4', 'close', {'reason': ''})
         record = store.get(4)
         assert len(calls) == 3 and record is not None and record['stock'] == 3
 
     def test_an_action_decides_again_when_a_field_it_does_not_write_changed(
             self, store: Store) -> None:
-        # It writes `estado` but decided on `stock`: a change to `stock` in
+        # It writes `status` but decided on `stock`: a change to `stock` in
         # between must still send it round again.
         seen: list[int] = []
 
-        def close_if_stocked(record: dict[str, Any], motivo: str = '') -> Any:
+        def close_if_stocked(record: dict[str, Any], reason: str = '') -> Any:
             seen.append(record['stock'])
             if len(seen) == 1:
                 store.update(4, {'stock': 0})
-            return {'estado': 'cerrado' if record['stock'] else 'abierto'}
+            return {'status': 'closed' if record['stock'] else 'open'}
 
-        _handler(store, close_if_stocked).act('4', 'cerrar', {'motivo': ''})
+        _handler(store, close_if_stocked).act('4', 'close', {'reason': ''})
         record = store.get(4)
-        assert seen == [3, 0] and record is not None and record['estado'] == 'abierto'
+        assert seen == [3, 0] and record is not None and record['status'] == 'open'
 
     def test_thirty_simultaneous_actions_on_ten_units_confirm_ten(self) -> None:
         """The shop that sold its last unit thirty times, with real threads."""
-        store = self.make_concurrent_store(PRODUCTO, rows())
+        store = self.make_concurrent_store(PRODUCT, rows())
         if store is None:
             pytest.skip(f'{type(self).__name__} has no make_concurrent_store()')
         store.update(4, {'stock': 10})
 
-        def slow_take(record: dict[str, Any], motivo: str = '') -> Any:
+        def slow_take(record: dict[str, Any], reason: str = '') -> Any:
             time.sleep(0.005)               # the latency of any real decision
             return _take_one(record)
 
@@ -609,7 +609,7 @@ class StoreConformance(Conformance):
         def one() -> None:
             start.wait()
             try:
-                served.act('4', 'cerrar', {'motivo': ''})
+                served.act('4', 'close', {'reason': ''})
                 outcome.append('ok')
             except Exception as error:      # InvalidInput once it runs out
                 outcome.append(type(error).__name__)
@@ -634,27 +634,27 @@ class StoreConformance(Conformance):
         # so that an implementation can read every declared field.
         if not self.durable_messages:
             pytest.skip(f'{type(self).__name__} keeps no message past the process')
-        store.update(1, {'envio': {'calle': 'Vieja 3'}})
-        handler = ResourceHandler(PRODUCTO, store, actions={
-            'cerrar': _take_one,
-            'destino': lambda record: Direccion(calle=record['envio']['calle'],
-                                                cp=record['envio']['cp'] or '00000'),
-            'contar': contar})
+        store.update(1, {'address': {'street': 'Vieja 3'}})
+        handler = ResourceHandler(PRODUCT, store, actions={
+            'close': _take_one,
+            'destination': lambda record: Address(street=record['address']['street'],
+                                                zip=record['address']['zip'] or '00000'),
+            'tally': tally})
 
-        assert handler.get('1')['envio'] == {'calle': 'Vieja 3', 'cp': None}
-        assert handler.act('1', 'destino', {}) == {'calle': 'Vieja 3', 'cp': '00000'}
+        assert handler.get('1')['address'] == {'street': 'Vieja 3', 'zip': None}
+        assert handler.act('1', 'destination', {}) == {'street': 'Vieja 3', 'zip': '00000'}
 
     def test_a_message_is_left_out_of_the_expected_condition(self, store: Store) -> None:
         # JSON has no portable equality: the same object with its keys in
         # another order is another text, and the write would be a false
         # conflict. Only the scalar fields around it are compared.
-        store.update(1, {'envio': {'cp': '28001', 'calle': 'Mayor 1'}})
+        store.update(1, {'address': {'zip': '28001', 'street': '1 Main St'}})
 
-        store.update(1, {'nombre': 'Otro'},
-                     expected={'nombre': 'Tornillo', 'envio': {'calle': 'Mayor 1',
-                                                               'cp': '28001'}})
+        store.update(1, {'name': 'Other'},
+                     expected={'name': 'Screw', 'address': {'street': '1 Main St',
+                                                               'zip': '28001'}})
         record = store.get(1)
-        assert record is not None and record['nombre'] == 'Otro'
+        assert record is not None and record['name'] == 'Other'
 
 
 class AsyncStoreConformance(Conformance):
@@ -708,11 +708,11 @@ class AsyncStoreConformance(Conformance):
         return asyncio.run_coroutine_threadsafe(awaited(), self._event_loop).result()
 
     def _built(self, rows: list[dict[str, Any]]) -> Any:
-        return self.run(self.make_store(PRODUCTO, rows))
+        return self.run(self.make_store(PRODUCT, rows))
 
     def _ahandle(self, rows: list[dict[str, Any]]) -> Callable[..., Any]:
         from ..serving import ContractApp, Headers, Request
-        app = ContractApp(Catalogo, {'Producto': self._built(rows)}, anonymous=True,
+        app = ContractApp(Catalog, {'Product': self._built(rows)}, anonymous=True,
                           actions=ACTIONS)
 
         async def call(method: str, path: str, query: str, headers: dict[str, str],
@@ -738,15 +738,15 @@ class AsyncStoreConformance(Conformance):
     def test_a_conditional_write_happens_when_the_record_is_what_was_read(
             self, store: Any) -> None:
         assert self.run(store.update(4, {'stock': 2}, expected={'stock': 3,
-                                                                 'estado': 'abierto'})
+                                                                 'status': 'open'})
                         )['stock'] == 2
 
     def test_a_conditional_write_refuses_and_writes_nothing_when_the_record_changed(
             self, store: Any) -> None:
         with pytest.raises(Conflict):
-            self.run(store.update(4, {'stock': 2, 'activo': False}, expected={'stock': 99}))
+            self.run(store.update(4, {'stock': 2, 'active': False}, expected={'stock': 99}))
         record = self.run(store.get(4))
-        assert record is not None and (record['stock'], record['activo']) == (3, True)
+        assert record is not None and (record['stock'], record['active']) == (3, True)
 
     def test_a_conditional_write_compares_a_null_as_null(self, store: Any) -> None:
         assert self.run(store.update(2, {'stock': 1}, expected={'stock': None})
@@ -760,15 +760,15 @@ class AsyncStoreConformance(Conformance):
             self, store: Any) -> None:
         seen: list[int] = []
 
-        async def take_one_interrupted(record: dict[str, Any], motivo: str = '') -> Any:
+        async def take_one_interrupted(record: dict[str, Any], reason: str = '') -> Any:
             seen.append(record['stock'])
             if len(seen) == 1:
                 # Another request takes one while this one is awaiting.
                 await _awaited(store.update(4, {'stock': record['stock'] - 1}))
             return _take_one(record)
 
-        after = self.run(_handler(store, take_one_interrupted).aact('4', 'cerrar',
-                                                                     {'motivo': 'x'}))
+        after = self.run(_handler(store, take_one_interrupted).aact('4', 'close',
+                                                                     {'reason': 'x'}))
         record = self.run(store.get(4))
         assert seen == [3, 2]
         assert after['stock'] == 1 and record is not None and record['stock'] == 1
@@ -777,14 +777,14 @@ class AsyncStoreConformance(Conformance):
             self, store: Any) -> None:
         calls: list[int] = []
 
-        async def always_interrupted(record: dict[str, Any], motivo: str = '') -> Any:
+        async def always_interrupted(record: dict[str, Any], reason: str = '') -> Any:
             calls.append(1)
-            await _awaited(store.update(4, {'nombre': f'cambio {len(calls)}'}))
+            await _awaited(store.update(4, {'name': f'change {len(calls)}'}))
             return {'stock': 0}
 
         with pytest.raises(Conflict, match='3 attempts'):
             self.run(_handler(store, always_interrupted, retries=2).aact(
-                '4', 'cerrar', {'motivo': ''}))
+                '4', 'close', {'reason': ''}))
         record = self.run(store.get(4))
         assert len(calls) == 3 and record is not None and record['stock'] == 3
 
@@ -792,7 +792,7 @@ class AsyncStoreConformance(Conformance):
         """The shop that sold its last unit thirty times, on one loop."""
         self.run(store.update(4, {'stock': 10}))
 
-        async def slow_take(record: dict[str, Any], motivo: str = '') -> Any:
+        async def slow_take(record: dict[str, Any], reason: str = '') -> Any:
             await asyncio.sleep(0.005)      # the latency of any real decision
             return _take_one(record)
 
@@ -800,7 +800,7 @@ class AsyncStoreConformance(Conformance):
 
         async def one() -> str:
             try:
-                await served.aact('4', 'cerrar', {'motivo': ''})
+                await served.aact('4', 'close', {'reason': ''})
                 return 'ok'
             except Exception as error:      # InvalidInput once it runs out
                 return type(error).__name__
@@ -816,12 +816,12 @@ class AsyncStoreConformance(Conformance):
     # --- a message in a JSON column --------------------------------------------
 
     def test_a_message_is_left_out_of_the_expected_condition(self, store: Any) -> None:
-        self.run(store.update(1, {'envio': {'cp': '28001', 'calle': 'Mayor 1'}}))
-        self.run(store.update(1, {'nombre': 'Otro'},
-                              expected={'nombre': 'Tornillo',
-                                        'envio': {'calle': 'Mayor 1', 'cp': '28001'}}))
+        self.run(store.update(1, {'address': {'zip': '28001', 'street': '1 Main St'}}))
+        self.run(store.update(1, {'name': 'Other'},
+                              expected={'name': 'Screw',
+                                        'address': {'street': '1 Main St', 'zip': '28001'}}))
         record = self.run(store.get(1))
-        assert record is not None and record['nombre'] == 'Otro'
+        assert record is not None and record['name'] == 'Other'
 
 
 async def _awaited(value: Any) -> Any:
@@ -829,7 +829,7 @@ async def _awaited(value: Any) -> Any:
     return await value if hasattr(value, '__await__') else value
 
 
-def _take_one(record: dict[str, Any], motivo: str = '') -> dict[str, Any]:
+def _take_one(record: dict[str, Any], reason: str = '') -> dict[str, Any]:
     """Like a reservation: decide on the stock read, write the stock left."""
     if not record['stock']:
         raise InvalidInput({'stock': ['none left']})
@@ -838,8 +838,8 @@ def _take_one(record: dict[str, Any], motivo: str = '') -> dict[str, Any]:
 
 def _handler(store: Store, implementation: Callable[..., Any],
              retries: int | None = None) -> ResourceHandler:
-    built = ResourceHandler(PRODUCTO, store, actions={'cerrar': implementation,
-                                                       'destino': destino, 'contar': contar})
+    built = ResourceHandler(PRODUCT, store, actions={'close': implementation,
+                                                       'destination': destination, 'tally': tally})
     if retries is not None:
         built.conflict_retries = retries
     return built

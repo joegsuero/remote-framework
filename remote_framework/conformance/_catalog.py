@@ -26,71 +26,71 @@ from ..handler import InvalidInput
 UTC = datetime.timezone.utc
 
 
-class Direccion(Message):
+class Address(Message):
     """A structure without identity, kept whole by the store."""
-    calle: str = Field(min_length=1)
-    cp: str | None = Field(default=None, pattern=r'^[0-9]{5}$')
+    street: str = Field(min_length=1)
+    zip: str | None = Field(default=None, pattern=r'^[0-9]{5}$')
 
 
-class Cuenta(Message):
+class Tally(Message):
     """What the action on the collection answers."""
-    lineas: int
+    lines: int
 
 
-@service(name='catalogo', version='v1')
-class Catalogo:
+@service(name='catalog', version='v1')
+class Catalog:
     """The service every implementation under test serves."""
 
-    class Producto(Resource, operations=['list', 'get', 'create', 'update', 'delete'],
+    class Product(Resource, operations=['list', 'get', 'create', 'update', 'delete'],
                    page_size=2, max_page_size=3):
         id: int = Field(pk=True, filterable=['in'], orderable=True)
         sku: str = Field(max_length=20, filterable=['exact', 'in', 'startswith'],
                          orderable=True)
-        nombre: str = Field(max_length=100, filterable=['icontains'], searchable=True)
-        precio: Decimal = Field(filterable=['lt', 'gte'], orderable=True)
+        name: str = Field(max_length=100, filterable=['icontains'], searchable=True)
+        price: Decimal = Field(filterable=['lt', 'gte'], orderable=True)
         stock: int | None = Field(ge=0, filterable=['gt', 'isnull'])
-        activo: bool = Field(default=True, filterable=True)
-        alta: datetime.datetime = Field(filterable=['gte'])
-        estado: t.Literal['abierto', 'cerrado'] = Field(default='abierto', filterable=True)
-        etiquetas: list[str] = Field(default=[])
-        envio: Direccion | None = Field(default=None)
+        active: bool = Field(default=True, filterable=True)
+        created: datetime.datetime = Field(filterable=['gte'])
+        status: t.Literal['open', 'closed'] = Field(default='open', filterable=True)
+        tags: list[str] = Field(default=[])
+        address: Address | None = Field(default=None)
 
         @action(idempotent=True)
-        def cerrar(self, motivo: str) -> 'Catalogo.Producto': ...
+        def close(self, reason: str) -> 'Catalog.Product': ...
 
         @action()
-        def destino(self) -> Direccion: ...
+        def destination(self) -> Address: ...
 
         @action(on='collection')
-        def contar(self, skus: t.Annotated[list[str], Field(min_items=1)]) -> Cuenta: ...
+        def tally(self, skus: t.Annotated[list[str], Field(min_items=1)]) -> Tally: ...
 
 
 #: The resource's contract, which is what a :class:`~remote_framework.handler.Store`
 #: is built for.
-PRODUCTO: ResourceSpec = contract_of(Catalogo.Producto)
+PRODUCT: ResourceSpec = contract_of(Catalog.Product)
 
 
-def cerrar(record: dict[str, Any], motivo: str) -> dict[str, Any]:
+def close(record: dict[str, Any], reason: str) -> dict[str, Any]:
     """Closes a product: returns the changes, and refuses one already closed."""
-    if record['estado'] == 'cerrado':
-        raise InvalidInput({'estado': ['ya está cerrado']})
-    return {'estado': 'cerrado'}
+    if record['status'] == 'closed':
+        raise InvalidInput({'status': ['is already closed']})
+    return {'status': 'closed'}
 
 
-def destino(record: dict[str, Any]) -> Any:
+def destination(record: dict[str, Any]) -> Any:
     """An answer that is a message, not the record."""
-    return record['envio'] or Direccion(calle='Recogida en tienda')
+    return record['address'] or Address(street='Store pickup')
 
 
-def contar(skus: list[str]) -> Cuenta:
+def tally(skus: list[str]) -> Tally:
     """An action on the collection: no record, only its parameters."""
-    return Cuenta(lineas=len(skus))
+    return Tally(lines=len(skus))
 
 
 #: What a server takes as ``actions=``: one implementation for every server
 #: and store, so that a difference in the answer is the server's.
-ACTIONS: dict[str, dict[str, Any]] = {'Producto': {'cerrar': cerrar, 'destino': destino,
-                                                           'contar': contar}}
+ACTIONS: dict[str, dict[str, Any]] = {'Product': {'close': close, 'destination': destination,
+                                                           'tally': tally}}
 
 
 def at(day: int) -> datetime.datetime:
@@ -103,19 +103,19 @@ def rows() -> list[dict[str, Any]]:
     A fresh list each call: a store may keep the dicts it is given.
     """
     return [
-        {'id': 1, 'sku': 'A-1', 'nombre': 'Tornillo', 'precio': Decimal('9.99'),
-         'stock': 10, 'activo': True, 'alta': at(0), 'estado': 'cerrado',
-         'etiquetas': ['acero', 'm8'], 'envio': {'calle': 'Mayor 1', 'cp': '28001'}},
-        {'id': 2, 'sku': 'A-2', 'nombre': 'Tuerca', 'precio': Decimal('0.50'),
-         'stock': None, 'activo': False, 'alta': at(1), 'estado': 'abierto',
-         'etiquetas': [], 'envio': None},
-        {'id': 3, 'sku': 'B-1', 'nombre': 'Arandela grande', 'precio': Decimal('0.10'),
-         'stock': 0, 'activo': True, 'alta': at(2), 'estado': 'cerrado',
-         'etiquetas': ['zinc'], 'envio': None},
-        {'id': 4, 'sku': 'B-2', 'nombre': 'Tuerca ciega', 'precio': Decimal('0.75'),
-         'stock': 3, 'activo': True, 'alta': at(3), 'estado': 'abierto',
-         'etiquetas': [], 'envio': None},
-        {'id': 5, 'sku': 'C-1', 'nombre': 'Clavo', 'precio': Decimal('0.05'),
-         'stock': 100, 'activo': False, 'alta': at(4), 'estado': 'abierto',
-         'etiquetas': ['acero'], 'envio': None},
+        {'id': 1, 'sku': 'A-1', 'name': 'Screw', 'price': Decimal('9.99'),
+         'stock': 10, 'active': True, 'created': at(0), 'status': 'closed',
+         'tags': ['steel', 'm8'], 'address': {'street': '1 Main St', 'zip': '28001'}},
+        {'id': 2, 'sku': 'A-2', 'name': 'Nut', 'price': Decimal('0.50'),
+         'stock': None, 'active': False, 'created': at(1), 'status': 'open',
+         'tags': [], 'address': None},
+        {'id': 3, 'sku': 'B-1', 'name': 'Large washer', 'price': Decimal('0.10'),
+         'stock': 0, 'active': True, 'created': at(2), 'status': 'closed',
+         'tags': ['zinc'], 'address': None},
+        {'id': 4, 'sku': 'B-2', 'name': 'Cap nut', 'price': Decimal('0.75'),
+         'stock': 3, 'active': True, 'created': at(3), 'status': 'open',
+         'tags': [], 'address': None},
+        {'id': 5, 'sku': 'C-1', 'name': 'Nail', 'price': Decimal('0.05'),
+         'stock': 100, 'active': False, 'created': at(4), 'status': 'open',
+         'tags': ['steel'], 'address': None},
     ]

@@ -330,7 +330,7 @@ def server_span(method: str, route: str | None = None,
     """The span for the request being served, opened once per request.
 
     Named ``"{method} {route}"`` -- the route a template such as
-    ``/v1/pedidos/{id}``, never the path with the id in it, which would give
+    ``/v1/orders/{id}``, never the path with the id in it, which would give
     every record its own operation -- or just the method when the door does
     not know the route. Every door opens it, inside the caller's trace; one
     nested in another (a middleware in front of a contract door) reuses the

@@ -23,27 +23,27 @@ from django.urls import include, path
 from remote_framework.asgi import asgi_app
 from remote_framework.conformance import (
     ACTIONS,
-    PRODUCTO,
+    PRODUCT,
     AdapterConformance,
+    Address,
     AsyncStoreConformance,
-    Catalogo,
-    Cuenta,
-    Direccion,
+    Catalog,
     StoreConformance,
-    cerrar,
-    contar,
-    destino,
+    Tally,
+    close,
+    destination,
     rows,
+    tally,
 )
 from remote_framework.handler import AsyncMemoryStore, MemoryStore
 from remote_framework.server import DjangoStore, serve
 from remote_framework.testing import fake
 from remote_framework.wsgi import wsgi_app
-from tests.serverapp.models import Producto as Tabla
+from tests.serverapp.models import Product as Tabla
 
 # What other test modules import from here.
-__all__ = ['ACTIONS', 'MOUNT', 'PRODUCTO', 'Catalogo', 'Cuenta', 'Direccion', 'cerrar',
-           'contar', 'destino', 'django_store', 'productos_table', 'rows', 'sqlalchemy_store']
+__all__ = ['ACTIONS', 'MOUNT', 'PRODUCT', 'Catalog', 'Tally', 'Address', 'close',
+           'tally', 'destination', 'django_store', 'products_table', 'rows', 'sqlalchemy_store']
 
 MOUNT = urlsplit(django_settings.REMOTE_MODEL_BASE_URL).path.rsplit('/v1', 1)[0]   # /api
 
@@ -74,34 +74,34 @@ def sqlalchemy_store(seed=None, url='sqlite://', from_the_contract=False):
     if from_the_contract:
         from remote_framework.sqlalchemy_store import table_for
         metadata = sa.MetaData()
-        table = table_for(Catalogo.Producto, metadata, unique=['sku'])
+        table = table_for(Catalog.Product, metadata, unique=['sku'])
     else:
-        metadata, table = productos_table()
+        metadata, table = products_table()
     metadata.create_all(engine)
-    store = SQLAlchemyStore(Catalogo.Producto, table, engine)
+    store = SQLAlchemyStore(Catalog.Product, table, engine)
     for row in (rows() if seed is None else seed):
         store.create(row)
     return store
 
 
-def productos_table():
-    """The table both SQLAlchemy stores serve ``Producto`` from."""
+def products_table():
+    """The table both SQLAlchemy stores serve ``Product`` from."""
     import sqlalchemy as sa
 
     metadata = sa.MetaData()
     return metadata, sa.Table(
-        'productos', metadata,
+        'products', metadata,
         sa.Column('id', sa.Integer, primary_key=True, autoincrement=True),
         sa.Column('sku', sa.String(20), unique=True, nullable=False),
-        sa.Column('nombre', sa.String(100), nullable=False),
+        sa.Column('name', sa.String(100), nullable=False),
         # SQLite keeps a Numeric as a float: fine for these fifteen digits.
-        sa.Column('precio', sa.Numeric(20, 10, asdecimal=True), nullable=False),
+        sa.Column('price', sa.Numeric(20, 10, asdecimal=True), nullable=False),
         sa.Column('stock', sa.Integer, nullable=True),
-        sa.Column('activo', sa.Boolean, nullable=False),
-        sa.Column('alta', sa.DateTime, nullable=False),    # UTC, no time zone
-        sa.Column('estado', sa.String(10), nullable=False),
-        sa.Column('etiquetas', sa.JSON, nullable=False),
-        sa.Column('envio', sa.JSON, nullable=True))
+        sa.Column('active', sa.Boolean, nullable=False),
+        sa.Column('created', sa.DateTime, nullable=False),    # UTC, no time zone
+        sa.Column('status', sa.String(10), nullable=False),
+        sa.Column('tags', sa.JSON, nullable=False),
+        sa.Column('address', sa.JSON, nullable=True))
 
 
 async def async_sqlalchemy_store(path, seed=None):
@@ -118,10 +118,10 @@ async def async_sqlalchemy_store(path, seed=None):
 
     engine = create_async_engine(f'sqlite+aiosqlite:///{path}',
                                  connect_args={'timeout': 30})
-    metadata, table = productos_table()
+    metadata, table = products_table()
     async with engine.begin() as connection:
         await connection.run_sync(metadata.create_all)
-    store = AsyncSQLAlchemyStore(Catalogo.Producto, table, engine)
+    store = AsyncSQLAlchemyStore(Catalog.Product, table, engine)
     for row in (rows() if seed is None else seed):
         await store.create(row)
     return store
@@ -141,14 +141,14 @@ def unpooled_async_sqlalchemy_store(path, seed=None):
 
     filled = sqlalchemy_store(seed, url=f'sqlite:///{path}')
     filled.engine.dispose()
-    return AsyncSQLAlchemyStore(Catalogo.Producto, filled.table, create_async_engine(
+    return AsyncSQLAlchemyStore(Catalog.Product, filled.table, create_async_engine(
         f'sqlite+aiosqlite:///{path}', poolclass=NullPool, connect_args={'timeout': 30}))
 
 
 def django_store(seed):
     for row in seed:
         Tabla.objects.create(**row)
-    return DjangoStore(PRODUCTO, Tabla.objects.all())
+    return DjangoStore(PRODUCT, Tabla.objects.all())
 
 
 class OnTheTestDatabase:
@@ -170,7 +170,7 @@ class OnTheTestDatabase:
 
 
 class TestTheFake(StoreConformance):
-    """``fake(Catalogo)``: a MemoryStore behind the contract's server, in
+    """``fake(Catalog)``: a MemoryStore behind the contract's server, in
     process. Its store passes the store tests; the battery reaches it through
     ``fake()`` itself."""
     durable_messages = False
@@ -182,11 +182,11 @@ class TestTheFake(StoreConformance):
         return MemoryStore(resource, rows)
 
     def connect(self, rows):
-        return fake(Catalogo, seed={'Producto': rows}, actions=ACTIONS).client()
+        return fake(Catalog, seed={'Product': rows}, actions=ACTIONS).client()
 
     def connect_async(self, rows):
         pytest.importorskip('httpcore')
-        return fake(Catalogo, seed={'Producto': rows}, actions=ACTIONS).async_client()
+        return fake(Catalog, seed={'Product': rows}, actions=ACTIONS).async_client()
 
 
 class TestDjangoStore(OnTheTestDatabase, StoreConformance):
@@ -288,7 +288,7 @@ class TestDRF(OnTheTestDatabase, AdapterConformance):
     def make_app(self, service, stores, actions):
         urls = types.ModuleType('conformance_urls')
         urls.urlpatterns = [path(self.prefix.lstrip('/') + '/', include(
-            serve(service, actions=actions, Producto=Tabla.objects.all())))]
+            serve(service, actions=actions, Product=Tabla.objects.all())))]
         self.settings.ROOT_URLCONF = urls
         return Client()
 
@@ -417,8 +417,8 @@ def test_every_door_says_when_to_ask_again_for_a_key_still_in_use(door, db, sett
     row = door()
     row.settings = settings
     call = row._calls(rows())[0]
-    target = urlsplit(f'{row.base_url}/{Catalogo.__remote_contract__.version}/productos/').path
+    target = urlsplit(f'{row.base_url}/{Catalog.__remote_contract__.version}/products/').path
     status, headers, _ = call('POST', target, '', {
-        'Content-Type': 'application/json', 'Idempotency-Key': 'alta-g-1'}, b'{"sku": "G-1"}')
+        'Content-Type': 'application/json', 'Idempotency-Key': 'created-g-1'}, b'{"sku": "G-1"}')
     assert status == 409
     assert {k.lower(): v for k, v in headers.items()}['retry-after'] == '1'
