@@ -273,8 +273,8 @@ def broken_promises(service: _Service, lock: Mapping[str, Any]) -> list[str]:
     A client of this version retries an idempotent action after a network
     failure; the same action no longer idempotent then acts twice. Field
     numbers keep the wire readable and this keeps a retry safe, so neither may
-    change within a version: the contract has to be published as the next one
-. An action that is gone is ``contract diff``'s to report.
+    change within a version: the contract has to be published as the next one.
+An action that is gone is ``contract diff``'s to report.
     """
     spec = spec_of(service)
     actions = {f'{r.name}.{a.name}': a for r in spec.resources for a in r.actions}

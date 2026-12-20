@@ -1,10 +1,9 @@
 """The REST binding: where an operation goes and how its query travels.
 
 Pure functions, so they can be tested on their own and, later, in the other
-direction too -- a server reading a query string back into the same query
-. The filter
-encoding is in :mod:`remote_framework.querystring`, which this module uses
-rather than moves, since the exporter, the server and the client import it.
+direction too -- a server reading a query string back into the same query.
+The filter encoding is in :mod:`remote_framework.querystring`, which this
+module uses rather than moves, since the exporter, the server and the client import it.
 
 Nothing here validates a destination. That is the transport's caller's job
 (``HttpBackend``), and it has to happen on the URL that is actually sent.

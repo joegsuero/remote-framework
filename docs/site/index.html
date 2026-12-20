@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="8bec1c37a08f4a429ffba1d3362a94aa0f45614406cca1d39d72404f70f1c585">
+<meta name="docs-source-digest" content="3f322e9bcdc58ac58371b15fdfac0118e302fdcbe27cd5f5a4a0da16fc19cc58">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1096,8 +1096,8 @@ not English: <code>Category</code> is at <code>/v1/categorys/</code>.</p>
 <p>A field is <strong>required on create</strong> unless it is <code>Optional</code>, has a <code>default</code>,
 or is <code>read_only</code>. A <code>write_only</code> field is missing from every answer, and a
 record the client reads back holds <code>None</code> in it; what the store keeps there
-is the server&rsquo;s own business, usually a hash written by a <code>create</code> hook
-(ADR-039). A plain class attribute is refused &ndash; write
+is the server&rsquo;s own business, usually a hash written by a <code>create</code> hook.
+A plain class attribute is refused &ndash; write
 <code>notes: Optional[str] = Field(default=None)</code>, not <code>= None</code> &ndash; so a stray
 attribute is never taken for a default.</p>
 <h2 id="contracts-messages">Messages</h2>
@@ -3563,7 +3563,7 @@ still the maintainer&rsquo;s to decide. This page is for whoever ships the libra
 2026-12-15; the repository was renamed from <code>django-remote-framework</code>, which
 no longer described a library that serves FastAPI, Flask and gRPC too). The
 import name is <code>remote_framework</code>, as it was.</p>
-<p>Both were taken on 2026-12-18 (ADR-047):</p>
+<p>Both were taken on 2026-12-18:</p>
 <ol>
 <li><strong>Python 3.10 to 3.14.</strong> 3.9 reached end of life in October 2025 and is
    not supported; 3.14 is.</li>
@@ -3824,12 +3824,12 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_WAIT</code></td>
 <td style="text-align: left;"><code>10.0</code></td>
-<td style="text-align: left;">Seconds a repeat of a write waits for the request still running under its <code>Idempotency-Key</code>, never past its own deadline, before answering 409 with <code>Retry-After</code> (ADR-037). 0 answers at once.</td>
+<td style="text-align: left;">Seconds a repeat of a write waits for the request still running under its <code>Idempotency-Key</code>, never past its own deadline, before answering 409 with <code>Retry-After</code>. 0 answers at once.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_SECRET</code></td>
 <td style="text-align: left;"><code>None</code></td>
-<td style="text-align: left;">Key of the fingerprint that ties an <code>Idempotency-Key</code> to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value (ADR-039). A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it.</td>
+<td style="text-align: left;">Key of the fingerprint that ties an <code>Idempotency-Key</code> to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value. A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_COMPENSATION_GRACE</code></td>
@@ -3839,12 +3839,12 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_UNDO_JOURNAL</code></td>
 <td style="text-align: left;"><code>None</code></td>
-<td style="text-align: left;">Dotted path to where the undos a hook records with <code>undo_later</code> wait (P-13, ADR-041). None keeps them in this process, which survives an undo that failed but not a process that died; name <code>remote_framework.redis.RedisUndoJournal</code> to survive both.</td>
+<td style="text-align: left;">Dotted path to where the undos a hook records with <code>undo_later</code> wait. None keeps them in this process, which survives an undo that failed but not a process that died; name <code>remote_framework.redis.RedisUndoJournal</code> to survive both.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_MAX_BODY_SIZE</code></td>
 <td style="text-align: left;"><code>1048576</code></td>
-<td style="text-align: left;">The largest request body an HTTP door reads, in bytes (ADR-048). A bigger one is answered 413 before the rest is read: unbounded, one request could fill the memory of the process. None reads any size.</td>
+<td style="text-align: left;">The largest request body an HTTP door reads, in bytes. A bigger one is answered 413 before the rest is read: unbounded, one request could fill the memory of the process. None reads any size.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_UNDO_AFTER</code></td>
@@ -3864,7 +3864,7 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_REDIS_PREFIX</code></td>
 <td style="text-align: left;"><code>'remote_framework'</code></td>
-<td style="text-align: left;">What every key the Redis stores write starts with, so two environments or two systems can share one Redis without reading each other&rsquo;s nonces and answers (HALLAZGOS_PRODUCCION P-21).</td>
+<td style="text-align: left;">What every key the Redis stores write starts with, so two environments or two systems can share one Redis without reading each other&rsquo;s nonces and answers.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_RETRY_BACKOFF</code></td>
@@ -3909,7 +3909,7 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_TRUST_IDENTITY_HEADERS</code></td>
 <td style="text-align: left;"><code>False</code></td>
-<td style="text-align: left;">Believe an inbound identity header. Off by default: <code>X-User-Id: 1</code> is an impersonation primitive for any service that trusts it unverified. <code>True</code> believes anyone who reaches the service: only behind a gateway or mesh that strips and re-sets it. A list of callers (<code>['gateway']</code>) believes only those, for requests they signed with the identity headers inside (P-14, ADR-038).</td>
+<td style="text-align: left;">Believe an inbound identity header. Off by default: <code>X-User-Id: 1</code> is an impersonation primitive for any service that trusts it unverified. <code>True</code> believes anyone who reaches the service: only behind a gateway or mesh that strips and re-sets it. A list of callers (<code>['gateway']</code>) believes only those, for requests they signed with the identity headers inside.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_BACKEND_CACHE_SIZE</code></td>
@@ -3924,12 +3924,12 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_RETRIES</code></td>
 <td style="text-align: left;"><code>20</code></td>
-<td style="text-align: left;">How many times a server runs an action again when the record changed between reading and writing it, before answering 409 (ADR-024). Each run waits a random, growing moment first (P-15).</td>
+<td style="text-align: left;">How many times a server runs an action again when the record changed between reading and writing it, before answering 409. Each run waits a random, growing moment first.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_ACTION_CONFLICT_PATIENCE</code></td>
 <td style="text-align: left;"><code>2.0</code></td>
-<td style="text-align: left;">Seconds a server keeps running again an action that keeps losing races for one record, before answering 409; never past the request&rsquo;s deadline (P-15).</td>
+<td style="text-align: left;">Seconds a server keeps running again an action that keeps losing races for one record, before answering 409; never past the request&rsquo;s deadline.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_DEADLINE_HEADER</code></td>
@@ -3964,7 +3964,7 @@ closest real one; it is never ignored. Each can also be set per service in
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_TRANSPORT</code></td>
 <td style="text-align: left;"><code>None</code></td>
-<td style="text-align: left;">How the generated client reaches a service: &lsquo;http&rsquo; or &lsquo;grpc&rsquo;. None means &ldquo;what the URL says&rdquo;: grpc:// and grpcs:// are gRPC (ADR-025).</td>
+<td style="text-align: left;">How the generated client reaches a service: &lsquo;http&rsquo; or &lsquo;grpc&rsquo;. None means &ldquo;what the URL says&rdquo;: grpc:// and grpcs:// are gRPC.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_PROTOBUF_LOCK</code></td>

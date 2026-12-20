@@ -120,8 +120,8 @@ class RemoteSettings:
     #: code after its ``yield`` when the write fails, and any block under
     #: ``compensating()``. Bounded, so an undo against a dead service ends.
     REMOTE_MODEL_COMPENSATION_GRACE: float = 5.0
-    #: Dotted path to where the undos a hook records with ``undo_later`` wait
-    #:. None keeps them in this process, which survives an
+    #: Dotted path to where the undos a hook records with ``undo_later`` wait.
+    #: None keeps them in this process, which survives an
     #: undo that failed but not a process that died; name
     #: ``remote_framework.redis.RedisUndoJournal`` to survive both.
     REMOTE_MODEL_UNDO_JOURNAL: str | None = None
@@ -300,8 +300,7 @@ def configure(*sources: "Source", from_env: bool = False,
     ``REMOTE_SERVICES`` from the environment, as JSON, replaces the file's.
     One key of one destination is changed instead with
     ``REMOTE_SERVICES__<NAME>__<KEY>`` (``REMOTE_SERVICES__CATALOGO__URL``),
-    which keeps the rest of that destination and the other destinations
-.
+    which keeps the rest of that destination and the other destinations.
 
     Every source is read, and every name and ``REMOTE_SERVICES`` section
     checked, before anything is set: a misspelt name in the environment

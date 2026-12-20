@@ -276,8 +276,7 @@ class TestWhoMayCall:
 class TestAKeyStillInUse:
     @override_settings(REMOTE_MODEL_IDEMPOTENCY_WAIT=0)
     def test_the_409_says_when_to_ask_again(self):
-        # Retry-After is what tells the client this 409 is not a conflict
-        #.
+        # Retry-After is what tells the client this 409 is not a conflict.
         import threading
         entered, release = threading.Event(), threading.Event()
 

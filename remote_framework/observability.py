@@ -238,8 +238,7 @@ class Instrumentation:
 
         :meth:`start_span` is a call this process makes; this is one it
         answers. A tracer files them as different kinds, and without the
-        server one a service that only answers never shows up in the trace
-.
+        server one a service that only answers never shows up in the trace.
 
         This sink records no span, so its server span is a plain one that
         leaves the trace context as the caller sent it: the ids it would mint

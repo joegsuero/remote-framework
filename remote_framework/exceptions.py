@@ -180,8 +180,8 @@ def _pydantic_errors(data: dict[Any, Any]) -> dict[Any, list[Any]] | None:
     """FastAPI's 422, ``{"detail": [{"loc": [...], "msg": ...}]}``, by field.
 
     Read as it came it was one field named ``detail`` holding a list of
-    dicts, and an app passing it on answered ``{"detail": {"detail": [...]}}``
-. The field is the last name of ``loc`` that is
+    dicts, and an app passing it on answered ``{"detail": {"detail": [...]}}``.
+The field is the last name of ``loc`` that is
     not where it was sent (``body``, ``query``...); an error about the whole
     body goes under ``non_field_errors``. ``None`` for any other shape.
     """

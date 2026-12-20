@@ -19,8 +19,7 @@ the server, the client and the fakes share.
 - A ``Decimal`` is a string, a ``datetime`` is RFC 3339 with its offset, and a
   nullable field is ``[type, "null"]``.
 - A Message is a component schema of its own name, marked
-  ``x-remote-message``, which the fields that hold it refer to with ``$ref``
-.
+  ``x-remote-message``, which the fields that hold it refer to with ``$ref``.
 
 The same contract always produces the same document, byte for byte, so the
 exported file can be committed and its diff read.

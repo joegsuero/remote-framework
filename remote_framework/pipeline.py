@@ -539,8 +539,8 @@ class RequestPolicy:
 
             except UnresolvableHost as e:
                 # The name did not resolve, so nothing was sent: a stopped
-                # service, whose name leaves DNS with its container
-                #. Asking again is safe for any
+                # service, whose name leaves DNS with its container.
+                # Asking again is safe for any
                 # method, since the server never saw the first try; the
                 # error that ends the tries is a RemoteConnectionError, which
                 # the breaker counts and a serving hook answers with a 503.

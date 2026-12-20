@@ -9,8 +9,7 @@ It is fixed on purpose. A suite whose contract the implementation under test
 chooses certifies only what that implementation chose to show.
 """
 # An action is declared, not run: its body is `...`, which mypy calls a
-# missing return. Everything else here is what mypy reads as written
-#.
+# missing return. Everything else here is what mypy reads as written.
 # mypy: disable-error-code="empty-body"
 #
 # No `from __future__ import annotations`, as in config.py and fastapi.py:

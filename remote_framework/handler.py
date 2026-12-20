@@ -73,8 +73,7 @@ class HandlerError(Exception):
     #: The failure is of something this service depends on -- another
     #: service, its Redis -- and not of this service, which is up and
     #: answering. HTTP doors say so with ``X-Remote-Dependency: failed``, and
-    #: the caller's circuit breaker does not count it against this service
-    #:.
+    #: the caller's circuit breaker does not count it against this service.
     dependency: bool = False
 
 
@@ -568,8 +567,8 @@ def request_key(step: str = '') -> str:
 
     Where :func:`attempt_key` is new on every run, this one is derived from
     the request's ``Idempotency-Key`` and who sent it, so a repeat of the
-    request -- a timeout, a retry of the gateway -- gets the same one
-. It is what a step **kept** when the write fails takes,
+    request -- a timeout, a retry of the gateway -- gets the same one.
+It is what a step **kept** when the write fails takes,
     and what a hook can use to name the record before the store gives it an
     id (a reference on a charge, to find it again)::
 
@@ -807,8 +806,8 @@ class ResourceHandler:
     conflict_retries: int | None = None
 
     #: How long, in seconds, an action keeps running again after conflicts
-    #: before the caller gets the 409, never past the request's deadline
-    #:. ``REMOTE_MODEL_ACTION_CONFLICT_PATIENCE``.
+    #: before the caller gets the 409, never past the request's deadline.
+    #: ``REMOTE_MODEL_ACTION_CONFLICT_PATIENCE``.
     conflict_patience: float | None = None
 
     #: How long, in seconds, a repeat waits for the request that holds its
