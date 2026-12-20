@@ -206,7 +206,7 @@ class TestTheFilter:
         assert SECRET not in record.getMessage()
 
 
-# --- which request a line belongs to (ADR-049) -------------------------------------
+# --- which request a line belongs to -----------------------------------------------
 
 def _record(message='hecho', **extra):
     record = logging.LogRecord('pedidos', logging.INFO, __file__, 1, message, None, None)

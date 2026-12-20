@@ -157,7 +157,7 @@ class RemoteContextMiddleware:
         if user is not None and getattr(user, 'is_authenticated', False):
             return str(user.pk)
         # The key id RemoteSignatureMiddleware verified is who may name the
-        # user, under a list of trusted callers (P-14).
+        # user, under a list of trusted callers.
         return inbound.user_for(_MetaHeaders(request.META), None,
                                 caller=getattr(request, 'signed_by', None))
 
@@ -261,7 +261,7 @@ class RemoteSignatureMiddleware:
 
 
 class RemoteErrorMiddleware:
-    """Answer another service's error that escapes a view (ADR-050).
+    """Answer another service's error that escapes a view.
 
     Add it to ``MIDDLEWARE``. A view that calls another service --
     ``RemoteModel`` or the generated client -- and lets its error out gets a

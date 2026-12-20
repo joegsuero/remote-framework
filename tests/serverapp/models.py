@@ -32,12 +32,12 @@ class Producto(models.Model):
     notas = models.TextField(blank=True, default='')
     # Not editable: what a contract declaring it writable would drop.
     actualizado = models.DateTimeField(auto_now=True, null=True)
-    # An enumeration and a list (task 2.7).
+    # An enumeration and a list.
     estado = models.CharField(max_length=10, default='abierto')
     etiquetas = models.JSONField(default=list)
-    # A message (ADR-030), in its wire form.
+    # A message, in its wire form.
     envio = models.JSONField(null=True, blank=True)
-    # A reference (task 2.7), served by a ForeignKey.
+    # A reference, served by a ForeignKey.
     categoria = models.ForeignKey(Categoria, null=True, blank=True,
                                   on_delete=models.SET_NULL)
 

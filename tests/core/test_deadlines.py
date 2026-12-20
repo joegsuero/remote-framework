@@ -234,7 +234,7 @@ class TestClampTimeout:
 
 
 class TestCompensating:
-    """The one scope allowed more time than its outer one (P-26)."""
+    """The one scope allowed more time than its outer one."""
 
     def test_it_gives_an_undo_time_after_the_deadline_ran_out(self):
         clock = FakeClock()

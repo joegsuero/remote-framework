@@ -96,7 +96,7 @@ def old_style_backend():
 
 
 class TestDeletingThroughAHandWrittenBackend:
-    """Django's RemoteModel.delete() and a backend of the user's own (ADR-034)."""
+    """Django's RemoteModel.delete() and a backend of the user's own."""
 
     @pytest.fixture
     def backend(self):
@@ -141,7 +141,7 @@ class TestRemoteModelSerializable:
         assert 'stock' not in data
 
 
-# --- declared from a contract (ADR-031) -------------------------------------------
+# --- declared from a contract -----------------------------------------------------
 
 import datetime  # noqa: E402
 import typing  # noqa: E402

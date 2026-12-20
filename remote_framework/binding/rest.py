@@ -1,10 +1,9 @@
 """The REST binding: where an operation goes and how its query travels.
 
 Pure functions, so they can be tested on their own and, later, in the other
-direction too -- a server reading a query string back into the same query
-(task 2.3 of the plan). The rules are the ones ADR-005 writes down; the filter
-encoding is in :mod:`remote_framework.querystring`, which this module uses
-rather than moves, since the exporter, the server and the client import it.
+direction too -- a server reading a query string back into the same query.
+The filter encoding is in :mod:`remote_framework.querystring`, which this
+module uses rather than moves, since the exporter, the server and the client import it.
 
 Nothing here validates a destination. That is the transport's caller's job
 (``HttpBackend``), and it has to happen on the URL that is actually sent.
@@ -41,7 +40,7 @@ __all__ = ['EXCLUDE_PREFIX', 'MatchesNothing', 'collection_url', 'item_url',
 #: authenticated: an orchestrator's probe cannot sign.
 HEALTH_PATH = '/_health'
 
-#: Where every HTTP door answers a readiness probe (ADR-048): 200 when the
+#: Where every HTTP door answers a readiness probe: 200 when the
 #: service's own stores and the shared stores it uses answer, 503 otherwise.
 #: Never another service: one service down would take every caller of it out
 #: of its load balancer too. Not authenticated, as the liveness route.
@@ -104,7 +103,7 @@ def page(data: Any) -> tuple[list[Any], int]:
 # What follows is the inverse of ``list_params``, for a server serving a
 # contract. Both directions live in this module so that one test can send a
 # query through both and demand it back unchanged (``tests/core/
-# test_binding_rest.py``): the five silent-loss bugs ADR-005 recounts were all
+# test_binding_rest.py``): silent data loss has always come from
 # places where the two sides read the wire differently.
 
 #: Query parameters that are not filters: pagination, and DRF's format switch.
@@ -167,7 +166,7 @@ def parse_list(resource: ResourceSpec,
         if len(values) > 1:
             if name in declared and declared[name][1] == 'in':
                 # One member per occurrence, unsplit: how a member with a
-                # comma in it travels (H-17).
+                # comma in it travels.
                 spec, lookup, negated = declared[name]
                 try:
                     # A member sent twice is one member: how a lone one is sent.

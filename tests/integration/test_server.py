@@ -377,7 +377,7 @@ BASE = {'sku': 'P-1', 'nombre': 'Perno', 'precio': '1.50',
 
 
 class TestTheContractDecidesWhatAWriteRequires:
-    """ADR-011: the serializer comes from the contract, not from the model."""
+    """The serializer comes from the contract, not from the model."""
 
     def post(self, client, **extra):
         return client.post(COLLECTION, {**BASE, **extra},
@@ -563,7 +563,7 @@ class TestItRefusesToStartWhatItCannotHonour:
 
     def test_an_initial_value_is_what_fills_a_column_with_no_default(
             self, mount, settings):
-        # ADR-027: the contract says where it starts, so the column needs no
+        # The contract says where it starts, so the column needs no
         # default of its own, and every create stores it.
         settings.USE_TZ = True
         start = datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc)
@@ -623,7 +623,7 @@ class TestItRefusesToStartWhatItCannotHonour:
 
 
 class TestReferences:
-    """Task 2.7: a Field(ref=...) served by a ForeignKey, as its key."""
+    """A Field(ref=...) served by a ForeignKey, as its key."""
 
     @staticmethod
     def tienda():
@@ -714,7 +714,7 @@ class TestReferences:
 
 
     def test_a_key_of_another_service_is_a_plain_column(self, mount, rows):
-        # ADR-029: it is served as the value it is, never joined.
+        # It is served as the value it is, never joined.
         @service(name='tienda', version='v1')
         class Tienda:
             class Producto(Resource, operations=['list', 'get']):
@@ -760,7 +760,7 @@ def test_serve_answers_the_health_route_and_only_for_reading(mount):
 
 
 def test_a_writes_caller_is_who_signed_it_else_the_user():
-    # ADR-028: a key is scoped by caller, so one service's key never answers
+    # A key is scoped by caller, so one service's key never answers
     # another's request; behind the signature middleware DRF has no user.
     from types import SimpleNamespace
 
@@ -815,7 +815,7 @@ def test_without_an_identity_a_restricted_resource_is_a_401(mount):
 
 
 class TestReadyAndTheBodyLimit:
-    """ADR-048 in serve(): /_ready asks the tables, and a declared length over
+    """In serve(): /_ready asks the tables, and a declared length over
     the limit is a 413 before DRF reads anything."""
 
     def test_ready_is_200_while_the_table_answers(self, mount):

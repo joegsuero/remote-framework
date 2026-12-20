@@ -396,7 +396,7 @@ class TestTheOtelAdapterIsOptional:
         assert TRACEPARENT_HEADER in headers
 
 
-# --- the serving side's metrics (ADR-049) -------------------------------------------
+# --- the serving side's metrics -----------------------------------------------------
 
 class TestServerMetrics:
     @pytest.fixture

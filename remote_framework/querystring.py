@@ -19,7 +19,7 @@ The rules below are the ones the server applies: sequences travel
 comma-separated, ``None`` travels as ``isnull``, and what cannot be encoded is
 refused rather than sent.
 
-A server generated from a contract reads one thing more (H-17): an ``in``
+A server generated from a contract reads one thing more: an ``in``
 parameter sent more than once carries one member per occurrence, unsplit. So
 for it, and only for it, a member with a comma travels as repeated
 parameters; dj-url-filter would keep the last one and answer with the wrong

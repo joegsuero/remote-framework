@@ -1,4 +1,4 @@
-"""Another service's error does not reach the public API in its own words (P-18).
+"""Another service's error does not reach the public API in its own words.
 
 The demo's gateway answered a failed order with the whole chain of hops:
 "Error in CREATE Pedido: 409 - ... Error in ReservarExistencia ...". Each

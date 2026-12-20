@@ -7,12 +7,11 @@ jitter, the circuit breaker, the deadline, refreshing the credential after a
 
 It is written as a generator that **asks** for its two kinds of side effect
 instead of performing them -- :class:`Send` ("send this and give me the
-response") and :class:`Sleep` -- and :func:`drive` performs them. Today there is
-one driver, synchronous, over ``requests``; the asynchronous client of the
-plan's task 3.1 is another driver over the same generator. The alternative,
+response") and :class:`Sleep` -- and :func:`drive` performs them. There are two
+drivers over the same generator: a synchronous one over ``requests`` and the
+asynchronous one of :mod:`remote_framework.backends.async_http`. The alternative,
 two copies of this logic, is how sync and async halves of a library drift
 apart, and every resilience test here would then cover only one of them.
-ADR-010 has the reasoning.
 
 What the policy reads from a response is the part ``requests`` and ``httpx``
 share: ``status_code``, ``headers``, ``is_redirect`` and ``url``.
@@ -64,7 +63,7 @@ SERVER_ERROR_STATUS = 500
 
 
 def _dependency_failed(response: Any) -> bool:
-    """Whether the service said its 5xx is a dependency's, not its own (P-19).
+    """Whether the service said its 5xx is a dependency's, not its own.
 
     ``X-Remote-Dependency: failed``, sent by every HTTP door of this
     framework for a :class:`~remote_framework.handler.HandlerError` marked
@@ -90,7 +89,7 @@ IDEMPOTENT_METHODS = frozenset(
 
 #: A caller who sets this header asserts the server deduplicates by it, which
 #: makes a non-idempotent method safe to retry. Every door of this library
-#: does (ADR-028).
+#: does.
 IDEMPOTENCY_KEY_HEADER = 'idempotency-key'
 
 _T = TypeVar('_T')
@@ -455,7 +454,7 @@ class RequestPolicy:
         if response.status_code >= SERVER_ERROR_STATUS and _dependency_failed(response):
             # The service is up and says a dependency of its own failed -- its
             # Redis, a service behind it. Counting that against it kept the
-            # circuit open after the dependency came back (P-19): it is
+            # circuit open after the dependency came back: it is
             # neither a failure of this service nor a success.
             self.circuit_breaker.release(service)
         elif response.status_code >= SERVER_ERROR_STATUS:
@@ -518,12 +517,12 @@ class RequestPolicy:
                     self._setup_session_headers()
                     continue  # Retry request, without consuming a network try
 
-                # 3. A keyed write whose first copy is still running (KeyInUse,
-                # ADR-037). The server waited for it as long as it could and
+                # 3. A keyed write whose first copy is still running (KeyInUse).
+                # The server waited for it as long as it could and
                 # says when to ask again: asking again gets the first copy's
                 # answer, where giving up hands the caller an error for work
-                # that goes on to complete -- the charge with no order behind
-                # it of HALLAZGOS_PRODUCCION P-10. A 409 without Retry-After is
+                # that goes on to complete -- a charge with no order behind
+                # it. A 409 without Retry-After is
                 # a Conflict, which waiting does not change, and is returned.
                 if response.status_code == 409 and attempt + 1 < network_attempts \
                         and self._keyed(kwargs.get('headers')):
@@ -540,8 +539,8 @@ class RequestPolicy:
 
             except UnresolvableHost as e:
                 # The name did not resolve, so nothing was sent: a stopped
-                # service, whose name leaves DNS with its container
-                # (HALLAZGOS_PRODUCCION P-08). Asking again is safe for any
+                # service, whose name leaves DNS with its container.
+                # Asking again is safe for any
                 # method, since the server never saw the first try; the
                 # error that ends the tries is a RemoteConnectionError, which
                 # the breaker counts and a serving hook answers with a 503.

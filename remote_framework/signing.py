@@ -32,7 +32,7 @@ request between an upgraded caller and a service not yet upgraded. A signer
 that sends them adds ``X-Signature-Identity`` instead: an HMAC of those
 values, with the same key, bound to the request's nonce. A verifier that
 does not know the header ignores it; one that does believes the identity
-headers only when it matches (ADR-038, finding P-14).
+headers only when it matches.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ SIGNATURE_HEADER = 'X-Signature'
 TIMESTAMP_HEADER = 'X-Signature-Timestamp'
 NONCE_HEADER = 'X-Signature-Nonce'
 KEY_ID_HEADER = 'X-Signature-Key-Id'
-#: Vouches for the identity headers a signed request carries (P-14).
+#: Vouches for the identity headers a signed request carries.
 IDENTITY_HEADER = 'X-Signature-Identity'
 
 #: Version marker for what :data:`IDENTITY_HEADER` covers.
@@ -226,7 +226,7 @@ class RequestSigner:
         ``headers`` are the ones the request already carries: when any of
         :attr:`identity_headers` is among them, :data:`IDENTITY_HEADER`
         vouches for them, so a service that believes this caller about its
-        user can tell the value is the one this caller sent (P-14).
+        user can tell the value is the one this caller sent.
         """
         timestamp = int(self._clock())
         nonce = new_nonce()

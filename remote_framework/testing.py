@@ -437,7 +437,7 @@ def _seed_problems(resource: ResourceSpec, records: Iterable[object]) -> builtin
         for field in resource.fields:
             if field.name not in record:
                 # What a write-only field stores is the app's own business,
-                # a password's hash, and a seed may leave it out (ADR-039).
+                # a password's hash, and a seed may leave it out.
                 if not field.nullable and not field.write_only:
                     start = (field.initial if field.has_initial else
                              field.default if field.has_default else None)
@@ -567,7 +567,7 @@ class Fake:
 
             async def send(self, effect: Any) -> _FakeResponse:
                 # An async action or hook is awaited; a fake with none is
-                # served as it always was, in this thread (ADR-045).
+                # served as it always was, in this thread.
                 return await inner.asend(effect)
 
             async def aclose(self) -> None:
@@ -592,7 +592,7 @@ class Fake:
         backends: dict[bool, HttpBackend] = {}
         for model in models:
             # A model declared with contract= has the version in its endpoint,
-            # as the generated client does (ADR-031); one written by hand
+            # as the generated client does; one written by hand
             # expects it in the base URL.
             versioned = getattr(model, 'remote_contract', None) is None
             if versioned not in backends:
@@ -617,7 +617,7 @@ class Fake:
 
 def _models_of(service_name: str) -> builtins.list[Any]:
     """The models of ``service_name``: every framework-free RemoteModel declared
-    with ``contract=`` for it (ADR-032), and, when Django is loaded, the Django
+    with ``contract=`` for it, and, when Django is loaded, the Django
     RemoteModels declaring ``remote_service = service_name``."""
     import sys
 

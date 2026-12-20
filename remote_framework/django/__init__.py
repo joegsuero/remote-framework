@@ -1,4 +1,4 @@
-"""The Django adapter: a remote resource as a Django model (ADR-031, ADR-032).
+"""The Django adapter: a remote resource as a Django model.
 
 ``from remote_framework.django import RemoteModel`` is the model for forms,
 the admin and querysets; :class:`remote_framework.RemoteModel` is the one that
@@ -39,7 +39,7 @@ def load_settings(paths: _Path | Iterable[_Path], namespace: MutableMapping[str,
 
     :func:`~remote_framework.configure` refuses in a Django process, because
     Django's settings are read first; this is its counterpart there
-    (HALLAZGOS_PRODUCCION P-04)::
+::
 
         # settings.py
         from remote_framework.django import load_settings

@@ -1101,7 +1101,7 @@ class TestServices:
 
 
 def test_identity_headers_from_named_callers_are_not_a_warning():
-    # A list believes only those callers, for what they signed (P-14, ADR-038):
+    # A list believes only those callers, for what they signed:
     # not the impersonation primitive that `True` is.
     assert find('identity.trusted-headers',
                 REMOTE_MODEL_TRUST_IDENTITY_HEADERS=['pasarela']) is None
@@ -1110,7 +1110,7 @@ def test_identity_headers_from_named_callers_are_not_a_warning():
 
 
 class TestAServiceConfiguredByItsSections:
-    """HALLAZGOS_PRODUCCION P-07: every destination in REMOTE_SERVICES, none global.
+    """Every destination in REMOTE_SERVICES, none global.
 
     The doctor gave CRITICAL `base-url.missing` and `identity.missing` for the
     globals of seven correct services, so it could not be a deploy gate.
@@ -1188,7 +1188,7 @@ def find_in(result, code):
 
 
 class TestTheIdempotencyFingerprint:
-    """P-03, ADR-039: what ties a key to its body is keyed, or says it is not."""
+    """What ties a key to its body is keyed, or says it is not."""
 
     STORE = 'remote_framework.idempotency.MemoryIdempotencyStore'
 

@@ -615,7 +615,7 @@ class TestContractDiff:
 
     def test_a_breaking_change_in_a_new_version_exits_0(self, contract,
                                                         tmp_path, capsys):
-        # The field was deprecated in v1, so v2 may drop it (ADR-019).
+        # The field was deprecated in v1, so v2 may drop it.
         deprecated = CONTRACT.replace(
             "precio: Decimal = Field(filterable=['lt'])",
             "precio: Decimal = Field(filterable=['lt'], deprecated='use neto')")
@@ -741,7 +741,7 @@ def _repo_root():
 
 
 class TestContractLock:
-    """`remote contract lock` and `remote export --proto` (ADR-025)."""
+    """`remote contract lock` and `remote export --proto`."""
 
     @pytest.fixture(autouse=True)
     def _protobuf(self):
@@ -773,7 +773,7 @@ class TestContractLock:
 
     def test_an_action_that_stops_being_idempotent_is_caught(self, contract, tmp_path,
                                                              capsys):
-        """P-25: field numbers were all the lock watched, and an action that
+        """Field numbers were all the lock watched, and an action that
         stopped being idempotent passed `--check` while every client of v1
         still retried it after a network failure."""
         promised = contract(IDEMPOTENT)
@@ -806,7 +806,7 @@ class TestContractLock:
     def test_a_class_with_no_source_file_asks_for_output(
             self, contract, tmp_path, capsys, check):
         # A module with no __file__ gives no "next to it": open(None) used to
-        # raise TypeError, and --check spoke of a lock "at None" (ADR-034).
+        # raise TypeError, and --check spoke of a lock "at None".
         name = contract(f"""
             import sys, types
             virtual = types.ModuleType('virtual_{tmp_path.name}')
@@ -837,7 +837,7 @@ class TestContractLock:
 
 
 class TestReconcile:
-    """``remote reconcile``: the undos failed writes left recorded (P-13, ADR-041)."""
+    """``remote reconcile``: the undos failed writes left recorded."""
 
     STEPS = textwrap.dedent('''
         from remote_framework.saga import undo_step

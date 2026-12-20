@@ -189,7 +189,7 @@ class TestTheExamples:
             again = pedidos.create(total=Decimal('12.50'), idempotency_key='checkout-41')
             assert first.id == again.id
             assert len(list(pedidos.objects.all())) == 1
-        # What was kept beside the answer is keyed with the secret (ADR-039).
+        # What was kept beside the answer is keyed with the secret.
         kept = [value for key in fakeredis.FakeRedis(server=server).keys()
                 for value in [fakeredis.FakeRedis(server=server).get(key)]]
         canonical = b'{"total":"12.50"}'

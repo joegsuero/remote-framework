@@ -1,7 +1,7 @@
 """The hand-written Django ``RemoteModel``, a row of the client axis.
 
-The public suite asks its questions with the generated client. The plan's
-third axis is the client (§3.5), and the rule is pairs, not the product: the
+The public suite asks its questions with the generated client. The third
+axis is the client, and the rule is pairs, not the product: the
 generated client against every server, and this one -- a ``RemoteModel``
 somebody writes by hand today, over its own manager and queryset -- against
 the fake and the DRF server, with the suite's own questions and answers.

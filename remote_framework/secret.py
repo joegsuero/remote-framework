@@ -1,6 +1,6 @@
 """Secrets that are fetched, not written into ``settings.py``.
 
-Everything Phase 2 built -- signed requests, verified signatures, auth
+The security layer -- signed requests, verified signatures, auth
 credentials -- rests on some piece of key material, and until now that
 material came from ``settings.py``. A secret in a settings file is in the
 repository, in every image built from it, and in the memory of everyone who

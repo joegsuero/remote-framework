@@ -1,10 +1,10 @@
-"""Who a request is for, when a trusted caller says so (HALLAZGOS_PRODUCCION P-14).
+"""Who a request is for, when a trusted caller says so.
 
 A gateway authenticates the end user and calls the next service signing with
 its own key. Before, the next service saw only the key id: the user was lost
 on the first hop, unless `REMOTE_MODEL_TRUST_IDENTITY_HEADERS = True` let
 *anyone* name any user. A list of callers believes only those, and only for
-headers their signature covers (`X-Signature-Identity`, ADR-038). The caller
+headers their signature covers (`X-Signature-Identity`). The caller
 stays what `current_caller()` says; the user is the request's `user_id`.
 """
 from decimal import Decimal

@@ -276,8 +276,7 @@ class TestWhoMayCall:
 class TestAKeyStillInUse:
     @override_settings(REMOTE_MODEL_IDEMPOTENCY_WAIT=0)
     def test_the_409_says_when_to_ask_again(self):
-        # Retry-After is what tells the client this 409 is not a conflict
-        # (ADR-037, HALLAZGOS_PRODUCCION P-10).
+        # Retry-After is what tells the client this 409 is not a conflict.
         import threading
         entered, release = threading.Event(), threading.Event()
 
@@ -301,7 +300,7 @@ class TestAKeyStillInUse:
         assert 'still being served' in body['detail']
 
 
-# --- readiness (ADR-048) -------------------------------------------------------------
+# --- readiness -----------------------------------------------------------------------
 
 class WithACheck(MemoryStore):
     """A memory store whose ready() answers what the test sets."""

@@ -1,4 +1,4 @@
-"""mypy reads a contract as it is written (ADR-052).
+"""mypy reads a contract as it is written.
 
 A contract is classes with annotations, and the generated client answers
 records of those very classes, so a service's own type checking is only as

@@ -1,7 +1,7 @@
 """The conformance suite, public: certify your own store or framework adapter.
 
-The same exam every store, server and fake of this package passes
-(ADR-036). A store that answers one query differently from the others, or an
+The same exam every store, server and fake of this package passes.
+A store that answers one query differently from the others, or an
 adapter that routes one request differently, is an implementation that lies
 about the contract; this is how to find out before your users do::
 

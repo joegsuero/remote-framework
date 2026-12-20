@@ -1,4 +1,4 @@
-"""Keys, tokens and a fake identity provider for the bearer tests (ADR-051).
+"""Keys, tokens and a fake identity provider for the bearer tests.
 
 Real keys made once per run; the provider is a JWKS fetch that counts how
 often it is asked and can be taken down.

@@ -1,4 +1,4 @@
-"""What a hook knows of the request it serves (P-06, ADR-044).
+"""What a hook knows of the request it serves.
 
 The create hook of a production order service knew neither the id the
 store would give the order nor the request's ``Idempotency-Key``, and the

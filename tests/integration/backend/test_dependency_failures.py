@@ -1,4 +1,4 @@
-"""A 503 a service gives for its own dependency (HALLAZGOS_PRODUCCION P-19).
+"""A 503 a service gives for its own dependency.
 
 The service is up and answering; what failed is its Redis, or a service
 behind it. Its doors mark that answer with ``X-Remote-Dependency: failed``

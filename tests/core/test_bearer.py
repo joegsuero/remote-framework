@@ -1,4 +1,4 @@
-"""Bearer tokens from an identity provider, verified at the edge (ADR-051).
+"""Bearer tokens from an identity provider, verified at the edge.
 
 Real keys and real tokens (``tests/bearer_keys.py``): an RSA and an EC key
 pair made per run, published as a JWKS through a fake fetch that counts how

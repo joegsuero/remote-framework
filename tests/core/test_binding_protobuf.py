@@ -1,4 +1,4 @@
-"""The protobuf binding: messages from the contract, numbers from the lock (ADR-025)."""
+"""The protobuf binding: messages from the contract, numbers from the lock."""
 import datetime
 import json
 import uuid
@@ -192,7 +192,7 @@ def pedidos():
 
 
 class TestMessagesOfTheContract:
-    """ADR-030: each Message is a protobuf message of its own name."""
+    """Each Message is a protobuf message of its own name."""
 
     @pytest.fixture
     def b(self):

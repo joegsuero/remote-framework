@@ -20,7 +20,7 @@ The model is also the declaration: ``Existencia`` subclasses
 holds and an editor knows its fields from the annotations the contract was
 declared with. Nothing is generated as code. :func:`~remote_framework.client.client`
 answers records of a model built the same way, bound to its backend, so a
-record it returns saves itself too (ADR-032).
+record it returns saves itself too.
 
 What a model adds to a plain record of the declaration:
 
@@ -34,7 +34,7 @@ What a model adds to a plain record of the declaration:
 
 ``remote_framework.RemoteModel`` is this one, and needs no framework at all.
 The Django adapter, for forms and the admin, is
-``remote_framework.django.RemoteModel`` (ADR-032).
+``remote_framework.django.RemoteModel``.
 """
 
 from __future__ import annotations
@@ -166,7 +166,7 @@ def _awaited_collection_action_method(name: str) -> classmethod[Any, Any, Any]:
 def _refuse_django_body(name: str, attrs: Mapping[str, Any]) -> None:
     """Stop a Django model written against ``remote_framework.RemoteModel``.
 
-    Until ADR-032 that name was the Django model. A class body with a ``Meta``
+    That name was once the Django model. A class body with a ``Meta``
     or a Django field means code written for it: without this it would become
     a plain base, or a model with no admin and no forms, and fail somewhere
     far from the import that has to change.
@@ -298,7 +298,7 @@ class RecordManager:
     def create(self, idempotency_key: str | None = None, **values: Any) -> Any:
         """A record the service creates from ``values``, as ``Model(**values).save()``.
 
-        ``idempotency_key`` makes it safe to send again (ADR-028).
+        ``idempotency_key`` makes it safe to send again.
         """
         return self._resource_client().create(idempotency_key=idempotency_key, **values)
 
@@ -466,7 +466,7 @@ class RemoteModel(metaclass=RemoteModelMeta):
     def __reduce__(self) -> str | tuple[Any, ...]:
         # A model client() builds lives only in that client, so it cannot be
         # found by name when unpickled; a record of it crosses a queue (Celery
-        # pickles) as a record of the declaration, as it did before ADR-032.
+        # pickles) as a record of the declaration, as it once did.
         cls = type(self)
         if cls in _DECLARED:
             return object.__reduce__(self)
@@ -485,7 +485,7 @@ class RemoteModel(metaclass=RemoteModelMeta):
         Only :attr:`changed_fields` travel, so a field another caller changed
         meanwhile is not overwritten with what this record read; nothing
         changed, no request. The record then holds what the service answered.
-        ``idempotency_key`` makes a create safe to send again (ADR-028); a
+        ``idempotency_key`` makes a create safe to send again; a
         PATCH of the same values leaves the same record, so needs none.
         """
         client = self._client()
@@ -608,7 +608,7 @@ def bound_model(service: Any, resource: ResourceSpec, declaration: type | None,
                 backend: Any) -> RemoteModelMeta | None:
     """The model ``client()`` answers records of, bound to ``backend``; ``None``
     when a name of the resource collides with one of the model's, which leaves
-    that client's records plain, as they were before ADR-032."""
+    that client's records plain, as they once were."""
     if _name_problems(resource):
         return None
     contract = declaration.__dict__.get('__remote_service__') if declaration else None

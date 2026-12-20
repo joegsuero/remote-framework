@@ -1,6 +1,6 @@
 """The HTTP backend: the REST binding, the request policy, and ``requests``.
 
-What used to be one class doing three jobs is now three pieces (ADR-010):
+What used to be one class doing three jobs is now three pieces:
 where an operation goes and how its query travels is
 :mod:`remote_framework.binding.rest`; when to retry, back off, cut the circuit
 or give up is :mod:`remote_framework.pipeline`; this module builds the backend
@@ -222,7 +222,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         if not secret:
             return None
         # The identity headers under the names this service sends them by,
-        # so the signature vouches for what actually goes out (P-14).
+        # so the signature vouches for what actually goes out.
         identity = (self._get_config_value('REMOTE_MODEL_USER_HEADER') or USER_HEADER,
                     self._get_config_value('REMOTE_MODEL_TENANT_HEADER') or TENANT_HEADER)
         return RequestSigner(
@@ -231,7 +231,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             identity_headers=identity)
 
     def _setup_backend(self, **kwargs: Any) -> None:
-        """Inicializa la sesión HTTP y la autenticación."""
+        """Set up the HTTP session and the authentication."""
 
         if not self.base_url:
             raise ConfigurationError(
@@ -280,7 +280,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         )
 
     def _configure_auth(self) -> None:
-        """Método para aplicar la autenticación basada en self.auth_method."""
+        """Apply the authentication that ``self.auth_method`` names."""
 
         from .auth import get_auth_method
         self.auth = get_auth_method(self.auth_method, settings=self.config,
@@ -348,7 +348,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         hand a compromised service a way to make this one fetch for it.
         """
         # A model generated from a contract talks to a server that reads a
-        # repeated `in`; a hand-written one may not (H-17).
+        # repeated `in`; a hand-written one may not.
         repeat = getattr(model, 'resource', None) is not None
         try:
             self._build_query_params(filters, limit, offset, ordering, repeat)
@@ -417,9 +417,9 @@ class HttpBackend(RequestPolicy, BaseBackend):
         so a backend on another transport implements this one method instead
         of pretending to have URLs. An idempotent action carries an
         ``Idempotency-Key``, one per call and the same across its retries:
-        it is what lets the policy retry a POST (ADR-018). Any action takes
+        it is what lets the policy retry a POST. Any action takes
         the caller's own ``idempotency_key``, and is then retried as safely:
-        the server answers a repeat without running it again (ADR-028).
+        the server answers a repeat without running it again.
         """
         url = f'{self._build_url(model, None if action.on_collection else remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
@@ -445,7 +445,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
     def create(self, model: type[Any], data: Mapping[str, Any],
                idempotency_key: str | None = None) -> Any:
-        """Create new resource (POST); with ``idempotency_key``, retried safely (ADR-028)."""
+        """Create new resource (POST); with ``idempotency_key``, retried safely."""
         try:
             url = self._build_url(model)
             serialized_data = json_serializer(data)

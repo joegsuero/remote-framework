@@ -1,13 +1,13 @@
 """The framework-free core, held in place by a test instead of by discipline.
 
-The plan in ``docs/PLAN_FRAMEWORK_MICROSERVICIOS.md`` rests on one property:
+The framework rests on one property:
 the contract, the transport, the security and the resilience layers work
 without Django, so FastAPI and Flask can use them. The property is cheap to
 lose -- one ``from django...`` at the top of a module, or one import of a
 module that has one, and everything that imports it follows. It was lost that
 way once already: ``utils/serializers.py`` inherited from
 ``DjangoJSONEncoder``, and that single line took the whole HTTP client with it
-until task 1.1 replaced it with :mod:`remote_framework.codec`.
+until it was replaced with :mod:`remote_framework.codec`.
 
 So every module of the package is classified, and the classification is
 checked in a subprocess where Django and DRF cannot be
@@ -54,7 +54,7 @@ CORE = {
     'remote_framework.codec',
     'remote_framework.concurrency',
     'remote_framework.config',
-    # The public conformance suite (ADR-036): a third party certifies a
+    # The public conformance suite: a third party certifies a
     # FastAPI or Litestar adapter with it, in a project with no Django.
     'remote_framework.conformance',
     'remote_framework.conformance._catalog',
@@ -105,7 +105,7 @@ CORE = {
 #: debt: it may only shrink, and the test below fails as soon as one of them
 #: imports cleanly, so that it moves to CORE and stays there.
 NOT_YET_CORE = {
-    # Empty since task 1.1: every module that belongs in the core imports
+    # Empty: every module that belongs in the core imports
     # without Django. Name, then reason, if one ever has to come back here.
 }
 
@@ -118,7 +118,7 @@ DJANGO = {
     'remote_framework.server',       # serve(): DRF views over querysets
     # Imports without Django, but reads request.META and builds an
     # HttpResponse: a Django middleware that happens to import lazily. The
-    # ASGI and WSGI middlewares of task 2.4 are the framework-free version.
+    # ASGI and WSGI middlewares are the framework-free version.
     'remote_framework.middleware',
 }
 

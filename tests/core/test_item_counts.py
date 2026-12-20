@@ -1,4 +1,4 @@
-"""How many items a list may hold (HALLAZGOS_PRODUCCION P-22, ADR-043).
+"""How many items a list may hold.
 
 ``min_length`` counts characters, so an order with no lines passed its
 contract and was refused only by a hook. ``min_items`` and ``max_items``

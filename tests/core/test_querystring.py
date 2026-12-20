@@ -12,7 +12,7 @@ from remote_framework.querystring import MatchesNothing, encode_filters
 
 
 class TestARepeatedIn:
-    """H-17: a member with a comma, for a server generated from a contract."""
+    """A member with a comma, for a server generated from a contract."""
 
     def test_it_travels_as_one_parameter_per_member(self):
         assert encode_filters({'sku__in': ['A,1', 'B']}, repeat=True) == {

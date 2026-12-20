@@ -12,7 +12,7 @@ if TYPE_CHECKING:
 
 class OAuth2Auth(BaseAuth):
     """
-    Autenticación OAuth2 con soporte para diferentes flujos
+    OAuth2 authentication, with the client credentials and refresh token grants.
     """
 
     #: Resolved on each use, so a rotated client secret needs no restart. The
@@ -35,7 +35,7 @@ class OAuth2Auth(BaseAuth):
         self.token_type = token_type or self.config.get('token_type', 'Bearer')
         self.token_expires_at: float | None = self.config.get('token_expires_at')
 
-        # Configuración desde settings
+        # Defaults from the settings
         if not self.client_id:
             self.client_id = self.settings.get_value('REMOTE_MODEL_OAUTH_CLIENT_ID', None)
         if not self.client_secret:
@@ -60,7 +60,7 @@ class OAuth2Auth(BaseAuth):
 
     def _get_valid_access_token(self) -> Any:
         """
-        Obtener access token válido (refrescar si es necesario)
+        A valid access token, refreshed when needed.
         """
         if self.access_token:
             if self._is_access_token_expired():
@@ -73,7 +73,7 @@ class OAuth2Auth(BaseAuth):
 
     def _is_access_token_expired(self) -> bool:
         """
-        Verificar si el access token ha expirado
+        Whether the access token has expired.
         """
         if not self.token_expires_at:
             return False
@@ -81,13 +81,13 @@ class OAuth2Auth(BaseAuth):
 
     def _refresh_access_token(self) -> None:
         """
-        Refrescar access token usando refresh token (refresh_token grant).
+        Refresh the access token with the refresh token grant.
         """
         if not self.refresh_token:
-            raise AuthError("No hay refresh token disponible")
+            raise AuthError("No refresh token is available")
         if not self.token_url:
             raise AuthError(
-                "No hay token_url configurada para refresh OAuth2."
+                "No token_url is configured to refresh the OAuth2 token."
             )
 
         import requests
@@ -126,12 +126,12 @@ class OAuth2Auth(BaseAuth):
 
     def _request_new_token(self) -> None:
         """
-        Solicitar nuevo token (client_credentials flow).
+        Request a new token with the client credentials grant.
         """
         if not all([self.client_id, self.client_secret, self.token_url]):
             raise AuthError(
-                "Faltan credenciales OAuth2 para solicitar token "
-                "(client_id, client_secret, token_url requeridos)."
+                "OAuth2 credentials are missing: requesting a token "
+                "needs client_id, client_secret and token_url."
             )
 
         import requests

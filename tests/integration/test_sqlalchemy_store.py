@@ -126,7 +126,7 @@ class TestItRefusesTheOtherKindOfEngine:
             AsyncSQLAlchemyStore(Nota, notas, create_async_engine('sqlite+aiosqlite://'))
 
 
-# --- the async store (ADR-046) ------------------------------------------------------------
+# --- the async store ----------------------------------------------------------------------
 
 def awaited(scenario):
     """``scenario(handler, store)`` on one loop, over a fresh in-memory database.
@@ -210,7 +210,7 @@ class TestTheAsyncStoreAnswersAsTheBlockingOne:
         assert awaited(scenario) == (True, False, None)
 
 
-# --- with_the_write on the async store (ADR-044, ADR-046) -----------------------------------
+# --- with_the_write on the async store ------------------------------------------------------
 
 def eventos_table(metadata):
     return sa.Table('eventos', metadata,
@@ -327,7 +327,7 @@ class TestTheAsyncStoreRunsTheStepInsideTheWrite:
 
 class TestTheBlockingStoreRefusesAStepItCannotAwait:
     def test_an_async_step_is_refused_and_the_record_is_not_stored(self, handler):
-        # Before ADR-046 the coroutine was dropped: the event lost, the
+        # Once, the coroutine was dropped: the event lost, the
         # record stored, and nothing said so.
         async def anotar(record, connection):
             pass  # pragma: no cover - never awaited
@@ -343,7 +343,7 @@ class TestTheBlockingStoreRefusesAStepItCannotAwait:
 
 
 class TestReady:
-    """What GET /_ready asks the store (ADR-048): the database, and the table."""
+    """What GET /_ready asks the store: the database, and the table."""
 
     def test_the_blocking_store_is_ready_with_its_table_and_not_without(self):
         engine = sa.create_engine('sqlite://')
@@ -377,7 +377,7 @@ class TestReady:
 
 
 class TestTheTableFromTheContract:
-    """``table_for`` (ADR-053): the table the store checks for, declared once."""
+    """``table_for``: the table the store checks for, declared once."""
 
     def test_has_a_column_of_the_type_each_field_needs(self):
         notas = table_for(Nota, sa.MetaData())

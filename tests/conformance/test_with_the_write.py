@@ -1,9 +1,9 @@
 """What a hook asks to write with the record is written with it, or neither is.
 
-HALLAZGOS_PRODUCCION P-09: an outbox -- the event in the same transaction
+An outbox -- the event in the same transaction
 as the order -- meant subclassing ``SQLAlchemyStore``, since a hook runs
 outside the store's transaction. ``with_the_write(step)`` hands the store a
-step it runs inside its own (ADR-044). Every store here, alike.
+step it runs inside its own. Every store here, alike.
 """
 import pytest
 

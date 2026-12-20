@@ -200,7 +200,7 @@ class TestWhatDoesNot:
 
 
 class TestWhatAWriteMeans:
-    """ADR-011: required, read-only and defaults, on a resource that accepts writes."""
+    """Required, read-only and defaults, on a resource that accepts writes."""
 
     def test_a_field_a_create_now_requires_breaks(self):
         old = catalogo(producto(field('stock', default=0), operations=WRITABLE))
@@ -331,7 +331,7 @@ class TestActions:
 
 
 class TestValueConstraints:
-    """ADR-027: tightening what a write accepts breaks it; the rest is compatible."""
+    """Tightening what a write accepts breaks it; the rest is compatible."""
 
     @staticmethod
     def change(old, new, field_type=int, operations=WRITABLE, **common):
@@ -404,7 +404,7 @@ class TestValueConstraints:
 
 
 class TestMessages:
-    """ADR-030: a message is compared field by field, where it is used."""
+    """A message is compared field by field, where it is used."""
 
     @staticmethod
     def direccion(*extra, name='Direccion', **calle):
@@ -511,7 +511,7 @@ class TestVersions:
         assert result.breaking and not result.fails
 
     def test_removing_a_field_nobody_deprecated_fails_even_in_a_new_version(self):
-        # ADR-019: the clients of v1 were never told; deprecating it in a
+        # The clients of v1 were never told; deprecating it in a
         # version they run is what tells them.
         old, new = self.breaking_pair
         result = diff(old, catalogo(*new.resources, version='v2'))

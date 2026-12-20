@@ -26,7 +26,7 @@ The distribution name is settled: `remote-framework` (decided on
 no longer described a library that serves FastAPI, Flask and gRPC too). The
 import name is `remote_framework`, as it was.
 
-Both were taken on 2026-12-18 (ADR-047):
+Both were taken on 2026-12-18:
 
 1. **Python 3.10 to 3.14.** 3.9 reached end of life in October 2025 and is
    not supported; 3.14 is.

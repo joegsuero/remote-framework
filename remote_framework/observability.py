@@ -63,7 +63,7 @@ _INVALID_SPAN_ID = '0' * 16
 DURATION_METRIC = 'http.client.request.duration'
 RETRY_METRIC = 'remote_framework.client.retries'
 CIRCUIT_METRIC = 'remote_framework.circuit.state_changes'
-#: The serving side (ADR-049). The duration is OpenTelemetry's semantic name,
+#: The serving side. The duration is OpenTelemetry's semantic name,
 #: in seconds, by method, route template and status: never the path, the
 #: caller or the user, each a time series per value.
 SERVER_DURATION_METRIC = 'http.server.request.duration'
@@ -238,8 +238,7 @@ class Instrumentation:
 
         :meth:`start_span` is a call this process makes; this is one it
         answers. A tracer files them as different kinds, and without the
-        server one a service that only answers never shows up in the trace
-        (HALLAZGOS_PRODUCCION P-01).
+        server one a service that only answers never shows up in the trace.
 
         This sink records no span, so its server span is a plain one that
         leaves the trace context as the caller sent it: the ids it would mint
@@ -362,7 +361,7 @@ def server_span(method: str, route: str | None = None,
 
 
 def _record_duration(span: Span, seconds: float, error_type: str | None) -> None:
-    """``http.server.request.duration`` for the request ``span`` served (ADR-049).
+    """``http.server.request.duration`` for the request ``span`` served.
 
     Labelled by what the span learned while serving -- the route a router
     matched, the status :func:`answered` recorded -- and nothing else: a

@@ -21,7 +21,7 @@ context with it: the deadline, the correlation id and the trace survive the
 hop). When any of them is ``async`` -- a store over asyncpg, an action that
 awaits another service -- the request is served on the loop
 (:meth:`ContractApp.ahandle`): what is ``async`` is awaited and every plain
-call runs in a thread of its own (ADR-045). Pass ``run_sync=`` to run the
+call runs in a thread of its own. Pass ``run_sync=`` to run the
 plain calls some other way -- Django's ``sync_to_async`` for a
 ``DjangoStore``, for instance.
 """
@@ -80,9 +80,9 @@ def asgi_app(service: Any, stores: Mapping[str, Any],
              idempotency: Any = True) -> ContractASGIApp:
     """An ASGI application serving ``service`` over ``stores`` (name -> Store).
 
-    ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018).
+    ``actions`` maps a resource name to ``{action: implementation}``.
     ``idempotency``: where answers to ``Idempotency-Key`` writes are kept
-    (``remote_framework.idempotency``, ADR-028); ``False`` keeps none.
+    (``remote_framework.idempotency``); ``False`` keeps none.
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
                       actions=actions, hooks=hooks, idempotency=idempotency)
@@ -191,7 +191,7 @@ async def read_body(receive: Receive, headers: Headers) -> bytes | None:
 
     A ``Content-Length`` over the limit is refused before a byte is read; a
     body without one (chunked) is refused as soon as it passes the limit,
-    with the rest left unread (ADR-048). Raises :class:`_Disconnected` when
+    with the rest left unread. Raises :class:`_Disconnected` when
     the client leaves first.
     """
     limit = max_body_size()
@@ -395,7 +395,7 @@ class RemoteSignatureMiddleware(_HTTPMiddleware):
 
 
 class RemoteErrorMiddleware(_HTTPMiddleware):
-    """Answer another service's error that escapes the app's own routes (ADR-050).
+    """Answer another service's error that escapes the app's own routes.
 
     A route that calls another service with the generated client and lets its
     error out gets a 500 from the server. Behind this middleware it is

@@ -37,7 +37,7 @@ classifiers = [
     "Topic :: System :: Distributed Computing",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
-# Django is an extra since task 1.4 of the plan: the contract, the HTTP
+# Django is an extra: the contract, the HTTP
 # client, the security and resilience layers and the CLI work without it, and
 # a FastAPI or Flask service should not have to install it to call a Django
 # one. `tests/test_core_boundary.py` holds that line in place.
@@ -73,7 +73,7 @@ jwt = ["PyJWT>=2.0"]
 async = ["httpcore[asyncio]>=1.0"]
 # Serve a contract from a SQLAlchemy table (remote_framework.sqlalchemy_store).
 # AsyncSQLAlchemyStore also needs sqlalchemy[asyncio] and an async driver,
-# which the service chooses (ADR-046).
+# which the service chooses.
 sqlalchemy = ["SQLAlchemy>=2.0"]
 # Serve and call contracts from a FastAPI app (remote_framework.fastapi).
 fastapi = ["fastapi>=0.100", "httpcore[asyncio]>=1.0"]
@@ -117,7 +117,7 @@ test = [
     "httpcore[asyncio]>=1.0",
     # The SQLAlchemy stores, in the conformance suite; [asyncio] brings
     # greenlet, which SQLAlchemy 2.1 no longer installs by itself, and
-    # aiosqlite is the async driver AsyncSQLAlchemyStore is tested on (ADR-046).
+    # aiosqlite is the async driver AsyncSQLAlchemyStore is tested on.
     "SQLAlchemy[asyncio]>=2.0",
     "aiosqlite>=0.19",
     # The FastAPI adapter; httpx is what its TestClient runs on.
@@ -140,7 +140,7 @@ test = [
 ]
 lint = [
     "ruff>=0.6",
-    # Type checking (ADR-034). 1.10 is the oldest that reads this
+    # Type checking. 1.10 is the oldest that reads this
     # configuration as written.
     "mypy>=1.10",
 ]
@@ -173,7 +173,7 @@ python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
 # CI runs each web framework in a job of its own, against every version of it
-# the extras promise (ADR-035): `-m fastapi`, `-m flask`, and the rest with
+# the extras promise: `-m fastapi`, `-m flask`, and the rest with
 # `-m "not fastapi and not flask"`. Strict, so a misspelt marker fails the
 # collection instead of quietly moving a test out of every job.
 markers = [
@@ -183,7 +183,7 @@ markers = [
 addopts = ["--strict-markers"]
 
 [tool.mypy]
-# ADR-034; the oldest Python the package supports (ADR-047).
+# The oldest Python the package supports.
 python_version = "3.10"
 packages = ["remote_framework"]
 # Every function carries a signature: an unannotated one is skipped by mypy

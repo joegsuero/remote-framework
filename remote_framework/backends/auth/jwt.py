@@ -30,7 +30,7 @@ def _require_jwt() -> ModuleType:
 
 class JWTAuth(BaseAuth):
     """
-    Autenticación JWT (JSON Web Token)
+    JWT (JSON Web Token) authentication.
     """
 
     #: Resolved on each use, so a rotated secret needs no restart. ``token``
@@ -54,7 +54,7 @@ class JWTAuth(BaseAuth):
         self.password = password or self.config.get('password')
         self._cached_token: str | None = None
 
-        # Configuración por defecto desde settings
+        # Defaults from the settings
         if not self.secret_key:
             self.secret_key = raw_setting(self.settings, 'REMOTE_MODEL_JWT_SECRET_KEY')
         if not self.refresh_url:
@@ -77,27 +77,27 @@ class JWTAuth(BaseAuth):
 
     def _get_valid_token(self) -> Any:
         """
-        Obtener token válido (verificar expiración y refrescar si es necesario)
+        A valid token: checks its expiry and refreshes it when needed.
         """
         if self.token:
-            # Verificar si el token está expirado
+            # Has the token expired?
             if self._is_token_expired(self.token):
                 if self.refresh_url:
                     self._refresh_token()
                 else:
                     raise AuthError(
-                        "Token JWT expirado y no hay URL de refresh configurada")
+                        "The JWT has expired and no refresh URL is configured")
 
             return self.token
         return None
 
     def _is_token_expired(self, token: str) -> bool:
         """
-        Verificar si el token JWT ha expirado
+        Whether the JWT has expired.
         """
         jwt = _require_jwt()
         try:
-            # Decodificar sin verificar para obtener payload
+            # Decoded without verification: only the expiry is read
             payload = jwt.decode(token, options={"verify_signature": False})
             exp = payload.get('exp')
             if exp:
@@ -108,12 +108,12 @@ class JWTAuth(BaseAuth):
 
     def _refresh_token(self) -> None:
         """
-        Refrescar token usando el refresh URL.
+        Refresh the token through the refresh URL.
         Makes a POST to refresh_url with the current token.
         """
         if not self.refresh_url:
             raise AuthError(
-                "No hay URL de refresh configurada para JWT."
+                "No refresh URL is configured for JWT."
             )
 
         import requests
@@ -141,10 +141,10 @@ class JWTAuth(BaseAuth):
 
     def create_token(self, payload: dict[str, Any], expires_in: float = 3600) -> str:
         """
-        Crear nuevo token JWT (útil para testing)
+        Create a new JWT, which is useful in tests.
         """
         if not self.secret_key:
-            raise AuthError("Se requiere secret_key para crear tokens JWT")
+            raise AuthError("secret_key is required to create JWTs")
 
         payload = payload.copy()
         payload['exp'] = time.time() + expires_in
@@ -154,31 +154,31 @@ class JWTAuth(BaseAuth):
 
     def decode_token(self, token: str) -> dict[str, Any]:
         """
-        Decodificar y verificar token JWT
+        Decode and verify a JWT.
         """
         if not self.secret_key:
             raise AuthError(
-                "Se requiere secret_key para decodificar tokens JWT")
+                "secret_key is required to decode JWTs")
 
         return _require_jwt().decode(
             token, self.secret_key, algorithms=[self.algorithm])
 
     def refresh_auth(self) -> bool | None:
         """
-        Refrescar la autenticación.
-        Si no hay token, intenta un login. Si hay, hace un refresh.
+        Refresh the authentication.
+        Without a token it logs in; with one it refreshes it.
         """
         if not self.token:
             if self.login_url and self.username and self.password:
                 return self._perform_login()
-            raise AuthError("No hay token inicial ni credenciales para login.")
+            raise AuthError("There is no initial token and no credentials to log in with.")
 
         self._refresh_token()
         return None
 
     def _perform_login(self) -> bool:
         """
-        Realizar login inicial para obtener el primer token.
+        Log in to get the first token.
         """
         import requests
         try:
@@ -190,16 +190,17 @@ class JWTAuth(BaseAuth):
             response.raise_for_status()
             data = response.json()
 
-            # Buscar el token en los campos comunes
+            # The token, under any of the usual names
             new_token = data.get('access') or data.get('token') or data.get('access_token')
             if not new_token:
-                raise AuthError(f"Login exitoso pero no se encontró el token en la respuesta: {data}")
+                raise AuthError("The login succeeded but its response carried no token "
+                                "under access, token or access_token")
 
             self.token = new_token
             self._cached_token = new_token
             return True
         except requests.exceptions.RequestException as e:
-            raise AuthError(f"Error en login automático JWT: {e}")
+            raise AuthError(f"Automatic JWT login failed: {e}")
 
     def is_expired(self) -> bool:
         if self.token:

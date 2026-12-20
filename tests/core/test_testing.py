@@ -113,7 +113,7 @@ class TestItIsStrict:
 
 def test_a_fake_runs_the_hooks_it_is_given():
     # A fake is the server, hooks included: the same create hook serves the
-    # real table and the fake (ADR-026). The hook fills `alta`, so the fake
+    # real table and the fake. The hook fills `alta`, so the fake
     # needs no generate= for it.
     moment = datetime.datetime(2024, 6, 1, tzinfo=datetime.timezone.utc)
 

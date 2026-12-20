@@ -78,9 +78,9 @@ def wsgi_app(service: Any, stores: Mapping[str, Any],
              idempotency: Any = True) -> ContractWSGIApp:
     """A WSGI application serving ``service`` over ``stores`` (name -> Store).
 
-    ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018).
+    ``actions`` maps a resource name to ``{action: implementation}``.
     ``idempotency``: where answers to ``Idempotency-Key`` writes are kept
-    (``remote_framework.idempotency``, ADR-028); ``False`` keeps none.
+    (``remote_framework.idempotency``); ``False`` keeps none.
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
                       actions=actions, hooks=hooks, idempotency=idempotency)
@@ -137,7 +137,7 @@ def read_body(environ: WSGIEnvironment) -> bytes | None:
     """The request's body, or ``None`` when it is over ``REMOTE_MODEL_MAX_BODY_SIZE``.
 
     A ``CONTENT_LENGTH`` over the limit is refused before a byte is read, and
-    a chunked body is read at most one byte past the limit (ADR-048).
+    a chunked body is read at most one byte past the limit.
     """
     limit = max_body_size()
     stream = environ.get('wsgi.input')
@@ -294,7 +294,7 @@ class RemoteSignatureMiddleware:
 
 
 class RemoteErrorMiddleware:
-    """Answer another service's error that escapes the app's own views (ADR-050).
+    """Answer another service's error that escapes the app's own views.
 
     The WSGI form of :class:`remote_framework.asgi.RemoteErrorMiddleware`,
     by the same rules (``inbound.remote_error_answer``). An error raised while

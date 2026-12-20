@@ -182,7 +182,7 @@ class TestTheSignature:
         assert status == 200 and app.seen['body'] == body
 
     def test_its_redis_failing_is_a_503_marked_as_a_dependency(self):
-        # P-19: the caller's breaker must not count it against this service.
+        # The caller's breaker must not count it against this service.
         from remote_framework.redis import SharedStoreUnavailable
 
         class Down:
@@ -294,7 +294,7 @@ class TestADoorBehindTheSignatureMiddleware:
         assert status == 401
 
 
-# --- the size of a body (ADR-048) ----------------------------------------------------
+# --- the size of a body --------------------------------------------------------------
 
 class TestTheBodyHasALimit:
     def chunks(self, *parts):
@@ -338,7 +338,7 @@ class TestTheBodyHasALimit:
         assert asyncio.run(read_body(receive, H([]))) == b'x' * 8000
 
 
-# --- another service's errors on the app's own routes (ADR-050) ---------------------
+# --- another service's errors on the app's own routes -------------------------------
 
 ESCAPED = [
     (lambda e: e.RemoteValidationError('no', 400, {'cantidad': ['solo 2']}), 400),

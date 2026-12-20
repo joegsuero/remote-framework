@@ -14,7 +14,7 @@ one of them ends up trusting a header the other two refuse.
   says a gateway vouches for them. ``X-User-Id: 1`` is otherwise an
   impersonation primitive. ``True`` believes whoever can reach the service;
   a list of callers believes only those, for a request they signed with the
-  identity headers inside (P-14, ADR-038).
+  identity headers inside.
 - **The caller's trace**, extracted by the instrumentation sink that will
   also write the outgoing headers, so the ids match.
 - **The signature gate**: which paths need a signed request, the verifier
@@ -126,7 +126,7 @@ def identity_trust() -> bool | frozenset[str]:
     service, which is only safe behind a gateway that strips and re-sets
     them. A list (or one name) believes them only from those callers -- the
     identity a door authenticated, the key id that signed -- and only when the
-    signature covers them (P-14).
+    signature covers them.
     """
     trust = _setting('REMOTE_MODEL_TRUST_IDENTITY_HEADERS', False)
     if isinstance(trust, str):
@@ -237,7 +237,7 @@ def serving(context: RequestContext, headers: Mapping[str, str], *,
     With ``method``, the block is also the request's server span
     (:func:`~remote_framework.observability.server_span`), a child of the
     caller's: every door passes it, so a service that only answers still
-    shows up in the trace (P-01).
+    shows up in the trace.
     """
     token = set_context(context)
     try:
@@ -359,7 +359,7 @@ def _remote_error_table() -> tuple[
 
     def by_field(error: Any) -> dict[str, Any]:
         # The other service's errors by field, the one thing of what it said
-        # that reaches the caller: they name what the caller sent (P-18).
+        # that reaches the caller: they name what the caller sent.
         errors = error.error_dict
         if isinstance(errors, dict) and errors:
             return {'detail': errors}
@@ -394,15 +394,15 @@ def remote_error_answer(error: BaseException) -> Refusal | None:
     nothing wrong. Every framework's ``install_error_handlers`` answers from
     here, so FastAPI and Flask cannot disagree on it. What the other service
     said is logged with the correlation id and kept out of the answer, but
-    for its errors by field (P-18).
+    for its errors by field.
     """
     for kind, status, detail in _remote_error_table():
         if isinstance(error, kind):
             from .exceptions import RemoteValidationError
             from .handler import _log_dependency
-            _log_dependency(error)      # what it said goes to the log (P-18)
+            _log_dependency(error)      # what it said goes to the log
             if isinstance(error, RemoteValidationError) and error.status_code == 422:
-                status = 422     # the other service's own choice of status (P-16)
+                status = 422     # the other service's own choice of status
             from .serving import DEPENDENCY_FAILED, DEPENDENCY_HEADER
             headers = [(DEPENDENCY_HEADER, DEPENDENCY_FAILED)] if status >= 500 else []
             return status, (detail(error) if callable(detail) else {'detail': detail}), headers

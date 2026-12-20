@@ -1,4 +1,4 @@
-"""Where a server remembers the writes it already answered (task 7.1, ADR-028).
+"""Where a server remembers the writes it already answered.
 
 A client that retries a ``POST`` after a timeout sends the same
 ``Idempotency-Key`` again; it does so because it cannot know whether the

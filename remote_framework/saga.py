@@ -1,4 +1,4 @@
-"""Undo steps that outlive the process that took them (P-13, ADR-041).
+"""Undo steps that outlive the process that took them.
 
 A serving hook that takes steps in other services -- reserve stock, authorize
 a charge -- undoes them when the write fails. That undo lived only in the
@@ -185,7 +185,7 @@ def _recording(name: str, arguments: dict[str, Any]
         raise ConfigurationError(
             f'the undo step {name!r} is asynchronous, and this request is served '
             f'without an event loop to await it on. Serve the contract with asgi_app() '
-            f'or contract_router(), or make the undo a plain function (ADR-045)')
+            f'or contract_router(), or make the undo a plain function')
     try:
         json.dumps(arguments)
     except (TypeError, ValueError) as error:
@@ -249,7 +249,7 @@ def _run(store: UndoJournal, entry_id: str, data: Mapping[str, Any],
     """Run one recorded undo: ``'undone'``, ``'not needed'`` or ``'failed'``.
 
     ``undo`` and ``still_needed`` may be coroutine functions, awaited when the
-    request -- or :func:`areconcile` -- runs on an event loop (ADR-045).
+    request -- or :func:`areconcile` -- runs on an event loop.
     """
     step = _STEPS.get(str(data.get('step')))
     arguments = dict(data.get('arguments') or {})
@@ -304,14 +304,14 @@ def reconcile(older_than: float | None = None, store: UndoJournal | None = None,
         raise ConfigurationError(
             f'the undo steps {", ".join(asynchronous)} are asynchronous, and reconcile() '
             f'has no event loop to await them on. Use `await areconcile()`; '
-            f'`remote reconcile` does (ADR-045)')
+            f'`remote reconcile` does')
     return run_blocking(_reconcile(older_than, store, dry_run))
 
 
 async def areconcile(older_than: float | None = None, store: UndoJournal | None = None,
                      dry_run: bool = False) -> Reconciled:
     """:func:`reconcile` on the running event loop: an ``async def`` undo or
-    ``still_needed`` is awaited, a plain one runs in a thread (ADR-045)."""
+    ``still_needed`` is awaited, a plain one runs in a thread."""
     return await run_async(_reconcile(older_than, store, dry_run))
 
 

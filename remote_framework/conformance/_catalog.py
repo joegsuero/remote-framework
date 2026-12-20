@@ -2,15 +2,14 @@
 
 One small service that still touches every kind of field the contract has: a
 decimal, a nullable integer, a boolean, a date-time, an enumeration, a list of
-scalars and a message (ADR-016, ADR-030), two actions on a record (ADR-018)
-and one on the collection (ADR-043), bounds (ADR-027) and a page smaller than the data, so that a read crosses pages.
+scalars and a message, two actions on a record
+and one on the collection, bounds and a page smaller than the data, so that a read crosses pages.
 
 It is fixed on purpose. A suite whose contract the implementation under test
 chooses certifies only what that implementation chose to show.
 """
 # An action is declared, not run: its body is `...`, which mypy calls a
-# missing return. Everything else here is what mypy reads as written
-# (ADR-052).
+# missing return. Everything else here is what mypy reads as written.
 # mypy: disable-error-code="empty-body"
 #
 # No `from __future__ import annotations`, as in config.py and fastapi.py:
@@ -28,13 +27,13 @@ UTC = datetime.timezone.utc
 
 
 class Direccion(Message):
-    """A structure without identity (ADR-030), kept whole by the store."""
+    """A structure without identity, kept whole by the store."""
     calle: str = Field(min_length=1)
     cp: str | None = Field(default=None, pattern=r'^[0-9]{5}$')
 
 
 class Cuenta(Message):
-    """What the action on the collection answers (ADR-043)."""
+    """What the action on the collection answers."""
     lineas: int
 
 
@@ -79,12 +78,12 @@ def cerrar(record: dict[str, Any], motivo: str) -> dict[str, Any]:
 
 
 def destino(record: dict[str, Any]) -> Any:
-    """An answer that is a message (ADR-030), not the record."""
+    """An answer that is a message, not the record."""
     return record['envio'] or Direccion(calle='Recogida en tienda')
 
 
 def contar(skus: list[str]) -> Cuenta:
-    """An action on the collection: no record, only its parameters (ADR-043)."""
+    """An action on the collection: no record, only its parameters."""
     return Cuenta(lineas=len(skus))
 
 

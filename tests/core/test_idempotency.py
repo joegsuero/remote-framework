@@ -1,4 +1,4 @@
-"""A write sent twice under one ``Idempotency-Key`` runs once (task 7.1, ADR-028).
+"""A write sent twice under one ``Idempotency-Key`` runs once.
 
 The client has always sent the key; until this, no server kept it, so a
 retried reservation reserved twice. The handler is where the guarantee
@@ -181,9 +181,9 @@ def in_background(served):
 
 
 class TestARepeatWhileTheFirstRuns:
-    """HALLAZGOS_PRODUCCION P-10: a client that timed out retries with its key
+    """A client that timed out retries with its key
     while the first request is still running. A 409 then left a charge with no
-    order the user could see; the repeat now waits for the first answer (ADR-037)."""
+    order the user could see; the repeat now waits for the first answer."""
 
     def test_the_repeat_waits_and_gets_the_first_answer_without_running_again(self):
         served, entered, release, runs = slow_handler(wait=5)
@@ -399,9 +399,9 @@ class Saga:
 
 
 class TestAStepAHookUndoes:
-    """HALLAZGOS_PRODUCCION P-12: a create that failed and was compensated,
+    """A create that failed and was compensated,
     repeated under its key, got back the released reservation's answer and
-    confirmed an order with no stock (ADR-037)."""
+    confirmed an order with no stock."""
 
     def test_a_key_derived_from_the_order_confirms_the_repeat_without_stock(self):
         # Why attempt_key exists: this is the trap, kept as a test so that the
@@ -447,7 +447,7 @@ class TestAttemptKey:
         assert len(set(seen)) == 2 and all(key.endswith('-paso') for key in seen)
 
     def test_it_stays_the_same_when_a_conflict_runs_the_action_again(self):
-        # The cycle re-runs the action on a fresh record (ADR-024); a step it
+        # The cycle re-runs the action on a fresh record; a step it
         # already took must be answered, not taken twice.
         seen = []
 

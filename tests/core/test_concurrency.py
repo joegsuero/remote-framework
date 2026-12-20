@@ -112,9 +112,9 @@ class TestAcrossAQueue:
 
 
 class TestDeferredWork:
-    """HALLAZGOS_PRODUCCION P-11: ``capture()`` always took the request's
+    """``capture()`` always took the request's
     deadline, so deferred work started out of time and the app deleted
-    ``deadline_ms`` by hand (ADR-044)."""
+    ``deadline_ms`` by hand."""
 
     def test_by_default_the_task_keeps_the_time_the_request_had_left(self):
         with deadline(5):

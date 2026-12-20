@@ -208,7 +208,7 @@ def compensating(grace: float | None = None) -> Iterator[Deadline]:
     the request's deadline is spent by the time the code that releases the
     reservation runs. Under that deadline the release is refused before it is
     sent ("the budget ran out ... and the request was not sent") and the
-    reservation is never given back -- HALLAZGOS_PRODUCCION P-26, found by the
+    reservation is never given back. This was found by a
     demo with its payments service stopped.
 
     The caller has given up by then; the undo is not for the caller, it is

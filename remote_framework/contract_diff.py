@@ -12,21 +12,21 @@ contract, talking to a server that now serves the new one.
   field become null, or identifying records by another field.
 - Tightening what a write accepts -- a shorter ``max_length``, a field that no
   longer takes null, a tighter bound, a longer ``min_length``, a new pattern
-  (ADR-027), a higher ``min_items`` or a lower ``max_items`` (ADR-043) --
+, a higher ``min_items`` or a lower ``max_items`` --
   breaks only a field a client writes. So does
-  changing what a write means (ADR-011): a field a create now requires, a
+  changing what a write means: a field a create now requires, a
   writable field turned read-only, a default removed or changed.
 - Moving an action between the record and the collection breaks every
-  client: it is called at another path (ADR-043).
+  client: it is called at another path.
 - Adding anything, or loosening it, is compatible.
 - A Message is compared field by field wherever it is used, with the same
   rules, under ``Pedido.lineas.cantidad``; renaming it is compatible, since
-  neither JSON nor protobuf carries the name (ADR-030).
+  neither JSON nor protobuf carries the name.
 
 Within one version a breaking change fails; that is what ``remote contract
 diff`` exits 1 for in CI. Across a new major version the same changes are
 expected, and are reported without failing -- with one exception: removing a
-field that was never deprecated fails even then (ADR-019). Deprecating it first
+field that was never deprecated fails even then. Deprecating it first
 is what tells the clients of the old version to stop using it.
 """
 
@@ -199,7 +199,7 @@ def _resource_changes(old: ResourceSpec, new: ResourceSpec) -> list[Change]:
 
 
 def _write_only_changes(where: str, old: FieldSpec, new: FieldSpec) -> list[Change]:
-    """Whether an answer still carries the field (ADR-039)."""
+    """Whether an answer still carries the field."""
     if new.write_only and not old.write_only:
         return [Change(BREAKING, where,
                        'is write-only now: a client that reads it finds it missing '
@@ -342,7 +342,7 @@ def _constraint_changes(where: str, old: FieldSpec, new: FieldSpec,
     """Bounds, a minimum length and a pattern: tightened on a write, a break.
 
     As with ``max_length``, only the writing side is protected: a reader
-    that counted on a bound the service loosened is not (ADR-027).
+    that counted on a bound the service loosened is not.
     """
     changes: list[Change] = []
     for side in ('lower', 'upper'):
@@ -453,7 +453,7 @@ def _action_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Cha
         where = f'{name}.{action_name}()'
         if before.on != after.on:
             # Another path, and a key in it or none: every client calls the
-            # old one (ADR-043).
+            # old one.
             changes.append(Change(BREAKING, where,
                                   f'runs on the {after.on} now, not on the {before.on}: '
                                   f'a client still calls it where it was'))
@@ -609,7 +609,7 @@ def _write_changes(where: str, old: FieldSpec, new: FieldSpec, writable: bool,
 
 def _count_changes(where: str, old: FieldSpec, new: FieldSpec,
                    written: bool) -> list[Change]:
-    """How many items a list holds: fewer allowed on a write, a break (P-22).
+    """How many items a list holds: fewer allowed on a write, a break.
 
     A higher ``min_items`` or a lower ``max_items`` refuses a list that was
     valid. A reader is not protected, as with lengths: an answer that now

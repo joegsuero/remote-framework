@@ -279,7 +279,7 @@ class TestTLS:
 
 
 def test_a_list_parameter_is_repeated_as_requests_repeats_it():
-    # H-17: a member of an `in` with a comma travels as repeated parameters,
+    # A member of an `in` with a comma travels as repeated parameters,
     # and the async transport has to encode them as the sync one does.
     from requests.models import RequestEncodingMixin
 

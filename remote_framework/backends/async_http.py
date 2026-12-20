@@ -1,8 +1,7 @@
 """The asynchronous HTTP backend: the same policy, driven over ``httpcore``.
 
-Task 3.1 of the plan, and the reason the policy was rewritten as a generator
-(ADR-010): :class:`AsyncHttpBackend` is the synchronous backend's
-configuration, binding and policy, with two things replaced -- the driver,
+The reason the policy is written as a generator: :class:`AsyncHttpBackend`
+is the synchronous backend's configuration, binding and policy, with two things replaced -- the driver,
 which awaits the policy's :class:`~remote_framework.pipeline.Send` and
 :class:`~remote_framework.pipeline.Sleep` effects instead of blocking on them,
 and the transport.
@@ -19,7 +18,7 @@ the synchronous transport enforces on ``urllib3``:
   ID right after the handshake, before a byte of the request is written.
 
 Neither degrades silently: the integration tests run both against real
-sockets and real TLS handshakes. ADR-020 has the reasoning.
+sockets and real TLS handshakes.
 
 Proxies are never used: there is no environment lookup at all, and a proxy
 passed explicitly is refused, since a proxied connection cannot be pinned.
@@ -404,7 +403,7 @@ def _async_only(name: str) -> Callable[..., NoReturn]:
 
 # Inherited, these ran: a generated client's update() or action on an async
 # backend went out through `requests`, blocking the loop, and a fake's async
-# client sent them to the network instead of to the fake (HALLAZGOS H-10).
+# client sent them to the network instead of to the fake.
 for _name in ('list', 'get', 'create', 'update', 'patch', 'delete', 'request', 'act',
               'health'):
     setattr(AsyncHttpBackend, _name, _async_only(_name))

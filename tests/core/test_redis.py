@@ -189,7 +189,7 @@ class TestWhatGoesIntoRedis:
         assert one.add_if_new('n', 60) and other.add_if_new('n', 60)
 
     def test_the_setting_keeps_two_environments_apart(self, server):
-        # P-21: staging and production on one Redis, with stores built from
+        # Staging and production on one Redis, with stores built from
         # settings, which pass no prefix.
         client = connected(server)
         with override_settings(REMOTE_MODEL_REDIS_PREFIX='staging'):
@@ -244,7 +244,7 @@ class TestWhenRedisIsDown:
 
         assert response.status == 503
         assert 'Redis did not answer' in json.loads(response.body)['detail']
-        assert ('X-Remote-Dependency', 'failed') in list(response.headers)   # P-19
+        assert ('X-Remote-Dependency', 'failed') in list(response.headers)
         assert PASSWORD not in caplog.text
 
 
@@ -421,7 +421,7 @@ def test_the_adapter_is_four_calls():
 
 
 class TestReady:
-    """What GET /_ready asks a shared store (ADR-048)."""
+    """What GET /_ready asks a shared store."""
 
     def test_each_store_is_ready_while_its_redis_answers(self, server):
         from remote_framework.redis import RedisUndoJournal

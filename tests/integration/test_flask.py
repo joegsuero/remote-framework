@@ -7,7 +7,7 @@ import pytest
 
 flask = pytest.importorskip('flask')
 
-# Run by the Flask job of CI, against each Flask it tests (ADR-035).
+# Run by the Flask job of CI, against each Flask it tests.
 pytestmark = pytest.mark.flask
 
 from django.test import override_settings  # noqa: E402
@@ -239,7 +239,7 @@ class TestSigned:
         client = self.signed_app(nonce_store=Down()).test_client()
         answer = client.get('/api/v1/piezas/', headers=signature('GET', '/api/v1/piezas/'))
         assert answer.status_code == 503 and 'Redis' in answer.get_json()['detail']
-        assert answer.headers['X-Remote-Dependency'] == 'failed'   # P-19
+        assert answer.headers['X-Remote-Dependency'] == 'failed'
 
     def test_the_health_route_stays_open_to_a_probe(self):
         client = self.signed_app().test_client()
@@ -440,7 +440,7 @@ class TestInstallErrorHandlers:
 
 
 class TestTheBodyHasALimit:
-    """ADR-048, in the blueprint and in signed(), before the body is read whole."""
+    """In the blueprint and in signed(), before the body is read whole."""
 
     def test_a_chunked_body_over_the_limit_is_413_and_nothing_is_created(self, settings):
         settings.REMOTE_MODEL_MAX_BODY_SIZE = 40

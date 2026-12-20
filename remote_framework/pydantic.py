@@ -12,7 +12,7 @@
     def escaparate(pk: int, catalogo=Depends(remote_client(Catalogo))):
         return catalogo.Producto.get(pk)          # a record validates as it is
 
-The contract stays the source (ADR-004 §1): a model is generated from it and
+The contract stays the source: a model is generated from it and
 never the other way round, so that a fake, a Django server and a FastAPI one
 cannot disagree about what they accept. The models carry what the contract
 says of each field -- its type, whether it may be null, its choices, bounds,
@@ -70,7 +70,7 @@ def model_of(declaration: Any, purpose: str = 'read') -> type[pydantic.BaseModel
     key = (spec, purpose)
     if key not in _MODELS:
         # An answer has every field but a write-only one; a write, every
-        # field but a read-only one (ADR-011, ADR-039).
+        # field but a read-only one.
         fields = [f for f in spec.fields
                   if not (f.write_only if purpose == 'read' else f.read_only)]
         name = spec.name if purpose == 'read' else f'{spec.name}{purpose.capitalize()}'
@@ -122,7 +122,7 @@ def _definition(spec: FieldSpec, purpose: str) -> tuple[Any, Any]:
     options: dict[str, Any] = {}
     if spec.many:
         # On a list Pydantic's min_length/max_length count the items, which
-        # is what min_items/max_items say (P-22).
+        # is what min_items/max_items say.
         if spec.min_items is not None:
             options['min_length'] = spec.min_items
         if spec.max_items is not None:

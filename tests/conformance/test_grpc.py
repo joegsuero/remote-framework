@@ -1,9 +1,9 @@
-"""gRPC, a row of the conformance suite: the same answers as HTTP (task 6.3).
+"""gRPC, a row of the conformance suite: the same answers as HTTP.
 
 The client is the generated one, the same code on both sides. The reference
 is the contract's fake, reached over the real HTTP backend; against it, the
 same contract and rows served by the gRPC door over memory and over a
-SQLAlchemy table, reached by the gRPC backend. The plan's acceptance test is
+SQLAlchemy table, reached by the gRPC backend. The test is
 exactly this: changing the transport changes no result.
 
 The queries are the public suite's (``remote_framework.conformance``),
@@ -122,7 +122,7 @@ def test_grpc_writes_what_http_writes(pair):
 
 
 def test_a_message_travels_the_same_on_both(pair):
-    # ADR-030: a nested protobuf message on one side, a JSON object on the
+    # A nested protobuf message on one side, a JSON object on the
     # other, the same Direccion instance out of both.
     answers = []
     for c in pair:
@@ -144,7 +144,7 @@ def test_an_action_answers_a_message_the_same_on_both(pair):
 
 
 def test_an_action_on_the_collection_runs_the_same_on_both(pair):
-    # P-23: no record, no key in the request, the same answer from both doors.
+    # No record, no key in the request, the same answer from both doors.
     from remote_framework.conformance import Cuenta
     answers = []
     for c in pair:
@@ -156,7 +156,7 @@ def test_an_action_on_the_collection_runs_the_same_on_both(pair):
 
 
 def test_a_member_with_a_comma_is_one_member_on_both(pair):
-    # H-17: a repeated field over gRPC, repeated parameters over HTTP.
+    # A repeated field over gRPC, repeated parameters over HTTP.
     found = []
     for c in pair:
         c.Producto.create(sku='G,1', nombre='Grapa', precio=Decimal('0.2'), stock=None,
@@ -189,7 +189,7 @@ def test_grpc_refuses_what_http_refuses(pair):
         assert 'precio' in caught.value.error_dict
         with pytest.raises(RemoteNotFound):
             c.Producto.get(999)
-        # A bound (ADR-027): refused before the request by the client, and
+        # A bound: refused before the request by the client, and
         # by the server when something past the client sends it anyway.
         bounded = {'sku': 'X', 'nombre': 'negativo', 'precio': Decimal('1'), 'stock': -1,
                    'alta': datetime.datetime(2024, 5, 1, tzinfo=UTC)}
@@ -228,7 +228,7 @@ def test_grpc_awaits_what_http_awaits(pair):
     assert asyncio.run(scenario()) == (['A-1', 'B-1', 'B-2'], 5, 'Clavo', 'cerrado', 9, 'ok')
 
 
-# --- a RemoteModel declared from the contract (ADR-031) -------------------------
+# --- a RemoteModel declared from the contract -----------------------------------
 
 from remote_framework.django import RemoteModel  # noqa: E402
 

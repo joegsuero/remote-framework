@@ -1,4 +1,4 @@
-"""A password goes in and never comes back out (HALLAZGOS_PRODUCCION P-02, P-03, ADR-039).
+"""A password goes in and never comes back out.
 
 The demo's accounts service had no way to take a password with the client
 it creates: no field could be written and not answered, so it took two

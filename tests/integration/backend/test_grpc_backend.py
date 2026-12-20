@@ -1,4 +1,4 @@
-"""The gRPC backend keeps every control of the HTTP one, or refuses to build (ADR-025).
+"""The gRPC backend keeps every control of the HTTP one, or refuses to build.
 
 Real gRPC servers on loopback, real TLS handshakes with throwaway
 certificates; only the retry tests swap the transport for a scripted one.
@@ -110,7 +110,7 @@ class TestChoosingTheTransport:
 class TestBuildingIt:
     def test_the_url_can_follow_the_contract_positionally(self):
         # As HttpBackend('https://...'): the URL used to land on base_url twice
-        # and raise "got multiple values" (ADR-034).
+        # and raise "got multiple values".
         built = GrpcBackend(Almacen, 'grpc://127.0.0.1:9001', lock=LOCK, auth_method='none',
                             max_retries=0, circuit_breaker=NullCircuitBreaker())
         assert built.grpc_url == 'grpc://127.0.0.1:9001'
@@ -338,7 +338,7 @@ class TestThePolicyIsTheHttpOne:
         assert remote.transport.calls == ['POST']
 
     def test_a_create_with_the_callers_key_is_retried(self):
-        # ADR-028: the key is the promise that the server answers a repeat.
+        # The key is the promise that the server answers a repeat.
         remote = backend('grpc://127.0.0.1:1', max_retries=2)
         record = remote.protobuf.record(CAJA, {'id': 1, 'etiqueta': 'b'})
         remote.transport = self.Scripted(GrpcResponse(200, record.SerializeToString()))
@@ -379,7 +379,7 @@ class TestThePolicyIsTheHttpOne:
         assert SEEN['remaining'] is not None and 0 < SEEN['remaining'] < 1.6
 
     def test_a_repeated_create_under_one_key_creates_once(self, served):
-        # ADR-028: the key travels as metadata, and the door keeps it as
+        # The key travels as metadata, and the door keeps it as
         # every HTTP door does.
         port = served()
         b = backend('grpc://127.0.0.1:1')

@@ -1,4 +1,4 @@
-"""The gRPC door: a contract served over gRPC, from the same stores (task 6.3, ADR-025).
+"""The gRPC door: a contract served over gRPC, from the same stores.
 
     server = grpc_server(Inventario, {'Existencia': store}, '0.0.0.0:9002',
                          authenticate=signed(), actions=ACTIONS)
@@ -108,7 +108,7 @@ def answered_rpc(code: grpc.StatusCode) -> None:
         span.set_error(code.name)
 
 
-#: Trailing metadata on a refusal a dependency of this service caused (P-19):
+#: Trailing metadata on a refusal a dependency of this service caused:
 #: the gRPC form of ``X-Remote-Dependency: failed``.
 DEPENDENCY_METADATA = 'x-remote-dependency'
 
@@ -331,7 +331,7 @@ def _query(resource: ResourceSpec, message: Any,
             texts = [_text(v) for v in getattr(message, name)]
             if texts:
                 # Repeated, one member each and never split, so a member with
-                # a comma stays one (H-17); a lone member is sent twice.
+                # a comma stays one; a lone member is sent twice.
                 params.append((name, texts if len(texts) > 1 else texts * 2))
         elif message.HasField(name):
             params.append((name, [_text(getattr(message, name))]))

@@ -14,7 +14,7 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
 jobs:
-  # One job per web framework (ADR-035), so a failure says which framework it
+  # One job per web framework, so a failure says which framework it
   # is in, and each one is tested against the versions its extra promises
   # rather than only the newest that `pip` happened to pick. The tests are
   # split by pytest marker: `-m fastapi` and `-m flask` here, everything else
@@ -23,7 +23,7 @@ jobs:
   # missing mark, it only shows up under the wrong name.
   django:
     name: py${{ matrix.python-version }} / Django ${{ matrix.django-version }}
-    # Python 3.10 to 3.14 (ADR-047: 3.9 reached its end of life in October
+    # Python 3.10 to 3.14 (3.9 reached its end of life in October
     # 2025 and was dropped before the first release).
     runs-on: ubuntu-latest
     permissions:
@@ -101,7 +101,7 @@ jobs:
         if: matrix.python-version == '3.12' && matrix.django-version == '5.2'
         # A coverage artefact is a convenience, not a check. When the account's
         # artifact storage quota is full the upload fails, and a green suite
-        # was reported as a failed build because of it. Since ADR-035 it
+        # was reported as a failed build because of it. Since CI was split by framework it
         # covers what this job runs: the FastAPI and Flask adapters are
         # exercised in their own jobs, which upload no coverage.
         continue-on-error: true
@@ -316,7 +316,7 @@ jobs:
           cache: pip
       # The test extra installs FastAPI, Flask, Pydantic, SQLAlchemy, redis and
       # httpcore, which carry their own types: without them mypy would read
-      # those adapters as Any and check nothing in them (ADR-034).
+      # those adapters as Any and check nothing in them.
       - run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[server,jwt,test]" "mypy>=1.10"
@@ -380,7 +380,7 @@ jobs:
           PY
 
       - name: A Django model is declared from a contract, from the installed wheel
-        # ADR-031: the metaclass and model_fields must ship, and a form must
+        # The metaclass and model_fields must ship, and a form must
         # show what the contract rules out without a request.
         run: |
           cd /tmp && /tmp/clean/bin/python - <<'PY'
@@ -496,7 +496,7 @@ jobs:
           PY
 
       - name: The HTTP client must import and encode without Django
-        # Task 1.1: one DjangoJSONEncoder subclass used to make the whole
+        # One DjangoJSONEncoder subclass used to make the whole
         # client unimportable outside Django. FastAPI and Flask need this.
         run: |
           /tmp/clean/bin/python - <<'PY'
@@ -518,7 +518,7 @@ jobs:
           PY
 
       - name: Without Django at all, the core works and the adapter says what to install
-        # Task 1.4: Django is an extra. A FastAPI or Flask service installs the
+        # Django is an extra. A FastAPI or Flask service installs the
         # bare wheel, and everything but the Django adapter has to work there.
         run: |
           python -m venv /tmp/core
@@ -565,7 +565,7 @@ jobs:
           code=$?
           set -e
           test "$code" = "1"   # no base URL configured: critical, as above
-          # ADR-033: a service without Django audits the file it starts from.
+          # A service without Django audits the file it starts from.
           cat > /tmp/core-remote.toml <<'TOML'
           REMOTE_MODEL_BASE_URL = "https://catalog.example.com/api/v1"
           REMOTE_MODEL_ALLOWED_HOSTS = ["catalog.example.com"]
