@@ -18,6 +18,7 @@ from remote_framework.security import (
     get_profile,
     mask_credential,
     parse_ip_literal,
+    redact_structure,
     sanitize_headers,
 )
 
@@ -331,3 +332,22 @@ class TestMaskCredential:
 
     def test_mask_empty(self):
         assert mask_credential('') == '***'
+
+
+class TestRedactStructure:
+    @pytest.mark.parametrize('key', [
+        'password', 'client_secret', 'accessToken', 'api-key', 'apiKey', 'API_KEY',
+        'refresh_token', 'Authorization', 'pin', 'PIN', 'user_pin', 'userPin',
+        'pin-code', 'otp', 'otp_code', 'totp', 'salt', 'password_salt',
+    ])
+    def test_a_value_under_a_credential_name_is_masked(self, key):
+        assert redact_structure({key: 'value'}) == {key: '***'}
+
+    @pytest.mark.parametrize('key', ['shipping', 'opinion', 'spinner', 'hotpot', 'basalt'])
+    def test_a_short_name_inside_an_ordinary_word_masks_nothing(self, key):
+        # pin, otp and salt used to match anywhere in the key, so a validation
+        # message under `shipping` came back as '***' and the caller could
+        # not tell which part of the address was wrong.
+        problem = {key: ['street: shorter than its min_length of 1']}
+
+        assert redact_structure(problem) == problem

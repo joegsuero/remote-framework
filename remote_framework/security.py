@@ -453,12 +453,20 @@ def sanitize_headers(headers: Mapping[str, Any] | None) -> dict[str, Any]:
 #: Key fragments whose *values* are masked when an error body is kept for
 #: logging. Matching on the key, not the value, keeps validation messages
 #: readable: "Must be a positive number." is not a secret, but whatever sits
-#: under "token" is.
+#: under "token" is. These match anywhere in the key, separators ignored, so
+#: ``client_secret``, ``accessToken`` and ``api-key`` are all caught.
 SENSITIVE_KEY_FRAGMENTS = (
-    'password', 'passwd', 'secret', 'token', 'api_key', 'apikey',
-    'private_key', 'authorization', 'credential', 'salt', 'signature',
-    'access_key', 'refresh', 'otp', 'pin',
+    'password', 'passwd', 'secret', 'token', 'apikey', 'privatekey',
+    'authorization', 'credential', 'signature', 'accesskey', 'refresh',
 )
+
+#: Short names that only count as a whole word of the key. As fragments they
+#: hid ordinary fields: ``pin`` is inside ``shipping`` and ``opinion``, ``otp``
+#: inside ``hotpot``, ``salt`` inside ``basalt``, and a validation message
+#: under any of them came back as ``***``.
+SENSITIVE_KEY_WORDS = frozenset({'pin', 'otp', 'totp', 'hotp', 'salt'})
+
+_KEY_WORD = re.compile(r'[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+')
 
 #: Depth beyond which a nested error body is replaced by a placeholder rather
 #: than walked. Error payloads are not arbitrary data structures.
@@ -466,8 +474,12 @@ MAX_REDACTION_DEPTH = 6
 
 
 def _is_sensitive_key(key: object) -> bool:
-    lowered = str(key).lower()
-    return any(fragment in lowered for fragment in SENSITIVE_KEY_FRAGMENTS)
+    text = str(key)
+    joined = re.sub(r'[^a-z0-9]', '', text.lower())
+    if any(fragment in joined for fragment in SENSITIVE_KEY_FRAGMENTS):
+        return True
+    # Words split on separators and on camelCase: user_pin, userPin, PIN.
+    return any(word.lower() in SENSITIVE_KEY_WORDS for word in _KEY_WORD.findall(text))
 
 
 def redact_structure(data: Any, _depth: int = 0) -> Any:
