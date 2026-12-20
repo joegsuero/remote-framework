@@ -199,7 +199,7 @@ class CuentasEnPaginas:
 
 
 class TestTheClientFollowsThePages:
-    """The plan's acceptance test for task 2.2, against the generated server."""
+    """Pagination, followed by the client against the generated server."""
 
     def test_twelve_hundred_rows_in_pages_of_fifty_come_back_whole(self, db, settings):
         settings.USE_TZ = True

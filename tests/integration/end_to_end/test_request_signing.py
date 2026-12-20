@@ -234,7 +234,7 @@ class TestTheMiddleware:
 
         assert response.status_code == 503 and not reached
         assert 'Redis' in json.loads(response.content)['detail']
-        assert response['X-Remote-Dependency'] == 'failed'     # P-19
+        assert response['X-Remote-Dependency'] == 'failed'
 
     def test_an_unsigned_request_is_refused(self):
         response = self.middleware()(

@@ -55,8 +55,8 @@ class TestPage:
 class TestTheServerReadsWhatTheClientWrote:
     """Both directions of the binding, against each other.
 
-    The five silent-loss bugs ADR-005 recounts were all places where the two
-    sides read the wire differently. Here a query goes out through the
+    Silent data loss has always come from places where the two sides read
+    the wire differently. Here a query goes out through the
     client's encoder, through a real query string, and back in through the
     server's reader, for filters drawn at random from random contracts.
     """
@@ -103,7 +103,7 @@ class TestTheServerReadsWhatTheClientWrote:
                             continue
                         negated = rng.random() < 0.3
                         if lookup == 'in':
-                            # A member with a comma travels repeated (H-17).
+                            # A member with a comma travels repeated.
                             value = [self.draw_value(rng, spec)
                                      for _ in range(rng.choice([1, 2]))]
                             comma = any(',' in str(v) for v in value)

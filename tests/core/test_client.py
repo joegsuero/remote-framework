@@ -132,7 +132,7 @@ class TestActions:
         assert 'Idempotency-Key' not in plain.headers
 
     def test_an_action_called_on_a_record_of_the_client_is_sent(self, catalogo, remote):
-        # ADR-032: a record of the client is a RemoteModel bound to its
+        # A record of the client is a RemoteModel bound to its
         # backend, so the declared method acts on it instead of running `...`.
         record = remote.Producto.get(1)
 
@@ -161,7 +161,7 @@ class TestActions:
 
 
 class TestValueConstraints:
-    """ADR-027: what the contract rules out never leaves, and fails as the service would."""
+    """What the contract rules out never leaves, and fails as the service would."""
 
     @service(name='almacen', version='v1')
     class Almacen:
@@ -226,7 +226,7 @@ class Recibo(Message):
 
 
 class TestMessages:
-    """ADR-030: answered as instances of the declared Message, judged before leaving."""
+    """Answered as instances of the declared Message, judged before leaving."""
 
     @service(name='ventas', version='v1')
     class Ventas:
@@ -293,7 +293,7 @@ class TestMessages:
 
 
 class TestAMemberWithAComma:
-    """H-17: the generated client sends it repeated, and the server reads it so."""
+    """The generated client sends it repeated, and the server reads it so."""
 
     def test_it_is_found(self):
         @service(name='almacen', version='v1')
@@ -319,7 +319,7 @@ class TestAMemberWithAComma:
 
 
 class TestACallersIdempotencyKey:
-    """ADR-028: a key of the caller's makes any write safe to send again."""
+    """A key of the caller's makes any write safe to send again."""
 
     @service(name='almacen', version='v1')
     class Almacen:
@@ -392,7 +392,7 @@ class TestACallersIdempotencyKey:
 
 
 def test_a_script_with_no_django_installed_queries_a_real_server():
-    # The plan's acceptance test for task 2.6: a WSGI server on a real
+    # A WSGI server on a real
     # socket, a generated client over the real HTTP backend, and Django made
     # unimportable in the whole process.
     script = textwrap.dedent('''
@@ -496,7 +496,7 @@ def test_a_deprecated_server_is_reported_once_per_host(monkeypatch, caplog):
 
 
 class TestAsync:
-    """Task 3.1: the same queries, awaited, over the same fake."""
+    """The same queries, awaited, over the same fake."""
 
     def test_async_for_and_the_django_async_names(self, catalogo):
         import asyncio
@@ -539,7 +539,7 @@ class TestAsync:
         # Before, update(), delete() and every action of an async client ran
         # the synchronous methods inherited from HttpBackend: a blocking
         # `requests` call in the event loop, and from a fake's async client a
-        # request to the real network instead of to the fake (H-10).
+        # request to the real network instead of to the fake.
         import asyncio
         pytest.importorskip('httpcore')
         remote = catalogo.async_client()
@@ -576,7 +576,7 @@ class TestAsync:
 class TestTheBackendCarriesTheAction:
     def test_a_backend_only_has_to_implement_act_to_serve_actions(self, catalogo):
         # The client no longer builds a URL for an action: a backend on another
-        # transport implements act() instead of pretending to have URLs (H-03).
+        # transport implements act() instead of pretending to have URLs.
         from remote_framework.client import client
         seen = []
 
@@ -591,7 +591,7 @@ class TestTheBackendCarriesTheAction:
 
 
 class TestSearch:
-    """The server took `?search=`; the generated client could not send it (H-16)."""
+    """The server took `?search=`; the generated client could not send it."""
 
     @pytest.fixture
     def buscable(self):

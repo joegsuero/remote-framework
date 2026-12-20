@@ -47,7 +47,7 @@ class SharedStoreUnavailable(HandlerError):
     unprotected. Every door answers it as one, signature check included."""
 
     status = 503
-    dependency = True     # Redis is down, not this service (P-19)
+    dependency = True     # Redis is down, not this service
 
 
 def redis_client(url: str | None = None, timeout: float = DEFAULT_TIMEOUT) -> redis.Redis:
@@ -131,7 +131,7 @@ class RedisNonceStore(DjangoCacheNonceStore):
                          cache=RedisCache(client or redis_client(url)))
 
     def ready(self) -> bool:
-        """Whether its Redis answers (ADR-048)."""
+        """Whether its Redis answers."""
         return bool(cast('RedisCache', self.cache)._call('ping'))
 
 
@@ -148,7 +148,7 @@ class RedisIdempotencyStore(DjangoCacheIdempotencyStore):
                          cache=RedisCache(client or redis_client(url)), **kwargs)
 
     def ready(self) -> bool:
-        """Whether its Redis answers (ADR-048)."""
+        """Whether its Redis answers."""
         return bool(cast('RedisCache', self.cache)._call('ping'))
 
 
@@ -157,7 +157,7 @@ class RedisUndoJournal:
     ``remote reconcile`` see them: one Redis hash, ``<REMOTE_MODEL_REDIS_PREFIX>:undo``.
 
     Name it in ``REMOTE_MODEL_UNDO_JOURNAL``. A Redis that does not answer
-    refuses the request before the step is taken (P-13, ADR-041).
+    refuses the request before the step is taken.
     """
 
     def __init__(self, url: str | None = None, client: redis.Redis | None = None,
@@ -166,7 +166,7 @@ class RedisUndoJournal:
         self.key = key if key is not None else key_prefix('undo').rstrip(':')
 
     def ready(self) -> bool:
-        """Whether its Redis answers (ADR-048)."""
+        """Whether its Redis answers."""
         return bool(self.cache._call('ping'))
 
     def add(self, entry_id: str, data: dict[str, Any]) -> None:

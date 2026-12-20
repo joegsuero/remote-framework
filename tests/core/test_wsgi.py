@@ -154,7 +154,7 @@ class TestTheSignature:
         assert status == 200 and app.seen['body'] == body
 
     def test_its_redis_failing_is_a_503_marked_as_a_dependency(self):
-        # P-19: the caller's breaker must not count it against this service.
+        # The caller's breaker must not count it against this service.
         from remote_framework.redis import SharedStoreUnavailable
 
         class Down:
@@ -262,7 +262,7 @@ class TestADoorBehindTheSignatureMiddleware:
         assert status == 401
 
 
-# --- the size of a body (ADR-048) ----------------------------------------------------
+# --- the size of a body --------------------------------------------------------------
 
 class TestTheBodyHasALimit:
     def test_a_declared_length_over_the_limit_is_refused_before_reading(self, settings):
@@ -289,7 +289,7 @@ class TestTheBodyHasALimit:
                           'wsgi.input_terminated': True}) == b'x' * 10
 
 
-# --- another service's errors on the app's own views (ADR-050) ----------------------
+# --- another service's errors on the app's own views --------------------------------
 
 class TestRemoteErrorMiddleware:
     @pytest.mark.parametrize('raised, status', [

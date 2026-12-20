@@ -8,7 +8,7 @@ script.
 ``doctor`` audits the configuration a process would start with, so it has to
 build it first. A Django project names its settings module: ``--settings``,
 or ``DJANGO_SETTINGS_MODULE`` in the environment. Any other process names
-what its own startup reads (ADR-033): ``--config remote.toml`` and ``--env``
+what its own startup reads: ``--config remote.toml`` and ``--env``
 for the sources ``configure()`` would read, or ``--app package.module`` to
 import the module that calls ``configure()`` -- and with ``:name``, call the
 function or app factory that does. With none of these it still runs, against
@@ -239,7 +239,7 @@ def _reconcile_command(args: argparse.Namespace) -> int:
             return 2
     try:
         if saga.asynchronous_steps():
-            # An `async def` undo needs a loop to be awaited on (ADR-045).
+            # An `async def` undo needs a loop to be awaited on.
             import asyncio
             result = asyncio.run(saga.areconcile(older_than=args.older_than,
                                                  dry_run=args.dry_run))

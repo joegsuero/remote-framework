@@ -186,7 +186,7 @@ class TestVerification:
 
 
 class TestRotatingAKey:
-    """P-20: a key id accepts two secrets while the callers move to the new one."""
+    """A key id accepts two secrets while the callers move to the new one."""
 
     OLD = 'the-old-secret'
     NEW = 'the-new-secret'

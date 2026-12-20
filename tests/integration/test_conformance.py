@@ -1,6 +1,6 @@
 """The same contract, the same rows, two stores: the same answers.
 
-The seed of the conformance suite of the plan (task 2.4). The handler is the
+The seed of the conformance suite. The handler is the
 same code over both stores, so what is compared here is storage: the ORM over
 a real table on one side, :class:`MemoryStore` -- what the generated fakes
 will run on -- on the other. A query on which they disagree is a fake that

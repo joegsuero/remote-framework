@@ -50,7 +50,7 @@ def raw_setting(settings: SettingsReader, name: str, default: Any = None) -> Any
 
 class BaseAuth(ABC):
     """
-    Clase base abstracta para todos los métodos de autenticación
+    The abstract base of every authentication method.
     """
 
     def __init__(self, settings: SettingsReader | None = None, **kwargs: Any) -> None:
@@ -74,44 +74,43 @@ class BaseAuth(ABC):
     @abstractmethod
     def get_headers(self) -> dict[str, str]:
         """
-        Retornar headers de autenticación para la petición
+        The authentication headers for a request.
         """
         pass
 
     @abstractmethod
     def authenticate_request(self, request_kwargs: dict[str, Any]) -> None:
         """
-        Autenticar una petición (modificar request_kwargs)
+        Authenticate a request, by changing ``request_kwargs`` in place.
         """
         pass
 
     def refresh_auth(self) -> object:
         """
-        Refrescar credenciales (para tokens expirables)
+        Refresh the credentials, for tokens that expire.
         """
         pass
 
     def is_expired(self) -> bool:
         """
-        Verificar si la autenticación ha expirado
+        Whether the credentials have expired.
         """
         return False
 
     def get_session(self) -> Any:
         """
-        Obtener sesión configurada (para métodos que usan sesión)
+        A configured session, for methods that use one.
         """
         return None
 
 
 class NoAuth(BaseAuth):
     """
-    Sin autenticación (por defecto)
+    No authentication: the default.
     """
 
     def get_headers(self) -> dict[str, str]:
         return {}
 
     def authenticate_request(self, request_kwargs: dict[str, Any]) -> None:
-        # No hacer nada
         pass

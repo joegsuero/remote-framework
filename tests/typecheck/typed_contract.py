@@ -1,6 +1,6 @@
 """A contract as a service writes one, which mypy has to read without an error.
 
-Not a test module: ``tests/test_typing.py`` runs mypy on it (ADR-052). Every
+Not a test module: ``tests/test_typing.py`` runs mypy on it. Every
 kind of declaration the guide shows is here, so a change that makes mypy
 read one of them wrong fails there.
 """

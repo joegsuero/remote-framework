@@ -1,7 +1,7 @@
 """The Django field each contract field implies, for ``RemoteModel(contract=...)``.
 
 One function, :func:`django_field`, from a :class:`~remote_framework.contract.FieldSpec`
-to an unbound ``models.Field`` (ADR-031). The field is what Django needs for a
+to an unbound ``models.Field``. The field is what Django needs for a
 form and an admin page: its kind, whether it may be empty, its default, its
 choices, whether a person may edit it. It is never a column: a remote model
 has no table here.
@@ -99,7 +99,7 @@ def django_field(spec: FieldSpec) -> Any:
         options['help_text'] = f'Deprecated: {spec.deprecated}'
     if spec.stored_as_json:
         # A list or a message, in its wire form: what a JSONField can hold
-        # and what DjangoStore keeps on the other side (ADR-030).
+        # and what DjangoStore keeps on the other side.
         if spec.has_default:
             options['default'] = (None if spec.default is None else
                                   list if not spec.default else

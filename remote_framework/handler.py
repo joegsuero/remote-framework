@@ -3,7 +3,7 @@
 A :class:`ResourceHandler` is everything a server for one resource decides that
 is not HTTP and not storage: what a list request may ask (read by the REST
 binding into a :class:`~remote_framework.binding.rest.Query`), how big a page
-is, what a write must carry and what it may not (ADR-011), what each value
+is, what a write must carry and what it may not, what each value
 looks like on the wire, and that no record breaking the contract is ever sent.
 It takes and returns plain Python: decoded JSON in, JSON-ready dicts out.
 
@@ -12,7 +12,6 @@ serves a Django table (``remote_framework.server.DjangoStore``), an in-memory
 list (:class:`MemoryStore`, which is what the generated fakes run on), or
 anything else. A web framework adapter -- DRF today, ASGI and WSGI next --
 only turns a request into one of these calls and the result into a response.
-ADR-013 has the reasoning.
 """
 
 from __future__ import annotations
@@ -75,7 +74,7 @@ class HandlerError(Exception):
     #: service, its Redis -- and not of this service, which is up and
     #: answering. HTTP doors say so with ``X-Remote-Dependency: failed``, and
     #: the caller's circuit breaker does not count it against this service
-    #: (HALLAZGOS_PRODUCCION P-19).
+    #:.
     dependency: bool = False
 
 
@@ -112,7 +111,7 @@ class Conflict(HandlerError):
 
     A 409. Raised by a conditional :meth:`Store.update` whose ``expected``
     values no longer hold, and by :meth:`ResourceHandler.act` when that kept
-    happening for every attempt it makes (ADR-024).
+    happening for every attempt it makes.
     """
 
     status = 409
@@ -122,9 +121,9 @@ class Conflict(HandlerError):
 
 
 class KeyInUse(HandlerError):
-    """A 409: a request with this ``Idempotency-Key`` is still running (ADR-028).
+    """A 409: a request with this ``Idempotency-Key`` is still running.
 
-    Only once the server has waited for that request as long as it may (ADR-037).
+    Only once the server has waited for that request as long as it may.
     It carries ``Retry-After``, which is what tells a client this 409, unlike a
     :class:`Conflict`, goes away by itself: the client's retry policy repeats a
     keyed request on it, and gets the first request's answer.
@@ -135,7 +134,7 @@ class KeyInUse(HandlerError):
 
 
 class KeyReused(HandlerError):
-    """A 422: this ``Idempotency-Key`` was sent with another request (ADR-028)."""
+    """A 422: this ``Idempotency-Key`` was sent with another request."""
 
     status = 422
 
@@ -154,7 +153,7 @@ class ContractViolation(HandlerError):
 # --- WIRE FORMS ---------------------------------------------------------------
 
 def to_wire(spec: FieldSpec, value: Any) -> Any:
-    """A stored value in its JSON form (ADR-005 §4)."""
+    """A stored value in its JSON form."""
     if value is None:
         return None
     if spec.many:
@@ -346,7 +345,7 @@ class Store:
     value -- the write happens only if the record still holds those values,
     checked and written as one step; otherwise it raises :class:`Conflict`
     and writes nothing. It is what lets an action read, decide and write
-    without a lock and without losing a concurrent write (ADR-024). A store
+    without a lock and without losing a concurrent write. A store
     may leave out list fields from the comparison, and has to say so.
     """
 
@@ -383,7 +382,7 @@ class Store:
 
 class AsyncStore(Store):
     """A :class:`Store` whose methods are coroutines: an ``async`` driver, an
-    ``AsyncSession``, an HTTP API awaited with httpx (ADR-045).
+    ``AsyncSession``, an HTTP API awaited with httpx.
 
     The same protocol, written with ``async def``; a store may also mix the
     two, and only what is a coroutine is awaited. ``unfilled()``, when a
@@ -419,7 +418,7 @@ class AsyncStore(Store):
 
 
 #: What a hook can wrap. ``create(values)``, ``update(record, changes)`` and
-#: ``delete(record)``; see :func:`_hooked` (ADR-026).
+#: ``delete(record)``; see :func:`_hooked`.
 HOOKS = ('create', 'update', 'delete')
 
 
@@ -429,7 +428,7 @@ def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
 
     What the hook recorded with :func:`remote_framework.saga.undo_later` is
     forgotten when the write was committed and run when it was not, after
-    the hook's own handling of the failure (P-13, ADR-041).
+    the hook's own handling of the failure.
     """
     from . import saga
     committed: list[bool] = []
@@ -462,10 +461,10 @@ def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
     reservation it made). The failure is raised either way: a hook cannot
     turn a failed write into a success. On success the ``yield`` gives the
     hook what was written (``record = yield values``), with the key the
-    store gave the record (P-06, ADR-044).
+    store gave the record.
 
     Each may be ``async`` -- a coroutine function, or an async generator --
-    when the request is served on an event loop (ADR-045).
+    when the request is served on an event loop.
     """
     with _dependencies():
         produced = yield Call(hook, *args)
@@ -483,7 +482,7 @@ def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
     except BaseException as error:
         # What the hook does with the failure is undo work, and the failure
         # is often the deadline running out: the undo gets a budget of its
-        # own, or it is refused before it is sent (P-26).
+        # own, or it is refused before it is sent.
         with _dependencies(), compensating():
             try:
                 yield Resume(produced, 'throw', error)
@@ -493,19 +492,19 @@ def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
         raise
     with _dependencies():
         # ``record = yield values``: the record as stored, with the key the
-        # store gave it (P-06, ADR-044).
+        # store gave it.
         going, _ = yield Resume(produced, 'send', written)
         if not going:
             return written
     raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook yielded twice')
 
 
-#: The write being served right now: one id per run of it (ADR-037).
+#: The write being served right now: one id per run of it.
 _ATTEMPT: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     'remote_framework_attempt', default=None)
 
 #: The request being served, when it carries an ``Idempotency-Key``: the same
-#: on every repeat of it from the same caller (ADR-044).
+#: on every repeat of it from the same caller.
 _REQUEST: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     'remote_framework_request', default=None)
 
@@ -531,7 +530,7 @@ def attempt_key(step: str) -> str:
     """An ``Idempotency-Key`` for one step of the write being served, this attempt.
 
     For a step a hook **undoes** when the write fails -- a reservation it
-    releases, a charge it refunds (ADR-037, P-12)::
+    releases, a charge it refunds::
 
         def al_crear(values):
             inventory.Stock.reserve(sku, quantity=2,
@@ -570,7 +569,7 @@ def request_key(step: str = '') -> str:
     Where :func:`attempt_key` is new on every run, this one is derived from
     the request's ``Idempotency-Key`` and who sent it, so a repeat of the
     request -- a timeout, a retry of the gateway -- gets the same one
-    (P-06, ADR-044). It is what a step **kept** when the write fails takes,
+. It is what a step **kept** when the write fails takes,
     and what a hook can use to name the record before the store gives it an
     id (a reference on a charge, to find it again)::
 
@@ -594,7 +593,7 @@ def request_key(step: str = '') -> str:
 
 
 class _Steps:
-    """What a hook or an action asked to run inside the coming write (ADR-044)."""
+    """What a hook or an action asked to run inside the coming write."""
 
     def __init__(self) -> None:
         self.pending: list[Callable[[Any, Any], Any]] = []
@@ -623,7 +622,7 @@ def with_the_write(step: Callable[[Any, Any], Any]) -> None:
     """Run ``step(record, connection)`` inside the store's own transaction.
 
     For what has to be written with the record or not at all -- the event of
-    an outbox, a line in a ledger (P-09, ADR-044). Called from a hook, before
+    an outbox, a line in a ledger. Called from a hook, before
     it returns or yields the values, or from an action; the store runs it
     after its write and before committing, with the record as it is then
     (before it went, for a delete) and its connection: a SQLAlchemy
@@ -678,7 +677,7 @@ def _dependencies() -> Iterator[None]:
     """Answer for another service's failure that escapes a hook or an action.
 
     Without it, the error from the generated client was a 500 here, and every
-    service wrote the same translation by hand (HALLAZGOS H-18): the other
+    service wrote the same translation by hand: the other
     service's 400 is this request's 400, with its errors by field; its 409 a
     409; down, cut by the breaker or out of time, a 503 or 504 -- the caller
     may retry later; anything else (it refused this service's credentials,
@@ -687,7 +686,7 @@ def _dependencies() -> Iterator[None]:
 
     What the other service said stays in this service's log, under the
     request's correlation id, and never in the answer: chained hop by hop,
-    it spelled the whole topology out to the public API (P-18). Errors by
+    it spelled the whole topology out to the public API. Errors by
     field are the exception, since they name what the caller sent.
     """
     from .deadlines import DeadlineExceeded
@@ -732,7 +731,7 @@ def _dependencies() -> Iterator[None]:
 
 
 def _log_dependency(error: BaseException) -> None:
-    """What another service said, for whoever reads this service's log (P-18)."""
+    """What another service said, for whoever reads this service's log."""
     from .context import current_context
     logger.warning('a service this one depends on failed the request '
                    '(correlation id %s): %s: %s',
@@ -768,9 +767,9 @@ class Page:
         return self.limit > 0 and self.offset > 0
 
 
-#: Runs again of an action that lost a race, at most (ADR-024, P-15).
+#: Runs again of an action that lost a race, at most.
 DEFAULT_CONFLICT_RETRIES = 20
-#: Seconds an action that keeps losing races keeps trying (P-15).
+#: Seconds an action that keeps losing races keeps trying.
 DEFAULT_CONFLICT_PATIENCE = 2.0
 #: The first wait after a conflict, and the longest, in seconds: each wait is
 #: a random time up to twice the one before, never past the longest.
@@ -787,7 +786,7 @@ def _conflict_pause(attempt: int) -> float:
 
 
 def _write_only(fields: Iterable[FieldSpec]) -> tuple[str, ...]:
-    """The names of the fields no answer carries (ADR-039)."""
+    """The names of the fields no answer carries."""
     return tuple(field.name for field in fields if field.write_only)
 
 
@@ -809,16 +808,16 @@ class ResourceHandler:
 
     #: How long, in seconds, an action keeps running again after conflicts
     #: before the caller gets the 409, never past the request's deadline
-    #: (P-15). ``REMOTE_MODEL_ACTION_CONFLICT_PATIENCE``.
+    #:. ``REMOTE_MODEL_ACTION_CONFLICT_PATIENCE``.
     conflict_patience: float | None = None
 
     #: How long, in seconds, a repeat waits for the request that holds its
-    #: ``Idempotency-Key`` before answering 409 (ADR-037), never longer than
+    #: ``Idempotency-Key`` before answering 409, never longer than
     #: the request's own deadline. ``REMOTE_MODEL_IDEMPOTENCY_WAIT``.
     idempotency_wait: float | None = None
 
     #: The key of the fingerprint that ties an ``Idempotency-Key`` to its
-    #: body (ADR-039). ``REMOTE_MODEL_IDEMPOTENCY_SECRET``.
+    #: body. ``REMOTE_MODEL_IDEMPOTENCY_SECRET``.
     idempotency_secret: str | bytes | None = None
 
     def __init__(self, resource: ResourceSpec, store: Store,
@@ -828,7 +827,7 @@ class ResourceHandler:
         self.resource = resource
         self.store = store
         #: Where answers to ``Idempotency-Key`` requests are kept, or ``None``
-        #: to keep none (``remote_framework.idempotency``, ADR-028).
+        #: to keep none (``remote_framework.idempotency``).
         self.idempotency = idempotency
         self.actions = dict(actions or {})
         self.hooks = dict(hooks or {})
@@ -852,7 +851,7 @@ class ResourceHandler:
                 f'at once would both read the same value and the second write would '
                 f'erase the first (two reservations of the last unit both succeed). '
                 f'Implement update(pk, values, expected=None) as Store documents it '
-                f'(ADR-024)')
+                f'')
         declared = {act.name for act in resource.actions}
         missing = sorted(declared - set(self.actions))
         unknown = sorted(set(self.actions) - declared)
@@ -893,14 +892,14 @@ class ResourceHandler:
             raise NotAllowed(f'{caller!r} is not among the callers the contract of '
                              f'{what} allows.')
 
-    # --- the operations, each once for both drivers (ADR-045) ---
+    # --- the operations, each once for both drivers -------------
 
     def list(self, query: Query) -> Page:
         """A :class:`Page` for ``query``, cut to the contract's page sizes."""
         return run_blocking(self._list(query))
 
     async def alist(self, query: Query, run_sync: RunSync | None = None) -> Page:
-        """:meth:`list` on the running event loop (ADR-045).
+        """:meth:`list` on the running event loop.
 
         A coroutine method of the store is awaited; a plain one runs in a
         thread through ``run_sync`` (``asyncio.to_thread`` by default), so it
@@ -912,7 +911,7 @@ class ResourceHandler:
         return run_blocking(self._get(pk_text))
 
     async def aget(self, pk_text: Any, run_sync: RunSync | None = None) -> dict[str, Any]:
-        """:meth:`get` on the running event loop (ADR-045)."""
+        """:meth:`get` on the running event loop."""
         return await run_async(self._get(pk_text), run_sync)
 
     def create(self, body: Any, idempotency_key: str | None = None,
@@ -920,14 +919,14 @@ class ResourceHandler:
         """Store a new record from ``body``; the record as it was stored.
 
         With ``idempotency_key`` the create runs once: a repeat of it gets
-        the first answer (ADR-028).
+        the first answer.
         """
         return run_blocking(self._create_once(body, idempotency_key, caller))
 
     async def acreate(self, body: Any, idempotency_key: str | None = None,
                       caller: str | None = None,
                       run_sync: RunSync | None = None) -> dict[str, Any]:
-        """:meth:`create` on the running event loop (ADR-045)."""
+        """:meth:`create` on the running event loop."""
         return await run_async(self._create_once(body, idempotency_key, caller), run_sync)
 
     def update(self, pk_text: Any, body: Any, partial: bool = False) -> dict[str, Any]:
@@ -935,14 +934,14 @@ class ResourceHandler:
 
     async def aupdate(self, pk_text: Any, body: Any, partial: bool = False,
                       run_sync: RunSync | None = None) -> dict[str, Any]:
-        """:meth:`update` on the running event loop (ADR-045)."""
+        """:meth:`update` on the running event loop."""
         return await run_async(self._update(pk_text, body, partial), run_sync)
 
     def delete(self, pk_text: Any) -> None:
         run_blocking(self._delete(pk_text))
 
     async def adelete(self, pk_text: Any, run_sync: RunSync | None = None) -> None:
-        """:meth:`delete` on the running event loop (ADR-045)."""
+        """:meth:`delete` on the running event loop."""
         await run_async(self._delete(pk_text), run_sync)
 
     def act(self, pk_text: Any, name: str, body: Any, idempotency_key: str | None = None,
@@ -950,10 +949,10 @@ class ResourceHandler:
         """Run the action ``name`` on one record; the record after it, or ``None``.
 
         An action on the collection takes ``pk_text=None``, and answers its
-        message or ``None`` (ADR-043).
+        message or ``None``.
 
         With ``idempotency_key`` it runs once, whatever the action: a repeat
-        gets the first answer (ADR-028). The rest of this is about one run.
+        gets the first answer. The rest of this is about one run.
 
         Read, decide, write -- and the write is conditional on the record
         still being what the implementation saw (``Store.update(...,
@@ -962,14 +961,14 @@ class ResourceHandler:
         ``REMOTE_MODEL_ACTION_CONFLICT_RETRIES`` times; then a 409. So an
         implementation may run more than once under contention, as a
         database transaction's body may: whatever it does besides returning
-        the changes has to be safe to repeat (ADR-024).
+        the changes has to be safe to repeat.
         """
         return run_blocking(self._act_once(pk_text, name, body, idempotency_key, caller))
 
     async def aact(self, pk_text: Any, name: str, body: Any,
                    idempotency_key: str | None = None, caller: str | None = None,
                    run_sync: RunSync | None = None) -> Any:
-        """:meth:`act` on the running event loop (ADR-045)."""
+        """:meth:`act` on the running event loop."""
         return await run_async(
             self._act_once(pk_text, name, body, idempotency_key, caller), run_sync)
 
@@ -1038,7 +1037,7 @@ class ResourceHandler:
                 f'{self.resource.name}: {type(self.store).__name__} cannot run a step '
                 f'inside its write, and with_the_write() asked for one: written apart, '
                 f'the record could be stored without it. Set runs_steps_with_the_write '
-                f'on the store and run take_steps() inside its transaction (ADR-044)')
+                f'on the store and run take_steps() inside its transaction')
         if steps is not None:
             steps.armed = True
         try:
@@ -1140,7 +1139,7 @@ class ResourceHandler:
             changes = result
             if spec.message is not None:
                 # It answers with a message; changes to the record, if any,
-                # come first: `return changes, Cotizacion(...)` (ADR-030).
+                # come first: `return changes, Cotizacion(...)`.
                 changes, answered['message'] = (
                     result if isinstance(result, tuple) and len(result) == 2
                     else (None, result))
@@ -1174,7 +1173,7 @@ class ResourceHandler:
 
     def _once(self, key: str | None, caller: str | None, what: str, body: Any,
               run: Callable[[], Operation[_T]], secret: Sequence[str] = ()) -> Operation[_T]:
-        """``run()`` once per ``Idempotency-Key``; a repeat gets its answer (ADR-028).
+        """``run()`` once per ``Idempotency-Key``; a repeat gets its answer.
 
         The key is scoped by resource, operation, record and caller, so one
         client's key never answers another's request; and it is tied to the
@@ -1187,7 +1186,7 @@ class ResourceHandler:
         secret, when it has one; without one, a body that carries a value of a
         write-only field (``secret``) is served without being remembered, as
         a plain hash of a password in a shared store is a dictionary attack
-        away from the password itself (ADR-039).
+        away from the password itself.
         """
         if key is None or self.idempotency is None:
             with _attempt(self._request(key, caller, what)):
@@ -1205,7 +1204,7 @@ class ResourceHandler:
             logger.warning('%s: an Idempotency-Key request carries %s, which is '
                            'write-only, and REMOTE_MODEL_IDEMPOTENCY_SECRET is not set, so '
                            'it is served without being remembered and a repeat runs '
-                           'again. Set the secret to keep it (ADR-039)',
+                           'again. Set the secret to keep it',
                            self.resource.name, ', '.join(secret))
             with _attempt(request):
                 return (yield from run())
@@ -1282,7 +1281,7 @@ class ResourceHandler:
         return key if isinstance(key, bytes) else str(key).encode()
 
     def _await_answer(self, scoped: str, fingerprint: str) -> Operation[tuple[str, Any]]:
-        """Wait for the request that holds ``scoped`` to answer (ADR-037, P-10).
+        """Wait for the request that holds ``scoped`` to answer.
 
         A repeat that arrives while the first request is still running is
         almost always the same client after a timeout: the first one is about
@@ -1325,7 +1324,7 @@ class ResourceHandler:
                decide: Callable[[_Record, _Write], Operation[_Record]]
                ) -> Operation[_Record]:
         """Read, ``decide(record, write)``, and write only if nothing changed in
-        between; on a conflict, all of it again (ADR-024). The written record."""
+        between; on a conflict, all of it again. The written record."""
         retries = self._conflict_retries()
         patience = self._conflict_patience()
         started = time.monotonic()
@@ -1342,7 +1341,7 @@ class ResourceHandler:
                     raise NotFound(self._not_found())
                 return written
             try:
-                # Each run asks again what to write with it (ADR-044).
+                # Each run asks again what to write with it.
                 with _write_steps():
                     return (yield from decide(record, write))
             except Conflict as conflict:
@@ -1350,7 +1349,7 @@ class ResourceHandler:
                     raise           # another service's 409, not this record's
                 # A wait before the next run, random and growing: twenty
                 # requests on one row that all retry at once collide again,
-                # and the same few lose every round (P-15).
+                # and the same few lose every round.
                 pause = _conflict_pause(attempt)
                 spent = time.monotonic() - started
                 left = remaining_time()
@@ -1432,7 +1431,7 @@ class ResourceHandler:
 
     def _in(self, body: Any, creating: bool, partial: bool,
             pk: Any) -> Operation[dict[str, Any]]:
-        """What a write stores, from its body. ADR-011, field by field.
+        """What a write stores, from its body, field by field.
 
         Read-only fields are ignored rather than refused: hand-written clients
         send every field they have, and the value is not stored either way.
@@ -1485,7 +1484,7 @@ class ResourceHandler:
 
     def _out(self, record: Mapping[str, Any]) -> dict[str, Any]:
         """A stored record as it goes on the wire, or ContractViolation."""
-        # A write-only field is stored and never answered (ADR-039).
+        # A write-only field is stored and never answered.
         wire = {spec.name: to_wire(spec, record.get(spec.name))
                 for spec in self.resource.fields if not spec.write_only}
         problems = record_problems(self.resource, wire)
@@ -1534,7 +1533,7 @@ def _matches(record: Mapping[str, Any], condition: Condition) -> bool:
     elif lookup == 'endswith':
         result = value.endswith(wanted)
     else:
-        # The contract's lookups are closed (ADR-004 §4); one arriving here is
+        # The contract's lookups are closed; one arriving here is
         # a bug, and must not quietly become `exact` as MockBackend's did.
         raise ConfigurationError(f'MemoryStore cannot apply the lookup {lookup!r}')
     return not result if condition.negated else result
@@ -1582,7 +1581,7 @@ class MemoryStore(Store):
     A read-only field that is never null -- a creation date -- has to come
     from somewhere: ``generate`` maps its name to a callable, called on a
     create that does not bring the value, as a database default would be; or
-    a create hook fills it (ADR-026). A create with neither is refused.
+    a create hook fills it. A create with neither is refused.
     """
 
     def __init__(self, resource: Any, records: Iterable[Mapping[str, Any]] = (),
@@ -1689,7 +1688,7 @@ class MemoryStore(Store):
                 inserted[self.resource.pk.name]))
             return inserted
 
-    #: It runs :func:`with_the_write`'s steps, under its lock (ADR-044).
+    #: It runs :func:`with_the_write`'s steps, under its lock.
     runs_steps_with_the_write = True
 
     def _run_steps(self, steps: builtins.list[Callable[[Any, Any], Any]], record: Any,
@@ -1743,7 +1742,7 @@ class AsyncMemoryStore(AsyncStore):
     :class:`MemoryStore` inside -- with each method a coroutine that lets the
     loop run other requests before it touches them, as a real driver's await
     would: two actions on one record interleave here as they do against a
-    database, and a lost race is retried as it is there (ADR-045).
+    database, and a lost race is retried as it is there.
     """
 
     #: It runs :func:`with_the_write`'s steps, as the store inside does.

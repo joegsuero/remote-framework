@@ -1,7 +1,7 @@
 """The ``requests`` transport: the only code that knows ``requests`` and ``urllib3``.
 
 It performs the :class:`~remote_framework.pipeline.Send` effects the request
-policy asks for (ADR-010). Everything that depends on how ``requests`` and
+policy asks for. Everything that depends on how ``requests`` and
 ``urllib3`` work lives here: the session, dialling the address the validator
 approved (:mod:`remote_framework.transport`), checking the peer's SPIFFE
 identity on the handshake, passing the trust store per request so the

@@ -1,4 +1,4 @@
-"""Twenty orders for one stock row at once: none gets a 409 that is not its own (P-15).
+"""Twenty orders for one stock row at once: none gets a 409 that is not its own.
 
 The demo sent 20 orders for the same item at once; some of them ran out of
 the four attempts an action had to write it, and answered 409. Nothing was

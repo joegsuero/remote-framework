@@ -1,4 +1,4 @@
-"""The gRPC backend: the generated client over gRPC, through the same policy (ADR-025).
+"""The gRPC backend: the generated client over gRPC, through the same policy.
 
     REMOTE_SERVICES = {'inventario': {'url': 'grpcs://inventario:9002', ...}}
     inventario = client(Inventario)          # the scheme picks this backend
@@ -8,7 +8,7 @@ an ``HttpBackend`` -- the same settings, security profile, TLS material,
 auth method, signer and circuit breaker -- whose transport sends a ``Send``
 effect as one unary gRPC call. So the policy in ``pipeline.py`` (deadline
 clamping, retries with jitter, the breaker, auth refresh, the span and the
-metrics) is the one HTTP uses, as the plan asks: gRPC's own retries are off,
+metrics) is the one HTTP uses: gRPC's own retries are off,
 so the two cannot multiply.
 
 How a call maps onto the policy:
@@ -311,7 +311,7 @@ def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     code = error.code()
     trailing = dict(error.trailing_metadata() or ())
     if trailing.get('x-remote-dependency') == 'failed':
-        # The service answered: a dependency of its own failed (P-19). An
+        # The service answered: a dependency of its own failed. An
         # answer, like the HTTP 503 with the same mark, not a broken channel.
         status = {grpc.StatusCode.UNAVAILABLE: 503, grpc.StatusCode.DEADLINE_EXCEEDED: 504}.get(
             code, STATUS_FOR_CODE.get(code, 502))
@@ -335,7 +335,7 @@ class GrpcBackend(HttpBackend):
 
     ``base_url`` (or the section's ``url``) is ``grpcs://host:port`` or
     ``grpc://host:port``. ``lock`` is the protobuf lock, by default the file
-    committed next to the contract (ADR-025).
+    committed next to the contract.
     """
 
     # ``base_url`` is the one positional after ``service``, as it is

@@ -113,14 +113,6 @@ def test_the_cli_runs_without_arguments():
     assert main([]) == 2
 
 
-def test_requirements_file_is_utf8_readable():
-    # It used to be UTF-16 with a BOM, which pip cannot read.
-    content = (PROJECT_ROOT / 'requirements.txt').read_text(encoding='utf-8')
-
-    assert 'Django' in content
-    assert '\x00' not in content
-
-
 @pytest.mark.parametrize('name', [
     'RemoteModel', 'RemoteManager', 'RemoteQuerySet',
     'MockBackend',
@@ -137,7 +129,7 @@ def test_public_names_are_reachable_from_the_root_package(name):
     assert getattr(remote_framework, name) is not None
 
 
-# --- TYPE INFORMATION (ADR-034) ----------------------------------------------
+# --- TYPE INFORMATION --------------------------------------------------------
 
 def test_the_package_says_it_is_typed():
     # PEP 561: without the marker shipped in the wheel, a type checker treats

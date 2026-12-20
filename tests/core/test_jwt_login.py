@@ -48,5 +48,5 @@ def test_jwt_login_failure():
         status=401
     )
 
-    with pytest.raises(AuthError, match="Error en login automático JWT"):
+    with pytest.raises(AuthError, match="Automatic JWT login failed"):
         auth.refresh_auth()

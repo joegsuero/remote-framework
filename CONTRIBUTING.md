@@ -19,10 +19,12 @@ pip install -e ".[dev]"
 ## The loop
 
 ```bash
-pytest                             # the whole suite, ~150 tests, under a second
+pytest -q                          # the whole suite, a few thousand tests
 pytest tests/core                  # unit tests
-pytest tests/integration           # end-to-end, through a mocked HTTP layer
+pytest tests/integration           # real sockets, TLS handshakes and Django requests
+pytest tests/conformance           # every server, store and fake against the public suite
 ruff check .                       # lint
+mypy                               # type check, configured in pyproject.toml
 ```
 
 Before opening a pull request:
@@ -30,7 +32,12 @@ Before opening a pull request:
 ```bash
 pytest --cov=remote_framework --cov-report=term-missing
 ruff check .
+mypy
 ```
+
+If you changed the guide in `docs/guide/`, run `python docs/build.py` (it needs
+`pip install -e ".[docs]"`) and commit what it writes: `tests/test_docs.py`
+fails when the site is out of date.
 
 ## Every fix comes with the test that would have caught it
 
@@ -55,10 +62,12 @@ If a test passes both before and after your fix, it is not testing the fix.
 
 ```
 tests/
-  core/           unit tests, MockBackend
-  integration/
-    backend/      the HTTP backend against a mocked transport
+  core/           unit tests
+  integration/    real sockets, real TLS handshakes, real Django, FastAPI and Flask apps
+    backend/      the HTTP and gRPC backends
     end_to_end/   Model.objects downward, nothing injected
+  conformance/    every server, store and fake through remote_framework.conformance
+  test_docs.py    the guide's examples run, its links resolve, the site is current
   test_packaging.py
 ```
 
@@ -70,7 +79,8 @@ specifically about model declaration.
 
 - Match the surrounding code; there is no formatter in CI yet, deliberately —
   reformatting the tree would bury behavioural changes in noise.
-- `ruff check .` must pass. The rule set is in `pyproject.toml`.
+- `ruff check .` and `mypy` must pass. Both are configured in `pyproject.toml`.
+- Every function is annotated.
 - Comments explain *why*, not *what*. A comment that restates the line above it
   is worse than none.
 - Docstrings on anything public. Say what it does and what it costs — this is a
@@ -85,7 +95,7 @@ things it does better than a hand-rolled client.
 
 Changes that widen the scope — service discovery, an API gateway, event queues,
 third-party API support, a full ORM over the network — are likely to be declined
-even if they work. `docs/ANALISIS_PRODUCTO.md` sections 5 and 11 explain why.
+even if they work.
 
 If you are unsure whether something fits, open an issue before writing it.
 

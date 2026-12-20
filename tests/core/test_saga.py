@@ -1,4 +1,4 @@
-"""Undo steps that outlive the process that took them (HALLAZGOS_PRODUCCION P-13, ADR-041).
+"""Undo steps that outlive the process that took them.
 
 An order's create reserves stock in another service, then the write fails.
 The hook's own ``except`` undid the reservation in memory: when the undo

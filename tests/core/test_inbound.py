@@ -163,7 +163,7 @@ class TestTheSignatureGate:
 
     @override_settings(REMOTE_MODEL_SIGNING_KEYS=KEYS)
     def test_its_redis_failing_is_marked_as_a_dependency(self):
-        # P-19: the caller's breaker must not count Redis being down against
+        # The caller's breaker must not count Redis being down against
         # a service that is up.
         from remote_framework.redis import SharedStoreUnavailable
 

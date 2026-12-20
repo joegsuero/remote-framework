@@ -1,7 +1,6 @@
 """The protobuf binding: a contract as gRPC messages and methods, built in memory.
 
-Tasks 6.1 and 6.2 of the plan (ADR-025). No ``protoc``, no generated code on
-the user's side: a ``FileDescriptorProto`` is built from the ``ServiceSpec``,
+No ``protoc``, no generated code on the user's side: a ``FileDescriptorProto`` is built from the ``ServiceSpec``,
 loaded into a pool of its own, and ``message_factory`` gives the classes.
 :func:`to_proto` writes the same schema as a ``.proto`` file, byte for byte
 stable, for consumers in other languages.
@@ -20,11 +19,11 @@ What each resource becomes::
     message <Action>ProductoRequest { pk; <its parameters> }   (no pk on the collection)
 
 and each Message the service uses becomes a ``message`` of its own name, which
-the fields, parameters and answers that hold it refer to (ADR-030). One ``rpc``
+the fields, parameters and answers that hold it refer to. One ``rpc``
 per operation and action, in ``service <Name>`` of package
 ``<name>.<version>``.
 
-**Types** (the plan's table): ``int``, ``float``, ``bool``, ``str`` as
+**Types**: ``int``, ``float``, ``bool``, ``str`` as
 ``int64``, ``double``, ``bool``, ``string``; ``datetime`` as
 ``google.protobuf.Timestamp``; ``Decimal``, ``date`` and ``UUID`` as
 ``string`` in the JSON binding's form, for the same reason as there. A nullable
@@ -42,7 +41,7 @@ silently swap their data on the wire. ``remote contract lock`` writes
 removed field's number is reserved forever. The lock also records which
 actions are idempotent: a client retries those after a network failure, so one
 that stops being idempotent would act twice, and the lock refuses to follow it
-within a version (P-25).
+within a version.
 """
 
 from __future__ import annotations
@@ -163,7 +162,7 @@ def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
         layout[name] = fields
 
     for r in spec.resources:
-        # A write-only field is in the input, never in the record (ADR-039).
+        # A write-only field is in the input, never in the record.
         add(r.name, [(f.name, kind(f.type), f.nullable, f.many) for f in r.fields
                      if not f.write_only])
         pk = ('pk', kind(r.pk.type), False, False)
@@ -199,7 +198,7 @@ def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
                                            ('partial', bool, False, False)])
         for act in r.actions:
             add(f'{_camel(act.name)}{r.name}Request',
-                # An action on the collection names no record (ADR-043).
+                # An action on the collection names no record.
                 ([] if act.on_collection else [pk])
                 + [(p.name, kind(p.type), not p.many, p.many) for p in act.params])
     for message in spec.messages:
@@ -275,7 +274,7 @@ def broken_promises(service: _Service, lock: Mapping[str, Any]) -> list[str]:
     failure; the same action no longer idempotent then acts twice. Field
     numbers keep the wire readable and this keeps a retry safe, so neither may
     change within a version: the contract has to be published as the next one
-    (P-25). An action that is gone is ``contract diff``'s to report.
+. An action that is gone is ``contract diff``'s to report.
     """
     spec = spec_of(service)
     actions = {f'{r.name}.{a.name}': a for r in spec.resources for a in r.actions}
@@ -311,7 +310,7 @@ def load_lock(service: _Service, lock: _Lock | None = None) -> Mapping[str, Any]
                 'identity in protobuf; derived from declaration order, reordering two '
                 'fields would swap their data on the wire without an error. Write it '
                 'with `remote contract lock <module>:<Service>` and commit it, or pass '
-                'lock= (ADR-025)')
+                'lock=')
     elif isinstance(lock, (str, os.PathLike)):
         where = os.fspath(lock)
     if where is not None:

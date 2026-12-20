@@ -3,7 +3,7 @@
 The handler (:mod:`remote_framework.handler`) and the app
 (:mod:`remote_framework.serving`) are written as generators that **ask** for
 their side effects instead of performing them -- the client's request policy
-already works this way (:mod:`remote_framework.pipeline`, ADR-010) -- and a
+already works this way (:mod:`remote_framework.pipeline`) -- and a
 driver here performs them:
 
 - :class:`Call` -- "call this, and give me what it returns": a store's
@@ -20,8 +20,7 @@ refused there, loudly: nothing could await it.
 awaited, and everything synchronous -- a Django store, a ``requests`` call in
 a hook -- runs in a thread, one call at a time, so it never stops the loop.
 The rules a request is served by are the same generator in both, so the
-synchronous and the asynchronous server cannot drift apart. ADR-045 has the
-reasoning.
+synchronous and the asynchronous server cannot drift apart.
 """
 
 from __future__ import annotations
@@ -111,7 +110,7 @@ def _refused(what: str) -> ConfigurationError:
         f'{what} is asynchronous, and this request is served without an event loop, '
         f'so nothing could await it. Serve the contract with asgi_app() or '
         f'contract_router(), or await the handler\'s async methods (acreate, aact...); '
-        f'or make it a plain function (ADR-045)')
+        f'or make it a plain function')
 
 
 def _step(generator: Any, how: str, value: Any) -> tuple[bool, Any]:

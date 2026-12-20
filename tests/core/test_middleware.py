@@ -287,7 +287,7 @@ class TestTheInboundTrace:
         assert current_trace() is None
 
 
-# --- another service's errors on a view (ADR-050) -----------------------------------
+# --- another service's errors on a view ---------------------------------------------
 
 class TestRemoteErrorMiddleware:
     @pytest.mark.parametrize('raised, status', [

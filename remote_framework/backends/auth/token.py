@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 class TokenAuth(BaseAuth):
     """
-    Autenticación por token simple (Header: Authorization: Token <token>)
+    A plain token, sent as ``Authorization: Token <token>``.
     """
 
     #: Resolved on each request, so a rotated token needs no restart.

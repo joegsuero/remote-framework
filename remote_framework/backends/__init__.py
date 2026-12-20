@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 _BACKENDS: dict[str, type[BaseBackend] | str] = {
     'http': HttpBackend,
     # 'protobuf' was a stub that could never work under a REST-shaped
-    # RemoteModel; gRPC is the generated client's GrpcBackend (ADR-025).
+    # RemoteModel; gRPC is the generated client's GrpcBackend.
 }
 
 DEFAULT_BACKEND = 'http'

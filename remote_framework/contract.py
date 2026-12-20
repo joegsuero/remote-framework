@@ -35,8 +35,7 @@ a rule of its own: a bound, a length or a choice is judged here
 (:func:`constraint_problem`), so they cannot disagree about it.
 
 This module imports nothing from Django, on purpose. The contract is the first
-piece of the framework-free core described in ``docs/ANALISIS_PRODUCTO.md``
-section 9.
+piece of the framework-free core.
 """
 
 from __future__ import annotations
@@ -139,7 +138,7 @@ DEFAULT_OPERATIONS = ('list', 'get')
 
 #: How many records a page of ``list`` holds when the client asks for no
 #: ``limit``, and the most it holds when it asks for more. Every answer is a
-#: page (ADR-005 §2), and a page without a ceiling is a way to make a server
+#: page, and a page without a ceiling is a way to make a server
 #: read a whole table into memory with one request.
 DEFAULT_PAGE_SIZE = 100
 DEFAULT_MAX_PAGE_SIZE = 1000
@@ -365,7 +364,7 @@ BOUNDS = ('ge', 'gt', 'le', 'lt')
 CONSTRAINTS = BOUNDS + ('min_length', 'max_length', 'pattern')
 
 #: How many items a list may hold: a field option apart from CONSTRAINTS,
-#: which bound each item. A list of messages takes them too (P-22).
+#: which bound each item. A list of messages takes them too.
 ITEM_COUNTS = ('min_items', 'max_items')
 
 #: The types a bound applies to.
@@ -526,7 +525,7 @@ class FieldSpec:
     """One field of a resource, as the contract states it.
 
     ``type`` is one of :data:`SCALAR_TYPES`, or a :class:`MessageSpec` for a
-    structure without identity (ADR-030); ``nullable`` says whether the value
+    structure without identity; ``nullable`` says whether the value
     may be null. ``lookups`` is always a tuple in the order of :data:`LOOKUPS`,
     whatever order it was given in, so two specs allowing the same lookups
     compare and print the same.
@@ -549,12 +548,12 @@ class FieldSpec:
     max_length: int | None = None
     #: Set by the server: never in a write's body. ``None`` means "what the
     #: field's role implies" -- read-only for the primary key, whose identity
-    #: the server assigns unless the contract says otherwise (ADR-011).
+    #: the server assigns unless the contract says otherwise.
     read_only: bool | None = None
     #: Taken on a write, never answered: a password, a token. No answer, no
     #: kept idempotent answer and no filter ever carries it back, and an
     #: idempotency fingerprint of a body that holds one is keyed with the
-    #: service's secret or not kept at all (ADR-039).
+    #: service's secret or not kept at all.
     write_only: bool = False
     #: What a create that omits the field stores, or :data:`NO_DEFAULT`.
     default: Any = NO_DEFAULT
@@ -566,15 +565,15 @@ class FieldSpec:
     #: The resource whose key this field holds, or ``None``: ``'Categoria'``
     #: in this service, whose key type the service checks, or
     #: ``'catalogo.Producto'`` in another one, which nothing here can check
-    #: and the schema documents (ADR-029).
+    #: and the schema documents.
     ref: str | None = None
     #: Why the field is on its way out, and what to use instead; ``None`` when
     #: it is not. Removing a field that was never deprecated fails
-    #: ``contract diff`` even across a major version (ADR-019).
+    #: ``contract diff`` even across a major version.
     deprecated: str | None = None
     #: Bounds of a number (int, float, Decimal): ``ge`` and ``le`` include the
     #: bound, ``gt`` and ``lt`` exclude it. ``None`` where there is none. A
-    #: list's bounds bound each element (ADR-027).
+    #: list's bounds bound each element.
     ge: _Bound | None = None
     gt: _Bound | None = None
     le: _Bound | None = None
@@ -586,10 +585,10 @@ class FieldSpec:
     pattern: str | None = None
     #: What every create stores in a read-only field, or :data:`NO_DEFAULT`.
     #: A default is what a client may leave out; this is what no client
-    #: sends, and the server starts the field at (ADR-027).
+    #: sends, and the server starts the field at.
     initial: Any = NO_DEFAULT
     #: The fewest and the most items a list may hold; ``None`` for no limit.
-    #: Only on a list, of values or of messages (P-22, ADR-043).
+    #: Only on a list, of values or of messages.
     min_items: int | None = None
     max_items: int | None = None
 
@@ -620,12 +619,12 @@ class FieldSpec:
     @property
     def stored_as_json(self) -> bool:
         """Whether a database keeps it in a JSON column, in its wire form:
-        a list, or a message (ADR-016, ADR-030)."""
+        a list, or a message."""
         return self.many is True or self.message is not None
 
     @property
     def ref_service(self) -> str | None:
-        """The other service a reference points into, or ``None`` (ADR-029)."""
+        """The other service a reference points into, or ``None``."""
         if isinstance(self.ref, str) and '.' in self.ref:
             return self.ref.split('.', 1)[0]
         return None
@@ -706,7 +705,7 @@ class FieldSpec:
         return problems
 
     def _write_only_problems(self) -> list[str]:
-        """What a field nobody reads back cannot also be (ADR-039)."""
+        """What a field nobody reads back cannot also be."""
         if self.write_only is not True:
             return []
         name = self.name
@@ -725,7 +724,7 @@ class FieldSpec:
         return problems
 
     def _message_problems(self) -> list[str]:
-        """What a field holding a message cannot be (ADR-030)."""
+        """What a field holding a message cannot be."""
         name, message = self.name, self.type.name
         problems: list[str] = []
         if self.pk is True:
@@ -1043,7 +1042,7 @@ class FieldSpec:
 @dataclass(frozen=True)
 class MessageSpec:
     """A structure without identity, held by a field, a parameter or an
-    action's answer: the lines of an order, an address, a quote (ADR-030).
+    action's answer: the lines of an order, an address, a quote.
 
     Its fields are written whole with the record or the call that carries
     them: none is a key, none is read-only, none is filtered on. A message may
@@ -1111,12 +1110,12 @@ def _message_field_problems(fields: Sequence[FieldSpec]) -> list[str]:
 @dataclass(frozen=True)
 class ActionSpec:
     """An operation that is not CRUD: on one record, ``POST .../{pk}/<name>/``,
-    or on the collection, ``POST .../<name>/`` (``on='collection'``, ADR-043).
+    or on the collection, ``POST .../<name>/`` (``on='collection'``).
 
     ``params`` are the body, as fields (``read_only`` and ``pk`` never apply).
     ``returns`` is ``'record'`` -- the record, as it stands after the action --,
-    ``'nothing'``, or a :class:`MessageSpec` the action answers with (ADR-030). ``idempotent`` says repeating it is safe, which is what
-    lets the client retry it after a network failure (ADR-018).
+    ``'nothing'``, or a :class:`MessageSpec` the action answers with. ``idempotent`` says repeating it is safe, which is what
+    lets the client retry it after a network failure.
     """
 
     name: str
@@ -1127,7 +1126,7 @@ class ActionSpec:
     callers: Sequence[str] | None = None
     #: ``'record'``: it runs on one record, named by its key. ``'collection'``:
     #: on none, as a verb of the resource as a whole -- a quote for a cart, a
-    #: check against the catalogue (P-23).
+    #: check against the catalogue.
     on: str = 'record'
 
     def __post_init__(self) -> None:
@@ -1325,7 +1324,7 @@ class ServiceSpec:
     version: str
     resources: Sequence[ResourceSpec]
     #: Why this version is on its way out and what replaces it, or ``None``.
-    #: Served, it answers with the ``Deprecation`` header (ADR-019).
+    #: Served, it answers with the ``Deprecation`` header.
     deprecated: str | None = None
     #: The date (``YYYY-MM-DD``) after which this version may stop answering,
     #: sent as the ``Sunset`` header (RFC 8594). Only with ``deprecated``.
@@ -1352,7 +1351,7 @@ class ServiceSpec:
 
     @property
     def messages(self) -> tuple[MessageSpec, ...]:
-        """Every message the service uses, by name, inner ones first (ADR-030).
+        """Every message the service uses, by name, inner ones first.
 
         Derived from the resources, so it cannot list one nobody uses, nor
         miss one somebody does.
@@ -1715,7 +1714,7 @@ class Resource:
 
 @dataclass_transform(kw_only_default=True, field_specifiers=(Field,))
 class Message:
-    """A structure without identity, declared once and used by name (ADR-030)::
+    """A structure without identity, declared once and used by name::
 
         class Linea(Message):
             producto: int = Field(ref='catalogo.Producto')

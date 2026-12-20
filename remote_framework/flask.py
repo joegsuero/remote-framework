@@ -31,7 +31,7 @@ exactly as the ASGI and WSGI doors and the FastAPI router do, so a fake, a
 Django server, a FastAPI one and a Flask one cannot disagree on what they
 accept. Authentication is not optional, as with the doors: ``authenticate=``,
 ``before_request=`` functions that refuse whoever they do not recognise, or
-``anonymous=True`` in so many words (ADR-023).
+``anonymous=True`` in so many words.
 """
 
 from __future__ import annotations
@@ -194,7 +194,7 @@ class _State:
                 return make_client(service, backend=chosen)
             client = self.clients.get(spec)
             if client is None:
-                # HTTP or gRPC, as REMOTE_SERVICES says (ADR-025).
+                # HTTP or gRPC, as REMOTE_SERVICES says.
                 client = self.clients[spec] = make_client(service,
                                                           backend=backend_for(service))
             return client
@@ -332,7 +332,7 @@ def limited_body() -> bytes | None:
     """This request's body, or None when it is over ``REMOTE_MODEL_MAX_BODY_SIZE``.
 
     A ``Content-Length`` over the limit is refused before reading; a chunked
-    body is read one byte past the limit at most (ADR-048). Kept on ``g``, so
+    body is read one byte past the limit at most. Kept on ``g``, so
     a signature check and the view read the same bytes once.
     """
     from .serving import max_body_size
@@ -437,7 +437,7 @@ def signed(keys: Any = None, max_age: float | None = None,
 def bearer(*, issuer: str, audience: Any, jwks_url: str | None = None,
            secret: Any = None, algorithms: Any = None, leeway: float | None = None,
            subject: str = 'sub', **key_set_options: Any) -> Callable[[], Any]:
-    """A ``before_request`` function that requires a bearer token from ``issuer`` (ADR-051).
+    """A ``before_request`` function that requires a bearer token from ``issuer``.
 
     ``blueprint.before_request(bearer(issuer=..., audience=..., jwks_url=...))``.
     The caller -- a :class:`~remote_framework.bearer.Principal`, the token's

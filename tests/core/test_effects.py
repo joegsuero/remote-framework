@@ -1,4 +1,4 @@
-"""The two drivers of the server's effects: in a thread, and on an event loop (ADR-045)."""
+"""The two drivers of the server's effects: in a thread, and on an event loop."""
 import asyncio
 import contextvars
 import functools

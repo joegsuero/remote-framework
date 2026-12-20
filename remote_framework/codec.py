@@ -6,7 +6,7 @@ way whether the process runs Django, FastAPI or nothing at all. It used to
 inherit from ``DjangoJSONEncoder``, and that one line made the whole HTTP
 client unimportable outside Django.
 
-The forms are the ones the REST binding fixes (ADR-005 §4), which is also what
+The forms are the ones the REST binding fixes, which is also what
 a DRF server reads back exactly:
 
 ==================  =========================================================
@@ -85,7 +85,7 @@ def default(value: Any) -> Any:
     if isinstance(value, enum.Enum):
         return value.value
     if getattr(value, '__remote_message__', False):
-        # A contract Message (ADR-030): its fields, encoded in turn.
+        # A contract Message: its fields, encoded in turn.
         return value.as_dict()
     django_value = _django_value(value)
     if django_value is not _NOT_DJANGO:

@@ -1,6 +1,6 @@
 """The request policy as a generator, and the driver that runs it.
 
-The point of the split (ADR-010) is that the policy never performs I/O or
+The point of the split is that the policy never performs I/O or
 sleeps itself: it asks. These tests drive it with a fake ``perform`` that
 records what was asked, which is exactly what an asynchronous driver will do.
 """
@@ -106,7 +106,7 @@ STILL_RUNNING = {'retry-after': '1'}
 
 
 class TestAKeyStillInUse:
-    """HALLAZGOS_PRODUCCION P-10 (ADR-037): a server that answers 409 with
+    """A server that answers 409 with
     Retry-After to a keyed write is saying its first copy is still running.
     Asking again gets that copy's answer; giving up left a charge the user
     never saw an order for."""

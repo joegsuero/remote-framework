@@ -1,4 +1,4 @@
-"""The Django ``RemoteModel``: a remote resource as a Django model (ADR-031).
+"""The Django ``RemoteModel``: a remote resource as a Django model.
 
 A model of a contract's resource for the places Django wants a model: forms,
 the admin, querysets. Declared with ``contract=``, the contract decides its
@@ -6,7 +6,7 @@ fields, key and endpoint; written by hand, ``remote_service`` and
 ``remote_endpoint`` name them. Every database operation becomes an HTTP call through
 :class:`~remote_framework.manager.RemoteManager`.
 
-Its address until ADR-032 was ``remote_framework.models``; that alias was
+Its address was once ``remote_framework.models``; that alias was
 removed before 0.5.0, the first published version. ``remote_framework.RemoteModel``
 is the model that needs no framework (:mod:`remote_framework.remote_model`).
 """
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 _EMPTY_PK_VALUES = (None, '')
 
 #: What the contract decides for a RemoteModel(contract=...); set in the body
-#: of the class it could only contradict the contract (ADR-031).
+#: of the class it could only contradict the contract.
 _DERIVED = {
     'pk_field': 'the contract\'s key',
     'remote_endpoint': 'the service\'s version and the resource\'s name',
@@ -60,8 +60,8 @@ class RemoteModelBase(ModelBase):
     Django field per field of the contract, and the key, the endpoint, the
     service and a method per action, before ``ModelBase`` reads the class:
     Django collects fields while it builds the class, so adding them after,
-    in ``__init_subclass__``, would leave them out of ``_meta`` (ADR-015 §5,
-    ADR-031). Without ``contract=`` it is ``ModelBase``.
+    in ``__init_subclass__``, would leave them out of ``_meta``.
+    Without ``contract=`` it is ``ModelBase``.
     """
 
     def __new__(mcs, name: str, bases: tuple[type, ...], attrs: dict[str, Any],
@@ -433,7 +433,7 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
         except Exception as e:
             raise RemoteConnectionError(f"Failed to delete object: {e}") from e
 
-    # --- the contract (ADR-031) --------------------------------------------
+    # --- the contract ------------------------------------------------------
 
     def _judge(self, operation: str, data: Mapping[str, Any]) -> None:
         """Refuse, before the request, a write the contract does not allow."""
@@ -488,7 +488,7 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
         if not declared:
             return errors
         # Django's E026 says there are two keys; the reason, and the fix, are
-        # that a RemoteModel's Django key is remote_id (H-04).
+        # that a RemoteModel's Django key is remote_id.
         return [error for error in errors if error.id != 'models.E026'] + [checks.Error(
             f"{declared[0]} is declared with primary_key=True, and a RemoteModel's "
             f"Django key is remote_id, which mirrors the remote one",

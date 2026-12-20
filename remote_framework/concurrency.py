@@ -16,7 +16,6 @@ crosses a process.
 - :func:`capture` and :func:`restore` carry the context across a task queue:
   capture it where the task is enqueued, restore it in the worker.
 
-ADR-021 has the reasoning.
 """
 
 from __future__ import annotations
@@ -80,7 +79,7 @@ def capture(*, deadline: bool | float = True) -> dict[str, Any]:
     then sit in the queue's storage. A worker that needs per-tenant backends
     rebuilds them from the tenant.
 
-    ``deadline`` says what becomes of the request's deadline (P-11, ADR-044).
+    ``deadline`` says what becomes of the request's deadline.
     ``True``, the default, carries the time it has left: right for work the
     request waits on, or that has to be done before its caller gives up.
     ``False`` leaves it behind, for deferred work that outlives the request

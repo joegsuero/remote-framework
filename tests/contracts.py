@@ -41,7 +41,7 @@ CHOICES = {str: ('abierto', 'cerrado', 'anulado'), int: (1, 2, 3, 5)}
 
 
 def draw_constraints(rng, field_type, choices):
-    """Bounds, a minimum length or a pattern (ADR-027) that the field's
+    """Bounds, a minimum length or a pattern that the field's
     default and every one of its choices satisfy, as the contract requires."""
     values = choices or (DEFAULTS[field_type],)
     constraints = {}
@@ -63,7 +63,7 @@ def draw_constraints(rng, field_type, choices):
 
 def draw_field(rng, name, field_type, listable, pk=False, writable=True):
     nullable = not pk and rng.random() < 0.3
-    # Task 2.7: enumerations and lists, now and then.
+    # Enumerations and lists, now and then.
     choices = (CHOICES[field_type][:rng.randint(1, len(CHOICES[field_type]))]
                if not pk and field_type in CHOICES and rng.random() < 0.3 else ())
     many = not pk and rng.random() < 0.15
@@ -71,7 +71,7 @@ def draw_field(rng, name, field_type, listable, pk=False, writable=True):
                + (('isnull',) if nullable else ()))
     if many:
         listable = False     # a list is neither filtered, searched nor ordered
-    # Write semantics (ADR-011): a client-assigned key now and then, read-only
+    # Write semantics: a client-assigned key now and then, read-only
     # fields, and defaults -- None among them for a nullable field.
     # The key is the server's to assign in most contracts, and the client's
     # in some; other fields are writable in most.
@@ -98,7 +98,7 @@ def draw_field(rng, name, field_type, listable, pk=False, writable=True):
 
 
 def draw_message(rng, name, depth=0):
-    """A Message (ADR-030): fields of any type, now and then another message
+    """A Message: fields of any type, now and then another message
     inside, never anything a message refuses (a key, read-only, a filter)."""
     fields = [dataclasses.replace(draw_field(rng, f'parte{n}', rng.choice(SCALAR_TYPES), False),
                                   read_only=False)
@@ -137,13 +137,13 @@ def random_service(rng):
         fields = [draw_field(rng, f'campo{n}', rng.choice(SCALAR_TYPES),
                              listable, writable=writable)
                   for n in range(rng.randint(0, 6))]
-        # References (task 2.7) to resources drawn before, by a key of their type.
+        # References to resources drawn before, by a key of their type.
         fields = [dataclasses.replace(field, ref=rng.choice(targets[field.type]))
                   if field.type in targets and not field.choices
                   and rng.random() < 0.4 else field
                   for field in fields]
         fields.insert(rng.randint(0, len(fields)), pk)
-        # Messages (ADR-030), held by a field now and then.
+        # Messages, held by a field now and then.
         messages = [draw_message(rng, f'Mensaje{index}{n}') for n in range(rng.choice([0, 1, 2]))]
         for n, message in enumerate(messages):
             if rng.random() < 0.6:
@@ -154,7 +154,7 @@ def random_service(rng):
         if listable and rng.random() < 0.5:
             pages['max_page_size'] = rng.randint(1, 5000)
             pages['page_size'] = rng.randint(1, pages['max_page_size'])
-        # Actions (task 2.8), now and then, with parameters of any type.
+        # Actions, now and then, with parameters of any type.
         actions = []
         for number in range(rng.choice([0, 0, 1, 2])):
             params = [dataclasses.replace(

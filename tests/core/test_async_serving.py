@@ -1,4 +1,4 @@
-"""Serving on an event loop: async stores, hooks, actions and undos (ADR-045).
+"""Serving on an event loop: async stores, hooks, actions and undos.
 
 The handler's rules are one generator for both drivers, so most of what is
 true in a thread is shown true here only where awaiting changes something:
@@ -422,7 +422,7 @@ class TestTheDoors:
         assert 'AsyncMemoryStore.get' in str(caught.value)
         assert 'the reservar action of Existencia' in str(caught.value)
 
-    @pytest.mark.flask      # CI's Flask job runs it (ADR-035)
+    @pytest.mark.flask      # CI's Flask job runs it
     def test_flask_refuses_to_start_with_async_parts(self):
         from remote_framework.flask import contract_blueprint
         with pytest.raises(ConfigurationError, match='contract_blueprint'):

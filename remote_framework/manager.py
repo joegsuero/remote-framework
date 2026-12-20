@@ -74,7 +74,7 @@ def build_backend_for_model(model: Any,
                 raise ConfigurationError(
                     f"{model.__name__} is a RemoteModel written by hand, which speaks "
                     f"HTTP, and REMOTE_SERVICES[{service!r}] says gRPC. Declare it with "
-                    f"contract= to use the service's transport (ADR-031), or give it "
+                    f"contract= to use the service's transport, or give it "
                     f"an HTTP section of its own with remote_service")
             from .backends.grpc_backend import GrpcBackend
             return GrpcBackend(contract, lock=config.get_value('REMOTE_MODEL_PROTOBUF_LOCK'),
@@ -184,7 +184,7 @@ class RemoteManager(models.Manager):
 
         A model declared with ``contract=`` gets the generated client's
         queryset, which refuses what the contract does not declare before
-        the request (ADR-031).
+        the request.
         """
         backend = self.get_backend()
         if getattr(self.model, 'resource', None) is not None:

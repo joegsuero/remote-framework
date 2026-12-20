@@ -1,4 +1,4 @@
-"""A stopped service: its name does not resolve (HALLAZGOS_PRODUCCION P-08).
+"""A stopped service: its name does not resolve.
 
 In a container network a stopped service's name leaves DNS with it. That used
 to be a SecurityError -- not retried, not counted by the circuit breaker, and

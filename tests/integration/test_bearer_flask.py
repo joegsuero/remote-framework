@@ -1,4 +1,4 @@
-"""``remote_framework.flask.bearer``: a user's token on a Flask view (ADR-051)."""
+"""``remote_framework.flask.bearer``: a user's token on a Flask view."""
 import time
 
 import pytest
@@ -7,7 +7,7 @@ from tests.bearer_keys import AUDIENCE, ISSUER, RSA_KEY, URL, Provider, jwk, tok
 
 pytest.importorskip('flask')
 
-# Run by the Flask job of CI (ADR-035).
+# Run by the Flask job of CI.
 pytestmark = pytest.mark.flask
 
 

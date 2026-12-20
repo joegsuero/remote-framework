@@ -1,15 +1,15 @@
-"""An action never loses a concurrent write, on any store (ADR-024).
+"""An action never loses a concurrent write, on any store.
 
 `ResourceHandler.act` used to read the record, run the implementation and
 write what it returned, three steps with nothing tying them together. Two
 reservations at once read the same value, and the second write erased the
 first: a four-service shop sold the last unit thirty times over, and its
-`reserved` column read 1 (microservices-demo, HALLAZGOS H-09).
+`reserved` column read 1 (microservices-demo).
 
 Now the write is conditional on the record being what the implementation
 saw, and the cycle runs again when it is not. What every store has to do for
 that -- the conditional write, the action run again, thirty reservations at
-once -- is in the public suite (``StoreConformance``, ADR-036), which
+once -- is in the public suite (``StoreConformance``), which
 ``test_servers.py`` runs over each store. What is left here is the handler's
 side: a store that cannot write conditionally is refused an action.
 """

@@ -1,4 +1,4 @@
-"""Actions on the collection (HALLAZGOS_PRODUCCION P-23, ADR-043).
+"""Actions on the collection.
 
 A quote for a cart, a check against the catalogue: a verb of the resource as a
 whole, with no record to run on. Before, it had to be declared on some record

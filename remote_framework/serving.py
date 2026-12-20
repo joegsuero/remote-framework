@@ -5,7 +5,7 @@ each turns its protocol's request into a :class:`Request`, hands it to a
 :class:`ContractApp`, and writes the :class:`Response` back. Everything else
 is here, once:
 
-- **Routing** by the REST binding (ADR-005): ``/v1/productos/`` and
+- **Routing** by the REST binding: ``/v1/productos/`` and
   ``/v1/productos/{pk}/``; a 405 with ``Allow`` for an operation the contract
   does not declare, a 404 for anything else.
 - **Authentication is not optional.** A door serves whoever reaches it, so
@@ -26,8 +26,7 @@ is here, once:
   second check would find the nonce already spent and refuse it as a replay.
 
 The rules of the resource itself are the
-:class:`~remote_framework.handler.ResourceHandler`'s (ADR-013). ADR-014 has the
-reasoning for this module.
+:class:`~remote_framework.handler.ResourceHandler`'s.
 """
 
 from __future__ import annotations
@@ -294,7 +293,7 @@ class ContractApp:
         idempotency store, ``authenticate`` -- is awaited here; anything plain
         runs in a thread through ``run_sync`` (``asyncio.to_thread`` by
         default), one call at a time, so a Django store or a ``requests``
-        call never stops the loop (ADR-045).
+        call never stops the loop.
         """
         try:
             return await run_async(self._handle(request), run_sync)
@@ -323,7 +322,7 @@ class ContractApp:
                 f'this door has no event loop to await '
                 f'{"it" if len(self._asynchronous) == 1 else "them"} on. Serve it with '
                 f'asgi_app() or contract_router(), or make '
-                f'{"it" if len(self._asynchronous) == 1 else "them"} plain (ADR-045)')
+                f'{"it" if len(self._asynchronous) == 1 else "them"} plain')
 
     def refuse_without_a_loop(self, door: str) -> None:
         """For a door with no event loop: refuse to start an app it could not serve."""
@@ -334,7 +333,7 @@ class ContractApp:
         """What ``GET <mount>/_health`` answers: the service is up, and which it is."""
         return {'status': 'ok', 'service': self.spec.name, 'version': self.spec.version}
 
-    # --- readiness (ADR-048) ---
+    # --- readiness -------------
 
     def ready_checks(self) -> list[tuple[str, Callable[[], Any]]]:
         """``(name, check)`` for each store this service keeps its state in.
@@ -414,7 +413,7 @@ class ContractApp:
         user = request.identity if isinstance(request.identity, str) and request.identity \
             else None
         # The caller, so a list of trusted callers can let it name the end
-        # user it is acting for (P-14).
+        # user it is acting for.
         context = inbound.context_for(request.headers, user_id=user,
                                       caller=request.identity)
         with inbound.serving(context, request.headers, method=request.method,
@@ -457,7 +456,7 @@ class ContractApp:
             if match and request.method == 'POST' \
                     and match.group(1) in _collection_actions(handler):
                 # An item never takes POST, so .../pedidos/cotizar/ is the
-                # collection's action and never hides a record's key (ADR-043).
+                # collection's action and never hides a record's key.
                 return (yield from self._act(request, handler, None, match.group(1)))
             if match:
                 ops = handler.resource.operations
@@ -541,12 +540,12 @@ class ContractApp:
 # --- helpers -----------------------------------------------------------------
 
 #: Sent with a 5xx that a dependency of the answering service caused, so the
-#: caller's breaker does not count it against a service that is up (P-19).
+#: caller's breaker does not count it against a service that is up.
 DEPENDENCY_HEADER = 'X-Remote-Dependency'
 DEPENDENCY_FAILED = 'failed'
 
 
-# --- readiness (ADR-048) -------------------------------------------------------------
+# --- readiness -----------------------------------------------------------------------
 
 class ReadyChecks:
     """The ``ready()`` checks of a service's stores, each store once."""
@@ -598,7 +597,7 @@ def readiness(spec: ServiceSpec,
     return Response(503 if failing else 200, data)
 
 
-# --- the size of a body (ADR-048) ---------------------------------------------------
+# --- the size of a body -------------------------------------------------------------
 
 def max_body_size() -> int | None:
     """``REMOTE_MODEL_MAX_BODY_SIZE``: the largest body a door reads, or ``None``."""

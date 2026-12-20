@@ -1,4 +1,4 @@
-"""Verify the bearer token an identity provider issued, at the edge (ADR-051).
+"""Verify the bearer token an identity provider issued, at the edge.
 
 Between services, the framework's HMAC signature already says who is calling.
 At the edge -- the gateway an app or a browser calls -- the caller is a user

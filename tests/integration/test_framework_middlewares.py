@@ -55,7 +55,7 @@ def check_an_app_route(client):
 
 
 # Starlette is what FastAPI is built on, and moves with it: the FastAPI job
-# runs this against the Starlette each FastAPI it tests brings (ADR-035).
+# runs this against the Starlette each FastAPI it tests brings.
 @pytest.mark.fastapi
 class TestStarlette:
     @pytest.fixture(autouse=True)

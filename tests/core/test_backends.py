@@ -194,7 +194,7 @@ class TestBaseBackendCount:
     """BaseBackend.count(), the default every backend without its own inherits."""
 
     def test_it_is_the_services_total_not_the_number_of_keys(self):
-        # len() of {'results', 'count'} is 2, whatever the service holds (ADR-034).
+        # len() of {'results', 'count'} is 2, whatever the service holds.
         backend = Listing({'results': [{'id': 1}], 'count': 7})
         assert backend.count(object, filters={'activo': True}) == 7
         assert backend.asked == [{'activo': True}]

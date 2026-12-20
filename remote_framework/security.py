@@ -194,7 +194,7 @@ def resolve_hostname(hostname: str, use_cache: bool = True) -> list[IPAddress]:
     does not resolve. Nothing is sent to a destination that cannot be checked,
     but a name that does not resolve is almost always a service that is down,
     not an attack, and is reported as the connection failure it is
-    (HALLAZGOS_PRODUCCION P-08).
+.
     """
     literal = parse_ip_literal(hostname)
     if literal is not None:

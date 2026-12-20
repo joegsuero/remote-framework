@@ -2,7 +2,7 @@
 
 Four classes to inherit from. :class:`StoreConformance` certifies a
 :class:`~remote_framework.handler.Store`, :class:`AsyncStoreConformance` one
-whose methods are coroutines (ADR-045); :class:`AdapterConformance` an app
+whose methods are coroutines; :class:`AdapterConformance` an app
 of a web framework that serves a contract; :class:`Conformance` is the
 battery itself, for anything else that answers the client -- another
 transport, a server built some other way. Each test is a method, so a subclass
@@ -140,7 +140,7 @@ class Conformance:
         assert skus(remote.Producto.objects.filter(id__in=[])) == []
 
     def test_it_reads_a_repeated_in_member_by_member(self, remote: Any) -> None:
-        # H-17: a member with a comma in it travels whole, and is one member.
+        # A member with a comma in it travels whole, and is one member.
         remote.Producto.create(sku='G,1', nombre='Grapa', precio=Decimal('0.2'),
                                alta=datetime.datetime(2024, 5, 1, tzinfo=UTC))
 
@@ -186,7 +186,7 @@ class Conformance:
         assert (created.activo, fetched.activo) == (True, True)
 
     def test_it_answers_a_repeated_write_once(self, remote: Any) -> None:
-        # ADR-028: a retry under the same Idempotency-Key gets the first
+        # A retry under the same Idempotency-Key gets the first
         # answer, and the record is created once.
         values = {'sku': 'G-1', 'nombre': 'Grapa', 'precio': Decimal('0.20'), 'stock': 1,
                   'alta': datetime.datetime(2024, 5, 2, tzinfo=UTC)}
@@ -196,7 +196,7 @@ class Conformance:
         assert first.as_dict() == again.as_dict()
         assert skus(remote.Producto.objects.filter(sku__startswith='G')) == ['G-1']
 
-    # --- messages (ADR-030) ---------------------------------------------------
+    # --- messages -------------------------------------------------------------
 
     def test_it_stores_and_answers_a_message(self, remote: Any) -> None:
         # Whole, with the defaults of its own fields filled.
@@ -220,7 +220,7 @@ class Conformance:
         assert 'calle: shorter than its min_length of 1' in problem
         assert 'cp: not a match for its pattern' in problem
 
-    # --- actions (ADR-018) ----------------------------------------------------
+    # --- actions --------------------------------------------------------------
 
     def test_it_runs_an_action(self, remote: Any) -> None:
         after = remote.Producto.cerrar(2, motivo='roto')
@@ -246,7 +246,7 @@ class Conformance:
         assert remote.Producto.destino(2) == Direccion(calle='Recogida en tienda')
 
     def test_it_runs_an_action_on_the_collection(self, remote: Any) -> None:
-        # ADR-043: no record and no key in the path, only the parameters.
+        # No record and no key in the path, only the parameters.
         assert remote.Producto.contar(skus=['A-1', 'B-2', 'Z-9']) == Cuenta(lineas=3)
         assert remote.backend.request('POST', f'{COLLECTION}contar/',
                                       json={'skus': ['A-1']}) == {'lineas': 1}
@@ -283,7 +283,7 @@ class Conformance:
         assert 'estado' in caught.value.error_dict
 
     def test_it_refuses_a_value_outside_its_bounds(self, remote: Any) -> None:
-        # ADR-027: the bound is the contract's, so no server needs telling.
+        # The bound is the contract's, so no server needs telling.
         with pytest.raises(RemoteValidationError) as caught:
             remote.backend.request('POST', COLLECTION, json={
                 'sku': 'F-1', 'nombre': 'Grapa', 'precio': '1', 'stock': -1,
@@ -434,7 +434,7 @@ class AdapterConformance(Conformance):
             return None
         return _client(_backend(awaitable, self.base_url, asynchronous=True))
 
-    # --- before the contract: the body's size and readiness (ADR-048) ------------
+    # --- before the contract: the body's size and readiness ----------------------
 
     def test_a_body_over_the_limit_is_413_and_nothing_is_written(self) -> None:
         import json
@@ -478,7 +478,7 @@ class StoreConformance(Conformance):
 
     The battery reaches the store through the contract's own server code, in
     this process, and the tests below reach it directly: a conditional write
-    (ADR-024) and the values a store keeps in a JSON column (ADR-030).
+ and the values a store keeps in a JSON column.
     """
 
     def make_store(self, resource: Any, rows: list[dict[str, Any]]) -> Store:
@@ -520,7 +520,7 @@ class StoreConformance(Conformance):
     def store(self) -> Store:
         return self.make_store(PRODUCTO, rows())
 
-    # --- the conditional write (ADR-024) ---------------------------------------
+    # --- the conditional write -------------------------------------------------
 
     def test_a_conditional_write_happens_when_the_record_is_what_was_read(
             self, store: Store) -> None:
@@ -625,12 +625,12 @@ class StoreConformance(Conformance):
         assert record is not None and record['stock'] == 0
         assert set(outcome) == {'ok', 'InvalidInput'}
 
-    # --- a message in a JSON column (ADR-030) ----------------------------------
+    # --- a message in a JSON column --------------------------------------------
 
     def test_a_message_written_before_a_field_existed_reads_that_field_as_null(
             self, store: Store) -> None:
         # A column keeps the shape it was written in. A field added to the
-        # message since (compatible: optional, ADR-007) is read as its null,
+        # message since (compatible: optional) is read as its null,
         # so that an implementation can read every declared field.
         if not self.durable_messages:
             pytest.skip(f'{type(self).__name__} keeps no message past the process')
@@ -659,7 +659,7 @@ class StoreConformance(Conformance):
 
 class AsyncStoreConformance(Conformance):
     """Certifies an asynchronous :class:`~remote_framework.handler.Store`:
-    one whose methods are coroutines, as ADR-045 lets them be.
+    one whose methods are coroutines, as the server allows.
 
     Implement :meth:`make_store`, as a plain method or a coroutine::
 
@@ -673,7 +673,7 @@ class AsyncStoreConformance(Conformance):
     Every test runs on one event loop of its own, in a thread, and the store
     is built on it: a driver's pool is bound to the loop that opened it. The
     battery reaches the store through :meth:`ContractApp.ahandle`, the tests
-    below reach it directly -- the conditional write, awaited (ADR-024) -- and
+    below reach it directly -- the conditional write, awaited -- and
     thirty actions on ten units are run at once on the loop, where each await
     of the store is a point another request runs at.
     """
@@ -733,7 +733,7 @@ class AsyncStoreConformance(Conformance):
     def store(self) -> Any:
         return self._built(rows())
 
-    # --- the conditional write (ADR-024), awaited --------------------------------
+    # --- the conditional write, awaited ------------------------------------------
 
     def test_a_conditional_write_happens_when_the_record_is_what_was_read(
             self, store: Any) -> None:
@@ -813,7 +813,7 @@ class AsyncStoreConformance(Conformance):
         assert record is not None and record['stock'] == 0
         assert set(outcome) == {'ok', 'InvalidInput'}
 
-    # --- a message in a JSON column (ADR-030) ----------------------------------
+    # --- a message in a JSON column --------------------------------------------
 
     def test_a_message_is_left_out_of_the_expected_condition(self, store: Any) -> None:
         self.run(store.update(1, {'envio': {'cp': '28001', 'calle': 'Mayor 1'}}))

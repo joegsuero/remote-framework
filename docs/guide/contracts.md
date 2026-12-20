@@ -127,7 +127,7 @@ A field is **required on create** unless it is `Optional`, has a `default`,
 or is `read_only`. A `write_only` field is missing from every answer, and a
 record the client reads back holds `None` in it; what the store keeps there
 is the server's own business, usually a hash written by a `create` hook
-(ADR-039). A plain class attribute is refused -- write
+. A plain class attribute is refused -- write
 `notes: Optional[str] = Field(default=None)`, not `= None` -- so a stray
 attribute is never taken for a default.
 

@@ -9,7 +9,7 @@
     ]
 
 Each resource is served where the binding puts it (``v1/productos/`` and
-``v1/productos/<id>/``, ADR-005), with the operations the contract declares
+``v1/productos/<id>/``), with the operations the contract declares
 and none other: anything else is a 405. What this added over
 the DRF mixin that came before it (removed before 0.5.0):
 
@@ -18,7 +18,7 @@ the DRF mixin that came before it (removed before 0.5.0):
   parameter, which is how a filter nobody applied looks exactly like an empty
   result.
 - **Every answer to ``list`` is a page** of the contract's size,
-  ``{count, next, previous, results}`` (ADR-012).
+  ``{count, next, previous, results}``.
 - **Output validation.** Every record is checked against the contract before
   it leaves. One that breaks it -- a column longer than the contract says, a
   NULL the contract says never happens -- is a 500 and a log line naming the
@@ -26,13 +26,13 @@ the DRF mixin that came before it (removed before 0.5.0):
   that makes a client misread data. A security control fails loudly or not at
   all, and so does a contract.
 
-What a write requires comes from the contract (ADR-011). Everything that is
+What a write requires comes from the contract. Everything that is
 not HTTP and not storage -- reading the query string, page sizes, what a
 write must carry, wire forms, output validation -- is the framework-free
 :class:`~remote_framework.handler.ResourceHandler`; this module adds a
 :class:`DjangoStore` over a queryset and a DRF ``ViewSet`` that turns requests
 into handler calls, so the project's authentication, permissions and
-throttling still apply (ADR-013). A decimal goes out at the scale of its
+throttling still apply. A decimal goes out at the scale of its
 column.
 
 ``serve()`` checks everything it can when it is called, not on the first
@@ -127,12 +127,12 @@ def serve(service: Any,
 
     ``service`` is a class decorated with ``@service``, or its ``ServiceSpec``.
     Mount the patterns under the prefix the clients' ``base_url`` ends in.
-    ``actions`` maps a resource name to ``{action: implementation}`` (ADR-018),
-    ``hooks`` to ``{'create' | 'update' | 'delete': function}`` (ADR-026).
+    ``actions`` maps a resource name to ``{action: implementation}``,
+    ``hooks`` to ``{'create' | 'update' | 'delete': function}``.
     ``idempotency`` is where answers to ``Idempotency-Key`` writes are kept:
     this process's own by default, a shared one such as
     ``DjangoCacheIdempotencyStore()`` behind several workers, or ``False``
-    for none (ADR-028).
+    for none.
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not isinstance(spec, ServiceSpec):
@@ -176,7 +176,7 @@ def serve(service: Any,
             ('patch', 'partial_update', 'update'), ('delete', 'destroy', 'delete'))
             if operation in resource.operations}
         # Before the item: Django matches on the path alone, and a text key
-        # would otherwise take the action's name for a record's (ADR-043).
+        # would otherwise take the action's name for a record's.
         # Any other method is the item's, with the action's name as its key,
         # as the ASGI and WSGI doors serve it: only POST runs the action.
         for act in resource.actions:
@@ -225,7 +225,7 @@ def _health_view(spec: ServiceSpec) -> Callable[[Any], Any]:
 
 def _ready_view(spec: ServiceSpec, querysets: Mapping[str, Any],
                 idempotency: Any) -> Callable[[Any], Any]:
-    """``GET <mount>/_ready``, as the other doors answer it (ADR-048).
+    """``GET <mount>/_ready``, as the other doors answer it.
 
     Each resource's table, and the shared stores the settings name. A
     request body is limited by Django itself, ``DATA_UPLOAD_MAX_MEMORY_SIZE``.
@@ -380,7 +380,7 @@ _AUTO_FIELDS = ('AutoField', 'BigAutoField', 'SmallAutoField')
 def _write_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> list[str]:
     """Where the model would contradict what the contract says a write does.
 
-    The contract decides what a write requires (ADR-011), and the model has to
+    The contract decides what a write requires, and the model has to
     be able to honour it; each of these would otherwise fail on every create,
     or silently drop what a client sent.
     """
@@ -443,7 +443,7 @@ class DjangoStore(Store):
                                          else spec.name)
 
     def ready(self) -> bool:
-        """Whether the queryset's database answers, and has the table (ADR-048)."""
+        """Whether the queryset's database answers, and has the table."""
         self.queryset.exists()
         return True
 
@@ -496,7 +496,7 @@ class DjangoStore(Store):
         return None if instance is None else self._record(instance)
 
     #: What :func:`~remote_framework.handler.with_the_write` asks runs inside
-    #: one ``transaction.atomic()`` with the write (P-09, ADR-044).
+    #: one ``transaction.atomic()`` with the write.
     runs_steps_with_the_write = True
 
     def _with_steps(self, write: Callable[[], Any],
@@ -541,7 +541,7 @@ class DjangoStore(Store):
 
     def _update_if_unchanged(self, pk: Any, values: dict[str, Any],
                              expected: dict[str, Any]) -> dict[str, Any] | None:
-        """``UPDATE ... WHERE pk AND <what was read>``, as one statement (ADR-024).
+        """``UPDATE ... WHERE pk AND <what was read>``, as one statement.
 
         ``QuerySet.update()`` and not ``save()``: reading the row, comparing
         in Python and saving leaves a window between the two that only a row
@@ -616,7 +616,7 @@ class _ContractViewSet(viewsets.ViewSet):
     """Turns a DRF request into a handler call, and the result into a response.
 
     A ``ViewSet`` and not a bare view so that the project's ``REST_FRAMEWORK``
-    authentication, permissions and throttling apply unchanged (ADR-008).
+    authentication, permissions and throttling apply unchanged.
     """
 
     # Set on each subclass by _viewset(); None only on this base.
@@ -632,7 +632,7 @@ class _ContractViewSet(viewsets.ViewSet):
 
     def initial(self, request: Any, *args: Any, **kwargs: Any) -> None:
         # Before anything reads the body: a declared length over the limit is
-        # answered 413 as at every other door (ADR-048). Django's own
+        # answered 413 as at every other door. Django's own
         # DATA_UPLOAD_MAX_MEMORY_SIZE still bounds what it reads.
         from .serving import declared_too_large, max_body_size
         limit = max_body_size()
@@ -744,6 +744,6 @@ def _viewset(resource: ResourceSpec, queryset: Any,
             f'{", ".join(handler.asynchronous)} '
             f'{"is" if len(handler.asynchronous) == 1 else "are"} asynchronous, and a DRF '
             f'view has no event loop to await them on. Serve the contract with '
-            f'asgi_app() or contract_router(), or make them plain functions (ADR-045)')
+            f'asgi_app() or contract_router(), or make them plain functions')
     return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),
                 {'contract_handler': handler, 'contract_service': service})

@@ -2,7 +2,7 @@ name: Run the suite, and say what failed
 description: >-
   Runs pytest on the tests a job owns, and when it fails writes the failures
   to the job summary and, on a pull request, as a comment. Shared by the
-  Django, FastAPI and Flask jobs of ci.yml (ADR-035), so the three report a
+  Django, FastAPI and Flask jobs of ci.yml, so the three report a
   failure the same way.
 
 inputs:

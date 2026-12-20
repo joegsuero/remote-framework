@@ -1,7 +1,7 @@
 """A :class:`~remote_framework.handler.Store` over a SQLAlchemy table.
 
 What lets a FastAPI or Flask service serve a contract from a real database
-without Django (task 4.1 of the plan)::
+without Django::
 
     from remote_framework.asgi import asgi_app
     from remote_framework.sqlalchemy_store import SQLAlchemyStore
@@ -25,11 +25,11 @@ with a Django table's and with memory's:
 - **A list lives in a JSON column, in wire form**, as ``DjangoStore`` keeps it.
 
 Everything that can be checked against the table is checked when the store is
-built, all at once, as ``serve()`` does against a model. ADR-022 has the
-reasoning. Needs the ``sqlalchemy`` extra.
+built, all at once, as ``serve()`` does against a model. Needs the
+``sqlalchemy`` extra.
 
 :class:`AsyncSQLAlchemyStore` is the same store over an ``AsyncEngine``, for a
-service served on an event loop (ADR-045, ADR-046)::
+service served on an event loop::
 
     from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -91,7 +91,7 @@ class _OnATable:
 
     No method here touches a connection. Each store sends these statements
     its own way, blocking or awaited; keeping them here is what keeps the
-    two stores' answers the same (ADR-046).
+    two stores' answers the same.
     """
 
     resource: ResourceSpec
@@ -203,7 +203,7 @@ class _OnATable:
         """The write, and with ``expected`` only where the row still holds it.
 
         One ``UPDATE ... WHERE pk = ? AND col = ?``: atomic in every database,
-        with no lock held between reading and writing (ADR-024). Lists and
+        with no lock held between reading and writing. Lists and
         messages live in a JSON column, whose equality no portable SQL offers,
         so they are left out of the condition; the scalar fields around them
         are not.
@@ -247,7 +247,7 @@ class _OnATable:
                 f'{self.resource.name}: a step given to with_the_write() returned something '
                 f'to await, and {type(self).__name__} runs it on a plain connection, so it '
                 f'would never run and the record would be stored without it. Make it a plain '
-                f'function, or an `async def` served by AsyncSQLAlchemyStore (ADR-046)')
+                f'function, or an `async def` served by AsyncSQLAlchemyStore')
 
     @staticmethod
     def _unique_message(name: str) -> builtins.list[str]:
@@ -274,7 +274,7 @@ class SQLAlchemyStore(_OnATable, Store):
         self.engine = engine
 
     def ready(self) -> bool:
-        """Whether the database answers, and has the table: ``GET /_ready`` (ADR-048)."""
+        """Whether the database answers, and has the table: ``GET /_ready``."""
         with self.engine.connect() as connection:
             connection.execute(sa.select(sa.literal(1)).select_from(self.table).limit(1))
         return True
@@ -301,7 +301,7 @@ class SQLAlchemyStore(_OnATable, Store):
 
     #: What :func:`~remote_framework.handler.with_the_write` asks is run in
     #: the same transaction as the row: an outbox's event is written with
-    #: the record or not at all (P-09, ADR-044).
+    #: the record or not at all.
     runs_steps_with_the_write = True
 
     def _run_steps(self, steps: builtins.list[Callable[[Any, Any], Any]],
@@ -321,7 +321,7 @@ class SQLAlchemyStore(_OnATable, Store):
 
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        """The write, and with ``expected`` only where the row still holds it (ADR-024)."""
+        """The write, and with ``expected`` only where the row still holds it."""
         with self.engine.begin() as connection:
             steps = take_steps()
             result = connection.execute(self._conditional(pk, values, expected))
@@ -356,12 +356,12 @@ class SQLAlchemyStore(_OnATable, Store):
 
 
 class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
-    """Records of ``resource`` in ``table``, through an ``AsyncEngine`` (ADR-046).
+    """Records of ``resource`` in ``table``, through an ``AsyncEngine``.
 
     The :class:`SQLAlchemyStore`, awaited: the same checks when it is built,
     the same statements, the same answers. Each method is a coroutine, so
     ``asgi_app()`` and ``contract_router()`` await it on the loop instead of
-    sending the request to a thread (ADR-045); a door without a loop refuses
+    sending the request to a thread; a door without a loop refuses
     to start with it.
 
     A step given to :func:`~remote_framework.handler.with_the_write` runs
@@ -376,7 +376,7 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
     the loop after it), not on one loop and serve from another.
     """
 
-    #: As :attr:`SQLAlchemyStore.runs_steps_with_the_write` (ADR-044).
+    #: As :attr:`SQLAlchemyStore.runs_steps_with_the_write`.
     runs_steps_with_the_write = True
 
     def __init__(self, resource: Any, table: sa.Table, engine: AsyncEngine) -> None:
@@ -399,7 +399,7 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
         self.engine = engine
 
     async def ready(self) -> bool:
-        """As :meth:`SQLAlchemyStore.ready`, awaited (ADR-048)."""
+        """As :meth:`SQLAlchemyStore.ready`, awaited."""
         async with self.engine.connect() as connection:
             await connection.execute(
                 sa.select(sa.literal(1)).select_from(self.table).limit(1))
@@ -448,7 +448,7 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
 
     async def update(self, pk: Any, values: dict[str, Any],  # type: ignore[override]  # async
                      expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        """As :meth:`SQLAlchemyStore.update`: one conditional ``UPDATE`` (ADR-024)."""
+        """As :meth:`SQLAlchemyStore.update`: one conditional ``UPDATE``."""
         async with self.engine.begin() as connection:
             steps = take_steps()
             result = await connection.execute(self._conditional(pk, values, expected))
@@ -485,7 +485,7 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
 def table_for(resource: Any, metadata: sa.MetaData, name: str | None = None, *,
               types: Mapping[str, Any] | None = None,
               unique: Iterable[str] = (), index: bool = True) -> sa.Table:
-    """The table a contract's resource is served from, declared from the contract (ADR-053).
+    """The table a contract's resource is served from, declared from the contract.
 
     ::
 

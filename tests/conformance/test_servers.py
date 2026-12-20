@@ -1,7 +1,6 @@
 """Every server, store and fake of this package, through the public suite.
 
-The conformance suite of the plan (``docs/PLAN_FRAMEWORK_MICROSERVICIOS.md``
-§3.5) is :mod:`remote_framework.conformance` since ADR-036: the exam a third
+The conformance suite is :mod:`remote_framework.conformance`: the exam a third
 party passes to certify its own store or adapter is the very one these pass.
 Each class here is one row -- a store, or a door over a store -- and inherits
 the whole battery; nothing is asked twice. The rows are pairs, not the
@@ -54,7 +53,7 @@ MOUNT = urlsplit(django_settings.REMOTE_MODEL_BASE_URL).path.rsplit('/v1', 1)[0]
 def sqlalchemy_store(seed=None, url='sqlite://', from_the_contract=False):
     """The rows in a SQLAlchemy table, on its own SQLite database.
 
-    ``from_the_contract`` declares the table with ``table_for`` (ADR-053)
+    ``from_the_contract`` declares the table with ``table_for``
     rather than by hand.
     """
     import sqlalchemy as sa
@@ -106,7 +105,7 @@ def productos_table():
 
 
 async def async_sqlalchemy_store(path, seed=None):
-    """The rows in a SQLAlchemy table on a SQLite file, through aiosqlite (ADR-046).
+    """The rows in a SQLAlchemy table on a SQLite file, through aiosqlite.
 
     Built and filled on the running loop, by the async store's own create:
     the engine's pool belongs to this loop from here on. A file, not memory:
@@ -173,7 +172,7 @@ class OnTheTestDatabase:
 class TestTheFake(StoreConformance):
     """``fake(Catalogo)``: a MemoryStore behind the contract's server, in
     process. Its store passes the store tests; the battery reaches it through
-    ``fake()`` itself, the plan's acceptance test for task 2.5."""
+    ``fake()`` itself."""
     durable_messages = False
 
     def make_store(self, resource, rows):
@@ -208,7 +207,7 @@ class TestSQLAlchemyStore(StoreConformance):
 
 
 class TestSQLAlchemyStoreOnATableFromTheContract(StoreConformance):
-    """The whole suite on the table ``table_for`` declares (ADR-053): what it
+    """The whole suite on the table ``table_for`` declares: what it
     builds is a table the store serves exactly as a hand-written one."""
 
     @pytest.fixture(autouse=True)
@@ -245,7 +244,7 @@ class TestWSGI(AdapterConformance):
         return wsgi_app(service, stores, anonymous=True, actions=actions)
 
 
-@pytest.mark.fastapi       # CI's FastAPI job runs it, from its floor up (ADR-035)
+@pytest.mark.fastapi       # CI's FastAPI job runs it, from its floor up
 class TestFastAPI(AdapterConformance):
     """The router, mounted by ``include_router``'s prefix, not by a root path."""
     interface = 'asgi'
@@ -332,7 +331,7 @@ class TestFastAPIOverSQLAlchemy(TestFastAPI):
         return sqlalchemy_store(rows)
 
 
-# --- an asynchronous store, on its own and behind each door that awaits (ADR-045) -------
+# --- an asynchronous store, on its own and behind each door that awaits -----------------
 
 class TestAsyncMemoryStore(AsyncStoreConformance):
     durable_messages = False
@@ -387,7 +386,7 @@ class TestFastAPIOverAsyncSQLAlchemy(TestFastAPI):
         return unpooled_async_sqlalchemy_store(self.tmp_path / 'door.sqlite3', rows)
 
 
-# --- a key still in use, at every door (ADR-037) ---------------------------------------
+# --- a key still in use, at every door -------------------------------------------------
 
 class AlwaysRunning:
     """An idempotency store in which every key is held by a request still running."""
@@ -408,7 +407,7 @@ DOORS = [TestASGI, TestWSGI, pytest.param(TestFastAPI, marks=pytest.mark.fastapi
 
 @pytest.mark.parametrize('door', DOORS, ids=lambda door: door.__name__)
 def test_every_door_says_when_to_ask_again_for_a_key_still_in_use(door, db, settings):
-    # HALLAZGOS_PRODUCCION P-10: the 409 of a key whose first request is still
+    # The 409 of a key whose first request is still
     # running carries Retry-After, which is what the client's retry policy
     # reads to tell it from a Conflict, whichever door served it. The public
     # battery cannot ask this: the idempotency store is a setting.

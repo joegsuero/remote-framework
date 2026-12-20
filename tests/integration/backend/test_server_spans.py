@@ -1,4 +1,4 @@
-"""Every door opens a server span (HALLAZGOS_PRODUCCION P-01).
+"""Every door opens a server span.
 
 Only client spans existed, so a service that only answers -- accounts,
 inventory, payments in the demo -- never showed up in a trace. The contract

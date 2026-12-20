@@ -1,4 +1,4 @@
-"""The Django field each contract field implies (ADR-031)."""
+"""The Django field each contract field implies."""
 import datetime
 import uuid
 from decimal import Decimal

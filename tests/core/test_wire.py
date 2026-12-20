@@ -131,7 +131,7 @@ DIRECCION = MessageSpec(name='Direccion', fields=[
      ['valor: a Direccion with calle null, and it never is']),
 ])
 def test_a_message_is_judged_field_by_field(value, expected):
-    # ADR-030: as a record is, every declared field there, extra keys allowed.
+    # As a record is, every declared field there, extra keys allowed.
     assert problems(DIRECCION, value) == expected
 
 

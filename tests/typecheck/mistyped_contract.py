@@ -1,4 +1,4 @@
-"""Records and values built wrong, which mypy has to refuse (ADR-052).
+"""Records and values built wrong, which mypy has to refuse.
 
 Each line that must fail ends with a comment naming the error code;
 ``tests/test_typing.py`` checks mypy reports exactly those lines.

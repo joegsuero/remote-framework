@@ -7,47 +7,29 @@ Python 3.10–3.14, Django 4.2–6.1. Version `0.5.0`, beta, the first release m
 for PyPI — the number was deliberately moved *down* from `1.0.0`, and
 `CHANGELOG.md` says why. How it gets published: `docs/guide/releasing.md`.
 
-## Read these first
+## Where things are
 
-| File | What it is |
+| Path | What it is |
 |:--|:--|
-| `.context/state/STATE.md` | Where the project stands: last task, next steps, open defects, technical debt |
-| `TODO.md` | The roadmap, in order. Phases 0 to 3 are done, and gRPC from phase 4 |
-| `docs/PLAN_FRAMEWORK_MICROSERVICIOS.md` | **The plan being executed.** Ordered, commit-sized tasks from here to a framework-free core serving Django, FastAPI and Flask over HTTP and gRPC. Every decision in its §6 is approved; each ADR a task announces, and any decision the plan did not foresee, still needs the maintainer's approval before code is written |
-| `docs/ANALISIS_PRODUCTO.md` | The product analysis this work follows. §7 specifies Phase 3, §8 is the roadmap, §11 is what the project deliberately declines |
-| `.context/INDEX.md` | Map of the wiki: one `logic/*.md` per flow, explaining **why** each decision is what it is |
-| `docs/GLOSARIO.md` | Every term in the code explained (HMAC, SPIFFE, nonce, deadline, cardinality…) |
-| `docs/CAMBIOS.md` | What changed commit by commit, and what it means |
+| `remote_framework/` | The package. Each module's docstring says what it is for and why |
+| `docs/guide/*.md` | The user documentation, in English |
+| `tests/conformance/` | The exam every server, store and fake passes |
+| `CHANGELOG.md` | What each version changed |
 
-**The user documentation** is `docs/guide/*.md`, in English (it is the
-published package's); `python docs/build.py` writes `docs/site/` from it, and
-`tests/test_docs.py` fails when the site is stale, an example stops running or
-a link leads nowhere. Change behaviour, change the guide in the same commit.
+**The user documentation** is `docs/guide/*.md`; `python docs/build.py`
+writes `docs/site/` from it, and `tests/test_docs.py` fails when the site is
+stale, an example stops running or a link leads nowhere. Change behaviour,
+change the guide in the same commit.
 
-**Phase 3, the contract, is done**: a `@service` decorator with
-`Resource`/`Field` as the single source from which the server, the client,
-test fakes and the schema are generated. It is the piece that unblocks gRPC
-and protobuf, both of which are blocked by design rather than by effort. The
-contract is declared and validated in memory (`remote_framework/contract.py`,
-decisions in `.context/decisions/ADR-004-contrato.md`) and exported as OpenAPI
-3.1 by `remote export --openapi` (`remote_framework/openapi.py`, whose REST
-binding is `.context/decisions/ADR-005-openapi.md`), which `from_openapi` reads
-back into the same contract (`.context/decisions/ADR-006-importar-openapi.md`),
-`remote contract diff` fails CI on a breaking change within a version
-(`remote_framework/contract_diff.py`, `.context/decisions/ADR-007-cambios-incompatibles.md`),
-and `serve()` generates the DRF server, with output validation
-(`remote_framework/server.py`, `.context/decisions/ADR-008-servidor.md`).
-Since the framework plan's stages 0-2 (ADR-009 to ADR-015): the contract says
-what a write requires and how big a page is; the server is a framework-free
-`ResourceHandler` over a `Store` (`handler.py`), served by DRF, ASGI
-(`asgi.py`) or WSGI (`wsgi.py`); `testing.fake()` serves it from memory; and
-`client.client()` is the typed client, without Django.
-`tests/conformance/` is the exam every server, store and fake passes; its
-battery is the public `remote_framework.conformance` kit (ADR-036), which the
-rows there inherit, so a new test goes in the kit, not in the row file.
+The contract is the source: a `@service` class with `Resource`/`Field`
+declarations, from which the servers (DRF, ASGI, WSGI, FastAPI, Flask, gRPC),
+the typed client, the test fakes, OpenAPI and protobuf are generated. The
+server is a framework-free `ResourceHandler` over a `Store` (`handler.py`);
+`testing.fake()` serves it from memory; `client.client()` is the typed client.
+`tests/conformance/` runs the public `remote_framework.conformance` kit
+against every row, so a new test goes in the kit, not in the row file.
 
-The wiki and `docs/` are in Spanish; the code, its comments and the commit
-messages are in English.
+The code, its comments and the commit messages are in English.
 
 ## Commands
 
@@ -55,7 +37,7 @@ messages are in English.
 python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
 pip install -e ".[dev]"
 
-pytest -q                  # about 2800 tests, about 25 seconds
+pytest -q                  # the whole suite
 ruff check .               # must be clean
 mypy                       # must be clean; configured in pyproject.toml
 remote doctor --settings myproject.settings   # audits a configuration
@@ -76,8 +58,7 @@ python -m build --wheel
   absence, `remote doctor` asks the question instead.
 - **Secrets never reach a log, a `repr`, an exception or a report.** See
   `remote_framework/secret.py` and the `TestNothingLeaks` classes.
-- **Every function is annotated, and `mypy` must pass** (ADR-034, the
-  maintainer's decision of 2026-12-16). Every module starts with
+- **Every function is annotated, and `mypy` must pass.** Every module starts with
   `from __future__ import annotations`, so that no annotation costs anything
   at import or fails on a forward reference;
   `config.py`, `fastapi.py` and `conformance/_catalog.py` are the exceptions,
@@ -111,15 +92,7 @@ python -m build --wheel
    from the `package` job in `.github/workflows/ci.yml`. That job has caught a
    circular import and a missing subpackage that the local suite could not
    see.
-4. Update, in the same commit: `CHANGELOG.md` (the facts), `TODO.md`,
-   `.context/state/STATE.md` (bump `ultima_sincronizacion` -- a test fails if
-   the library changed and it did not), the relevant
-   `.context/logic/<flow>.md`, and `docs/CAMBIOS.md` (what it means).
-   `tests/test_wiki.py` enforces what can be enforced: every module named by a
-   flow document, every flow document in the index and carrying frontmatter,
-   every new module with a docstring, and the state file no older than the
-   code. Documentation that cannot be checked eventually lies, which is why
-   there is no hand-maintained file map.
+4. Update `CHANGELOG.md` and the guide in the same commit.
 
 **Never run `git checkout -- <file>` to undo work in progress.** It silently
 destroyed uncommitted work once in this repository. Copy the file aside
@@ -127,7 +100,7 @@ instead, and restore from the copy.
 
 ## Known defects and traps
 
-- `auth_method='session'` was removed (task 0.2). Asking for it raises
+- `auth_method='session'` was removed. Asking for it raises
   `RetiredAuthMethod`, and `remote doctor` keeps reporting it under the old
   code, `auth.session-unusable`. Do not bring it back: a browser session is
   not a service identity.
@@ -146,15 +119,15 @@ instead, and restore from the copy.
 - The deadline, the request context, the trace and the address pin all live in
   `contextvar`s, which a `ThreadPoolExecutor`, Celery or RQ do not inherit.
   `concurrency.fan_out()` copies them into threads; `capture()`/`restore()`
-  carry them across a task queue (ADR-021).
+  carry them across a task queue.
 - gRPC is the generated client's and `RemoteModel(contract=...)`'s
-  (`GrpcBackend`, `grpc_server`, ADR-025, ADR-031): a hand-written
+  (`GrpcBackend`, `grpc_server`): a hand-written
   `RemoteModel` is HTTP only, and refuses a gRPC section with the reason. Over gRPC, a SPIFFE requirement on
   the peer and `TLS_VERIFY=False` are refused, and certificate rotation is
   not watched. The protobuf lock is committed next to each contract.
 
 ## Reporting back
 
-The maintainer writes in Spanish; reply in Spanish. Say what was verified and
-what was not. If tests fail, show the output. If something is still broken,
-say so plainly rather than describing the part that worked.
+Say what was verified and what was not. If tests fail, show the output. If
+something is still broken, say so plainly rather than describing the part that
+worked.

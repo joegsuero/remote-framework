@@ -6,7 +6,7 @@ import pytest
 pytest.importorskip('fastapi')
 pytest.importorskip('httpx')
 
-# Run by the FastAPI job of CI, against each FastAPI it tests (ADR-035).
+# Run by the FastAPI job of CI, against each FastAPI it tests.
 pytestmark = pytest.mark.fastapi
 
 from fastapi import Depends, FastAPI, Header, HTTPException  # noqa: E402
@@ -138,7 +138,7 @@ class TestTheClientDependency:
 
 
 class TestSigned:
-    """The framework's own signature as a FastAPI dependency (H-07)."""
+    """The framework's own signature as a FastAPI dependency."""
 
     def signed_app(self, nonce_store=None):
         from remote_framework.fastapi import signed
@@ -183,7 +183,7 @@ class TestSigned:
             'GET', '/api/v1/piezas/', b'')
         answer = client.get('/api/v1/piezas/', headers=headers)
         assert answer.status_code == 503 and 'Redis' in answer.json()['detail']
-        assert answer.headers['x-remote-dependency'] == 'failed'   # P-19
+        assert answer.headers['x-remote-dependency'] == 'failed'
 
     def test_a_signed_request_passes_and_an_unsigned_one_is_a_401(self):
         from remote_framework.signing import RequestSigner
@@ -217,7 +217,7 @@ class TestSigned:
 
 
 class TestInstallErrorHandlers:
-    """Another service's error escaping a route of the app (H-18)."""
+    """Another service's error escaping a route of the app."""
 
     @pytest.mark.parametrize('raised, status', [
         (lambda e: e.RemoteValidationError('no', 400, {'cantidad': ['solo 2']}), 400),
@@ -244,7 +244,7 @@ class TestInstallErrorHandlers:
 
 
 class TestTheBodyHasALimit:
-    """ADR-048, in the router and in signed(): before the body is read whole."""
+    """In the router and in signed(): before the body is read whole."""
 
     def test_a_chunked_body_over_the_limit_is_413_and_nothing_is_created(self, settings):
         settings.REMOTE_MODEL_MAX_BODY_SIZE = 40

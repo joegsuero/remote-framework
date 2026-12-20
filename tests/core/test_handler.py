@@ -286,7 +286,7 @@ class TestActions:
 
 
 class TestValueConstraints:
-    """ADR-027: the handler refuses what the contract rules out, on the way in and out."""
+    """The handler refuses what the contract rules out, on the way in and out."""
 
     class Existencia(Resource, operations=['get', 'create', 'update']):
         sku: str = Field(pk=True, read_only=False, pattern=r'^[A-Z]{3}-[0-9]+$')
@@ -357,7 +357,7 @@ class TestValueConstraints:
 
 
 class TestInitialValues:
-    """ADR-027: a read-only field starts where the contract says, on every create."""
+    """A read-only field starts where the contract says, on every create."""
 
     class Existencia(Resource, operations=['get', 'create', 'update']):
         sku: str = Field(pk=True, read_only=False)
@@ -414,7 +414,7 @@ class Cotizacion(Message):
 
 
 class TestMessages:
-    """ADR-030: a message is parsed field by field, stored whole and checked on the way out."""
+    """A message is parsed field by field, stored whole and checked on the way out."""
 
     class Pedido(Resource, operations=['get', 'create', 'update']):
         id: int = Field(pk=True)
@@ -564,7 +564,7 @@ class TestMessages:
 
 
 class TestHooks:
-    """What happens on create, update and delete, between the contract and the store (ADR-026)."""
+    """What happens on create, update and delete, between the contract and the store."""
 
     def test_a_create_hook_fills_what_the_server_decides(self, store):
         def precio_de_lista(values):
@@ -660,7 +660,7 @@ class TestHooks:
 
 
 class TestAnUndoAfterTheDeadline:
-    """The code that undoes a failed write gets a budget of its own (P-26).
+    """The code that undoes a failed write gets a budget of its own.
 
     The write usually fails because time ran out; under the spent deadline
     the undo was refused before it was sent, and the reservation leaked.
@@ -716,7 +716,7 @@ class TestAnUndoAfterTheDeadline:
 
 
 class TestAnotherServicesFailure:
-    """Errors from the generated client, escaping a hook or an action (H-18)."""
+    """Errors from the generated client, escaping a hook or an action."""
 
     @pytest.mark.parametrize('error, status', [
         (lambda e: e.RemoteUnavailable('down', 503), 503),

@@ -26,7 +26,7 @@ what they accept. Each operation is described in ``/docs`` with what
 ``remote export --openapi`` writes for it, with the schemas inlined.
 
 Authentication is not optional, as with the doors: pass ``dependencies`` that
-authenticate, or ``anonymous=True``. ADR-023 has the reasoning.
+authenticate, or ``anonymous=True``.
 """
 
 # No `from __future__ import annotations` here: FastAPI reads the endpoint and
@@ -72,7 +72,7 @@ def contract_router(service: Any, stores: Mapping[str, Any],
     ``dependencies`` are FastAPI dependencies run before every route -- where
     authentication goes. Without them, ``anonymous=True`` has to say that the
     router serves anyone. ``actions`` maps a resource name to its action
-    implementations (ADR-018).
+    implementations.
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not dependencies and not anonymous:
@@ -110,7 +110,7 @@ def contract_router(service: Any, stores: Mapping[str, Any],
 
 
 def _ready_endpoint(app: ContractApp) -> Callable[[], Awaitable[Response]]:
-    """``GET <prefix>/_ready``: the stores' checks, each plain one in a thread (ADR-048)."""
+    """``GET <prefix>/_ready``: the stores' checks, each plain one in a thread."""
     async def ready() -> Response:
         answer = await app.aready(run_sync=run_in_threadpool)
         return Response(content=answer.body, status_code=answer.status,
@@ -122,7 +122,7 @@ async def limited_body(request: Request) -> bytes | None:
     """The request's body, or None when it is over ``REMOTE_MODEL_MAX_BODY_SIZE``.
 
     Read from the stream, so a chunked body is refused once it passes the
-    limit rather than after it has all arrived (ADR-048). What was read is
+    limit rather than after it has all arrived. What was read is
     kept where Starlette keeps the body, so ``await request.body()`` after
     this -- in a route of the app's own -- gets the same bytes.
     """
@@ -175,7 +175,7 @@ def _endpoint(app: ContractApp, template: str) -> Callable[[Request], Awaitable[
             # the key id here, and so may any dependency of the project's own.
             identity=getattr(request.state, 'remote_caller', None))
         if app.asynchronous:
-            # Awaited here, each plain call in Starlette's own threads (ADR-045).
+            # Awaited here, each plain call in Starlette's own threads.
             answer = await app.ahandle(contract_request, run_sync=run_in_threadpool)
         else:
             answer = await run_in_threadpool(app.handle, contract_request)
@@ -225,7 +225,7 @@ def signed(keys: Any = None, max_age: float | None = None,
     ``REMOTE_MODEL_SIGNING_KEYS``; the caller -- the key id it signed with --
     is left in ``request.state.remote_caller``. A missing or bad signature is
     a 401. The ASGI and WSGI doors had this and FastAPI did not, so every
-    FastAPI service wrote its own, reading the body by hand (HALLAZGOS H-07).
+    FastAPI service wrote its own, reading the body by hand.
     """
     from fastapi import HTTPException, Request
 
@@ -267,7 +267,7 @@ def bearer(*, issuer: str, audience: Any, jwks_url: str | None = None,
            secret: Any = None, algorithms: Any = None, leeway: float | None = None,
            subject: str = 'sub', **key_set_options: Any,
            ) -> Callable[[Request], Awaitable[str]]:
-    """A dependency that requires a bearer token from ``issuer`` (ADR-051).
+    """A dependency that requires a bearer token from ``issuer``.
 
     ``app.include_router(router, dependencies=[Depends(bearer(issuer=...,
     audience=..., jwks_url=...))])``, or on any route. The caller -- a
@@ -316,7 +316,7 @@ def install_error_handlers(app: _App) -> _App:
     its errors by field, its 404 a 404, its 409 a 409; down, out of time or
     cut by the breaker, a 503 or 504; anything else -- it refused this
     service's credentials -- a 502. What every route of the shop's front
-    wrote by hand (HALLAZGOS H-18). The contract's own routes need none of
+    wrote by hand. The contract's own routes need none of
     this: a hook or an action's dependency errors are answered by the handler.
     """
     from fastapi.responses import JSONResponse
@@ -351,7 +351,7 @@ def remote_client(service: Any, backend: Any = None) -> Callable[[], Any]:
     def dependency() -> Any:
         client = _CLIENTS.get(spec)
         if client is None:
-            # HTTP or gRPC, as REMOTE_SERVICES says (ADR-025).
+            # HTTP or gRPC, as REMOTE_SERVICES says.
             from .client import backend_for
             from .client import client as make_client
             chosen = backend if backend is not None else backend_for(

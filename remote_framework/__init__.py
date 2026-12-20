@@ -154,7 +154,7 @@ def __getattr__(name: str) -> Any:
         from .config import configure
         return configure
     if name in ('RemoteModel',):
-        # The model that needs no framework (ADR-032); the Django one is
+        # The model that needs no framework; the Django one is
         # remote_framework.django.RemoteModel.
         from .remote_model import RemoteModel
         return RemoteModel
@@ -171,7 +171,7 @@ def __getattr__(name: str) -> Any:
         from . import contract
         return getattr(contract, name)
     if name == 'client':
-        # The submodule, which calls like the function (P-17): once it is
+        # The submodule, which calls like the function: once it is
         # loaded Python makes it this attribute anyway.
         import importlib
         return importlib.import_module('.client', __name__)

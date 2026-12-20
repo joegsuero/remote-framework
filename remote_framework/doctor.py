@@ -1,6 +1,6 @@
 """Audit the configuration and say what is unsafe, before a request proves it.
 
-Everything Phase 2 added -- profiles, address pinning, mTLS, SPIFFE, service
+The security layer -- profiles, address pinning, mTLS, SPIFFE, service
 tokens, HMAC signing -- is configured through about thirty settings, and the
 dangerous ones do not fail loudly. Without ``REMOTE_MODEL_SIGNING_KEY`` nothing
 is signed. Without ``REMOTE_MODEL_TOKEN_AUDIENCE`` the confused-deputy check
@@ -214,7 +214,7 @@ class Audit:
 
     @property
     def calls_out(self) -> bool:
-        """Whether the outbound checks apply to *these* settings (P-07).
+        """Whether the outbound checks apply to *these* settings.
 
         Not when the destinations are all in ``REMOTE_SERVICES``: each is
         audited on its own section, and the globals alone describe no call.
@@ -344,7 +344,7 @@ class Audit:
 
 @check
 def nothing_was_read(audit: Audit) -> Iterator[Finding]:
-    """Audit the defaults, and every finding below is about a service nobody runs (P-07)."""
+    """Audit the defaults, and every finding below is about a service nobody runs."""
     if audit.django is not None or audit.sources():
         return
     yield Finding(
@@ -1154,7 +1154,7 @@ def idempotency_fingerprint_is_keyed(audit: Audit) -> Iterator[Finding]:
             'What ties each Idempotency-Key to its body is a plain SHA-256 of the '
             'body, which anyone who reads the store can test guesses against. A '
             'request that carries a write-only field, such as a password, is '
-            'therefore not remembered at all, and its repeat runs again (ADR-039).',
+            'therefore not remembered at all, and its repeat runs again.',
             'Set REMOTE_MODEL_IDEMPOTENCY_SECRET, the same on every worker, e.g. '
             'EnvSecret("IDEMPOTENCY_SECRET"): python -c "import secrets; '
             'print(secrets.token_urlsafe(32))"')

@@ -54,7 +54,7 @@ def _request(effect: Any, defaults: Mapping[str, str]) -> tuple[str, str, dict[s
     """``(path, query, headers, body)`` of one request, as the wire carries it."""
     url = urlsplit(effect.url)
     params = effect.kwargs.get('params') or {}
-    # Repeated, not joined: a member with a comma in it is one member (H-17).
+    # Repeated, not joined: a member with a comma in it is one member.
     query = urlencode([(name, str(item)) for name, value in params.items()
                        for item in (value if isinstance(value, (list, tuple)) else [value])]
                       ) if params else url.query

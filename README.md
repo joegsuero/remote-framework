@@ -155,7 +155,8 @@ pip install -e ".[dev]"
 pytest -q && ruff check .
 ```
 
-See [CONTRIBUTING.md](https://github.com/joegsuero/remote-framework/blob/master/CONTRIBUTING.md)
+See [CONTRIBUTING.md](https://github.com/joegsuero/remote-framework/blob/master/CONTRIBUTING.md),
+[CODE_OF_CONDUCT.md](https://github.com/joegsuero/remote-framework/blob/master/CODE_OF_CONDUCT.md)
 and, for vulnerabilities, [SECURITY.md](https://github.com/joegsuero/remote-framework/blob/master/SECURITY.md).
 
 ## License

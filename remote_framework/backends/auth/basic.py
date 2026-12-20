@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 class BasicAuth(BaseAuth):
     """
-    Autenticación HTTP Basic Auth
+    HTTP Basic authentication.
     """
 
     #: Resolved on each request, so a rotated password needs no restart.

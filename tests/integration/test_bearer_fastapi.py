@@ -1,11 +1,11 @@
-"""``remote_framework.fastapi.bearer``: a user's token on a FastAPI route (ADR-051)."""
+"""``remote_framework.fastapi.bearer``: a user's token on a FastAPI route."""
 import pytest
 
 from tests.bearer_keys import AUDIENCE, ISSUER, RSA_KEY, URL, Provider, jwk, token
 
 pytest.importorskip('fastapi')
 
-# Run by the FastAPI job of CI (ADR-035).
+# Run by the FastAPI job of CI.
 pytestmark = pytest.mark.fastapi
 
 

@@ -4,8 +4,7 @@ A contract says what a service offers. This module says how that travels over
 HTTP, and writes it in the form other tools read: code generators, gateways,
 API catalogues, a reviewer looking at a diff. It is also the specification a
 server generated from the contract will have to meet, so each rule here is one
-the server, the client and the fakes share. The reasons behind them are in
-``.context/decisions/ADR-005-openapi.md``.
+the server, the client and the fakes share.
 
 - Paths are ``/v1/productos/`` and ``/v1/productos/{id}/``: the major version,
   then the resource name lower-cased with an ``s``, as ``RemoteModel`` already
@@ -21,7 +20,7 @@ the server, the client and the fakes share. The reasons behind them are in
   nullable field is ``[type, "null"]``.
 - A Message is a component schema of its own name, marked
   ``x-remote-message``, which the fields that hold it refer to with ``$ref``
-  (ADR-030).
+.
 
 The same contract always produces the same document, byte for byte, so the
 exported file can be committed and its diff read.
@@ -61,7 +60,7 @@ OPENAPI_VERSION = '3.1.0'
 
 #: Which set of the rules above a document follows. Importing a document
 #: needs to know, the day a rule changes, which one it was written under.
-#: Binding 2 (ADR-011) says what a write requires: ``X.Create``, ``X.Write``
+#: Binding 2 says what a write requires: ``X.Create``, ``X.Write``
 #: and ``X.Patch`` instead of one ``X.Write`` that required nothing.
 BINDING_VERSION = 2
 
@@ -202,7 +201,7 @@ def _value_schema(field: FieldSpec, nullable: bool | None = None) -> dict[str, A
         'deprecated': True, 'x-remote-deprecated': field.deprecated}
     if field.write_only:
         # Taken on writes, never in an answer: OpenAPI's own word for it
-        # (ADR-039), on every schema the field appears in.
+        #, on every schema the field appears in.
         marks['writeOnly'] = True
     if field.message is not None:
         # A reference has no `type` to add "null" to: a nullable one is
@@ -226,7 +225,7 @@ def _value_schema(field: FieldSpec, nullable: bool | None = None) -> dict[str, A
 
 
 def _item_counts(field: FieldSpec) -> dict[str, int]:
-    """``minItems``/``maxItems`` for a list's ``min_items``/``max_items`` (P-22)."""
+    """``minItems``/``maxItems`` for a list's ``min_items``/``max_items``."""
     counts = {'minItems': field.min_items, 'maxItems': field.max_items}
     return {keyword: value for keyword, value in counts.items() if value is not None}
 
@@ -266,7 +265,7 @@ def _item_schema(field: FieldSpec, constraints: bool = True) -> dict[str, Any]:
         schema['enum'] = list(field.choices)
     if field.ref is not None:
         # OpenAPI has no notion of "the key of that other schema"; the
-        # extension keeps it, and the fourth of them (ADR-005 §9).
+        # extension keeps it, and the fourth of them.
         schema['x-remote-ref'] = field.ref
     return schema
 
@@ -459,7 +458,7 @@ def _resource_paths(service: ServiceSpec, resource: ResourceSpec) -> dict[str, A
                     'schema': _value_schema(resource.pk, nullable=False)}
     for act in resource.actions:
         if act.on_collection:
-            # No key in the path: a verb of the collection (ADR-043).
+            # No key in the path: a verb of the collection.
             paths[f'{collection_path(service, resource)}{act.name}/'] = {
                 'post': _action_operation(resource, act)}
             continue
@@ -767,7 +766,7 @@ class _Reader:
         return {name: schema for name, schema in schemas.items()
                 if '.' not in name and name not in self._message_schemas}
 
-    # --- messages (ADR-030) ---
+    # --- messages -------------
 
     def _message(self, name: str, where: str) -> MessageSpec | None:
         """The :class:`MessageSpec` of the schema ``name``, or ``None`` after a problem."""
@@ -936,7 +935,7 @@ class _Reader:
                     name=action_name, params=params, returns=returns,
                     idempotent=operation.get('x-remote-idempotent') is True,
                     callers=operation.get('x-remote-callers'),
-                    # The path says it: a key in it, or none (ADR-043).
+                    # The path says it: a key in it, or none.
                     on='record' if '{' in path else 'collection'))
             except ContractError as error:
                 self.problems += [f'{where}: {p}' for p in error.problems]

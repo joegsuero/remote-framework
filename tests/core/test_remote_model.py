@@ -109,7 +109,7 @@ class TestDeclaring:
         {'nombre': type('CharField', (), {'contribute_to_class': lambda *a: None})()},
     ], ids=['a Meta', 'a Django field'])
     def test_a_body_written_for_the_django_model_says_where_it_went(self, body):
-        # Until ADR-032 remote_framework.RemoteModel was the Django model; code
+        # remote_framework.RemoteModel once was the Django model; code
         # written for it must fail at the class, naming the import to change.
         with pytest.raises(TypeError, match='from remote_framework.django import RemoteModel'):
             type('Producto', (RemoteModel,), dict(body))

@@ -109,7 +109,7 @@ class TestNothingLeaks:
 
 
 class TestAMisspeltSettingIsRefused:
-    """`RemoteSettings(**kwargs)` used to drop an unknown name in silence (H-01)."""
+    """`RemoteSettings(**kwargs)` used to drop an unknown name in silence."""
 
     def test_the_closest_real_name_is_suggested(self):
         from remote_framework.config import RemoteSettings
@@ -185,7 +185,7 @@ class TestConfigure:
         assert found == {'REMOTE_MODEL_REQUIRE_HTTPS': False, 'REMOTE_MODEL_DEADLINE': 2.5}
 
 
-# --- SOURCES (ADR-033) -------------------------------------------------------
+# --- SOURCES -----------------------------------------------------------------
 
 REMOTE_TOML = '''
 REMOTE_MODEL_SECURITY_PROFILE = "internal"
@@ -469,7 +469,7 @@ url = "http://orders.staging/api"
 
 
 class TestOneDestinationFromTheEnvironment:
-    """HALLAZGOS_PRODUCCION P-05: REMOTE_SERVICES from the environment
+    """REMOTE_SERVICES from the environment
     replaced the whole dict, so moving one host meant repeating every key of
     every destination in each deployment."""
 
@@ -544,7 +544,7 @@ class TestOneDestinationFromTheEnvironment:
 
 
 class TestLoadSettingsIntoDjango:
-    """HALLAZGOS_PRODUCCION P-04: configure() refuses under Django, so the TOML
+    """Configure() refuses under Django, so the TOML
     had to be read by hand and copied into settings.py."""
 
     def test_the_file_lands_in_the_namespace(self, tmp_path):

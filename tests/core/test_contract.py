@@ -5,7 +5,7 @@ is about the two things this layer owns: that a declaration reads back exactly
 as written, and that one which could not be served, faked or exported fails
 where it is written, saying why and how to fix it. The refusals are most of the file,
 because a contract that accepts something it cannot honour is a promise the
-rest of Phase 3 would have to break.
+rest of the framework would have to break.
 """
 import dataclasses
 import datetime
@@ -322,7 +322,7 @@ class TestTypes:
 
 
 class TestEnumerationsAndLists:
-    """Task 2.7: Literal[...], Enum and list[scalar]."""
+    """Literal[...], Enum and list[scalar]."""
 
     class Color(enum.Enum):
         RED = 'red'
@@ -590,7 +590,7 @@ class TestFieldOptions:
 
 
 class TestWriteSemantics:
-    """ADR-011: what a create has to carry, said by the contract itself."""
+    """What a create has to carry, said by the contract itself."""
 
     def resource(self, **fields):
         annotations = {'id': int, **{name: kind for name, (kind, _) in fields.items()}}
@@ -682,7 +682,7 @@ class TestWriteSemantics:
 
 
 class TestValueConstraints:
-    """ADR-027: what a value may be, beyond its type, said once in the contract."""
+    """What a value may be, beyond its type, said once in the contract."""
 
     def test_bounds_lengths_and_a_pattern_read_back_as_written(self):
         class Existencia(Resource):
@@ -819,7 +819,7 @@ class TestConstrainedParameters:
 
 
 class TestInitialValues:
-    """ADR-027: where a read-only field starts, which the server sets on every create."""
+    """Where a read-only field starts, which the server sets on every create."""
 
     def test_a_read_only_field_states_where_it_starts(self):
         class Existencia(Resource, operations=['get', 'create']):
@@ -865,7 +865,7 @@ class Cotizacion(Message):
 
 
 class TestMessages:
-    """ADR-030: structures without identity, declared once and used by name."""
+    """Structures without identity, declared once and used by name."""
 
     @staticmethod
     def pedidos():
@@ -1090,7 +1090,7 @@ class TestPageSizes:
 
 
 class TestReferences:
-    """Task 2.7: Field(ref=...), the key of another resource of the service."""
+    """Field(ref=...), the key of another resource of the service."""
 
     def test_a_reference_holds_the_key_of_its_target(self):
         @service(name='tienda', version='v1')
@@ -1105,7 +1105,7 @@ class TestReferences:
         assert contract_of(Tienda).resource('Producto').field('categoria').ref == 'Categoria'
 
     def test_a_resource_of_another_service_is_named_with_its_service(self):
-        # ADR-029: nothing here can check it, so nothing is checked but the
+        # Nothing here can check it, so nothing is checked but the
         # spelling; the schema documents it.
         @service(name='pedidos', version='v1')
         class Pedidos:
@@ -1183,7 +1183,7 @@ class TestReferences:
 
 
 class TestActions:
-    """Task 2.8: operations on a record that are not CRUD."""
+    """Operations on a record that are not CRUD."""
 
     def test_an_action_is_declared_as_a_method(self):
         class Pedido(Resource, operations=['get']):
@@ -1207,7 +1207,7 @@ class TestActions:
 
     def test_the_resource_can_be_named_as_a_type_checker_resolves_it(self):
         # Inside its service, the bare name is not one mypy can find; the
-        # service's name in front of it, or Self, is (ADR-052).
+        # service's name in front of it, or Self, is.
         @service(name='ventas', version='v1')
         class Ventas:
             class Pedido(Resource, operations=['get']):
@@ -1331,7 +1331,7 @@ class TestTheShapeOfAResource:
         assert 'it inherits from Resource, ' in only_problem(caught)
 
     def test_an_instance_is_a_whole_record(self):
-        # Task 2.6: records of a resource are instances of the declaration,
+        # Records of a resource are instances of the declaration,
         # typed by its own annotations.
         class Producto(Resource):
             id: int = Field(pk=True)
@@ -1772,7 +1772,7 @@ class TestItIsPurePython:
 
 
 class TestDeprecation:
-    """Task 2.9: fields and versions on their way out."""
+    """Fields and versions on their way out."""
 
     def test_a_field_carries_why_and_what_instead(self):
         class Producto(Resource):

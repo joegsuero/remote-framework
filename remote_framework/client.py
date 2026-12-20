@@ -13,7 +13,7 @@ Nothing is generated as code: the records are instances of the resource the
 contract declares (``Catalogo.Producto``), so an editor and a type checker
 know their fields from the declaration itself. They are also records of a
 :class:`~remote_framework.remote_model.RemoteModel` bound to this client, so
-they save and act on themselves (ADR-032)::
+they save and act on themselves::
 
     producto = catalogo.Producto.get(7)
     producto.precio = Decimal('2.75')
@@ -27,12 +27,12 @@ Three things a hand-written ``RemoteModel`` cannot do:
   request made.
 - **Values come back as their types.** A ``Decimal`` from its string, a
   ``datetime`` with its offset, a ``UUID``.
-- **The service's own configuration**, from ``REMOTE_SERVICES[name]`` (ADR-009):
+- **The service's own configuration**, from ``REMOTE_SERVICES[name]``:
   URL, credential, signing key.
 
 The transport, the policy and the binding are the HTTP backend's. A fake
 (:func:`remote_framework.testing.fake`) hands out a client of its own with
-``Fake.client()``. ADR-015 has the reasoning.
+``Fake.client()``.
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ def _from_wire(spec: FieldSpec, value: Any) -> Any:
 def _one_from_wire(spec: FieldSpec, value: Any) -> Any:
     if spec.message is not None:
         # An instance of the declared Message, as a record is one of its
-        # Resource: `pedido.lineas[0].cantidad` (ADR-030).
+        # Resource: `pedido.lineas[0].cantidad`.
         values = {field.name: _from_wire(field, value.get(field.name))
                   for field in spec.message.fields}
         return _value_class(spec.message)(**values)
@@ -203,7 +203,7 @@ def _out_of_bounds(spec: FieldSpec, value: Any) -> str | None:
 
 
 def _keyed(idempotency_key: str | None) -> dict[str, str]:
-    # Passed only when given: a backend written before ADR-028 still serves
+    # Passed only when given: a backend written before idempotency keys still serves
     # every call that does not ask for a key.
     return {} if idempotency_key is None else {'idempotency_key': idempotency_key}
 
@@ -286,7 +286,7 @@ class ContractQuerySet(RemoteQuerySet):
         ``catalogo.Producto.objects.search('martillo acero')``; terms of
         several calls add up. Refused before the request on a resource with
         no searchable field. The server always accepted ``?search=``; the
-        client had no way to send it (HALLAZGOS H-16).
+        client had no way to send it.
         """
         resource = self.model.resource
         searched = [spec.name for spec in resource.fields if spec.searchable]
@@ -411,7 +411,7 @@ class ResourceClient:
 
         ``idempotency_key`` makes it safe to send again: the request is
         retried after a network failure, and the service answers a repeat
-        with the record it created the first time (ADR-028). Derive it from
+        with the record it created the first time. Derive it from
         what makes the write one write -- ``f'pedido-{pedido.id}'`` -- so that
         a repeat from your own code is recognised too.
         """
@@ -464,9 +464,9 @@ class ResourceClient:
         The parameters are checked against the contract before the request.
         How the action travels is the backend's (``backend.act``): an
         idempotent one is retried after a network failure under one
-        ``Idempotency-Key``, any other is sent once (ADR-018) -- unless the
+        ``Idempotency-Key``, any other is sent once -- unless the
         caller gives its own ``idempotency_key``, after which any action is
-        retried, and a repeat is answered without running again (ADR-028)::
+        retried, and a repeat is answered without running again::
 
             inventario.Existencia.reservar(sku, cantidad=2,
                                            idempotency_key=f'pedido-{pedido.id}')
@@ -516,7 +516,7 @@ class ServiceClient:
         from .remote_model import bound_model
         for resource in spec.resources:
             declaration = declarations.get(resource.name)
-            # Records that save and act on themselves (ADR-032): a model of
+            # Records that save and act on themselves: a model of
             # the declaration bound to this client's backend.
             model = bound_model(spec, resource, declaration, backend)
             adapter = (model.objects._adapter if model is not None else
@@ -620,7 +620,7 @@ __all__ = ['ContractQuerySet', 'ResourceClient', 'ServiceClient', 'backend_for',
 
 
 class _CallableModule(types.ModuleType):
-    """This module, callable as :func:`client` (HALLAZGOS_PRODUCCION P-17).
+    """This module, callable as :func:`client`.
 
     ``from remote_framework import client`` finds this submodule before the
     package can offer the function of the same name: Python binds a loaded

@@ -5,7 +5,7 @@ The core of the library must not require Django. This module exposes a single
 
 1. Django's ``settings`` module, when Django is installed *and* configured.
 2. What :func:`configure` set, from its sources: a TOML file, the
-   environment, Flask's ``app.config``, keyword arguments (ADR-033).
+   environment, Flask's ``app.config``, keyword arguments.
 3. The agnostic defaults declared on :class:`RemoteSettings`.
 4. The ``default`` passed to :meth:`get_value`.
 
@@ -106,12 +106,12 @@ class RemoteSettings:
     REMOTE_MODEL_IDEMPOTENCY_STORE: str | None = None
     #: Seconds a repeat of a write waits for the request still running under
     #: its ``Idempotency-Key``, never past its own deadline, before answering
-    #: 409 with ``Retry-After`` (ADR-037). 0 answers at once.
+    #: 409 with ``Retry-After``. 0 answers at once.
     REMOTE_MODEL_IDEMPOTENCY_WAIT: float = 10.0
     #: Key of the fingerprint that ties an ``Idempotency-Key`` to its body:
     #: an HMAC with it, where without it the fingerprint is a plain SHA-256
     #: of the body, which a dictionary attack against the store reverses for a
-    #: short value (ADR-039). A body that carries a write-only field (a
+    #: short value. A body that carries a write-only field (a
     #: password) is not remembered at all without it. Every worker of the
     #: service shares one; a secret reference is the usual way to give it.
     REMOTE_MODEL_IDEMPOTENCY_SECRET: str | None = None
@@ -121,11 +121,11 @@ class RemoteSettings:
     #: ``compensating()``. Bounded, so an undo against a dead service ends.
     REMOTE_MODEL_COMPENSATION_GRACE: float = 5.0
     #: Dotted path to where the undos a hook records with ``undo_later`` wait
-    #: (P-13, ADR-041). None keeps them in this process, which survives an
+    #:. None keeps them in this process, which survives an
     #: undo that failed but not a process that died; name
     #: ``remote_framework.redis.RedisUndoJournal`` to survive both.
     REMOTE_MODEL_UNDO_JOURNAL: str | None = None
-    #: The largest request body an HTTP door reads, in bytes (ADR-048). A
+    #: The largest request body an HTTP door reads, in bytes. A
     #: bigger one is answered 413 before the rest is read: unbounded, one
     #: request could fill the memory of the process. None reads any size.
     REMOTE_MODEL_MAX_BODY_SIZE: int | None = 1048576
@@ -141,7 +141,7 @@ class RemoteSettings:
     REMOTE_MODEL_REDIS_URL: str | None = None
     #: What every key the Redis stores write starts with, so two environments
     #: or two systems can share one Redis without reading each other's nonces
-    #: and answers (HALLAZGOS_PRODUCCION P-21).
+    #: and answers.
     REMOTE_MODEL_REDIS_PREFIX: str = 'remote_framework'
     #: Base of the exponential backoff between retries, in seconds. The actual
     #: delay is drawn uniformly from [0, base * 2**attempt] -- full jitter.
@@ -163,7 +163,7 @@ class RemoteSettings:
     #: `True` believes anyone who reaches the service: only behind a gateway or
     #: mesh that strips and re-sets it. A list of callers (`['gateway']`)
     #: believes only those, for requests they signed with the identity
-    #: headers inside (P-14, ADR-038).
+    #: headers inside.
     REMOTE_MODEL_TRUST_IDENTITY_HEADERS: bool | list = False
     #: Differently-configured backends one model keeps alive at once. Each owns
     #: a connection pool, so this bounds a real resource.
@@ -174,12 +174,12 @@ class RemoteSettings:
     #: service can shrink this service's budget, never inflate it.
     REMOTE_MODEL_DEADLINE: float | None = None
     #: How many times a server runs an action again when the record changed
-    #: between reading and writing it, before answering 409 (ADR-024). Each
-    #: run waits a random, growing moment first (P-15).
+    #: between reading and writing it, before answering 409. Each
+    #: run waits a random, growing moment first.
     REMOTE_MODEL_ACTION_CONFLICT_RETRIES: int = 20
     #: Seconds a server keeps running again an action that keeps losing races
     #: for one record, before answering 409; never past the request's
-    #: deadline (P-15).
+    #: deadline.
     REMOTE_MODEL_ACTION_CONFLICT_PATIENCE: float = 2.0
     #: Header carrying the remaining budget, in integer milliseconds.
     REMOTE_MODEL_DEADLINE_HEADER: str = 'X-Request-Deadline-Ms'
@@ -199,7 +199,7 @@ class RemoteSettings:
     #: ``url`` and ``profile``. See :func:`service_settings`.
     REMOTE_SERVICES: dict | None = None
     #: How the generated client reaches a service: 'http' or 'grpc'. None
-    #: means "what the URL says": grpc:// and grpcs:// are gRPC (ADR-025).
+    #: means "what the URL says": grpc:// and grpcs:// are gRPC.
     REMOTE_MODEL_TRANSPORT: str | None = None
     #: The protobuf lock of the contract, a path, when it is not the file
     #: committed next to the contract's module.
@@ -210,7 +210,7 @@ class RemoteSettings:
 
         It used to be dropped: ``RemoteSettings(REMOTE_MODEL_SIGNNG_KEY=...)``
         left requests unsigned without a word, while a misspelt key in
-        ``REMOTE_SERVICES`` was already an error (HALLAZGOS H-01).
+        ``REMOTE_SERVICES`` was already an error.
         """
         #: {setting name: label of the source that set it}, filled by
         #: configure(). Lower-case, so it is never taken for a setting.
@@ -301,7 +301,7 @@ def configure(*sources: "Source", from_env: bool = False,
     One key of one destination is changed instead with
     ``REMOTE_SERVICES__<NAME>__<KEY>`` (``REMOTE_SERVICES__CATALOGO__URL``),
     which keeps the rest of that destination and the other destinations
-    (HALLAZGOS_PRODUCCION P-05).
+.
 
     Every source is read, and every name and ``REMOTE_SERVICES`` section
     checked, before anything is set: a misspelt name in the environment
@@ -395,7 +395,7 @@ def read_sources(chain: t.Iterable[t.Any], base_services: t.Any = None,
 
 
 #: What a variable that changes one key of one destination starts with:
-#: ``REMOTE_SERVICES__CATALOGO__URL`` (P-05).
+#: ``REMOTE_SERVICES__CATALOGO__URL``.
 SERVICE_OVERRIDE_PREFIX = 'REMOTE_SERVICES__'
 
 
@@ -534,7 +534,7 @@ def _declared_type(name: str) -> t.Any:
     return kind
 
 
-# --- WHERE SETTINGS COME FROM (ADR-033) ---------------------------------------
+# --- WHERE SETTINGS COME FROM -------------------------------------------------
 
 class Source:
     """A place settings are read from: a file, the environment, a mapping.

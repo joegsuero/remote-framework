@@ -1,7 +1,6 @@
 """What a record looks like on the wire, and how to check one.
 
-The binding (``.context/decisions/ADR-005-openapi.md``) gives each contract
-type one JSON form: a ``Decimal`` is a string of digits, a ``datetime`` is RFC
+The binding gives each contract type one JSON form: a ``Decimal`` is a string of digits, a ``datetime`` is RFC
 3339 with its offset, a nullable field may be ``null`` and no other may. The
 generated server checks every record against it before sending it, so a
 record that breaks the contract is caught by the side that produced it, and
@@ -29,8 +28,8 @@ def record_problems(resource: ResourceSpec, record: object) -> list[str]:
     """Why ``record`` breaks ``resource``'s contract; empty when it does not.
 
     Fields the contract does not declare are not checked: the answer is open
-    to fields added later (ADR-005, rule 5). A write-only field is the one
-    declared field an answer leaves out (ADR-039).
+    to fields added later. A write-only field is the one
+    declared field an answer leaves out.
     """
     if not isinstance(record, dict):
         return ['the record is not a JSON object']
@@ -38,7 +37,7 @@ def record_problems(resource: ResourceSpec, record: object) -> list[str]:
     problems: list[str] = []
     for field in resource.fields:
         if field.write_only:
-            # Taken on writes and never answered (ADR-039): one in an answer is
+            # Taken on writes and never answered: one in an answer is
             # a secret on its way out, not a value to check.
             if field.name in record:
                 problems.append(f'{field.name}: write-only, and no answer carries it')
@@ -93,7 +92,7 @@ def _one(field: FieldSpec, value: Any) -> str | None:
 
 
 def _message_problem(message: MessageSpec, value: Any) -> str | None:
-    """Why a value breaks a message, field by field, or ``None`` (ADR-030).
+    """Why a value breaks a message, field by field, or ``None``.
 
     As a record: every field it declares is there, and keys it does not
     declare are allowed, so adding a field to a message stays compatible.

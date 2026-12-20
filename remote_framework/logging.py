@@ -130,7 +130,7 @@ class RedactingFilter(logging.Filter):
         return True
 
 
-# --- WHICH REQUEST A LINE BELONGS TO (ADR-049) ------------------------------------
+# --- WHICH REQUEST A LINE BELONGS TO ----------------------------------------------
 
 #: The attributes :class:`ContextFilter` sets on every record, and the JSON
 #: key :class:`JsonFormatter` writes each under.

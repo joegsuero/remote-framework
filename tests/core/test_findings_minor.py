@@ -1,8 +1,9 @@
-"""Smaller production findings (HALLAZGOS_PRODUCCION P-16, P-17).
+"""Smaller production findings.
 
-P-16: an app that let another service's error escape a route answered
+An app that let another service's error escape a route answered
 FastAPI's 422 as a 400 nested twice, ``{"detail": {"detail": [...]}}``.
-P-17: ``from remote_framework import client`` gave the module, not the
+
+``from remote_framework import client`` gave the module, not the
 function, so ``client(Service)`` failed.
 """
 from __future__ import annotations

@@ -238,7 +238,7 @@ class TestSchemas:
 
 
 class TestWriteSemantics:
-    """ADR-011, as the document writes it and reads it back."""
+    """As the document writes it and reads it back."""
 
     @staticmethod
     def pedidos():
@@ -380,7 +380,7 @@ def test_a_reference_is_written_and_read_back():
 
 
 class TestValueConstraints:
-    """ADR-027: bounds, lengths, patterns and initial values in the document."""
+    """Bounds, lengths, patterns and initial values in the document."""
 
     @staticmethod
     def tienda():
@@ -487,7 +487,7 @@ class Cotizacion(Message):
 
 
 class TestMessages:
-    """ADR-030: a component of its own, referred to by every field that holds it."""
+    """A component of its own, referred to by every field that holds it."""
 
     @staticmethod
     def pedidos():
@@ -928,7 +928,7 @@ class TestEachRuleIsChecked:
 
     def test_a_query_parameter_without_a_name_is_reported(self):
         # It used to reach str.startswith as None: an AttributeError, with
-        # no word of which document or which parameter (ADR-034).
+        # no word of which document or which parameter.
         def add(document):
             listing(document).append({'in': 'query', 'schema': {'type': 'string'}})
 
