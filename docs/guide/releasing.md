@@ -9,7 +9,7 @@ still the maintainer's to decide. This page is for whoever ships the library.
 |:--|:--|
 | Name | `remote-framework` on PyPI; `import remote_framework` |
 | Version | `0.5.0`, beta (`Development Status :: 4 - Beta`). `0.4.0` was never published; its changes ship in `0.5.0` |
-| Test suite | About 3900 tests, meant to be green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job). CI has not run since 2026-12-16, because of the account's billing |
+| Test suite | About 4,070 tests, meant to be green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job). CI and the release workflow run only once the account's Actions billing allows jobs to start |
 | Lint | `ruff check .` clean, in CI |
 | Package | The wheel installs into a clean virtualenv and passes the `package` CI job: extras, imports without Django, a contract served and called, a Django model declared from a contract |
 | Real use | A four-service shop (Django, FastAPI, Flask; HTTP and gRPC) built on it: [microservices-demo](https://github.com/joegsuero/microservices-demo). Its findings are fixed |
