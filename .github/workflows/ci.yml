@@ -273,20 +273,34 @@ jobs:
         run: |
           python - <<'PY'
           import json, time, urllib.error, urllib.request
-          for service in ("catalog", "orders"):
-              for _ in range(30):
-                  # Jaeger answers 404 for a service until its first spans arrive.
-                  try:
-                      with urllib.request.urlopen(
-                              f"http://localhost:16686/api/traces?service={service}&limit=5") as r:
-                          if json.load(r)["data"]:
-                              break
-                  except urllib.error.HTTPError as error:
-                      if error.code != 404:
-                          raise
-                  time.sleep(2)
-              else:
-                  raise SystemExit(f"no trace from {service} in Jaeger")
+
+          def get(path):
+              try:
+                  with urllib.request.urlopen(f"http://localhost:16686{path}") as r:
+                      return r.status, r.read().decode()
+              except urllib.error.HTTPError as error:
+                  return error.code, error.read().decode()
+
+          def services():
+              # A service is listed once Jaeger has stored its first spans. Ask the
+              # OTLP-based v3 API and the UI's internal one, whichever answers.
+              found = set()
+              status, body = get("/api/v3/services")
+              if status == 200:
+                  found.update(json.loads(body).get("services") or [])
+              status, body = get("/api/services")
+              if status == 200:
+                  found.update(json.loads(body).get("data") or [])
+              return found
+
+          for _ in range(30):
+              if {"catalog", "orders"} <= services():
+                  break
+              time.sleep(2)
+          else:
+              for path in ("/api/v3/services", "/api/services", "/api/traces?service=catalog&limit=1"):
+                  print(path, *get(path))
+              raise SystemExit(f"Jaeger lists {sorted(services())}, not both catalog and orders")
           print("Jaeger has traces from both services")
           PY
       - name: Logs, if anything failed
