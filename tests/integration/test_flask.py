@@ -470,6 +470,8 @@ class TestTheBodyHasALimit:
         assert answer.status_code == 413
 
     def test_ready_is_served_without_the_before_request_checks(self):
-        answer = app_with(before_request=[api_key]).test_client().get('/api/_ready')
+        # Keep the app alive: Flask 2.2's JSON provider holds it by a weak reference.
+        app = app_with(before_request=[api_key])
+        answer = app.test_client().get('/api/_ready')
 
         assert (answer.status_code, answer.get_json()['status']) == (200, 'ready')

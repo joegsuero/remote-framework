@@ -272,13 +272,18 @@ jobs:
       - name: Both services' traces reached Jaeger
         run: |
           python - <<'PY'
-          import json, time, urllib.request
+          import json, time, urllib.error, urllib.request
           for service in ("catalog", "orders"):
               for _ in range(30):
-                  with urllib.request.urlopen(
-                          f"http://localhost:16686/api/traces?service={service}&limit=5") as r:
-                      if json.load(r)["data"]:
-                          break
+                  # Jaeger answers 404 for a service until its first spans arrive.
+                  try:
+                      with urllib.request.urlopen(
+                              f"http://localhost:16686/api/traces?service={service}&limit=5") as r:
+                          if json.load(r)["data"]:
+                              break
+                  except urllib.error.HTTPError as error:
+                      if error.code != 404:
+                          raise
                   time.sleep(2)
               else:
                   raise SystemExit(f"no trace from {service} in Jaeger")
