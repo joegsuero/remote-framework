@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="419d1aefa2e54f1ef02117ef460a017d8ddfae47e251b71bb8fc03f53ef8b192">
+<meta name="docs-source-digest" content="ab5bcd325cb26d9d0636fb2ee6d8195922d5c03927a249ea1dbd72e267e42383">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -364,15 +364,19 @@ pre,.scroll{overflow-x:auto}
 .card{background:var(--bg);border:1px solid var(--line);border-radius:14px;padding:18px 18px 20px;box-shadow:0 18px 40px -24px rgba(0,0,0,.35)}
 .card pre{margin:0;font-size:12.5px;line-height:1.55;overflow-x:auto}
 .card .k{color:var(--orink)}.card .c{color:var(--soft)}
-.rail{height:100%;position:relative}
-.rail::before{content:"";position:absolute;inset:12% auto 12% 50%;border-left:2px solid var(--or)}
 .outs{list-style:none;margin:0;padding:0;display:grid;gap:8px}
 .outs li{position:relative;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:9px 12px;font-size:14px;line-height:1.35}
-.outs li::before{content:"";position:absolute;left:-15px;top:50%;width:14px;border-top:2px solid var(--or)}
+/* The tree: each item draws its own tick and its piece of the bar, so the bar
+   runs exactly from the first tick to the last whatever the items' heights. */
+.outs li::before,.outs li::after{content:"";position:absolute;left:-15px}
+.outs li::before{top:calc(50% - 1px);width:15px;border-top:2px solid var(--or)}
+.outs li::after{top:-5px;bottom:-5px;border-left:2px solid var(--or)}
+.outs li:first-child::after{top:calc(50% - 1px)}
+.outs li:last-child::after{bottom:calc(50% - 1px)}
 .outs b{display:block;font-weight:500;font-size:15px}
 .outs span{color:var(--soft)}
 @media (max-width:900px){.hero{grid-template-columns:minmax(0,1fr)}}
-@media (max-width:560px){.mech{grid-template-columns:minmax(0,1fr)}.rail{display:none}.outs{margin-top:14px;padding-left:16px;border-left:2px solid var(--or)}.outs li::before{left:-17px}}
+@media (max-width:560px){.mech{grid-template-columns:minmax(0,1fr)}.rail{display:none}.outs{margin-top:14px;padding-left:16px}.outs li::before,.outs li::after{left:-16px}.outs li::before{width:16px}}
 </style>
 <section class="hero">
   <div>
