@@ -83,10 +83,19 @@ A `Resource` declares:
 | `operations=[...]` | `["list", "get"]` | Any of `list`, `get`, `create`, `update`, `delete`. Everything else is a 405 |
 | `page_size=` | `100` | Records per `list` page |
 | `max_page_size=` | `1000` | The most a client may ask for in one page |
+| `path=` | the name, lower-cased, with an `s` | Its segment of the URL |
 
-A resource is served at `/<version>/<name lower-cased>s/`, so `Order` is at
-`/v1/orders/` and one record at `/v1/orders/{id}/`. The path is derived,
-not English: `Category` is at `/v1/categorys/`.
+A resource is served at `/<version>/<path>/`, so `Order` is at `/v1/orders/`
+and one record at `/v1/orders/{id}/`. The default path is a rule and not
+English, so `Category` would be at `/v1/categorys/`. Give it its own:
+
+```python
+class Category(Resource, path="categories"):
+    ...
+```
+
+Choose it before the contract has clients: moving it later is a breaking
+change, and `remote contract diff` says so.
 
 ## Fields
 

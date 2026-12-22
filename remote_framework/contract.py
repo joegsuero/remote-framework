@@ -474,6 +474,21 @@ def _unwritten_default_problems(fields: Iterable[FieldSpec],
             for field in fields if field.has_default]
 
 
+_PATH = re.compile(r'[a-z0-9]+([-_][a-z0-9]+)*')
+
+
+def default_path(resource_name: str) -> str:
+    """The segment of the URL of a resource that does not declare its own."""
+    return f'{resource_name}'.lower() + 's'
+
+
+def _path_problems(path: Any) -> list[str]:
+    if isinstance(path, str) and _PATH.fullmatch(path):
+        return []
+    return [f"path={path!r}: one segment of a URL, in lower-case letters, digits, - and _, "
+            f"such as 'categories'. The version and the slashes are added to it"]
+
+
 def _page_problems(page_size: Any, max_page_size: Any,
                    operations: Container[str]) -> list[str]:
     problems: list[str] = []
@@ -1397,8 +1412,13 @@ class ResourceSpec:
     #: The business errors of ``create``, ``update`` and ``delete``: given as a
     #: mapping, kept as ``(operation, errors)`` pairs, ``None`` when none has any.
     errors: Any = None
+    #: Its segment of the URL, after the version. Given as ``None``, the name
+    #: lower-cased with an ``s``: a rule, not English.
+    path: str = None  # type: ignore[assignment]  # __post_init__ fills it in
 
     def __post_init__(self) -> None:
+        if self.path is None:
+            object.__setattr__(self, 'path', default_path(self.name))
         actions = tuple(self.actions) if _is_collection(self.actions) else None
         if actions is None or not all(isinstance(a, ActionSpec) for a in actions):
             raise ContractError(f'resource {self.name!r}',
@@ -1407,6 +1427,8 @@ class ResourceSpec:
         fields = tuple(self.fields) if _is_collection(self.fields) else None
         operations, problems = _operations(self.operations)
         problems = _resource_name_problems(self.name) + problems
+        if self.path != default_path(self.name):    # else the name's problem
+            problems += _path_problems(self.path)
         problems += _page_problems(self.page_size, self.max_page_size, operations)
         callers, caller_problems = _callers(self.callers, operations)
         problems += caller_problems
@@ -1655,6 +1677,12 @@ def _service_resource_problems(resources: object, service_name: str | None = Non
     problems = _reference_problems(resources, service_name)
     problems += _message_name_problems(resources)
     problems += _error_name_problems(resources)
+    served: dict[str, str] = {}
+    for resource in resources:
+        first = served.setdefault(resource.path, resource.name)
+        if first.lower() != resource.name.lower():
+            problems.append(f"{first} and {resource.name} are both served at "
+                            f"{resource.path}/: give one of them a path= of its own")
     seen: dict[str, str] = {}
     for resource in resources:
         key = resource.name.lower()
@@ -1880,10 +1908,10 @@ class Resource:
                           max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
                           callers: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
                           errors: Mapping[str, Sequence[type[DomainError]]] | None = None,
-                          ) -> None:
+                          path: str | None = None) -> None:
         super().__init_subclass__()
         cls.__remote_contract__ = _resource_from_class(
-            cls, operations, page_size, max_page_size, callers, errors)
+            cls, operations, page_size, max_page_size, callers, errors, path)
 
     # An instance of a resource is a record of it: what the generated client
     # (remote_framework.client) answers, typed by the very annotations the
@@ -2414,7 +2442,8 @@ def _stray_attribute_problem(attr: str, value: object) -> str | None:
 def _resource_from_class(cls: type[Resource], operations: Sequence[str],
                          page_size: int = DEFAULT_PAGE_SIZE,
                          max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
-                         callers: Any = None, errors: Any = None) -> ResourceSpec:
+                         callers: Any = None, errors: Any = None,
+                         path: str | None = None) -> ResourceSpec:
     problems: list[str] = []
     if cls.__bases__ != (Resource,):
         bases = ', '.join(base.__qualname__ for base in cls.__bases__)
@@ -2479,7 +2508,8 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
         return ResourceSpec(name=cls.__name__, fields=tuple(fields),
                             operations=canonical_operations, page_size=page_size,
                             max_page_size=max_page_size, actions=actions,
-                            callers=callers, errors=errors)
+                            callers=callers, errors=errors,
+                            path=default_path(cls.__name__) if path is None else path)
     except ContractError as error:
         raise ContractError(cls.__qualname__, list(error.problems))
 

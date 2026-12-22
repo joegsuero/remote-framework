@@ -7,8 +7,8 @@ server generated from the contract will have to meet, so each rule here is one
 the server, the client and the fakes share.
 
 - Paths are ``/v1/products/`` and ``/v1/products/{id}/``: the major version,
-  then the resource name lower-cased with an ``s``, as ``RemoteModel`` already
-  derives an endpoint.
+  then the resource's ``path``, which is its name lower-cased with an ``s``
+  unless it declares another (``x-remote-path`` on its schema).
 - ``list`` is a GET on the collection and always answers a page:
   ``{count, next, previous, results}``. ``create`` is a POST there; ``get``,
   ``update`` (PUT and PATCH) and ``delete`` act on the item.
@@ -53,6 +53,7 @@ from .contract import (
     ResourceSpec,
     ServiceSpec,
     _service_identity_problems,
+    default_path,
 )
 from .exceptions import ContractError
 from .querystring import EXCLUDE_PREFIX
@@ -106,20 +107,26 @@ _WRITE_OPERATIONS = ('create', 'update')
 
 def collection_path(service: ServiceSpec, resource: ResourceSpec) -> str:
     """Where a resource's collection is served."""
-    return _collection_path(service.version, resource.name)
+    return _collection_path(service.version, resource.path)
 
 
 def item_path(service: ServiceSpec, resource: ResourceSpec) -> str:
     """Where one record of a resource is served."""
-    return _item_path(service.version, resource.name, resource.pk.name)
+    return _item_path(service.version, resource.path, resource.pk.name)
 
 
-def _collection_path(version: str, resource_name: str) -> str:
-    return f'/{version}/{resource_name.lower()}s/'
+def _collection_path(version: str, path: str) -> str:
+    return f'/{version}/{path}/'
 
 
-def _item_path(version: str, resource_name: str, pk_name: str) -> str:
-    return f'{_collection_path(version, resource_name)}{{{pk_name}}}/'
+def _item_path(version: str, path: str, pk_name: str) -> str:
+    return f'{_collection_path(version, path)}{{{pk_name}}}/'
+
+
+def _declared_path(name: str, schema: Any) -> str:
+    """The segment a document serves the resource ``name`` at."""
+    path = schema.get('x-remote-path') if isinstance(schema, dict) else None
+    return path if isinstance(path, str) else default_path(name)
 
 
 def filter_parameters(resource: ResourceSpec) -> dict[str, tuple[FieldSpec, str, bool]]:
@@ -320,6 +327,9 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
             'required': ['count', 'results'],
         },
     }
+    if resource.path != default_path(resource.name):
+        # The paths say it too, but not which resource each belongs to.
+        schemas[resource.name]['x-remote-path'] = resource.path
     for act in resource.actions:
         if act.params:
             schemas[f'{resource.name}.{act.name}'] = _params_schema(resource, act)
@@ -963,9 +973,10 @@ class _Reader:
         expected: dict[str, tuple[str, dict[str, str]]] = {}
         for name, schema in declared.items():
             pk = schema.get('x-remote-primary-key') if isinstance(schema, dict) else None
-            expected[_collection_path(self.version, name)] = (name, _COLLECTION_METHODS)
+            at = _declared_path(name, schema)
+            expected[_collection_path(self.version, at)] = (name, _COLLECTION_METHODS)
             if isinstance(pk, str):
-                expected[_item_path(self.version, name, pk)] = (name, _ITEM_METHODS)
+                expected[_item_path(self.version, at, pk)] = (name, _ITEM_METHODS)
 
         served: dict[str, dict[str, list[_Served]]] = {}
         self.actions: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
@@ -983,8 +994,8 @@ class _Reader:
                 self.problems.append(
                     f"path {path}: not where binding {self.binding} serves "
                     f"any resource of this document. A resource is served at "
-                    f"/<version>/<name, lower-cased>s/ and at /{{primary key}}/ "
-                    f"under it")
+                    f"/<version>/<name, lower-cased>s/, or at its x-remote-path "
+                    f"instead of the name, and at /{{primary key}}/ under it")
                 continue
             name, methods = expected[path]
             for method, operation in self._mapping(item, f'path {path}').items():
@@ -1006,12 +1017,13 @@ class _Reader:
             if not isinstance(pk, str):
                 continue
             # On the collection: a literal segment where an item has its key.
-            base = _collection_path(self.version, name)
+            at = _declared_path(name, schema)
+            base = _collection_path(self.version, at)
             rest = path[len(base):] if path.startswith(base) else ''
             if rest.endswith('/') and rest.count('/') == 1 and rest != '/' \
                     and '{' not in rest:
                 return name, rest[:-1]
-            base = _item_path(self.version, name, pk)
+            base = _item_path(self.version, at, pk)
             rest = path[len(base):] if path.startswith(base) else ''
             if rest.endswith('/') and rest.count('/') == 1 and rest != '/':
                 return name, rest[:-1]
@@ -1112,6 +1124,7 @@ class _Reader:
                                     operations=list(operations),
                                     page_size=page_size,
                                     max_page_size=max_page_size,
+                                    path=_declared_path(name, schema),
                                     actions=self._read_actions(name, schemas),
                                     callers=self._callers(where, operations),
                                     errors=self._operation_errors(where, operations))

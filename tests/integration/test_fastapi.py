@@ -79,6 +79,20 @@ class TestTheRouter:
         assert client.get(page['next']).json()['results'][0]['nombre'] == 'tuerca'
         assert client.get(f'/edge{prefix}/v1/piezas/2/').json()['nombre'] == 'tuerca'
 
+    def test_a_resource_is_served_at_its_own_path(self):
+        @service(name='tienda', version='v1')
+        class Tienda:
+            class Category(Resource, path='categories'):
+                id: int = Field(pk=True)
+
+        stores = {'Category': MemoryStore(Tienda.Category, [{'id': 1}])}
+        application = FastAPI()
+        application.include_router(contract_router(Tienda, stores, anonymous=True))
+        client = TestClient(application)
+
+        assert client.get('/v1/categories/1/').status_code == 200
+        assert client.get('/v1/categorys/').status_code == 404
+
     def test_it_answers_as_every_other_server(self):
         client = TestClient(app_with(anonymous=True))
 

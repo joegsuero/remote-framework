@@ -297,9 +297,9 @@ store = SQLAlchemyStore(Catalog.Product, products, engine)
 A column is NULL only where the contract allows it, and every field a client
 may filter or order by is indexed (`index=False` to leave that to you). What
 the contract does not say goes in `unique=` and `types=`. The table is named
-as the URL names the collection (`products`), or `name=`. It is checked as
-any table given to a store is, so a type that cannot hold a field fails
-here, not at the first request.
+as the URL names the collection (`products`, or the resource's `path=`), or
+`name=`. It is checked as any table given to a store is, so a type that cannot
+hold a field fails here, not at the first request.
 
 ## Async
 
