@@ -577,7 +577,7 @@ class TestTheListParameters:
     def test_pagination_is_always_there(self, document):
         params = parameters(document, '/v1/categorias/')
 
-        assert list(params) == ['limit', 'offset']
+        assert list(params) == ['limit', 'offset', 'cursor']
         # The contract's page sizes: a page of 100 unless asked, never more
         # than 1000 in one.
         assert params['limit']['schema'] == {'type': 'integer', 'minimum': 0,

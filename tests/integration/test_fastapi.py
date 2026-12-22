@@ -74,7 +74,9 @@ class TestTheRouter:
         client = TestClient(outer)
 
         page = client.get(f'/edge{prefix}/v1/piezas/?limit=1').json()
-        assert page['next'] == f'http://testserver/edge{prefix}/v1/piezas/?limit=1&offset=1'
+        assert page['next'] == (f'http://testserver/edge{prefix}/v1/piezas/?limit=1&cursor='
+                                + page['next_cursor'])
+        assert client.get(page['next']).json()['results'][0]['nombre'] == 'tuerca'
         assert client.get(f'/edge{prefix}/v1/piezas/2/').json()['nombre'] == 'tuerca'
 
     def test_it_answers_as_every_other_server(self):

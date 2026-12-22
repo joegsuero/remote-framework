@@ -527,14 +527,10 @@ class ContractApp:
             parameters.setdefault(name, []).append(value)
         page = yield from handler._list(parse_list(handler.resource,
                                                    list(parameters.items())))
-        return Response(200, {
-            'count': page.count,
-            'next': _link(request, parameters, page.limit, page.offset + page.limit)
-            if page.has_next else None,
-            'previous': _link(request, parameters, page.limit, page.offset - page.limit)
-            if page.has_previous else None,
-            'results': page.records,
-        })
+        kept = {name: values[-1] for name, values in parameters.items()
+                if name not in ('limit', 'offset', 'cursor')}
+        return Response(200, page.body(
+            lambda place: request.url(urlencode({**kept, **place}))))
 
 
 # --- helpers -----------------------------------------------------------------
@@ -662,17 +658,6 @@ def _json_body(request: Request) -> Any:
         return json.loads(request.body.decode('utf-8') or 'null')
     except (UnicodeDecodeError, ValueError) as error:
         return Response(400, {'detail': f'JSON parse error - {error}'})
-
-
-def _link(request: Request, parameters: Mapping[str, list[str]], limit: int,
-          offset: int) -> str:
-    query = {name: values[-1] for name, values in parameters.items()}
-    query['limit'] = str(limit)
-    if offset > 0:
-        query['offset'] = str(offset)
-    else:
-        query.pop('offset', None)
-    return request.url(urlencode(query))
 
 
 __all__ = ['ContractApp', 'Headers', 'Request', 'Response', 'signed']

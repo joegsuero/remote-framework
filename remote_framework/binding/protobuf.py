@@ -10,8 +10,9 @@ What each resource becomes::
     message Product { ... }                   the record
     message ProductInput { ... }              what a write may carry, all present-able
     message ListProductoRequest { <one field per declared filter>, limit, offset,
-                                  ordering, search }
-    message ProductoPage { int64 count; repeated Product results; }
+                                  ordering, cursor, search }
+    message ProductoPage { optional int64 count; repeated Product results;
+                           optional string next_cursor; }
     message GetProductoRequest { pk }          and Delete-
     message CreateProductoRequest { ProductInput values; repeated string fields; }
     message UpdateProductoRequest { pk; ProductInput values; repeated string fields;
@@ -176,12 +177,14 @@ def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
                 else:
                     filters.append((name, kind(field.type), True, False))
             filters += [('limit', int, True, False), ('offset', int, False, False),
-                        ('ordering', str, False, True)]
+                        ('ordering', str, False, True), ('cursor', str, True, False)]
             if any(f.searchable for f in r.fields):
                 filters.append(('search', str, True, False))
             add(f'List{r.name}Request', filters)
-            add(f'{r.name}Page', [('count', int, False, False),
-                                  ('results', r.name, False, True)])
+            # No count in a page asked for by its cursor.
+            add(f'{r.name}Page', [('count', int, True, False),
+                                  ('results', r.name, False, True),
+                                  ('next_cursor', str, True, False)])
         if 'get' in r.operations:
             add(f'Get{r.name}Request', [pk])
         if 'delete' in r.operations:

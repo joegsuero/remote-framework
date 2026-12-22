@@ -147,8 +147,8 @@ DEFAULT_OPERATIONS = ('list', 'get')
 DEFAULT_PAGE_SIZE = 100
 DEFAULT_MAX_PAGE_SIZE = 1000
 
-#: Field names a contract cannot use, and why. The first six share the query
-#: string with the filters (see ``HttpBackend._build_query_params``) or name a
+#: Field names a contract cannot use, and why. The first seven share the query
+#: string with the filters (see ``rest.list_params``) or name a
 #: parameter DRF reads from it, so a field under one of them could never be
 #: filtered on unambiguously. The last two are already taken by the query API.
 RESERVED_FIELD_NAMES = {
@@ -156,6 +156,8 @@ RESERVED_FIELD_NAMES = {
              'filters',
     'offset': 'pagination travels under it, in the same query string as the '
               'filters',
+    'cursor': 'where a page starts travels under it, in the same query string as '
+              'the filters',
     'ordering': 'the requested ordering travels under it',
     'search': "DRF's SearchFilter reads the search term from it",
     'format': 'DRF reads it to choose the response format',

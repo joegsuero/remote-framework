@@ -246,6 +246,14 @@ field to Python value.
 
 Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
 
+Every answer to `list` is a page: `count`, `next`, `next_cursor`, `previous`
+and `results`. `next_cursor` says after which record the next page starts, and
+goes back as `?cursor=`, with the same filters and ordering; that page's `count`
+is `null`. `?offset=` still jumps to any place, but counts records, so one
+deleted before that place moves the rest. A list ordered by a `float` has no
+cursor, because not every database finds the value equal to the one it
+answered, and is read by offset.
+
 A store of your own implements `list(query, limit, offset)` returning
 `(records, count)`, `get(pk)`, `create(values)`, `update(pk, values,
 expected=None)` and `delete(pk)`, and optionally `check(values, pk=None)` to
@@ -253,7 +261,11 @@ report uniqueness problems before a write. `update` with `expected` must write
 **only if the record still holds those values**, in one step, and raise
 `Conflict` otherwise: that is what keeps two concurrent actions from losing a
 write. Read `MemoryStore` and `SQLAlchemyStore` in `remote_framework/` before
-writing one, and run `tests/conformance/` against it.
+writing one, and run [the conformance suite](testing.md) against it.
+
+It is asked for its pages by offset until it says `pages_by_cursor = True`.
+Then, when `query.after` is not `None`, `list` answers the records past those
+values, one for each name in `query.ordering`, and `None` for the count.
 
 Lists and messages live in a JSON column (`sa.JSON`, `models.JSONField`).
 

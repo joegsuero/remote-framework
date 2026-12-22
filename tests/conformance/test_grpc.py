@@ -202,6 +202,58 @@ def test_grpc_refuses_what_http_refuses(pair):
         assert 'less than its minimum of 0' in caught.value.error_dict['stock'][0]
 
 
+def test_grpc_pages_by_cursor_as_http_does(pair):
+    # The record the first page ended before is gone when the second is asked
+    # for: by offset, the third record would be skipped.
+    for c in pair:
+        reading = c.Product.objects.order_by('id').iterator()
+        first = [next(reading).sku, next(reading).sku]
+        c.Product.delete(1)
+        assert first + skus(reading) == ['A-1', 'A-2', 'B-1', 'B-2', 'C-1']
+        assert c.Product.objects.count() == 4
+        assert len(c.Product.objects.order_by('-stock')) == 4
+
+
+def test_grpc_awaits_a_page_at_a_time(pair):
+    import asyncio
+    _, grpc_ = pair
+
+    async def scenario():
+        reading = grpc_.Product.objects.order_by('id').aiterator(chunk_size=1)
+        first = (await anext(reading)).sku
+        await grpc_.Product.adelete(1)
+        return [first] + [p.sku async for p in reading]
+
+    assert asyncio.run(scenario()) == ['A-1', 'A-2', 'B-1', 'B-2', 'C-1']
+
+
+def test_a_grpc_service_that_pages_by_offset_is_read_whole():
+    class ByOffset(MemoryStore):
+        pages_by_cursor = False
+
+    remote, server = over_grpc(ByOffset(PRODUCT, rows()))
+    try:
+        assert len(remote.Product.objects.all()) == 5
+        assert remote.Product.objects.count() == 5
+        # A total of nothing is 0, and not the "no count" of a page past a cursor.
+        assert remote.Product.objects.filter(sku='none').count() == 0
+    finally:
+        remote.backend.close()
+        server.stop(0)
+
+
+def test_a_total_of_nothing_that_protobuf_left_out_is_still_nothing(pair):
+    # A server in another language may leave a 0 unset; past a cursor, unset
+    # is "not counted".
+    from remote_framework.binding.rest import Paging
+    backend = pair[1].Product._backend
+    empty = backend.protobuf.message('ProductPage')()
+    paging = Paging(limit=0)
+    backend._page_answer(PRODUCT, paging, empty)
+
+    assert (paging.total, paging.done) == (0, True)
+
+
 def test_grpc_runs_an_action_as_http_does(pair):
     answers = []
     for c in pair:

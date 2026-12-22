@@ -47,7 +47,7 @@ import asyncio
 import json
 import os
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import SplitResult, urlsplit
 
@@ -59,6 +59,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "installed. Install the grpc extra: pip install 'remote-framework[grpc]'"
     ) from error
 
+from ..binding import rest
 from ..binding.protobuf import binding
 from ..exceptions import ConfigurationError, RemoteAPIError
 from ..openapi import filter_parameters
@@ -72,7 +73,7 @@ from ..pipeline import (
 )
 from ..querystring import MatchesNothing, encode_filters
 from .grpc_url import http_equivalent, is_grpc_url
-from .http import HttpBackend
+from .http import AsyncPages, HttpBackend
 
 if TYPE_CHECKING:
     from ..contract import ActionSpec, FieldSpec, ResourceSpec, ServiceSpec
@@ -349,7 +350,7 @@ def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
                         dict(error.initial_metadata() or ()), url)
 
 
-class GrpcBackend(HttpBackend):
+class GrpcBackend(AsyncPages, HttpBackend):
     """The generated client's backend over gRPC. ``service`` is the contract.
 
     ``base_url`` (or the section's ``url``) is ``grpcs://host:port`` or
@@ -465,63 +466,50 @@ class GrpcBackend(HttpBackend):
             values['ordering'] = list(ordering)
         return values
 
-    def _pages(self, model: type[Any], filters: Mapping[str, Any] | None, limit: int | None,
-               offset: int | None, ordering: Sequence[str] | None,
-               fetch: object) -> tuple[ResourceSpec, dict[str, Any]] | None:
+    def _page_request(self, resource: ResourceSpec, paging: rest.Paging,
+                      base: Mapping[str, Any]) -> Any:
+        asked = {name: value for name, value in paging.ask().items() if value is not None}
+        return self.protobuf.to_message(f'List{resource.name}Request', {**base, **asked})
+
+    def _page_answer(self, resource: ResourceSpec, paging: rest.Paging,
+                     page: Any) -> Sequence[Any]:
+        records = [self.protobuf.record_values(resource, r) for r in page.results]
+        # Unset is no count past a cursor, and the 0 protobuf leaves out before one.
+        total = page.count if page.HasField('count') or paging.cursor is None else None
+        cursor = page.next_cursor if page.HasField('next_cursor') else None
+        # There is no `next` here: a page by offset ends by its count, and one
+        # by cursor by bringing no other.
+        more = cursor is not None or (
+            total is not None and (paging.offset or 0) + len(records) < total)
+        return paging.take(records, total, more, cursor)
+
+    def _each_page(self, model: type[Any], paging: rest.Paging,
+                   filters: Mapping[str, Any] | None,
+                   ordering: Sequence[str] | None) -> Iterator[Sequence[Any]]:
         resource = model.resource
         try:
             base = self._list_request(resource, filters, ordering)
         except MatchesNothing:
-            return None
-        return resource, base
+            paging.total = 0
+            return
+        while not paging.done:
+            message = self._page_request(resource, paging, base)
+            yield self._page_answer(resource, paging,
+                                    self._call(resource, 'list', message, 'GET'))
 
-    def list(self, model: type[Any], filters: Mapping[str, Any] | None = None,
-             limit: int | None = None, offset: int | None = None,
-             ordering: Sequence[str] | None = None) -> dict[str, Any]:
-        prepared = self._pages(model, filters, limit, offset, ordering, None)
-        if prepared is None:
-            return {'results': [], 'count': 0}
-        resource, base = prepared
-        results: list[Any] = []
-        total = None
-        position = offset or 0
-        while True:
-            message = self.protobuf.to_message(f'List{resource.name}Request', dict(
-                base, offset=position,
-                **({} if limit is None else {'limit': limit - len(results)})))
-            page = self._call(resource, 'list', message, 'GET')
-            total, found = page.count, list(page.results)
-            results += [self.protobuf.record_values(resource, r) for r in found]
-            position += len(found)
-            # As HttpBackend.list: pages until `limit` or the total, never an
-            # empty page more.
-            if limit == 0 or not found or position >= total or \
-                    (limit is not None and len(results) >= limit):
-                break
-        return {'results': results, 'count': total}
-
-    async def alist(self, model: type[Any], filters: Mapping[str, Any] | None = None,
-                    limit: int | None = None, offset: int | None = None,
-                    ordering: Sequence[str] | None = None) -> dict[str, Any]:
-        prepared = self._pages(model, filters, limit, offset, ordering, None)
-        if prepared is None:
-            return {'results': [], 'count': 0}
-        resource, base = prepared
-        results: list[Any] = []
-        total = None
-        position = offset or 0
-        while True:
-            message = self.protobuf.to_message(f'List{resource.name}Request', dict(
-                base, offset=position,
-                **({} if limit is None else {'limit': limit - len(results)})))
-            page = await self._acall(resource, 'list', message, 'GET')
-            total, found = page.count, list(page.results)
-            results += [self.protobuf.record_values(resource, r) for r in found]
-            position += len(found)
-            if limit == 0 or not found or position >= total or \
-                    (limit is not None and len(results) >= limit):
-                break
-        return {'results': results, 'count': total}
+    async def _aeach_page(self, model: type[Any], paging: rest.Paging,
+                          filters: Mapping[str, Any] | None,
+                          ordering: Sequence[str] | None) -> AsyncIterator[Sequence[Any]]:
+        resource = model.resource
+        try:
+            base = self._list_request(resource, filters, ordering)
+        except MatchesNothing:
+            paging.total = 0
+            return
+        while not paging.done:
+            message = self._page_request(resource, paging, base)
+            yield self._page_answer(resource, paging,
+                                    await self._acall(resource, 'list', message, 'GET'))
 
     def count(self, model: type[Any], filters: Mapping[str, Any] | None = None) -> int:
         return self.list(model, filters=filters, limit=0)['count']

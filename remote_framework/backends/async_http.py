@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 import ssl
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -42,6 +42,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "is not installed. Install the async extra: "
         "pip install 'remote-framework[async]'") from error
 
+from ..binding import rest
 from ..binding.rest import HEALTH_PATH
 from ..codec import dumps
 from ..codec import to_json as json_serializer
@@ -54,9 +55,8 @@ from ..pipeline import (  # noqa: F401 -- drive_async re-exported
     drive_async,
     idempotency_headers,
 )
-from ..querystring import MatchesNothing
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
-from .http import HttpBackend, _acting, _errors_of, _keyed, logger
+from .http import AsyncPages, HttpBackend, _acting, _errors_of, _keyed, logger
 
 if TYPE_CHECKING:
     from ..contract import ActionSpec, ErrorSpec
@@ -278,7 +278,7 @@ class HttpcoreTransport:
 
 # --- THE BACKEND ---------------------------------------------------------------
 
-class AsyncHttpBackend(HttpBackend):
+class AsyncHttpBackend(AsyncPages, HttpBackend):
     """``HttpBackend``'s configuration and policy, awaited.
 
     Built exactly as the synchronous backend is -- settings, security
@@ -317,32 +317,18 @@ class AsyncHttpBackend(HttpBackend):
         except Exception as error:
             raise RemoteConnectionError(f'Unexpected error during {operation}: {error}')
 
-    async def alist(self, model: type[Any], filters: Mapping[str, Any] | None = None,
-                    limit: int | None = None, offset: int | None = None,
-                    ordering: Sequence[str] | None = None) -> dict[str, Any]:
-        """:meth:`HttpBackend.list`, following pages the same way."""
-        try:
-            repeat = getattr(model, 'resource', None) is not None
-            self._build_query_params(filters, limit, offset, ordering, repeat)
-        except MatchesNothing:
-            return {'results': [], 'count': 0}
+    async def _aeach_page(self, model: type[Any], paging: rest.Paging,
+                          filters: Mapping[str, Any] | None,
+                          ordering: Sequence[str] | None) -> AsyncIterator[Sequence[Any]]:
+        query = self._list_query(model, filters, ordering)
+        if query is None:
+            paging.total = 0
+            return
         url = self._build_url(model)
-        items: list[Any] = []
-        total: int | None = None
-        position = offset
-        while True:
-            wanted = None if limit is None else limit - len(items)
-            params = self._build_query_params(filters, wanted, position, ordering, repeat)
-            data = await self._call(f'LIST {model.__name__}', 'GET', url, params=params)
-            page, total = self._extract_list_data(data)
-            items += page
-            if not self._more_after(data, page, limit, items,
-                                    (position or 0) + len(page), total):
-                break
-            position = (position or 0) + len(page)
-        if limit is not None and limit > 0:
-            items = items[:limit]
-        return {'results': items, 'count': total}
+        while not paging.done:
+            yield self._read_page(paging, await self._call(
+                f'LIST {model.__name__}', 'GET', url,
+                params=rest.list_params(**paging.ask(), **query)))
 
     async def aget(self, model: type[Any], remote_id: Any) -> Any:
         data = await self._call(f'GET {model.__name__} {remote_id}', 'GET',

@@ -306,7 +306,8 @@ class _Door:
         resource, b = handler.resource, self.binding
         if operation == 'list':
             page = handler.list(parse_list(resource, _query(resource, message, b)))
-            answer = b.message(f'{resource.name}Page')(count=page.count)
+            answer = b.message(f'{resource.name}Page')(count=page.count,
+                                                       next_cursor=page.next_cursor)
             answer.results.extend(b.record(resource, record) for record in page.records)
             return answer
         if operation == 'get':
@@ -357,6 +358,8 @@ def _query(resource: ResourceSpec, message: Any,
         params.append(('limit', [str(message.limit)]))
     if message.offset:
         params.append(('offset', [str(message.offset)]))
+    if message.HasField('cursor'):
+        params.append(('cursor', [message.cursor]))
     if message.ordering:
         params.append(('ordering', [','.join(message.ordering)]))
     if 'search' in message.DESCRIPTOR.fields_by_name and message.HasField('search'):

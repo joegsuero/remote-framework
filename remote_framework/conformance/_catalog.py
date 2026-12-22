@@ -63,7 +63,7 @@ class Catalog:
                          orderable=True)
         name: str = Field(max_length=100, filterable=['icontains'], searchable=True)
         price: Decimal = Field(filterable=['lt', 'gte'], orderable=True)
-        stock: int | None = Field(ge=0, filterable=['gt', 'isnull'])
+        stock: int | None = Field(ge=0, filterable=['gt', 'isnull'], orderable=True)
         active: bool = Field(default=True, filterable=True)
         created: datetime.datetime = Field(filterable=['gte'])
         status: t.Literal['open', 'closed'] = Field(default='open', filterable=True)
