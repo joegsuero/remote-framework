@@ -23,6 +23,7 @@ orders.Order.create(channel='web', lines=[], total=3)   # error: call-arg
 orders.Order.objects.filter(note='x')   # error: call-arg
 orders.Order.objects.filter(channel__in='web')   # error: arg-type
 orders.Order.objects.order_by('note')   # error: arg-type
+orders.Order.objects.bulk_create([7])   # error: list-item
 orders.Order.objects.search('x')   # error: attr-defined
 order.delete()   # error: attr-defined
 order.status = 'lost'   # error: assignment

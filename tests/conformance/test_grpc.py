@@ -342,6 +342,16 @@ def declared_over_grpc(request, settings):
     server.stop(0)
 
 
+def test_a_django_model_creates_and_finds_in_bulk_over_grpc(declared_over_grpc):
+    created = Declarado.objects.bulk_create([
+        Declarado(sku=sku, name='Staple', price=Decimal('0.2'),
+                  created=datetime.datetime(2024, 5, 1, tzinfo=UTC)) for sku in ('M-1', 'M-2')])
+
+    assert [(p.id, p.sku) for p in created] == [(6, 'M-1'), (7, 'M-2')]
+    assert {key: p.sku for key, p in Declarado.objects.in_bulk([1, 7, 99]).items()} == {
+        1: 'A-1', 7: 'M-2'}
+
+
 def read_and_act():
     one = Declarado.objects.get(pk=1)
     created = Declarado.objects.create(

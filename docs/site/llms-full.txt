@@ -1589,6 +1589,9 @@ created = catalog.Product.create(name="Drill", price=Decimal("49.00"))
 catalog.Product.update(created.id, price=Decimal("45.00"))
 catalog.Product.delete(created.id)
 
+catalog.Product.objects.bulk_create([{"name": "Nut", "price": Decimal("1")}, ...])
+catalog.Product.objects.in_bulk([7, 9])          # {7: ..., 9: ...}, without those that do not exist
+
 catalog.ping()                                   # the service's health route, through the policy
 ```
 
@@ -1613,6 +1616,12 @@ A filter, an ordering or an
 operation the contract does not declare raises `InvalidFilter` before any
 request; a value it rules out in a write, or a name it does not have, raises
 `RemoteValidationError` with `status_code=None`.
+
+`bulk_create()` checks every record before it sends the first, and then sends
+one request per record, stopping at the first error. With
+`idempotency_key="import-42"` you can call it again with the same records, and
+only what was left is created. `in_bulk()` needs the key to be
+`filterable=["in"]` in the contract.
 
 ### With types, for the editor and mypy
 

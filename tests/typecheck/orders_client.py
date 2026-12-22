@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 import datetime
-from collections.abc import Collection, Sequence
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal
 
 from remote_framework.typed import TypedClient
 from tests.typecheck.typed_contract import Orders
@@ -87,6 +87,22 @@ if TYPE_CHECKING:
         ) -> OrderRecord: ...
 
         def order_by(self, *fields: Literal['total', '-total']) -> Self: ...
+
+        def bulk_create(
+            self,
+            objs: Iterable[Orders.Order | Mapping[str, Any]],
+            batch_size: int | None = ...,
+            *,
+            idempotency_key: str | None = ...,
+        ) -> list[OrderRecord]: ...
+
+        async def abulk_create(
+            self,
+            objs: Iterable[Orders.Order | Mapping[str, Any]],
+            batch_size: int | None = ...,
+            *,
+            idempotency_key: str | None = ...,
+        ) -> list[OrderRecord]: ...
 
     class OrderResource(TypedResource):
         """The operations of Order."""

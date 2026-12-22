@@ -315,6 +315,28 @@ def refuse_unwritable(resource: ResourceSpec, values: Mapping[str, Any]) -> None
                           values)
 
 
+#: Keys in one request of ``in_bulk()``: a hundred UUIDs are under 4 KB of URL.
+KEYS_PER_REQUEST = 100
+
+
+def _written(resource: ResourceSpec, obj: Any) -> dict[str, Any]:
+    """What creating ``obj`` sends: a dict of values, a record, or a model's."""
+    if isinstance(obj, Mapping):
+        return dict(obj)
+    if hasattr(obj, '_get_serializable_data'):      # a Django RemoteModel
+        return obj._get_serializable_data()
+    if hasattr(obj, '_to_send') and not obj._remote_saved:
+        return obj._to_send()
+    if hasattr(obj, 'as_dict'):
+        values = obj.as_dict()
+        # A write-only field reads back as None, which is not its value.
+        return {spec.name: values[spec.name] for spec in resource.fields
+                if spec.name in values and not spec.read_only
+                and not (spec.write_only and values[spec.name] is None)}
+    raise TypeError(f'{resource.name}: {type(obj).__name__} is neither a dict of values nor '
+                    f'a record')
+
+
 class ContractQuerySet(RemoteQuerySet):
     """A queryset that knows what the contract allows, and checks it first."""
 
@@ -352,6 +374,73 @@ class ContractQuerySet(RemoteQuerySet):
         _warn_deprecated(resource, values)
         refuse_unwritable(resource, values)
         return super().create(**values)
+
+    def bulk_create(self, objs: Iterable[Any], batch_size: int | None = None, *,
+                    idempotency_key: str | None = None) -> list[Any]:
+        """The records the service creates from ``objs``, in their order.
+
+        Each is a dict of values, a record of the resource, or a model not yet
+        saved. All are checked against the contract before any is sent, and
+        then sent one by one, since a service creates one record per request:
+        an error stops there, with those before it created. With an
+        ``idempotency_key`` the call can be made again whole, and only creates
+        what was left. ``batch_size`` is Django's, and changes nothing here.
+        """
+        return [self._backend.create(self.model, values, **_keyed(key))
+                for values, key in self._to_create(objs, idempotency_key)]
+
+    async def abulk_create(self, objs: Iterable[Any], batch_size: int | None = None, *,
+                           idempotency_key: str | None = None) -> list[Any]:
+        """:meth:`bulk_create`, awaited."""
+        return [await self._backend.acreate(self.model, values, **_keyed(key))
+                for values, key in self._to_create(objs, idempotency_key)]
+
+    def _to_create(self, objs: Iterable[Any], key: str | None
+                   ) -> list[tuple[dict[str, Any], str | None]]:
+        resource = self.model.resource
+        require(resource, 'create')
+        writes: list[tuple[dict[str, Any], str | None]] = []
+        errors: dict[str, list[str]] = {}
+        for index, obj in enumerate(objs):
+            values = _written(resource, obj)
+            _warn_deprecated(resource, values)
+            try:
+                refuse_unwritable(resource, values)
+            except RemoteValidationError as error:
+                errors.update({f'record {index}: {name}': messages
+                               for name, messages in error.error_dict.items()})
+            writes.append((values, None if key is None else f'{key}-{index}'))
+        _refuse(resource.name, errors)
+        return writes
+
+    def in_bulk(self, id_list: Iterable[Any] | None = None,
+                field_name: str | None = None) -> dict[Any, Any]:
+        """The records with those keys, by key; every one without ``id_list``.
+
+        A key no record has is left out. ``field_name`` looks them up by another
+        field. Either has to be ``filterable=['in']`` in the contract. The keys
+        travel a hundred at a time, so any number of them fits in a URL.
+        """
+        name = field_name or self.model.resource.pk.name
+        return {getattr(record, name): record
+                for queryset in self._by_keys(name, id_list) for record in queryset}
+
+    async def ain_bulk(self, id_list: Iterable[Any] | None = None,
+                       field_name: str | None = None) -> dict[Any, Any]:
+        """:meth:`in_bulk`, awaited."""
+        name = field_name or self.model.resource.pk.name
+        return {getattr(record, name): record
+                for queryset in self._by_keys(name, id_list) async for record in queryset}
+
+    def _by_keys(self, name: str, keys: Iterable[Any] | None) -> list[ContractQuerySet]:
+        if keys is None:
+            return [self._clone()]
+        if self._limit is not None or self._offset:
+            raise TypeError('in_bulk() of a slice: which of the keys were in it would '
+                            'depend on the order. Take the keys, then slice')
+        keys = list(dict.fromkeys(keys))
+        return [self.filter(**{f'{name}__in': keys[start:start + KEYS_PER_REQUEST]})
+                for start in range(0, len(keys), KEYS_PER_REQUEST)]
 
     def get(self, **kwargs: Any) -> Any:
         """One record. By its key alone, ``get(pk=7)``, fetched from its own
