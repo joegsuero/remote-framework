@@ -39,7 +39,14 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from .binding.rest import Query, parse_value
 from .context import current_caller
-from .contract import FieldSpec, ResourceSpec, constraint_problem, contract_of, count_problem
+from .contract import (
+    DomainError,
+    FieldSpec,
+    ResourceSpec,
+    constraint_problem,
+    contract_of,
+    count_problem,
+)
 from .deadlines import compensating, remaining_time
 from .effects import Call, Operation, Resume, Wait, is_async, run_async, run_blocking
 from .exceptions import ConfigurationError
@@ -47,7 +54,7 @@ from .wire import record_problems, value_problem
 
 if TYPE_CHECKING:
     from .binding.rest import Condition
-    from .contract import ActionSpec, MessageSpec, ServiceSpec
+    from .contract import ActionSpec, ErrorSpec, MessageSpec, ServiceSpec
 
     #: A record as a store keeps it: contract field name -> Python value.
     _Record = dict[str, Any]
@@ -76,6 +83,10 @@ class HandlerError(Exception):
     #: the caller's circuit breaker does not count it against this service.
     dependency: bool = False
 
+    def body(self) -> dict[str, Any]:
+        """The JSON every HTTP door answers it with."""
+        return {'detail': str(self)}
+
 
 class NotFound(HandlerError):
     """No record has that key."""
@@ -91,6 +102,24 @@ class InvalidInput(HandlerError):
     def __init__(self, errors: dict[str, list[str]]) -> None:
         super().__init__('; '.join(f'{k}: {" ".join(v)}' for k, v in errors.items()))
         self.errors = errors
+
+    def body(self) -> dict[str, Any]:
+        return self.errors
+
+
+class BusinessError(HandlerError):
+    """A :class:`~remote_framework.DomainError` the operation declares, on its way out.
+
+    What the doors answer: the status, the message, and ``code`` and ``data``,
+    which is what the client builds the same exception from.
+    """
+
+    def __init__(self, status: int, message: str, code: str, data: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.status, self.code, self.data = status, code, data
+
+    def body(self) -> dict[str, Any]:
+        return {'detail': str(self), 'code': self.code, 'data': self.data}
 
 
 class NotAuthenticated(HandlerError):
@@ -115,8 +144,13 @@ class Conflict(HandlerError):
 
     status = 409
 
-    #: Set on a Conflict that is another service's 409, not this record's.
-    downstream: bool
+
+class _LostRace(Conflict):
+    """The store's conditional write found another record than the one that was read.
+
+    Only this makes a read-decide-write run again. A :class:`Conflict` an action
+    or a hook raises is its decision, and running it again would only repeat it.
+    """
 
 
 class KeyInUse(HandlerError):
@@ -683,6 +717,10 @@ def _dependencies() -> Iterator[None]:
     or answered 404 to something the hook did not handle) a 502, since it is
     not the caller's doing.
 
+    A :class:`~remote_framework.DomainError` passes through: whether it is
+    this operation's answer is for its contract to say, once the hooks have
+    undone what they did (:meth:`ResourceHandler._business_errors`).
+
     What the other service said stays in this service's log, under the
     request's correlation id, and never in the answer: chained hop by hop,
     it spelled the whole topology out to the public API. Errors by
@@ -700,6 +738,8 @@ def _dependencies() -> Iterator[None]:
     from .resilience import CircuitOpen
     try:
         yield
+    except DomainError:
+        raise
     except RemoteValidationError as error:
         _log_dependency(error)
         errors = error.error_dict
@@ -710,11 +750,9 @@ def _dependencies() -> Iterator[None]:
                             for k, v in errors.items()}) from error
     except RemoteConflict as error:
         _log_dependency(error)
-        conflict = Conflict('a service this one depends on answered that what it '
-                            'holds changed or conflicts with this request; nothing '
-                            'was written. Retry it.')
-        conflict.downstream = True
-        raise conflict from error
+        raise Conflict('a service this one depends on answered that what it '
+                       'holds changed or conflicts with this request; nothing '
+                       'was written. Retry it.') from error
     except (RemoteTimeout, DeadlineExceeded) as error:
         _log_dependency(error)
         raise DependencyFailed(504, f'a service this one depends on did not answer in '
@@ -735,6 +773,30 @@ def _log_dependency(error: BaseException) -> None:
     logger.warning('a service this one depends on failed the request '
                    '(correlation id %s): %s: %s',
                    current_context().correlation_id or '-', type(error).__name__, error)
+
+
+def business_error(what: str, error: DomainError) -> HandlerError:
+    """The answer to a :class:`~remote_framework.DomainError`: its status, message, code
+    and values, or a :class:`ContractViolation` when its values break its contract.
+
+    ``what`` names, for the log, the operation or the route that raised it.
+    """
+    spec: ErrorSpec = type(error).__remote_contract__
+    data: dict[str, Any] = {}
+    problems: list[str] = []
+    for field in spec.fields:
+        value = data[field.name] = to_wire(field, getattr(error, field.name, None))
+        problem = (value_problem(field, value) if value is not None
+                   else None if field.nullable else 'null, and the contract says it never is')
+        if problem:
+            problems.append(f'{field.name}: {problem}')
+    if problems:
+        logger.error('%s raised %s with values that break its contract, so it was not sent: '
+                     '%s', what, spec.name, '; '.join(problems))
+        return ContractViolation(
+            'The service produced an answer that breaks its own contract, and did '
+            'not send it. The details are in its log.')
+    return BusinessError(spec.status, error.message, spec.code, data)
 
 
 def _updates_conditionally(store: Store) -> bool:
@@ -1013,9 +1075,10 @@ class ResourceHandler:
     def _create_once(self, body: Any, idempotency_key: str | None,
                      caller: str | None) -> Operation[dict[str, Any]]:
         self._authorize('create')
-        return (yield from self._once(idempotency_key, caller, 'create', body,
-                                      lambda: self._create(body),
-                                      secret=_write_only(self.resource.fields)))
+        with self._business_errors('create'):
+            return (yield from self._once(idempotency_key, caller, 'create', body,
+                                          lambda: self._create(body),
+                                          secret=_write_only(self.resource.fields)))
 
     def _create(self, body: Any) -> Operation[dict[str, Any]]:
         values = yield from self._in(body, creating=True, partial=False, pk=None)
@@ -1059,7 +1122,7 @@ class ResourceHandler:
             return self._out(record)
         # With a hook, a read-decide-write like an action's: the hook decides
         # on the record it was shown, and the write holds only if it still is.
-        with _attempt():
+        with self._business_errors('update'), _attempt():
             return self._out((yield from self._cycle(
                 pk, 'update', lambda record, write: _hooked(
                     hook, (dict(record), dict(values)), write))))
@@ -1079,7 +1142,7 @@ class ResourceHandler:
         def remove(_: Any) -> Operation[None]:
             if not (yield from self._stored(Call(self.store.delete, pk))):
                 raise NotFound(self._not_found())
-        with _attempt(), _write_steps():
+        with self._business_errors('delete'), _attempt(), _write_steps():
             yield from _hooked(hook, (dict(record),), remove)
 
     def _act_once(self, pk_text: Any, name: str, body: Any, idempotency_key: str | None,
@@ -1098,14 +1161,48 @@ class ResourceHandler:
         if spec.on_collection:
             # '-' is no key: the scope of a collection action's key cannot
             # meet a record's.
-            return (yield from self._once(
-                idempotency_key, caller, f'-/{name}', body,
-                lambda: self._act_on_collection(spec, name, body),
-                secret=_write_only(spec.params)))
+            with self._business_errors(spec):
+                return (yield from self._once(
+                    idempotency_key, caller, f'-/{name}', body,
+                    lambda: self._act_on_collection(spec, name, body),
+                    secret=_write_only(spec.params)))
         pk = self._pk(pk_text)
-        return (yield from self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
-                                      lambda: self._act(spec, pk, name, body),
-                                      secret=_write_only(spec.params)))
+        with self._business_errors(spec):
+            return (yield from self._once(idempotency_key, caller, f'{pk_text}/{name}', body,
+                                          lambda: self._act(spec, pk, name, body),
+                                          secret=_write_only(spec.params)))
+
+    @contextlib.contextmanager
+    def _business_errors(self, operation: str | ActionSpec) -> Iterator[None]:
+        """Answer a :class:`~remote_framework.DomainError` as the contract declares it.
+
+        One the operation lists goes out with its status, code and values. One
+        it does not list is a mistake of this service when it raised it, and
+        says so in the log; when it came from another service it is answered
+        as any other failure of that service, by its status alone, since the
+        caller was never promised it.
+        """
+        try:
+            yield
+        except DomainError as error:
+            spec: ErrorSpec = type(error).__remote_contract__
+            what = f"{self.resource.name}.{getattr(operation, 'name', operation)}"
+            if spec in self.resource.errors_for(operation):
+                raise business_error(what, error) from error
+            if error.status_code is not None:
+                from .exceptions import exception_for_status
+                with _dependencies():
+                    raise exception_for_status(error.status_code)(
+                        f'{spec.code}: {error.message}',
+                        status_code=error.status_code) from error
+            logger.error(
+                '%s raised %s, which its contract does not declare, so the caller got a 500. '
+                'List it: %s', what, spec.name,
+                f"errors={{{operation!r}: [{spec.name}]}} on the resource"
+                if isinstance(operation, str) else f'@action(errors=[{spec.name}])')
+            raise ContractViolation(
+                'The service refused the request with an error its own contract does not '
+                'declare. The details are in its log.') from error
 
     def _act_on_collection(self, spec: ActionSpec, name: str, body: Any) -> Operation[Any]:
         """An action with no record: the parameters in, a message or nothing out.
@@ -1334,8 +1431,11 @@ class ResourceHandler:
             seen = self._seen(record)
 
             def write(changes: _Record, seen: _Record = seen) -> Operation[_Record]:
-                written = yield from self._stored(
-                    Call(self.store.update, pk, changes, expected=seen))
+                try:
+                    written = yield from self._stored(
+                        Call(self.store.update, pk, changes, expected=seen))
+                except Conflict as conflict:
+                    raise _LostRace(str(conflict)) from conflict
                 if written is None:
                     raise NotFound(self._not_found())
                 return written
@@ -1343,9 +1443,7 @@ class ResourceHandler:
                 # Each run asks again what to write with it.
                 with _write_steps():
                     return (yield from decide(record, write))
-            except Conflict as conflict:
-                if getattr(conflict, 'downstream', False):
-                    raise           # another service's 409, not this record's
+            except _LostRace:
                 # A wait before the next run, random and growing: twenty
                 # requests on one row that all retry at once collide again,
                 # and the same few lose every round.

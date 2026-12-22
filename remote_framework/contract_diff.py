@@ -18,6 +18,10 @@ contract, talking to a server that now serves the new one.
   writable field turned read-only, a default removed or changed.
 - Moving an action between the record and the collection breaks every
   client: it is called at another path.
+- A business error an operation may answer with is read, never written: a
+  new one is compatible, since a client that does not know it still gets an
+  error with its status. Changing its code or status, or the values it
+  carries, breaks the client that catches it.
 - Adding anything, or loosening it, is compatible.
 - A Message is compared field by field wherever it is used, with the same
   rules, under ``Order.lines.quantity``; renaming it is compatible, since
@@ -32,13 +36,14 @@ is what tells the clients of the old version to stop using it.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from .contract import _type_name
 
 if TYPE_CHECKING:
-    from .contract import FieldSpec, MessageSpec, ResourceSpec, ServiceSpec
+    from .contract import ErrorSpec, FieldSpec, MessageSpec, ResourceSpec, ServiceSpec
 
     #: One side of a bound: ``(value, exclusive)``, or ``None`` when it is open.
     _Bounded = tuple[Any, bool]
@@ -165,6 +170,7 @@ def _resource_changes(old: ResourceSpec, new: ResourceSpec) -> list[Change]:
         if op in old.operations:
             changes += _caller_changes(f'{name} {op}', old.callers_for(op),
                                        new.callers_for(op))
+            changes += _error_changes(f'{name} {op}', old.errors_for(op), new.errors_for(op))
 
     writable = any(op in new.operations for op in _WRITES)
     creates = 'create' in new.operations
@@ -311,8 +317,15 @@ def _message_changes(where: str, old: MessageSpec, new: MessageSpec,
         changes.append(Change(COMPATIBLE, where,
                               f'holds {new.name} instead of {old.name}, with the same rules '
                               f'for every field below'))
-    old_fields = {f.name: f for f in old.fields}
-    new_fields = {f.name: f for f in new.fields}
+    return changes + _structure_changes(where, old.fields, new.fields, written)
+
+
+def _structure_changes(where: str, old: Iterable[FieldSpec], new: Iterable[FieldSpec],
+                       written: bool) -> list[Change]:
+    """The fields of a message, or the values of an error, one by one."""
+    changes: list[Change] = []
+    old_fields = {f.name: f for f in old}
+    new_fields = {f.name: f for f in new}
     for name, before in old_fields.items():
         after = new_fields.get(name)
         inner = f'{where}.{name}'
@@ -438,6 +451,27 @@ def _caller_changes(where: str, before: frozenset[str] | None,
     return changes
 
 
+def _error_changes(where: str, before: Iterable[ErrorSpec],
+                   after: Iterable[ErrorSpec]) -> list[Change]:
+    """The business errors it may answer with, told apart by code as a client does."""
+    old_errors = {error.code: error for error in before}
+    new_errors = {error.code: error for error in after}
+    changes = [Change(COMPATIBLE, where, f'can answer {code} now ({error.status})')
+               for code, error in new_errors.items() if code not in old_errors]
+    for code, old in old_errors.items():
+        new = new_errors.get(code)
+        if new is None:
+            changes.append(Change(COMPATIBLE, where, f'no longer answers {code}'))
+            continue
+        if old.status != new.status:
+            changes.append(Change(BREAKING, where,
+                                  f'answers {code} with {new.status} instead of {old.status}: '
+                                  f'a client that acts on the status takes it for something '
+                                  f'else'))
+        changes += _structure_changes(f'{where} {code}', old.fields, new.fields, False)
+    return changes
+
+
 def _action_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Change]:
     old_actions = {a.name: a for a in old.actions}
     new_actions = {a.name: a for a in new.actions}
@@ -469,6 +503,7 @@ def _action_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Cha
                                   f'returns {said} now: a client still reads what it '
                                   f'returned before'))
         changes += _caller_changes(where, old.callers_for(before), new.callers_for(after))
+        changes += _error_changes(where, before.errors, after.errors)
         if before.idempotent and not after.idempotent:
             changes.append(Change(BREAKING, where,
                                   'is no longer idempotent: a client retries it after a '

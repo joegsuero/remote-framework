@@ -24,6 +24,7 @@ from remote_framework.conformance import (  # noqa: E402
     PRODUCT,
     Address,
     Catalog,
+    OutOfStock,
     rows,
 )
 from remote_framework.conformance._catalog import UTC  # noqa: E402
@@ -209,6 +210,41 @@ def test_grpc_runs_an_action_as_http_does(pair):
             c.Product.close(2, reason='again')
         answers.append((after.status, caught.value.error_dict))
     assert answers[0] == answers[1] == ('closed', {'status': ['is already closed']})
+
+
+def test_grpc_answers_a_business_error_as_http_does(pair):
+    # One gRPC code covers several statuses, so the status, the code and the
+    # values travel in the trailing metadata; the caller cannot tell the door.
+    import asyncio
+    _, grpc_ = pair
+    answers = []
+    for c in pair:
+        with pytest.raises(OutOfStock) as caught:
+            c.Product.sell(4, units=5)
+        answers.append((caught.value.message, caught.value.as_dict(), caught.value.code,
+                        caught.value.status_code))
+    assert answers[0] == answers[1] == (
+        'only 3 left', {'available': 3, 'price': Decimal('0.75')}, 'out_of_stock', 409)
+    with pytest.raises(OutOfStock):
+        asyncio.run(grpc_.Product.asell(4, units=5))
+
+
+def test_a_grpc_client_of_another_kind_is_told_not_to_retry_a_business_error():
+    # ABORTED, which a 409 is otherwise, tells a gRPC client to try again.
+    import grpc
+
+    from remote_framework.grpc_server import _business_code
+    assert {status: _business_code(status) for status in (402, 403, 404, 409, 410, 422)} == {
+        402: grpc.StatusCode.FAILED_PRECONDITION, 403: grpc.StatusCode.PERMISSION_DENIED,
+        404: grpc.StatusCode.NOT_FOUND, 409: grpc.StatusCode.FAILED_PRECONDITION,
+        410: grpc.StatusCode.NOT_FOUND, 422: grpc.StatusCode.FAILED_PRECONDITION}
+
+
+@pytest.mark.parametrize('sent', [None, 'not json', '[]', '{"code": "x"}',
+                                  '{"status": 200, "code": "x"}', '{"status": "409"}'])
+def test_metadata_that_is_no_business_error_is_read_as_none(sent):
+    from remote_framework.backends.grpc_backend import _business_answer
+    assert _business_answer(sent, 'why') is None
 
 
 def test_grpc_awaits_what_http_awaits(pair):

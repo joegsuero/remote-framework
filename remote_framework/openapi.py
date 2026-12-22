@@ -37,6 +37,7 @@ import datetime
 import decimal
 import json
 import uuid
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from .codec import default as wire_form
@@ -46,6 +47,7 @@ from .contract import (
     LOOKUPS,
     NO_DEFAULT,
     ActionSpec,
+    ErrorSpec,
     FieldSpec,
     MessageSpec,
     ResourceSpec,
@@ -150,6 +152,8 @@ def to_openapi(service: ServiceSpec) -> dict[str, Any]:
         paths.update(_resource_paths(service, resource))
     for message in service.messages:
         schemas[message.name] = _message_schema(message)
+    for error in service.errors:
+        schemas[error.name] = _error_schema(error)
 
     schemas[ERROR_SCHEMA] = {
         'type': 'object',
@@ -354,6 +358,32 @@ def _message_schema(message: MessageSpec) -> dict[str, Any]:
     return schema
 
 
+def _error_schema(error: ErrorSpec) -> dict[str, Any]:
+    """A business error as a component: the whole body it is answered with.
+
+    ``x-remote-error`` marks it and holds its status, which a schema has no
+    other place for; the code is the one value ``code`` takes.
+    """
+    properties: dict[str, Any] = {}
+    for field in error.fields:
+        schema = _value_schema(field)
+        if field.has_default:
+            schema['default'] = _json_default(field)
+        properties[field.name] = schema
+    data: dict[str, Any] = {'type': 'object', 'properties': properties}
+    if error.fields:
+        # Every field is in every answer; a default is what raising it may omit.
+        data['required'] = [field.name for field in error.fields]
+    return {
+        'type': 'object',
+        'x-remote-error': error.status,
+        'properties': {'detail': {'type': 'string'}, 'code': {'const': error.code},
+                       'data': data},
+        'required': ['detail', 'code', 'data'],
+        'description': error.description or f'The request was refused: {error.code}.',
+    }
+
+
 def _json_default(field: FieldSpec) -> Any:
     if field.default is None:
         return None
@@ -445,10 +475,12 @@ def _resource_paths(service: ServiceSpec, resource: ResourceSpec) -> dict[str, A
     for method, operation in (('get', 'list'), ('post', 'create')):
         if method in collection:
             _restricted(collection[method], resource.callers_for(operation))
+            _refusing(collection[method], resource.errors_for(operation))
     for method, operation in (('get', 'get'), ('put', 'update'), ('patch', 'update'),
                               ('delete', 'delete')):
         if method in item:
             _restricted(item[method], resource.callers_for(operation))
+            _refusing(item[method], resource.errors_for(operation))
 
     paths: dict[str, Any] = {}
     if collection:
@@ -491,6 +523,30 @@ def _restricted(operation: dict[str, Any], callers: frozenset[str] | None) -> No
     operation['responses']['403'] = {'description': 'Not one of x-remote-callers.'}
 
 
+def _refusing(operation: dict[str, Any], errors: Sequence[ErrorSpec]) -> None:
+    """Say which business errors ``operation`` may answer with.
+
+    ``x-remote-errors`` is the contract's own list, read back by
+    ``from_openapi``; each is also under the response of its status, beside
+    whatever else that status already means there.
+    """
+    if not errors:
+        return
+    operation['x-remote-errors'] = [error.name for error in errors]
+    responses = operation['responses']
+    for status in sorted({error.status for error in errors}):
+        mine = [error for error in errors if error.status == status]
+        options = [_ref(error.name) for error in mine]
+        said = 'Refused: ' + ', '.join(error.code for error in mine) + '.'
+        before = responses.get(str(status))
+        if before is not None:
+            said = f"{before['description']} Or refused: {said.split(': ', 1)[1]}"
+            options.insert(0, before['content']['application/json']['schema']
+                           if 'content' in before else _ref(ERROR_SCHEMA))
+        responses[str(status)] = _json_response(
+            said, options[0] if len(options) == 1 else {'anyOf': options})
+
+
 def _action_operation(resource: ResourceSpec, act: ActionSpec) -> dict[str, Any]:
     responses: dict[str, Any]
     if act.message is not None:
@@ -513,6 +569,7 @@ def _action_operation(resource: ResourceSpec, act: ActionSpec) -> dict[str, Any]
                else f'{act.name} a {resource.name}.')
     operation = _operation(resource, act.name, summary, responses, **extra)
     _restricted(operation, resource.callers_for(act))
+    _refusing(operation, resource.errors_for(act))
     return operation
 
 
@@ -702,10 +759,14 @@ class _Reader:
         self._message_schemas = {name: schema for name, schema in schemas.items()
                                  if isinstance(schema, dict)
                                  and schema.get('x-remote-message') is True}
+        self._error_schemas = {name: schema for name, schema in schemas.items()
+                               if isinstance(schema, dict) and 'x-remote-error' in schema}
         self._messages: dict[str, MessageSpec | None] = {}
         self._reading: list[str] = []
         for name in self._message_schemas:
             self._message(name, f'schema {name}')
+        self._errors = {name: self._read_error(name, schema)
+                        for name, schema in self._error_schemas.items()}
         declared = self._declared_resources(schemas)
         served = self._served_paths(declared, paths)
         resources = [self._resource(name, declared[name], served.get(name, {}),
@@ -763,7 +824,8 @@ class _Reader:
     def _declared_resources(self, schemas: dict[str, Any]) -> dict[str, Any]:
         """Resource name -> its schema. Generated schemas carry a dot."""
         return {name: schema for name, schema in schemas.items()
-                if '.' not in name and name not in self._message_schemas}
+                if '.' not in name and name not in self._message_schemas
+                and name not in self._error_schemas}
 
     # --- messages -------------
 
@@ -807,6 +869,58 @@ class _Reader:
             self.problems.append(f"{where}: its required fields are not the ones their "
                                  f"defaults and nullability imply")
         return spec
+
+    # --- business errors ---
+
+    def _read_error(self, name: str, schema: dict[str, Any]) -> ErrorSpec | None:
+        where = f'schema {name}'
+        parts = self._mapping(schema.get('properties', {}), f'{where}.properties')
+        code = self._mapping(parts.get('code', {}), f'{where}.code').get('const')
+        data = self._mapping(parts.get('data', {}), f'{where}.data')
+        properties = self._mapping(data.get('properties', {}), f'{where}.data.properties')
+        defaults = {key: value['default'] for key, value in properties.items()
+                    if isinstance(value, dict) and 'default' in value}
+        fields = [self._field(where, key, value, None, {}, set(), set(), defaults)
+                  for key, value in properties.items()]
+        if None in fields:
+            return None
+        if sorted(data.get('required', [])) != sorted(properties):
+            self.problems.append(f'{where}: every property of its data has to be required, '
+                                 f'since every answer carries them all')
+        try:
+            return ErrorSpec(name=name, code=cast('str', code), status=schema['x-remote-error'],
+                             fields=cast('list[FieldSpec]', fields))
+        except ContractError as error:
+            self.problems += [f'{where}: {problem}' for problem in error.problems]
+            return None
+
+    def _listed_errors(self, where: str, operation: dict[str, Any]) -> list[ErrorSpec]:
+        """The errors ``x-remote-errors`` names, each a schema of this document."""
+        listed = operation.get('x-remote-errors', [])
+        if not isinstance(listed, list):
+            self.problems.append(f'{where}: x-remote-errors is a list of schema names')
+            return []
+        self.problems += [
+            f"{where}: x-remote-errors names {name!r}, which is not a schema marked "
+            f"x-remote-error in this document"
+            for name in listed if not (isinstance(name, str) and name in self._errors)]
+        return [error for name in listed if isinstance(name, str)
+                for error in [self._errors.get(name)] if error is not None]
+
+    def _operation_errors(self, where: str, operations: dict[str, list[_Served]],
+                          ) -> dict[str, list[ErrorSpec]] | None:
+        """Operation -> its errors. PUT and PATCH are one operation and have to agree."""
+        errors: dict[str, list[ErrorSpec]] = {}
+        for operation, served in operations.items():
+            lists = [self._listed_errors(f'{method.upper()} {path}', o)
+                     for method, path, o in served if isinstance(o, dict)]
+            if any(sorted(e.name for e in other) != sorted(e.name for e in lists[0])
+                   for other in lists[1:]):
+                self.problems.append(f'{where}: the methods of {operation} name different '
+                                     f'x-remote-errors')
+            elif lists and lists[0]:
+                errors[operation] = lists[0]
+        return errors or None
 
     def _held_message(self, where: str,
                       schema: dict[str, Any]) -> tuple[MessageSpec, bool, bool] | None:
@@ -934,6 +1048,7 @@ class _Reader:
                     name=action_name, params=params, returns=returns,
                     idempotent=operation.get('x-remote-idempotent') is True,
                     callers=operation.get('x-remote-callers'),
+                    errors=self._listed_errors(where, operation),
                     # The path says it: a key in it, or none.
                     on='record' if '{' in path else 'collection'))
             except ContractError as error:
@@ -992,7 +1107,8 @@ class _Reader:
                                     page_size=page_size,
                                     max_page_size=max_page_size,
                                     actions=self._read_actions(name, schemas),
-                                    callers=self._callers(where, operations))
+                                    callers=self._callers(where, operations),
+                                    errors=self._operation_errors(where, operations))
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None

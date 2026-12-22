@@ -331,6 +331,27 @@ except CircuitOpen as error:
     retry_later(error.retry_after)         # the service is failing; nothing was sent
 ```
 
+### Business errors
+
+What the contract declares an operation may refuse with is raised as the class
+it was declared as, values and all:
+
+```python
+from inventory_contracts import OutOfStock
+
+try:
+    inventory.Stock.reserve("TRN-1", quantity=5)
+except OutOfStock as error:
+    offer(error.available)             # an int, as declared; error.message is for people
+```
+
+The same from every client: synchronous or not, over HTTP or gRPC, a
+`RemoteModel` and a Django one. It is a `RemoteAPIError`, and not a
+`RemoteConflict` even when its status is 409, so put it before a handler for
+either. Every `RemoteAPIError` has `.code`: when the service declares an error
+your copy of the contract does not know yet, you get the error its status
+names, with `error.code == "out_of_stock"`.
+
 Inside a door's hook or action you do not need to catch these: another
 service's error escaping it becomes the right status for your caller. In
 your own FastAPI routes, `install_error_handlers(app)` does the same; in

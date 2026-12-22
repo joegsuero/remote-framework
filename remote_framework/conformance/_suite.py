@@ -28,7 +28,19 @@ import pytest
 
 from ..exceptions import InvalidFilter, RemoteAPIError, RemoteNotFound, RemoteValidationError
 from ..handler import Conflict, InvalidInput, MemoryStore, ResourceHandler, Store
-from ._catalog import ACTIONS, PRODUCT, UTC, Address, Catalog, Tally, destination, rows, tally
+from ._catalog import (
+    ACTIONS,
+    PRODUCT,
+    UTC,
+    Address,
+    Catalog,
+    OutOfStock,
+    Tally,
+    destination,
+    rows,
+    sell,
+    tally,
+)
 from ._wire import (
     HOST,
     AsyncInProcessTransport,
@@ -234,6 +246,16 @@ class Conformance:
 
         assert caught.value.status_code == 400
         assert caught.value.error_dict == {'status': ['is already closed']}
+
+    def test_it_answers_a_business_error_as_its_class(self, remote: Any) -> None:
+        with pytest.raises(OutOfStock) as caught:
+            remote.Product.sell(4, units=5)
+
+        assert (caught.value.available, caught.value.price) == (3, Decimal('0.75'))
+        assert caught.value.message == 'only 3 left'
+        assert (caught.value.code, caught.value.status_code) == ('out_of_stock', 409)
+        # Refused is refused: nothing was sold, and what fits still sells.
+        assert remote.Product.sell(4, units=3).stock == 0
 
     def test_it_refuses_an_action_missing_a_parameter(self, remote: Any) -> None:
         with pytest.raises(RemoteAPIError) as caught:
@@ -639,7 +661,7 @@ class StoreConformance(Conformance):
             'close': _take_one,
             'destination': lambda record: Address(street=record['address']['street'],
                                                 zip=record['address']['zip'] or '00000'),
-            'tally': tally})
+            'sell': sell, 'tally': tally})
 
         assert handler.get('1')['address'] == {'street': 'Vieja 3', 'zip': None}
         assert handler.act('1', 'destination', {}) == {'street': 'Vieja 3', 'zip': '00000'}
@@ -839,7 +861,8 @@ def _take_one(record: dict[str, Any], reason: str = '') -> dict[str, Any]:
 def _handler(store: Store, implementation: Callable[..., Any],
              retries: int | None = None) -> ResourceHandler:
     built = ResourceHandler(PRODUCT, store, actions={'close': implementation,
-                                                       'destination': destination, 'tally': tally})
+                                                       'destination': destination,
+                                                       'sell': sell, 'tally': tally})
     if retries is not None:
         built.conflict_retries = retries
     return built

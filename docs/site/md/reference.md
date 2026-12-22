@@ -136,6 +136,7 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | `RemotePermissionDenied` | 403 |
 | `RemoteNotFound` | 404 |
 | `RemoteConflict` | 409 |
+| A [`DomainError`](contracts.md#business-errors) of the contract | The service refused with a business error the operation declares, whatever its status. `.code`, `.message` and its own fields; `status_code` is `None` on one raised here |
 | `RemoteRateLimited` | 429, with `.retry_after` |
 | `RemoteServerError` | 5xx |
 | `RemoteUnavailable` | 502, 503, 504 |
@@ -146,7 +147,8 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | `DeadlineExceeded` (`remote_framework.deadlines`, re-exported) | The deadline was spent: nothing was sent |
 | `ObjectDoesNotExist`, `MultipleObjectsReturned` | `.get()` found none or several |
 
-`RemoteAPIError` is the base of every "the service answered" error, and
+`RemoteAPIError` is the base of every "the service answered" error, with
+`.status_code`, `.response_data` and `.code` (a business error's, or `None`), and
 `RemoteConnectionError` of every "it may not have". In a door,
 `remote_framework.handler.InvalidInput({"field": ["message"]})` raised from
 an action or hook is a 400 by field. A caller the contract's `callers=` does
@@ -158,7 +160,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 
 | Import | What |
 |:--|:--|
-| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
+| `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |

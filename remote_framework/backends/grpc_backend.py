@@ -99,6 +99,7 @@ STATUS_FOR_CODE = {
 }
 
 ERRORS_METADATA = 'remote-errors'
+ERROR_METADATA = 'remote-error'
 
 
 class GrpcResponse:
@@ -307,6 +308,20 @@ def _never_connected(error: grpc.RpcError) -> bool:
             and 'failed to connect to all addresses' in (error.details() or ''))
 
 
+def _business_answer(text: Any, detail: str) -> tuple[int, bytes] | None:
+    """A declared business error as the HTTP door answers it, or ``None``: its
+    status comes in the metadata, since several share one gRPC code."""
+    try:
+        sent = json.loads(text)
+        status = sent['status']
+        if not isinstance(status, int) or not 400 <= status < 500:
+            return None
+        return status, json.dumps({'detail': detail, 'code': sent['code'],
+                                   'data': sent.get('data')}).encode('utf-8')
+    except (TypeError, ValueError, KeyError):
+        return None
+
+
 def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     code = error.code()
     trailing = dict(error.trailing_metadata() or ())
@@ -323,6 +338,10 @@ def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     if code == grpc.StatusCode.DEADLINE_EXCEEDED:
         raise TransportTimeout(error)
     detail = error.details() or code.name
+    business = _business_answer(trailing.get(ERROR_METADATA), detail)
+    if business is not None:
+        status, content = business
+        return GrpcResponse(status, content, dict(error.initial_metadata() or ()), url)
     body = trailing.get(ERRORS_METADATA)
     if body is None:
         body = json.dumps({'detail': detail})
@@ -391,9 +410,11 @@ class GrpcBackend(HttpBackend):
         headers = idempotency_headers(key, idempotent)
         return rpc, self._url(rpc), {'data': message.SerializeToString(), 'headers': headers}
 
-    def _answer(self, rpc: str, response: Any) -> Any:
+    def _answer(self, rpc: str, response: Any, resource: ResourceSpec,
+                operation: str | tuple[str, str]) -> Any:
         if 400 <= response.status_code:
-            raise self._api_error(response, rpc)
+            raise self._api_error(response, rpc, resource.errors_for(
+                operation if isinstance(operation, str) else resource.action(operation[1])))
         _, _, _, response_name = self.protobuf.methods[rpc]
         from .http import _warn_if_deprecated
         _warn_if_deprecated(response)
@@ -406,7 +427,7 @@ class GrpcBackend(HttpBackend):
             response = self._request_with_retry(verb, url, **kwargs)
         except REMOTE_EXCEPTIONS:
             raise
-        return self._answer(rpc, response)
+        return self._answer(rpc, response, resource, operation)
 
     async def _acall(self, resource: ResourceSpec, operation: str | tuple[str, str],
                      message: Any, verb: str, idempotent: bool = False,
@@ -419,7 +440,7 @@ class GrpcBackend(HttpBackend):
                 return None
             return await self.async_transport.send(effect)
         response = await drive_async(self._policy(verb, url, **kwargs), perform)
-        return self._answer(rpc, response)
+        return self._answer(rpc, response, resource, operation)
 
     # --- the requests ---
 

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="ab5bcd325cb26d9d0636fb2ee6d8195922d5c03927a249ea1dbd72e267e42383">
+<meta name="docs-source-digest" content="8e7350156038ff159c072c98bdfcde37d5ffc1c307af09a6bb53f2fc72785907">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -429,7 +429,7 @@ pre,.scroll{overflow-x:auto}
   <aside class="side" aria-label="Contents">
     <label for="find" class="sr">Filter the contents</label>
     <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
-    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-type-checking">Type checking</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-request-size">Request size</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
+    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-business-errors">Business errors</a></li><li><a href="#contracts-type-checking">Type checking</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-request-size">Request size</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
   </aside>
   <main>
     <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
@@ -1150,6 +1150,66 @@ method on that path is the item&rsquo;s, with the action&rsquo;s name as its key
 <code>POST</code> runs it. Moving an action between the record and the collection is a
 breaking change for <code>contract diff</code>, because a client still calls it where
 it was.</p>
+<h2 id="contracts-business-errors">Business errors</h2>
+<p>A rule of the business that says no &ndash; out of stock, already paid &ndash; is part
+of what a caller has to handle, so it is part of the contract. Declare it once,
+at module level, and list it in each operation that may answer it:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">DomainError</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">OutOfStock</span><span class="p">(</span><span class="n">DomainError</span><span class="p">,</span> <span class="n">status</span><span class="o">=</span><span class="mi">409</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""There are not enough units left."""</span>
+    <span class="n">available</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">AccountBlocked</span><span class="p">(</span><span class="n">DomainError</span><span class="p">,</span> <span class="n">status</span><span class="o">=</span><span class="mi">403</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""This account may not order."""</span>
+
+
+<span class="nd">@service</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"shelf"</span><span class="p">,</span> <span class="n">version</span><span class="o">=</span><span class="s2">"v1"</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Shelf</span><span class="p">:</span>
+    <span class="k">class</span><span class="w"> </span><span class="nc">Item</span><span class="p">(</span><span class="n">Resource</span><span class="p">,</span> <span class="n">operations</span><span class="o">=</span><span class="p">[</span><span class="s2">"get"</span><span class="p">,</span> <span class="s2">"create"</span><span class="p">],</span>
+               <span class="n">errors</span><span class="o">=</span><span class="p">{</span><span class="s2">"create"</span><span class="p">:</span> <span class="p">[</span><span class="n">AccountBlocked</span><span class="p">]}):</span>      <span class="c1"># raised by a hook</span>
+        <span class="nb">id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">pk</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">units</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+
+        <span class="nd">@action</span><span class="p">(</span><span class="n">errors</span><span class="o">=</span><span class="p">[</span><span class="n">OutOfStock</span><span class="p">])</span>                       <span class="c1"># raised by the action</span>
+        <span class="k">def</span><span class="w"> </span><span class="nf">take</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">units</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Shelf.Item"</span><span class="p">:</span> <span class="o">...</span>
+
+
+<span class="k">assert</span> <span class="p">[</span><span class="n">error</span><span class="o">.</span><span class="n">code</span> <span class="k">for</span> <span class="n">error</span> <span class="ow">in</span> <span class="n">contract_of</span><span class="p">(</span><span class="n">Shelf</span><span class="p">)</span><span class="o">.</span><span class="n">errors</span><span class="p">]</span> <span class="o">==</span> <span class="p">[</span><span class="s2">"account_blocked"</span><span class="p">,</span> <span class="s2">"out_of_stock"</span><span class="p">]</span>
+</code></pre></div>
+
+<p>The service raises <code>OutOfStock("only 3 left", available=3)</code>, and the caller
+catches the same class with <code>error.available</code> as an <code>int</code>
+(<a href="#serving-business-errors">Serving</a>, <a href="#calling-business-errors">Calling</a>).</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">In the class header</th>
+<th style="text-align: left;">Default</th>
+<th style="text-align: left;">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>status=</code></td>
+<td style="text-align: left;"><code>409</code></td>
+<td style="text-align: left;">One of 402, 403, 404, 409, 410, 422, 423 or 451. 400, 401, 429 and 5xx stay the framework&rsquo;s, since clients act on them by themselves</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>code=</code></td>
+<td style="text-align: left;">the name in snake case, <code>out_of_stock</code></td>
+<td style="text-align: left;">What travels and what other languages compare. Rename the class later and keep the old <code>code=</code>, or clients stop recognising it</td>
+</tr>
+</tbody>
+</table></div>
+<p>The docstring&rsquo;s first line is the message when none is given. Fields take the
+same options as a <code>Message</code>&rsquo;s. <code>errors=</code> on the resource takes <code>create</code>,
+<code>update</code> and <code>delete</code>, the operations a hook runs in; an action lists its
+own. One code is one error across a service.</p>
+<p>A value a field&rsquo;s own rules refuse needs none of this: it is a 400 by field
+already. Declare an error for what depends on the state of things.</p>
 <h2 id="contracts-type-checking">Type checking</h2>
 <p>mypy and pyright read a contract as it is written: <code>price: Decimal =
 Field(ge=0)</code> is a <code>Decimal</code>, and a record or a message is built by name with
@@ -1749,12 +1809,10 @@ retries the ones that lost the race, as it does across threads.</p>
 <h2 id="serving-actions">Actions</h2>
 <p>An implementation receives the record (a deep copy) and the action&rsquo;s
 parameters, already validated, and returns what to change:</p>
-<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.handler</span><span class="w"> </span><span class="kn">import</span> <span class="n">InvalidInput</span>
-
-<span class="k">def</span><span class="w"> </span><span class="nf">reserve</span><span class="p">(</span><span class="n">record</span><span class="p">,</span> <span class="n">quantity</span><span class="p">):</span>
+<div class="hl"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">reserve</span><span class="p">(</span><span class="n">record</span><span class="p">,</span> <span class="n">quantity</span><span class="p">):</span>
     <span class="n">available</span> <span class="o">=</span> <span class="n">record</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">]</span> <span class="o">-</span> <span class="n">record</span><span class="p">[</span><span class="s2">"reserved"</span><span class="p">]</span>
     <span class="k">if</span> <span class="n">available</span> <span class="o">&lt;</span> <span class="n">quantity</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="n">InvalidInput</span><span class="p">({</span><span class="s2">"quantity"</span><span class="p">:</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"only </span><span class="si">{</span><span class="n">available</span><span class="si">}</span><span class="s2"> left"</span><span class="p">]})</span>   <span class="c1"># a 400, by field</span>
+        <span class="k">raise</span> <span class="n">OutOfStock</span><span class="p">(</span><span class="sa">f</span><span class="s2">"only </span><span class="si">{</span><span class="n">available</span><span class="si">}</span><span class="s2"> left"</span><span class="p">,</span> <span class="n">available</span><span class="o">=</span><span class="n">available</span><span class="p">)</span>
     <span class="k">return</span> <span class="p">{</span><span class="s2">"reserved"</span><span class="p">:</span> <span class="n">record</span><span class="p">[</span><span class="s2">"reserved"</span><span class="p">]</span> <span class="o">+</span> <span class="n">quantity</span><span class="p">}</span>                <span class="c1"># None: no change</span>
 </code></pre></div>
 
@@ -1771,6 +1829,30 @@ of each race no longer collide again at once.
 Like a database transaction&rsquo;s body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.</p>
+<h3 id="serving-business-errors">Business errors</h3>
+<p>Raise a <a href="#contracts-business-errors"><code>DomainError</code></a> the contract lists for
+the action, or, from a hook, for the write. Every door answers it the same,
+with its status and</p>
+<div class="hl"><pre><span></span><code><span class="p">{</span><span class="nt">"detail"</span><span class="p">:</span><span class="w"> </span><span class="s2">"only 3 left"</span><span class="p">,</span><span class="w"> </span><span class="nt">"code"</span><span class="p">:</span><span class="w"> </span><span class="s2">"out_of_stock"</span><span class="p">,</span><span class="w"> </span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"available"</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="p">}}</span>
+</code></pre></div>
+
+<p>and over gRPC as <code>FAILED_PRECONDITION</code> (<code>PERMISSION_DENIED</code> for a 403,
+<code>NOT_FOUND</code> for a 404 or a 410) with the code and the data as JSON in the
+<code>remote-error</code> trailing metadata. It is an answer, so it is given once: the
+implementation is not run again, and a <code>Conflict</code> it raises itself is not
+either.</p>
+<ul>
+<li>One the operation does <strong>not</strong> list is a 500, and the log says where to list
+  it: a caller cannot handle what the contract never mentioned.</li>
+<li>One <strong>another service</strong> answered, raised by its client inside your hook or
+  action, passes on if your operation lists that same class. If not, it is
+  answered by its status, as any <a href="#serving-another-services-error">failure of that
+  service</a>.</li>
+<li>For a value that is wrong whatever the state of things, raise
+  <code>remote_framework.handler.InvalidInput({"quantity": ["must be even"]})</code>: a
+  400 by field, declared nowhere.</li>
+</ul>
+<h3 id="serving-actions-on-the-collection">Actions on the collection</h3>
 <p>An action on the collection (<code>@action(on="collection")</code>) has no record: its
 implementation receives only the parameters and returns the message, or
 <code>None</code>. A message parameter arrives as a mapping, as the record&rsquo;s fields do.</p>
@@ -2042,7 +2124,7 @@ within its retry budget: a <code>409</code> with <code>Retry-After</code> is nev
 HMAC under that secret; without it, a plain SHA-256 of the body, which
 whoever reads a shared store can test guesses against. So without the secret
 a request whose body carries a <code>write_only</code> field &ndash; a password to
-<code>autenticar</code> &ndash; is served but not remembered, and its repeat runs again;
+<code>authenticate</code> &ndash; is served but not remembered, and its repeat runs again;
 the log and <code>remote doctor</code> say so. Set the secret before the first keyed
 request: a repeat of a request kept before it was set is refused as
 another body (422). Answers never hold a write-only field.</p>
@@ -2060,6 +2142,10 @@ gets <code>remote_framework.handler.DependencyFailed</code> or the error&rsquo;s
 <tr>
 <td style="text-align: left;">400, errors by field</td>
 <td style="text-align: left;">400, the same errors by field</td>
+</tr>
+<tr>
+<td style="text-align: left;">A <a href="#serving-business-errors">business error</a> this operation lists too</td>
+<td style="text-align: left;">The same error</td>
 </tr>
 <tr>
 <td style="text-align: left;">409</td>
@@ -2443,6 +2529,23 @@ kept on an exception are redacted by key: a value under <code>token</code> or
     <span class="n">retry_later</span><span class="p">(</span><span class="n">error</span><span class="o">.</span><span class="n">retry_after</span><span class="p">)</span>         <span class="c1"># the service is failing; nothing was sent</span>
 </code></pre></div>
 
+<h3 id="calling-business-errors">Business errors</h3>
+<p>What the contract declares an operation may refuse with is raised as the class
+it was declared as, values and all:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">inventory_contracts</span><span class="w"> </span><span class="kn">import</span> <span class="n">OutOfStock</span>
+
+<span class="k">try</span><span class="p">:</span>
+    <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">reserve</span><span class="p">(</span><span class="s2">"TRN-1"</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="mi">5</span><span class="p">)</span>
+<span class="k">except</span> <span class="n">OutOfStock</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+    <span class="n">offer</span><span class="p">(</span><span class="n">error</span><span class="o">.</span><span class="n">available</span><span class="p">)</span>             <span class="c1"># an int, as declared; error.message is for people</span>
+</code></pre></div>
+
+<p>The same from every client: synchronous or not, over HTTP or gRPC, a
+<code>RemoteModel</code> and a Django one. It is a <code>RemoteAPIError</code>, and not a
+<code>RemoteConflict</code> even when its status is 409, so put it before a handler for
+either. Every <code>RemoteAPIError</code> has <code>.code</code>: when the service declares an error
+your copy of the contract does not know yet, you get the error its status
+names, with <code>error.code == "out_of_stock"</code>.</p>
 <p>Inside a door&rsquo;s hook or action you do not need to catch these: another
 service&rsquo;s error escaping it becomes the right status for your caller. In
 your own FastAPI routes, <code>install_error_handlers(app)</code> does the same; in
@@ -2513,10 +2616,14 @@ production would refuse is refused in your test too, and there is nothing to
 record or re-record when the contract changes.</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">decimal</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decimal</span>
 
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">Field</span><span class="p">,</span> <span class="n">Resource</span><span class="p">,</span> <span class="n">action</span><span class="p">,</span> <span class="n">service</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">InvalidFilter</span><span class="p">,</span> <span class="n">RemoteValidationError</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.handler</span><span class="w"> </span><span class="kn">import</span> <span class="n">InvalidInput</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">DomainError</span><span class="p">,</span> <span class="n">Field</span><span class="p">,</span> <span class="n">Resource</span><span class="p">,</span> <span class="n">action</span><span class="p">,</span> <span class="n">service</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">InvalidFilter</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.testing</span><span class="w"> </span><span class="kn">import</span> <span class="n">fake</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">OutOfStock</span><span class="p">(</span><span class="n">DomainError</span><span class="p">,</span> <span class="n">status</span><span class="o">=</span><span class="mi">409</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""There are not enough units left."""</span>
+    <span class="n">available</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
 
 
 <span class="nd">@service</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"inventory"</span><span class="p">,</span> <span class="n">version</span><span class="o">=</span><span class="s2">"v1"</span><span class="p">)</span>
@@ -2526,13 +2633,14 @@ record or re-record when the contract changes.</p>
         <span class="n">quantity</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ge</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">filterable</span><span class="o">=</span><span class="p">[</span><span class="s2">"gt"</span><span class="p">])</span>
         <span class="n">reserved</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">read_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">initial</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
 
-        <span class="nd">@action</span><span class="p">(</span><span class="n">idempotent</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="nd">@action</span><span class="p">(</span><span class="n">idempotent</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">errors</span><span class="o">=</span><span class="p">[</span><span class="n">OutOfStock</span><span class="p">])</span>
         <span class="k">def</span><span class="w"> </span><span class="nf">reserve</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">quantity</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Inventory.Stock"</span><span class="p">:</span> <span class="o">...</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">reserve</span><span class="p">(</span><span class="n">record</span><span class="p">,</span> <span class="n">quantity</span><span class="p">):</span>
-    <span class="k">if</span> <span class="n">record</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">]</span> <span class="o">-</span> <span class="n">record</span><span class="p">[</span><span class="s2">"reserved"</span><span class="p">]</span> <span class="o">&lt;</span> <span class="n">quantity</span><span class="p">:</span>
-        <span class="k">raise</span> <span class="n">InvalidInput</span><span class="p">({</span><span class="s2">"quantity"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"not enough stock"</span><span class="p">]})</span>
+    <span class="n">left</span> <span class="o">=</span> <span class="n">record</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">]</span> <span class="o">-</span> <span class="n">record</span><span class="p">[</span><span class="s2">"reserved"</span><span class="p">]</span>
+    <span class="k">if</span> <span class="n">left</span> <span class="o">&lt;</span> <span class="n">quantity</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="n">OutOfStock</span><span class="p">(</span><span class="n">available</span><span class="o">=</span><span class="n">left</span><span class="p">)</span>
     <span class="k">return</span> <span class="p">{</span><span class="s2">"reserved"</span><span class="p">:</span> <span class="n">record</span><span class="p">[</span><span class="s2">"reserved"</span><span class="p">]</span> <span class="o">+</span> <span class="n">quantity</span><span class="p">}</span>
 
 
@@ -2553,9 +2661,9 @@ record or re-record when the contract changes.</p>
 
         <span class="k">try</span><span class="p">:</span>
             <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">reserve</span><span class="p">(</span><span class="s2">"TRN-1"</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
-        <span class="k">except</span> <span class="n">RemoteValidationError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
-            <span class="k">assert</span> <span class="n">error</span><span class="o">.</span><span class="n">error_dict</span> <span class="o">==</span> <span class="p">{</span><span class="s2">"quantity"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"not enough stock"</span><span class="p">]}</span>
-            <span class="k">assert</span> <span class="n">error</span><span class="o">.</span><span class="n">status_code</span> <span class="o">==</span> <span class="mi">400</span>          <span class="c1"># the server answered, as in production</span>
+        <span class="k">except</span> <span class="n">OutOfStock</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+            <span class="k">assert</span> <span class="n">error</span><span class="o">.</span><span class="n">available</span> <span class="o">==</span> <span class="mi">1</span>
+            <span class="k">assert</span> <span class="n">error</span><span class="o">.</span><span class="n">status_code</span> <span class="o">==</span> <span class="mi">409</span>          <span class="c1"># the server answered, as in production</span>
 
 
 <span class="n">test_a_reservation_takes_units_until_none_are_left</span><span class="p">()</span>
@@ -2787,8 +2895,16 @@ means a new version (<code>v2</code>), served alongside <code>v1</code> until it
 <td style="text-align: left;">Adding a caller to <code>callers=</code>, or dropping <code>callers=</code></td>
 <td style="text-align: left;">Removing a caller, or restricting an operation that was open</td>
 </tr>
+<tr>
+<td style="text-align: left;">Answering one more <a href="#contracts-business-errors">business error</a>, or one less</td>
+<td style="text-align: left;">Changing an error&rsquo;s status, or removing a value it carries</td>
+</tr>
 </tbody>
 </table></div>
+<p>Changing an error&rsquo;s <code>code</code> is removing one and adding another: compatible for
+<code>contract diff</code>, since a client that does not know the new code still gets an
+error with its status, but its <code>except OutOfStock</code> stops matching. Keep the
+code.</p>
 <p>Removing a field that was never deprecated fails <strong>even across a major
 version</strong>: deprecate first (<code>Field(deprecated="use price_net")</code>), so clients
 of the old version are warned before it goes.</p>
@@ -4099,6 +4215,10 @@ directory. <code>OLD</code> and <code>NEW</code> are each an exported <code>.jso
 <td style="text-align: left;">409</td>
 </tr>
 <tr>
+<td style="text-align: left;">A <a href="#contracts-business-errors"><code>DomainError</code></a> of the contract</td>
+<td style="text-align: left;">The service refused with a business error the operation declares, whatever its status. <code>.code</code>, <code>.message</code> and its own fields; <code>status_code</code> is <code>None</code> on one raised here</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>RemoteRateLimited</code></td>
 <td style="text-align: left;">429, with <code>.retry_after</code></td>
 </tr>
@@ -4136,7 +4256,8 @@ directory. <code>OLD</code> and <code>NEW</code> are each an exported <code>.jso
 </tr>
 </tbody>
 </table></div>
-<p><code>RemoteAPIError</code> is the base of every &ldquo;the service answered&rdquo; error, and
+<p><code>RemoteAPIError</code> is the base of every &ldquo;the service answered&rdquo; error, with
+<code>.status_code</code>, <code>.response_data</code> and <code>.code</code> (a business error&rsquo;s, or <code>None</code>), and
 <code>RemoteConnectionError</code> of every &ldquo;it may not have&rdquo;. In a door,
 <code>remote_framework.handler.InvalidInput({"field": ["message"]})</code> raised from
 an action or hook is a 400 by field. A caller the contract&rsquo;s <code>callers=</code> does
@@ -4154,7 +4275,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>remote_framework</code></td>
-<td style="text-align: left;"><code>service</code>, <code>Resource</code>, <code>Message</code>, <code>Field</code>, <code>action</code>, <code>contract_of</code>, <code>configure</code>, <code>deadline</code>, <code>request_context</code>, <code>RemoteModel</code>, the exceptions; for hooks and actions, <code>attempt_key</code>, <code>request_key</code>, <code>with_the_write</code></td>
+<td style="text-align: left;"><code>service</code>, <code>Resource</code>, <code>Message</code>, <code>DomainError</code>, <code>Field</code>, <code>action</code>, <code>contract_of</code>, <code>configure</code>, <code>deadline</code>, <code>request_context</code>, <code>RemoteModel</code>, the exceptions; for hooks and actions, <code>attempt_key</code>, <code>request_key</code>, <code>with_the_write</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.client</code></td>
@@ -4306,6 +4427,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">A business verb</td>
 <td style="text-align: left;"><code>@action()</code> method with <code>...</code> body; implementation in the door</td>
 <td style="text-align: left;"><a href="#contracts-actions">Contracts</a>, <a href="#serving-actions">Serving</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">A business rule that refuses</td>
+<td style="text-align: left;"><code>class OutOfStock(DomainError, status=409)</code>, listed in <code>@action(errors=[...])</code> or the resource&rsquo;s <code>errors={"create": [...]}</code>; raise it in the implementation, <code>except OutOfStock</code> in the caller. Never a sentence to parse</td>
+<td style="text-align: left;"><a href="#contracts-business-errors">Contracts</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Serve from FastAPI</td>
@@ -4493,6 +4619,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;"><code>'&lt;id&gt;' is not among the callers the contract of &lt;Resource&gt;.&lt;op&gt; allows</code></td>
 <td style="text-align: left;">A 403: authenticated, not named</td>
 <td style="text-align: left;">Add the caller to <code>callers=</code> if it should be allowed, which is a contract change; never use another service&rsquo;s key</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>The service refused the request with an error its own contract does not declare</code></td>
+<td style="text-align: left;">A 500: an action or hook raised a <code>DomainError</code> its operation does not list</td>
+<td style="text-align: left;">Add it to that operation&rsquo;s <code>errors=</code>, as the service&rsquo;s log says; do not turn it into another exception</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>callers names who may call some operations, not &lt;op&gt;</code></td>

@@ -702,7 +702,7 @@ class _ContractViewSet(viewsets.ViewSet):
         if isinstance(exc, NotFound):
             return Response({'detail': str(exc)}, status=404)
         if isinstance(exc, HandlerError):
-            return Response({'detail': str(exc)}, status=exc.status,
+            return Response(exc.body(), status=exc.status,
                             headers=dict(refusal_headers(exc)))
         return super().handle_exception(exc)
 

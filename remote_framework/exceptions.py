@@ -120,6 +120,10 @@ class RemoteAPIError(RemoteModelException):
         response_data: the parsed body when it parsed as JSON, else the text.
             Redacted: values under sensitive-looking keys are masked, because
             this ends up in logs.
+        code: which business error it was, when the service said so
+            (``'out_of_stock'``), else ``None``. The generated client raises
+            the class the contract declares for it instead of this one; a
+            client whose contract is older than the service has the code.
     """
 
     #: Statuses this class is the natural type for. Subclasses narrow it.
@@ -130,6 +134,8 @@ class RemoteAPIError(RemoteModelException):
         self.message = _redacted(message)
         self.status_code = status_code
         self.response_data = response_data
+        code = response_data.get('code') if isinstance(response_data, dict) else None
+        self.code: str | None = code if isinstance(code, str) else None
         super().__init__(self.message)
 
 

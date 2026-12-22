@@ -561,6 +561,56 @@ method on that path is the item's, with the action's name as its key: only
 breaking change for `contract diff`, because a client still calls it where
 it was.
 
+## Business errors
+
+A rule of the business that says no -- out of stock, already paid -- is part
+of what a caller has to handle, so it is part of the contract. Declare it once,
+at module level, and list it in each operation that may answer it:
+
+```python run
+from remote_framework import DomainError
+
+
+class OutOfStock(DomainError, status=409):
+    """There are not enough units left."""
+    available: int = Field(ge=0)
+
+
+class AccountBlocked(DomainError, status=403):
+    """This account may not order."""
+
+
+@service(name="shelf", version="v1")
+class Shelf:
+    class Item(Resource, operations=["get", "create"],
+               errors={"create": [AccountBlocked]}):      # raised by a hook
+        id: int = Field(pk=True)
+        units: int = Field(ge=0)
+
+        @action(errors=[OutOfStock])                       # raised by the action
+        def take(self, units: int) -> "Shelf.Item": ...
+
+
+assert [error.code for error in contract_of(Shelf).errors] == ["account_blocked", "out_of_stock"]
+```
+
+The service raises `OutOfStock("only 3 left", available=3)`, and the caller
+catches the same class with `error.available` as an `int`
+([Serving](serving.md#business-errors), [Calling](calling.md#business-errors)).
+
+| In the class header | Default | Meaning |
+|:--|:--|:--|
+| `status=` | `409` | One of 402, 403, 404, 409, 410, 422, 423 or 451. 400, 401, 429 and 5xx stay the framework's, since clients act on them by themselves |
+| `code=` | the name in snake case, `out_of_stock` | What travels and what other languages compare. Rename the class later and keep the old `code=`, or clients stop recognising it |
+
+The docstring's first line is the message when none is given. Fields take the
+same options as a `Message`'s. `errors=` on the resource takes `create`,
+`update` and `delete`, the operations a hook runs in; an action lists its
+own. One code is one error across a service.
+
+A value a field's own rules refuse needs none of this: it is a 400 by field
+already. Declare an error for what depends on the state of things.
+
 ## Type checking
 
 mypy and pyright read a contract as it is written: `price: Decimal =
@@ -1043,12 +1093,10 @@ An implementation receives the record (a deep copy) and the action's
 parameters, already validated, and returns what to change:
 
 ```python
-from remote_framework.handler import InvalidInput
-
 def reserve(record, quantity):
     available = record["quantity"] - record["reserved"]
     if available < quantity:
-        raise InvalidInput({"quantity": [f"only {available} left"]})   # a 400, by field
+        raise OutOfStock(f"only {available} left", available=available)
     return {"reserved": record["reserved"] + quantity}                # None: no change
 ```
 
@@ -1066,6 +1114,34 @@ of each race no longer collide again at once.
 Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
+
+### Business errors
+
+Raise a [`DomainError`](contracts.md#business-errors) the contract lists for
+the action, or, from a hook, for the write. Every door answers it the same,
+with its status and
+
+```json
+{"detail": "only 3 left", "code": "out_of_stock", "data": {"available": 3}}
+```
+
+and over gRPC as `FAILED_PRECONDITION` (`PERMISSION_DENIED` for a 403,
+`NOT_FOUND` for a 404 or a 410) with the code and the data as JSON in the
+`remote-error` trailing metadata. It is an answer, so it is given once: the
+implementation is not run again, and a `Conflict` it raises itself is not
+either.
+
+- One the operation does **not** list is a 500, and the log says where to list
+  it: a caller cannot handle what the contract never mentioned.
+- One **another service** answered, raised by its client inside your hook or
+  action, passes on if your operation lists that same class. If not, it is
+  answered by its status, as any [failure of that
+  service](#another-services-error).
+- For a value that is wrong whatever the state of things, raise
+  `remote_framework.handler.InvalidInput({"quantity": ["must be even"]})`: a
+  400 by field, declared nowhere.
+
+### Actions on the collection
 
 An action on the collection (`@action(on="collection")`) has no record: its
 implementation receives only the parameters and returns the message, or
@@ -1331,7 +1407,7 @@ What ties a key to its body is kept beside the answer. Set
 HMAC under that secret; without it, a plain SHA-256 of the body, which
 whoever reads a shared store can test guesses against. So without the secret
 a request whose body carries a `write_only` field -- a password to
-`autenticar` -- is served but not remembered, and its repeat runs again;
+`authenticate` -- is served but not remembered, and its repeat runs again;
 the log and `remote doctor` say so. Set the secret before the first keyed
 request: a repeat of a request kept before it was set is refused as
 another body (422). Answers never hold a write-only field.
@@ -1344,6 +1420,7 @@ gets `remote_framework.handler.DependencyFailed` or the error's own status:
 | The other service | This request answers |
 |:--|:--|
 | 400, errors by field | 400, the same errors by field |
+| A [business error](#business-errors) this operation lists too | The same error |
 | 409 | 409, retry it |
 | Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it gave one |
 | Out of time | 504 |
@@ -1710,6 +1787,27 @@ except CircuitOpen as error:
     retry_later(error.retry_after)         # the service is failing; nothing was sent
 ```
 
+### Business errors
+
+What the contract declares an operation may refuse with is raised as the class
+it was declared as, values and all:
+
+```python
+from inventory_contracts import OutOfStock
+
+try:
+    inventory.Stock.reserve("TRN-1", quantity=5)
+except OutOfStock as error:
+    offer(error.available)             # an int, as declared; error.message is for people
+```
+
+The same from every client: synchronous or not, over HTTP or gRPC, a
+`RemoteModel` and a Django one. It is a `RemoteAPIError`, and not a
+`RemoteConflict` even when its status is 409, so put it before a handler for
+either. Every `RemoteAPIError` has `.code`: when the service declares an error
+your copy of the contract does not know yet, you get the error its status
+names, with `error.code == "out_of_stock"`.
+
 Inside a door's hook or action you do not need to catch these: another
 service's error escaping it becomes the right status for your caller. In
 your own FastAPI routes, `install_error_handlers(app)` does the same; in
@@ -1799,10 +1897,14 @@ record or re-record when the contract changes.
 ```python run
 from decimal import Decimal
 
-from remote_framework import Field, Resource, action, service
-from remote_framework.exceptions import InvalidFilter, RemoteValidationError
-from remote_framework.handler import InvalidInput
+from remote_framework import DomainError, Field, Resource, action, service
+from remote_framework.exceptions import InvalidFilter
 from remote_framework.testing import fake
+
+
+class OutOfStock(DomainError, status=409):
+    """There are not enough units left."""
+    available: int = Field(ge=0)
 
 
 @service(name="inventory", version="v1")
@@ -1812,13 +1914,14 @@ class Inventory:
         quantity: int = Field(ge=0, filterable=["gt"])
         reserved: int = Field(read_only=True, initial=0)
 
-        @action(idempotent=True)
+        @action(idempotent=True, errors=[OutOfStock])
         def reserve(self, quantity: int) -> "Inventory.Stock": ...
 
 
 def reserve(record, quantity):
-    if record["quantity"] - record["reserved"] < quantity:
-        raise InvalidInput({"quantity": ["not enough stock"]})
+    left = record["quantity"] - record["reserved"]
+    if left < quantity:
+        raise OutOfStock(available=left)
     return {"reserved": record["reserved"] + quantity}
 
 
@@ -1841,9 +1944,9 @@ def test_a_reservation_takes_units_until_none_are_left():
 
         try:
             inventory.Stock.reserve("TRN-1", quantity=2)
-        except RemoteValidationError as error:
-            assert error.error_dict == {"quantity": ["not enough stock"]}
-            assert error.status_code == 400          # the server answered, as in production
+        except OutOfStock as error:
+            assert error.available == 1
+            assert error.status_code == 409          # the server answered, as in production
 
 
 test_a_reservation_takes_units_until_none_are_left()
@@ -2006,6 +2109,12 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Making a read-only field writable | Making a writable field read-only, or newly required |
 | Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
 | Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
+| Answering one more [business error](contracts.md#business-errors), or one less | Changing an error's status, or removing a value it carries |
+
+Changing an error's `code` is removing one and adding another: compatible for
+`contract diff`, since a client that does not know the new code still gets an
+error with its status, but its `except OutOfStock` stops matching. Keep the
+code.
 
 Removing a field that was never deprecated fails **even across a major
 version**: deprecate first (`Field(deprecated="use price_net")`), so clients
@@ -2885,6 +2994,7 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | `RemotePermissionDenied` | 403 |
 | `RemoteNotFound` | 404 |
 | `RemoteConflict` | 409 |
+| A [`DomainError`](contracts.md#business-errors) of the contract | The service refused with a business error the operation declares, whatever its status. `.code`, `.message` and its own fields; `status_code` is `None` on one raised here |
 | `RemoteRateLimited` | 429, with `.retry_after` |
 | `RemoteServerError` | 5xx |
 | `RemoteUnavailable` | 502, 503, 504 |
@@ -2895,7 +3005,8 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | `DeadlineExceeded` (`remote_framework.deadlines`, re-exported) | The deadline was spent: nothing was sent |
 | `ObjectDoesNotExist`, `MultipleObjectsReturned` | `.get()` found none or several |
 
-`RemoteAPIError` is the base of every "the service answered" error, and
+`RemoteAPIError` is the base of every "the service answered" error, with
+`.status_code`, `.response_data` and `.code` (a business error's, or `None`), and
 `RemoteConnectionError` of every "it may not have". In a door,
 `remote_framework.handler.InvalidInput({"field": ["message"]})` raised from
 an action or hook is a 400 by field. A caller the contract's `callers=` does
@@ -2907,7 +3018,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 
 | Import | What |
 |:--|:--|
-| `remote_framework` | `service`, `Resource`, `Message`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
+| `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
@@ -2976,6 +3087,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | A field with rules | `Field(ge=, le=, max_length=, pattern=, filterable=[...])` | [Contracts](contracts.md#fields) |
 | A nested structure | `class Line(Message)`, used as `list[Line]` or `Optional[Line]` | [Contracts](contracts.md#messages) |
 | A business verb | `@action()` method with `...` body; implementation in the door | [Contracts](contracts.md#actions), [Serving](serving.md#actions) |
+| A business rule that refuses | `class OutOfStock(DomainError, status=409)`, listed in `@action(errors=[...])` or the resource's `errors={"create": [...]}`; raise it in the implementation, `except OutOfStock` in the caller. Never a sentence to parse | [Contracts](contracts.md#business-errors) |
 | Serve from FastAPI | `contract_router(Service, stores, dependencies=[Depends(signed())], actions=...)` | [Serving](serving.md#fastapi) |
 | Serve from Flask | `RemoteFramework(app)`, then `app.register_blueprint(contract_blueprint(Service, stores, authenticate=signed(), ...))` | [Serving](serving.md#flask) |
 | Serve from any WSGI server | `wsgi_app(Service, stores, authenticate=signed(), ...)` | [Serving](serving.md#any-wsgi-server) |
@@ -3016,6 +3128,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | `<service> <version> has no protobuf lock` | gRPC without the committed lock | `remote contract lock module:Class` and commit the file |
 | `<Resource>.<op> is only for the callers its contract names, and this request was not authenticated as any` | A 401: `callers=` names who may call, and the request carried no identity | Sign the request (a `signing_key` and `signing_key_id`); in a test, `fake(..., caller="<id>")` |
 | `'<id>' is not among the callers the contract of <Resource>.<op> allows` | A 403: authenticated, not named | Add the caller to `callers=` if it should be allowed, which is a contract change; never use another service's key |
+| `The service refused the request with an error its own contract does not declare` | A 500: an action or hook raised a `DomainError` its operation does not list | Add it to that operation's `errors=`, as the service's log says; do not turn it into another exception |
 | `callers names who may call some operations, not <op>` | A `callers={...}` mapping leaves an operation out | Name it, with the callers that may call it |
 | `... cannot be the remote model of ...` | A `RemoteModel(contract=...)` body contradicts the contract | Remove the field or attribute named; keep `Meta` and methods |
 | `... so it is a Django model, and remote_framework.RemoteModel is now ...` | A Django model (a `Meta` or Django fields) imports the model that needs no framework | `from remote_framework.django import RemoteModel` |

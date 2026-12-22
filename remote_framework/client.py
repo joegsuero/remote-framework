@@ -51,6 +51,7 @@ from .contract import (
     constraint_problem,
     contract_of,
     count_problem,
+    error_class,
     message_class,
 )
 from .exceptions import (
@@ -63,11 +64,12 @@ from .exceptions import (
 from .openapi import collection_path, filter_parameters
 from .query import RemoteQuerySet
 from .querystring import MatchesNothing, encode_filters
+from .security import redact_structure
 
 if TYPE_CHECKING:
     from .backends.http import HttpBackend
     from .config import ServiceSettings
-    from .contract import ActionSpec, MessageSpec, ResourceSpec
+    from .contract import ActionSpec, DomainError, ErrorSpec, MessageSpec, ResourceSpec
 
 
 def _from_wire(spec: FieldSpec, value: Any) -> Any:
@@ -89,6 +91,30 @@ def _one_from_wire(spec: FieldSpec, value: Any) -> Any:
     if spec.type in (bool, int, float, str):
         return value
     return parse_value(spec, str(value))
+
+
+def business_error(errors: Iterable[ErrorSpec], status: int, body: Any) -> DomainError | None:
+    """The declared error an answer is, or ``None`` when it is none of ``errors``.
+
+    By its code alone. ``None`` too for values that do not read as the contract
+    says: the caller then gets the error by status, with the body in it, rather
+    than one with values that are not what its annotations promise.
+    """
+    if not isinstance(body, dict):
+        return None
+    spec = next((e for e in errors if e.code == body.get('code')), None)
+    if spec is None:
+        return None
+    data = body.get('data')
+    data = data if isinstance(data, dict) else {}
+    try:
+        values = {field.name: _from_wire(field, data.get(field.name)) for field in spec.fields}
+    except (TypeError, ValueError, AttributeError):
+        return None
+    detail = body.get('detail')
+    error = error_class(spec)(detail if isinstance(detail, str) else '', **values)
+    error.status_code, error.response_data = status, redact_structure(body)
+    return error
 
 
 _VALUE_CLASSES: dict[MessageSpec, type] = {}

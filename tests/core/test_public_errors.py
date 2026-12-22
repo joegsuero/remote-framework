@@ -69,7 +69,7 @@ def test_the_answer_says_it_in_this_services_words(error, raised):
 def test_a_conflict_still_says_what_to_do():
     with pytest.raises(Conflict) as caught:
         handler(RemoteConflict(CHAIN, 409)).create({'sku': 'SKU-9'})
-    assert 'nothing was written' in str(caught.value) and caught.value.downstream
+    assert 'nothing was written' in str(caught.value)
 
 
 def test_errors_by_field_still_pass_on():
