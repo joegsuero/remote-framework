@@ -61,6 +61,7 @@ from ..openapi import filter_parameters
 
 try:
     from google.protobuf import descriptor_pb2, descriptor_pool, message_factory, timestamp_pb2
+    from google.protobuf.unknown_fields import UnknownFieldSet
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.binding.protobuf builds gRPC messages with protobuf, which is "
@@ -473,6 +474,20 @@ class ProtobufBinding:
             else:
                 values[spec.name] = self._wire(spec, getattr(message, spec.name))
         return values
+
+    def undeclared(self, message: Any) -> list[str]:
+        """The fields ``message`` carries that this contract does not have.
+
+        Protobuf keeps them aside without a word: a filter, a parameter or a
+        value of a client newer than this service. Only their number travels.
+        """
+        found = [f'{message.DESCRIPTOR.name} field {field.field_number}'
+                 for field in UnknownFieldSet(message)]
+        for field, value in message.ListFields():
+            if field.message_type is not None:
+                for item in value if field.is_repeated else [value]:
+                    found += self.undeclared(item)
+        return found
 
     def _wire(self, spec: FieldSpec, value: Any) -> Any:
         if spec.message is not None:

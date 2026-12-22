@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="62f8160e97c1b8a4c00078962ed490073e59f674242b757148dd002c2db3a3cd">
+<meta name="docs-source-digest" content="a0dd0e69d4be14ed319324eb80af970bb75b7424ec2737b897a1e81682140235">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1079,7 +1079,7 @@ not English: <code>Category</code> is at <code>/v1/categorys/</code>.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>read_only=True</code></td>
-<td style="text-align: left;">The server&rsquo;s to set; ignored in a write</td>
+<td style="text-align: left;">The server&rsquo;s to set; ignored in a write, so a record can be sent back whole</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>write_only=True</code></td>
@@ -2343,8 +2343,8 @@ record counts. The first page carries the total and the rest do not, so a long
 list is counted once.</p>
 <p>A filter, an ordering or an
 operation the contract does not declare raises <code>InvalidFilter</code> before any
-request; a value it rules out raises <code>RemoteValidationError</code> with
-<code>status_code=None</code>.</p>
+request; a value it rules out in a write, or a name it does not have, raises
+<code>RemoteValidationError</code> with <code>status_code=None</code>.</p>
 <h3 id="calling-with-types-for-the-editor-and-mypy">With types, for the editor and mypy</h3>
 <p><code>client(Catalog)</code> answers any name, so a type checker cannot tell a
 mistyped one. Write the contract&rsquo;s typed client once, commit it, and pass it
@@ -2957,6 +2957,11 @@ means a new version (<code>v2</code>), served alongside <code>v1</code> until it
 </tr>
 </tbody>
 </table></div>
+<p>Compatible means <strong>the service first, then its clients</strong>. An answer may bring
+a field an older client does not know, and it is left out. A write may not: a
+field, a parameter or a filter the service does not declare is a 400 that names
+it, over HTTP and gRPC, because a value ignored is a value lost without an
+error.</p>
 <p>Changing an error&rsquo;s <code>code</code> is removing one and adding another: compatible for
 <code>contract diff</code>, since a client that does not know the new code still gets an
 error with its status, but its <code>except OutOfStock</code> stops matching. Keep the

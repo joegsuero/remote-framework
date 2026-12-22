@@ -193,6 +193,10 @@ def _refuse_out_of_bounds(subject: str, specs: Iterable[FieldSpec],
         problem = _out_of_bounds(spec, values.get(spec.name))
         if problem:
             errors[spec.name] = [problem]
+    _refuse(subject, errors)
+
+
+def _refuse(subject: str, errors: dict[str, list[str]]) -> None:
     if errors:
         raise RemoteValidationError(
             f'{subject}: not sent, the contract rules out '
@@ -216,7 +220,10 @@ def _out_of_bounds(spec: FieldSpec, value: Any) -> str | None:
                 item = item.as_dict()
             if not isinstance(item, dict):
                 continue
-            inner = [f'{field.name}: {problem}' for field in spec.message.fields
+            declared = {field.name for field in spec.message.fields}
+            inner = [f'{name}: not a field of {spec.message.name}' for name in item
+                     if name not in declared]
+            inner += [f'{field.name}: {problem}' for field in spec.message.fields
                      for problem in [_out_of_bounds(field, item.get(field.name))] if problem]
             if inner:
                 return (f'element {index}: ' if spec.many else '') + '; '.join(inner)
@@ -298,7 +305,11 @@ def require(resource: ResourceSpec, operation: str) -> None:
 
 
 def refuse_unwritable(resource: ResourceSpec, values: Mapping[str, Any]) -> None:
-    """:class:`RemoteValidationError` for a value the contract rules out in a write."""
+    """:class:`RemoteValidationError` for a value the contract rules out in a write,
+    and for a name it does not declare."""
+    _refuse(resource.name, {name: [f'not a field of {resource.name}']
+                            for name in values
+                            if name not in {spec.name for spec in resource.fields}})
     # Read-only fields are ignored by the service, so not judged here.
     _refuse_out_of_bounds(resource.name, [f for f in resource.fields if not f.read_only],
                           values)

@@ -100,6 +100,19 @@ class TestTheContractIsCheckedBeforeTheRequest:
 
         assert catalogo.calls == []
 
+    @pytest.mark.parametrize('write', [
+        lambda c: c.Producto.create(nombre='Clavo', precio=Decimal(1), prezio=2),
+        lambda c: c.Producto.objects.create(nombre='Clavo', precio=Decimal(1), prezio=2),
+        lambda c: c.Producto.update(1, prezio=2),
+    ])
+    def test_a_name_no_field_has_never_leaves(self, catalogo, remote, write):
+        with pytest.raises(RemoteValidationError, match='prezio') as caught:
+            write(remote)
+
+        assert caught.value.status_code is None
+        assert caught.value.error_dict == {'prezio': ['not a field of Producto']}
+        assert catalogo.calls == []
+
     def test_an_empty_in_is_answered_without_a_request(self, catalogo, remote):
         assert list(remote.Producto.objects.filter(id__in=[])) == []
         assert catalogo.calls == []

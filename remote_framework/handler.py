@@ -219,6 +219,18 @@ def _message_to_wire(message: MessageSpec, value: Any) -> Any:
     return {field.name: to_wire(field, value.get(field.name)) for field in message.fields}
 
 
+def _undeclared(names: Iterable[str], specs: Iterable[FieldSpec],
+                what: str) -> dict[str, list[str]]:
+    """What a write says of the names it carries that ``specs`` does not declare.
+
+    Refused and not ignored: the caller would take a record answered without
+    the value for one that holds it. It is a typo, or a client newer than this
+    service, and either has to be known.
+    """
+    declared = {spec.name for spec in specs}
+    return {name: [f'not {what} in this service'] for name in names if name not in declared}
+
+
 def _from_wire(spec: FieldSpec, value: Any) -> Any:
     """A value received in a request body, as the stored Python type, or ValueError."""
     if spec.many:
@@ -246,15 +258,15 @@ def _message_from_wire(message: MessageSpec, value: Any) -> dict[str, Any]:
     """A message from a request body: a dict of Python values, or ValueError
     naming every field of it that was refused.
 
-    Keys it does not declare are ignored, as a write ignores undeclared
-    fields: a newer client may send one an older server does not know yet.
+    A key it does not declare is refused, as a write refuses one.
     """
     if hasattr(value, 'as_dict'):
         value = value.as_dict()
     if not isinstance(value, dict):
         raise ValueError(f'not a JSON object, as a {message.name} is')
     parsed: dict[str, Any] = {}
-    problems: list[str] = []
+    problems = [f'{name}: {why}' for name, (why,) in _undeclared(
+        value, message.fields, f'a field of {message.name}').items()]
     for field in message.fields:
         if value.get(field.name) is None:
             if field.name not in value and field.has_default:
@@ -1530,7 +1542,7 @@ class ResourceHandler:
     def _params(self, spec: ActionSpec, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict):
             raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
-        errors: dict[str, list[str]] = {}
+        errors = _undeclared(body, spec.params, f'a parameter of {spec.name}')
         values: dict[str, Any] = {}
         for param in spec.params:
             if param.name not in body:
@@ -1574,13 +1586,13 @@ class ResourceHandler:
             pk: Any) -> Operation[dict[str, Any]]:
         """What a write stores, from its body, field by field.
 
-        Read-only fields are ignored rather than refused: hand-written clients
-        send every field they have, and the value is not stored either way.
-        Fields the contract does not declare are ignored for the same reason.
+        Read-only fields are ignored rather than refused: a client may send back
+        the whole record it read, and the contract says whose value stands. A
+        name the contract does not declare is refused.
         """
         if not isinstance(body, dict):
             raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
-        errors: dict[str, list[str]] = {}
+        errors = _undeclared(body, self.resource.fields, f'a field of {self.resource.name}')
         values: dict[str, Any] = {}
         for spec in self.resource.fields:
             if spec.read_only and creating and spec.has_initial:

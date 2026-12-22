@@ -350,6 +350,26 @@ class Conformance:
         assert caught.value.status_code == 400
         assert 'price' in caught.value.error_dict
 
+    def test_it_refuses_a_name_the_contract_does_not_have(self, remote: Any) -> None:
+        # Ignored, the caller would take the record answered for one that holds
+        # the value: a typo, or a client newer than the service.
+        record = {'sku': 'F-1', 'name': 'Staple', 'price': '1',
+                  'created': '2024-05-02T00:00:00Z'}
+        for method, path, body, field in (
+                ('POST', '', {**record, 'colour': 'red'}, 'colour'),
+                ('PATCH', '4/', {'colour': None}, 'colour'),
+                ('PATCH', '4/', {'address': {'street': 'Sol 1', 'floor': 3}}, 'address'),
+                ('POST', '4/close/', {'reason': 'x', 'colour': 'red'}, 'colour')):
+            with pytest.raises(RemoteValidationError) as caught:
+                remote.backend.request(method, COLLECTION + path, json=body)
+            assert caught.value.status_code == 400
+            assert list(caught.value.error_dict) == [field]
+        assert remote.Product.objects.count() == 5
+        assert remote.Product.get(4).status == 'open'
+        # One the server sets is not unknown: sent back, it is left as it was.
+        remote.backend.request('PATCH', COLLECTION + '4/', json={'id': 9, 'stock': 1})
+        assert remote.Product.get(4).stock == 1
+
     def test_it_answers_404_for_a_record_it_does_not_have(self, remote: Any) -> None:
         with pytest.raises(RemoteNotFound):
             remote.Product.get(999)

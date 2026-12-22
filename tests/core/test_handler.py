@@ -494,10 +494,11 @@ class TestMessages:
             self.handler().create({'lineas': [], 'envio': value})
         assert caught.value.errors == {'envio': [expected]}
 
-    def test_a_key_it_does_not_declare_is_ignored(self):
-        # As a write ignores an undeclared field: a newer client may send one.
-        created = self.handler().create({'lineas': [], 'envio': {'calle': 'A', 'piso': 3}})
-        assert created['envio'] == {'calle': 'A', 'cp': None}
+    def test_a_key_it_does_not_declare_is_refused(self):
+        with pytest.raises(InvalidInput) as caught:
+            self.handler().create({'lineas': [], 'envio': {'calle': 'A', 'piso': 3}})
+        assert caught.value.errors == {
+            'envio': ['piso: not a field of Direccion in this service']}
 
     def test_an_action_answers_with_its_message(self):
         handler = self.handler()
