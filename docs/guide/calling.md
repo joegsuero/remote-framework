@@ -128,6 +128,40 @@ operation the contract does not declare raises `InvalidFilter` before any
 request; a value it rules out raises `RemoteValidationError` with
 `status_code=None`.
 
+### With types, for the editor and mypy
+
+`client(Catalog)` answers any name, so a type checker cannot tell a
+mistyped one. Write the contract's typed client once, commit it, and pass it
+instead:
+
+```bash
+remote export --client contracts.catalog:Catalog -o contracts/catalog_client.py
+```
+
+```python
+from contracts.catalog_client import CatalogClient
+
+catalog = client(CatalogClient)                   # the same client, with its types
+
+product = catalog.Product.get(7)
+product.prize                                     # error: no attribute "prize"
+catalog.Product.reserve(7, quantity="two")        # error: expected "int"
+catalog.Product.objects.filter(name="Drill")      # error: the contract has no such filter
+```
+
+mypy and pyright then check every field, operation, action, parameter, filter
+and ordering, and the editor completes them. It changes nothing when the program runs.
+`remote export --client ... --check` exits 1 when the file is behind the
+contract: put it in CI. It works wherever a client is made:
+`client(CatalogClient, asynchronous=True)`, `Depends(remote_client(CatalogClient))`,
+Flask's `remote_client(CatalogClient)` and, in a test,
+`fake(Catalog).client(CatalogClient)`.
+
+Types are what travels: an `Enum` field comes back as its values, so it is a
+`Literal` of them, and a message is an instance of its class, not a dict. A
+record is still one of its declaration, so a function that takes a
+`Catalog.Product` takes it.
+
 ### Actions
 
 ```python

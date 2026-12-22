@@ -31,8 +31,10 @@ and is the single source of everything below.
   (`grpc_server`, no `protoc` needed). Stores for Django models, SQLAlchemy
   tables (sync and async) and memory; write hooks, an outbox and compensation
   steps for multi-service writes.
-- **A typed client** (`remote_framework.client`), synchronous and asynchronous,
-  over HTTP or gRPC, that mypy and pyright read as written.
+- **A generated client** (`remote_framework.client`), synchronous and
+  asynchronous, over HTTP or gRPC. `remote export --client` writes its types
+  from the contract, so mypy, pyright and an editor know every field, action,
+  parameter and filter: `client(CatalogClient)`.
 - **A `RemoteModel`** that needs no web framework, and a Django one
   (`remote_framework.django.RemoteModel`) for code that wants a manager and
   querysets.

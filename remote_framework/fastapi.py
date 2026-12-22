@@ -35,7 +35,7 @@ authenticate, or ``anonymous=True``.
 import copy
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from enum import Enum
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 try:
     from fastapi import APIRouter, Request, Response
@@ -56,7 +56,11 @@ from .serving import Request as ContractRequest
 if TYPE_CHECKING:
     from starlette.applications import Starlette
 
+    from .client import ServiceClient
     from .inbound import Refusal
+    from .typed import TypedClient
+
+    _C = TypeVar('_C', bound=TypedClient)
 
 _App = TypeVar('_App', bound='Starlette')
 
@@ -338,8 +342,16 @@ def install_error_handlers(app: _App) -> _App:
 _CLIENTS: dict[ServiceSpec, Any] = {}
 
 
+@overload
+def remote_client(service: 'type[_C]', backend: Any = None) -> 'Callable[[], _C]': ...  # type: ignore[overload-overlap]  # typed: first
+@overload
+def remote_client(service: type | ServiceSpec,
+                  backend: Any = None) -> 'Callable[[], ServiceClient]': ...
 def remote_client(service: Any, backend: Any = None) -> Callable[[], Any]:
     """A FastAPI dependency giving the service's generated client, async.
+
+    With the typed client ``remote export --client`` wrote instead of the
+    service, ``remote_client(CatalogClient)``, the route's parameter has its types.
 
     One client per service and process, over the awaitable backend
     ``REMOTE_SERVICES[<name>]`` asks for -- ``AsyncHttpBackend``, or the gRPC

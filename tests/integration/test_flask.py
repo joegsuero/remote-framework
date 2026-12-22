@@ -407,6 +407,19 @@ class TestTheClient:
         with app.app_context():
             assert remote_client(Taller) is not client
 
+    def test_a_typed_client_reads_its_services_section(self, without_django):
+        from remote_framework.typed import TypedClient
+
+        class TallerClient(TypedClient, service=Taller):
+            pass
+        app = flask.Flask(__name__)
+        app.config['REMOTE_SERVICES'] = SERVICES
+        remote = RemoteFramework(app)
+        with app.app_context():
+            client = remote.client(TallerClient)
+            assert type(client) is TallerClient
+            assert client.backend.base_url == 'https://taller.internal/api'
+
     def test_without_the_extension_it_says_what_to_install(self):
         app = flask.Flask(__name__)
         with app.app_context(), pytest.raises(ConfigurationError, match='RemoteFramework'):

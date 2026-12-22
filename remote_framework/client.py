@@ -41,7 +41,7 @@ import sys
 import types
 import warnings
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 from .binding.rest import parse_value
 from .contract import (
@@ -70,6 +70,9 @@ if TYPE_CHECKING:
     from .backends.http import HttpBackend
     from .config import ServiceSettings
     from .contract import ActionSpec, DomainError, ErrorSpec, MessageSpec, ResourceSpec
+    from .typed import TypedClient
+
+    _C = TypeVar('_C', bound=TypedClient)
 
 
 def _from_wire(spec: FieldSpec, value: Any) -> Any:
@@ -605,6 +608,17 @@ def transport_of(config: ServiceSettings) -> str:
     return chosen
 
 
+def _declaration_of(service: Any) -> Any:
+    """The ``@service`` class behind a typed client's, or ``service`` as it is."""
+    if isinstance(service, type) and issubclass(service, ServiceClient):
+        declared = getattr(service, '__remote_declaration__', None)
+        if declared is None:
+            raise TypeError(f'{service.__name__} is the client of no service. Write one with '
+                            f'`remote export --client`, or pass the @service class')
+        return declared
+    return service
+
+
 def backend_for(service: type | ServiceSpec, asynchronous: bool = False,
                 config: ServiceSettings | None = None) -> HttpBackend:
     """The backend ``REMOTE_SERVICES[<name>]`` asks for: HTTP (``AsyncHttpBackend``
@@ -614,6 +628,7 @@ def backend_for(service: type | ServiceSpec, asynchronous: bool = False,
     a service from ``https://`` to ``grpcs://`` is one line of settings.
     """
     from .config import service_settings
+    service = _declaration_of(service)
     spec = (service if isinstance(service, ServiceSpec)
             else cast('ServiceSpec', contract_of(service)))
     config = config if config is not None else service_settings(spec.name)
@@ -628,9 +643,17 @@ def backend_for(service: type | ServiceSpec, asynchronous: bool = False,
     return HttpBackend(config=config)
 
 
+@overload
+def client(service: type[_C], backend: Any = None, asynchronous: bool = False) -> _C: ...  # type: ignore[overload-overlap]  # typed: first
+@overload
 def client(service: type | ServiceSpec, backend: Any = None,
-           asynchronous: bool = False) -> ServiceClient:
+           asynchronous: bool = False) -> ServiceClient: ...
+def client(service: Any, backend: Any = None, asynchronous: bool = False) -> Any:
     """The client of ``service``: a class decorated with ``@service``, or its spec.
+
+    Or the typed client ``remote export --client`` wrote for it,
+    ``client(CatalogClient)``: the same client, with every field, action and
+    filter known to the type checker and the editor.
 
     ``backend`` defaults to the one ``REMOTE_SERVICES[<service name>]`` asks
     for (:func:`backend_for`): HTTP, or gRPC for a ``grpc(s)://`` url or
@@ -638,7 +661,8 @@ def client(service: type | ServiceSpec, backend: Any = None,
     """
     if backend is None:
         backend = backend_for(service, asynchronous=asynchronous)
-    return ServiceClient(service, backend)
+    typed = isinstance(service, type) and issubclass(service, ServiceClient)
+    return (service if typed else ServiceClient)(_declaration_of(service), backend)
 
 
 __all__ = ['ContractQuerySet', 'ResourceClient', 'ServiceClient', 'backend_for', 'client',

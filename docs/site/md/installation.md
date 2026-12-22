@@ -51,7 +51,9 @@ pip install "remote-framework[django] @ git+https://github.com/joegsuero/remote-
 
 The package ships type hints and a `py.typed` marker, so mypy and pyright
 check your calls against it: a wrong argument to `configure()`, `client()` or
-a `RemoteModel` manager is reported in your code. Django, DRF and gRPC have
+a `RemoteModel` manager is reported in your code. For the fields, actions
+and filters of a service, write its
+[typed client](calling.md#with-types-for-the-editor-and-mypy). Django, DRF and gRPC have
 no types of their own, so what comes from them reads as `Any`.
 
 ## Check the install

@@ -171,7 +171,9 @@ pip install "remote-framework[django] @ git+https://github.com/joegsuero/remote-
 
 The package ships type hints and a `py.typed` marker, so mypy and pyright
 check your calls against it: a wrong argument to `configure()`, `client()` or
-a `RemoteModel` manager is reported in your code. Django, DRF and gRPC have
+a `RemoteModel` manager is reported in your code. For the fields, actions
+and filters of a service, write its
+[typed client](calling.md#with-types-for-the-editor-and-mypy). Django, DRF and gRPC have
 no types of their own, so what comes from them reads as `Any`.
 
 ## Check the install
@@ -623,8 +625,8 @@ total: Decimal = quote.total             # quote: Quote, as an action answered i
 Line(product=3, quantity="two")          # error: "quantity" is an int
 ```
 
-so the records the generated client answers are checked like any other class
-of yours. One thing to tell mypy: an action is declared, never run, so its
+and the calls themselves are checked with the
+[typed client](calling.md#with-types-for-the-editor-and-mypy) written from the contract. One thing to tell mypy: an action is declared, never run, so its
 `...` body is not a missing return. In the contract's module,
 
 ```python
@@ -1584,6 +1586,40 @@ operation the contract does not declare raises `InvalidFilter` before any
 request; a value it rules out raises `RemoteValidationError` with
 `status_code=None`.
 
+### With types, for the editor and mypy
+
+`client(Catalog)` answers any name, so a type checker cannot tell a
+mistyped one. Write the contract's typed client once, commit it, and pass it
+instead:
+
+```bash
+remote export --client contracts.catalog:Catalog -o contracts/catalog_client.py
+```
+
+```python
+from contracts.catalog_client import CatalogClient
+
+catalog = client(CatalogClient)                   # the same client, with its types
+
+product = catalog.Product.get(7)
+product.prize                                     # error: no attribute "prize"
+catalog.Product.reserve(7, quantity="two")        # error: expected "int"
+catalog.Product.objects.filter(name="Drill")      # error: the contract has no such filter
+```
+
+mypy and pyright then check every field, operation, action, parameter, filter
+and ordering, and the editor completes them. It changes nothing when the program runs.
+`remote export --client ... --check` exits 1 when the file is behind the
+contract: put it in CI. It works wherever a client is made:
+`client(CatalogClient, asynchronous=True)`, `Depends(remote_client(CatalogClient))`,
+Flask's `remote_client(CatalogClient)` and, in a test,
+`fake(Catalog).client(CatalogClient)`.
+
+Types are what travels: an `Enum` field comes back as its values, so it is a
+`Literal` of them, and a message is an instance of its class, not a dict. A
+record is still one of its declaration, so a function that takes a
+`Catalog.Product` takes it.
+
 ### Actions
 
 ```python
@@ -2129,6 +2165,7 @@ change:
 remote export --openapi contracts.catalog:Catalog -o contracts/catalog.v1.json   # commit this
 remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog          # exits 1 on breaking
 remote contract lock --check contracts.catalog:Catalog                             # gRPC field numbers
+remote export --client contracts.catalog:Catalog -o contracts/catalog_client.py --check   # the typed client
 ```
 
 A breaking change within `v1` prints what breaks and why:
@@ -2627,6 +2664,7 @@ same dictionary to `logging.config.dictConfig`.
 pytest                                                       # your tests, with fake() for every service you call
 remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog
 remote contract lock --check contracts.catalog:Catalog       # if you serve gRPC
+remote export --client contracts.catalog:Catalog -o contracts/catalog_client.py --check   # if you commit the typed client
 remote doctor --settings myproject.settings --strict --no-read-secrets   # a Django project
 remote doctor --config remote.toml --env --strict --no-read-secrets      # FastAPI, Flask, any other
 ```
@@ -2972,6 +3010,8 @@ The `remote` command is installed with the package (also
 | `remote doctor [--settings MODULE \| --config FILE --env --app MODULE[:NAME]] [--strict] [--json] [--online] [--no-read-secrets]` | Audits the configuration and reports what is unsafe, missing, or quietly doing nothing | `1` on a critical finding (with `--strict`, on a warning too) |
 | `remote export --openapi TARGET [-o FILE]` | Writes the contract as OpenAPI 3.1 JSON, byte-stable | |
 | `remote export --proto TARGET [-o FILE]` | Writes a `.proto` for gRPC clients in other languages; needs the lock | |
+| `remote export --client TARGET [-o FILE]` | Writes the contract's [typed client](calling.md#with-types-for-the-editor-and-mypy), for mypy, pyright and the editor | |
+| `remote export ... -o FILE --check` | Writes nothing: whether `FILE` is what any of the three would write | `1` when it is not, `2` without `-o` |
 | `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers, next to the contract's module | `1` with `--check` when missing or behind, `2` when the class has no source file and no `-o` says where the lock goes |
 | `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
@@ -3019,7 +3059,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | Import | What |
 |:--|:--|
 | `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
-| `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
+| `remote_framework.client` | `client(service, backend=None, asynchronous=False)`; `service` is the `@service` class or its typed client |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
@@ -3099,6 +3139,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
 | An event written with the record (outbox) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
+| Calls a type checker can check | `remote export --client module:Service -o service_client.py`, commit it, `client(ServiceClient)`. Export it again after changing the contract; never edit it | [Calling](calling.md#with-types-for-the-editor-and-mypy) |
 | Call from async code | `client(Service, asynchronous=True)`, `await ...aget()`, `async for` | [Calling](calling.md#async) |
 | A record that saves itself | `class X(RemoteModel, contract=Service.Resource)`, `from remote_framework import RemoteModel` | [Calling](calling.md#a-record-that-saves-itself-without-django) |
 | A Django model of a remote resource | the same, `from remote_framework.django import RemoteModel` | [Calling](calling.md#a-django-model-from-the-contract) |

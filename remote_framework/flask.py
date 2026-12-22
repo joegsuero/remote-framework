@@ -39,7 +39,7 @@ from __future__ import annotations
 import contextlib
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 try:
     from flask import Blueprint, current_app, g, jsonify, request
@@ -65,6 +65,9 @@ if TYPE_CHECKING:
     from flask import Flask, Response
 
     from .client import ServiceClient
+    from .typed import TypedClient
+
+    _C = TypeVar('_C', bound=TypedClient)
     from .inbound import Refusal
     from .serving import Request
 
@@ -134,7 +137,11 @@ class RemoteFramework:
         app.extensions[EXTENSION] = _State()
         return app
 
-    def client(self, service: Any, backend: Any = None) -> ServiceClient:
+    @overload
+    def client(self, service: type[_C], backend: Any = None) -> _C: ...  # type: ignore[overload-overlap]  # typed: first
+    @overload
+    def client(self, service: type | ServiceSpec, backend: Any = None) -> ServiceClient: ...
+    def client(self, service: Any, backend: Any = None) -> Any:
         """The generated client of ``service`` for the current app. See :func:`remote_client`."""
         return remote_client(service, backend=backend, app=self.app)
 
@@ -243,9 +250,16 @@ def _state(app: Flask | None = None) -> _State:
 
 # --- CALLING A CONTRACT FROM A VIEW ----------------------------------------------
 
-def remote_client(service: Any, backend: Any = None,
-                  app: Flask | None = None) -> ServiceClient:
+@overload
+def remote_client(service: type[_C], backend: Any = None, app: Flask | None = None) -> _C: ...  # type: ignore[overload-overlap]  # typed: first
+@overload
+def remote_client(service: type | ServiceSpec, backend: Any = None,
+                  app: Flask | None = None) -> ServiceClient: ...
+def remote_client(service: Any, backend: Any = None, app: Flask | None = None) -> Any:
     """The generated client of ``service`` for the current app, synchronous.
+
+    ``service`` is the ``@service`` class, or the typed client
+    ``remote export --client`` wrote for it.
 
     One per service and app, over the backend ``REMOTE_SERVICES[<name>]`` asks
     for -- ``HttpBackend``, or the gRPC one for a ``grpc(s)://`` url -- unless
