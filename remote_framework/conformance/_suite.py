@@ -932,4 +932,6 @@ def _handler(store: Store, implementation: Callable[..., Any],
                                                        'sell': sell, 'tally': tally})
     if retries is not None:
         built.conflict_retries = retries
+        # Counted, not timed: on a slow machine the default patience ends first.
+        built.conflict_patience = 60
     return built
