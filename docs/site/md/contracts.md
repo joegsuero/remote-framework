@@ -249,8 +249,8 @@ total: Decimal = quote.total             # quote: Quote, as an action answered i
 Line(product=3, quantity="two")          # error: "quantity" is an int
 ```
 
-so the records the generated client answers are checked like any other class
-of yours. One thing to tell mypy: an action is declared, never run, so its
+and the calls themselves are checked with the
+[typed client](calling.md#with-types-for-the-editor-and-mypy) written from the contract. One thing to tell mypy: an action is declared, never run, so its
 `...` body is not a missing return. In the contract's module,
 
 ```python

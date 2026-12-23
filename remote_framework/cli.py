@@ -125,6 +125,14 @@ def _build_parser() -> argparse.ArgumentParser:
         '--proto', action='store_const', const='proto', dest='format',
         help='a .proto file for gRPC consumers in other languages; needs the '
              "contract's protobuf lock (remote contract lock)")
+    formats.add_argument(
+        '--client', action='store_const', const='client', dest='format',
+        help='a Python module with the typed client, client(CatalogClient), '
+             'for a type checker and an editor')
+    export.add_argument(
+        '--check', action='store_true',
+        help='write nothing, and exit 1 if --output is not what would be '
+             'written: for CI')
     export.add_argument(
         '-o', '--output', metavar='FILE',
         help='write to FILE instead of standard output')
@@ -311,8 +319,18 @@ def _export_command(args: argparse.Namespace) -> int:
         except ConfigurationError as error:
             print(error, file=sys.stderr)
             return 1
+    elif args.format == 'client':
+        from .client_export import to_client
+        from .exceptions import ConfigurationError
+        try:
+            text = to_client(_import_target(args.target), args.target)
+        except ConfigurationError as error:
+            print(error, file=sys.stderr)
+            return 1
     else:
         text = openapi.dumps(spec)
+    if args.check:
+        return _check_export(args, text)
     if args.output:
         # Written as UTF-8 with \n line endings everywhere, so the file a
         # Windows machine commits is the file a Linux CI compares it with.
@@ -321,6 +339,25 @@ def _export_command(args: argparse.Namespace) -> int:
     else:
         _write(text.rstrip('\n'))
     return 0
+
+
+def _check_export(args: argparse.Namespace, text: str) -> int:
+    """Whether ``--output`` holds ``text``: 0, or 1 saying how to write it again."""
+    if not args.output:
+        print('--check compares with a file: name it with --output', file=sys.stderr)
+        return 2
+    try:
+        with open(args.output, encoding='utf-8', newline='') as written:
+            # A checkout may turn line endings into the platform's own.
+            same = written.read().replace('\r\n', '\n') == text
+    except FileNotFoundError:
+        same = False
+    if same:
+        _write(f'{args.output} is up to date')
+        return 0
+    print(f'{args.output} is not what {args.target} says now. Write it again: remote export '
+          f'--{args.format} {args.target} -o {args.output}', file=sys.stderr)
+    return 1
 
 
 def _contract_diff_command(args: argparse.Namespace) -> int:

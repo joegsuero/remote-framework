@@ -2,7 +2,8 @@
 
 A contract is classes with annotations, and the generated client answers
 records of those very classes, so a service's own type checking is only as
-good as what mypy makes of a declaration. Runs mypy itself, on the files in
+good as what mypy makes of a declaration -- and of the typed client that
+``remote export --client`` writes, ``orders_client.py`` here. Runs mypy itself, on the files in
 ``tests/typecheck``; skipped where mypy is not installed (it is in ``[lint]``).
 """
 import pathlib
@@ -25,15 +26,17 @@ def mypy(path):
     return errors, stderr
 
 
-def test_a_contract_as_the_guide_writes_it_has_no_error():
-    errors, stderr = mypy(HERE / 'typed_contract.py')
+@pytest.mark.parametrize('name', ['typed_contract.py', 'typed_client.py', 'orders_client.py'])
+def test_a_contract_and_its_typed_client_have_no_error(name):
+    errors, stderr = mypy(HERE / name)
 
     assert errors == [] and not stderr.strip()
 
 
-def test_records_and_values_built_wrong_are_refused_where_they_are_wrong():
-    errors, _ = mypy(HERE / 'mistyped_contract.py')
-    text = (HERE / 'mistyped_contract.py').read_text(encoding='utf-8').splitlines()
+@pytest.mark.parametrize('name', ['mistyped_contract.py', 'mistyped_client.py'])
+def test_what_is_wrong_is_refused_on_the_line_that_is_wrong(name):
+    errors, _ = mypy(HERE / name)
+    text = (HERE / name).read_text(encoding='utf-8').splitlines()
     expected = {(number, match.group(1)) for number, line in enumerate(text, start=1)
                 for match in [re.search(r'# error: ([a-z-]+)$', line)] if match}
     found = set()

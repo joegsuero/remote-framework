@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="8e7350156038ff159c072c98bdfcde37d5ffc1c307af09a6bb53f2fc72785907">
+<meta name="docs-source-digest" content="efd5d3181d091fb375de01009fc494b35a6ca7aa4e7c8545c79257eaea221244">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -701,7 +701,9 @@ one by surprise:</p>
 <h2 id="installation-type-checking">Type checking</h2>
 <p>The package ships type hints and a <code>py.typed</code> marker, so mypy and pyright
 check your calls against it: a wrong argument to <code>configure()</code>, <code>client()</code> or
-a <code>RemoteModel</code> manager is reported in your code. Django, DRF and gRPC have
+a <code>RemoteModel</code> manager is reported in your code. For the fields, actions
+and filters of a service, write its
+<a href="#calling-with-types-for-the-editor-and-mypy">typed client</a>. Django, DRF and gRPC have
 no types of their own, so what comes from them reads as <code>Any</code>.</p>
 <h2 id="installation-check-the-install">Check the install</h2>
 <div class="hl"><pre><span></span><code>remote<span class="w"> </span>--help<span class="w">                       </span><span class="c1"># the CLI: doctor, export, contract, reconcile</span>
@@ -1219,8 +1221,8 @@ the types its annotations give,</p>
 <span class="n">Line</span><span class="p">(</span><span class="n">product</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="s2">"two"</span><span class="p">)</span>          <span class="c1"># error: "quantity" is an int</span>
 </code></pre></div>
 
-<p>so the records the generated client answers are checked like any other class
-of yours. One thing to tell mypy: an action is declared, never run, so its
+<p>and the calls themselves are checked with the
+<a href="#calling-with-types-for-the-editor-and-mypy">typed client</a> written from the contract. One thing to tell mypy: an action is declared, never run, so its
 <code>...</code> body is not a missing return. In the contract&rsquo;s module,</p>
 <div class="hl"><pre><span></span><code><span class="c1"># mypy: disable-error-code="empty-body"</span>
 </code></pre></div>
@@ -2320,6 +2322,34 @@ asking for each page with its own parameters. A filter, an ordering or an
 operation the contract does not declare raises <code>InvalidFilter</code> before any
 request; a value it rules out raises <code>RemoteValidationError</code> with
 <code>status_code=None</code>.</p>
+<h3 id="calling-with-types-for-the-editor-and-mypy">With types, for the editor and mypy</h3>
+<p><code>client(Catalog)</code> answers any name, so a type checker cannot tell a
+mistyped one. Write the contract&rsquo;s typed client once, commit it, and pass it
+instead:</p>
+<div class="hl"><pre><span></span><code>remote<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--client<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>-o<span class="w"> </span>contracts/catalog_client.py
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">contracts.catalog_client</span><span class="w"> </span><span class="kn">import</span> <span class="n">CatalogClient</span>
+
+<span class="n">catalog</span> <span class="o">=</span> <span class="n">client</span><span class="p">(</span><span class="n">CatalogClient</span><span class="p">)</span>                   <span class="c1"># the same client, with its types</span>
+
+<span class="n">product</span> <span class="o">=</span> <span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="mi">7</span><span class="p">)</span>
+<span class="n">product</span><span class="o">.</span><span class="n">prize</span>                                     <span class="c1"># error: no attribute "prize"</span>
+<span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="o">.</span><span class="n">reserve</span><span class="p">(</span><span class="mi">7</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="s2">"two"</span><span class="p">)</span>        <span class="c1"># error: expected "int"</span>
+<span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"Drill"</span><span class="p">)</span>      <span class="c1"># error: the contract has no such filter</span>
+</code></pre></div>
+
+<p>mypy and pyright then check every field, operation, action, parameter, filter
+and ordering, and the editor completes them. It changes nothing when the program runs.
+<code>remote export --client ... --check</code> exits 1 when the file is behind the
+contract: put it in CI. It works wherever a client is made:
+<code>client(CatalogClient, asynchronous=True)</code>, <code>Depends(remote_client(CatalogClient))</code>,
+Flask&rsquo;s <code>remote_client(CatalogClient)</code> and, in a test,
+<code>fake(Catalog).client(CatalogClient)</code>.</p>
+<p>Types are what travels: an <code>Enum</code> field comes back as its values, so it is a
+<code>Literal</code> of them, and a message is an instance of its class, not a dict. A
+record is still one of its declaration, so a function that takes a
+<code>Catalog.Product</code> takes it.</p>
 <h3 id="calling-actions">Actions</h3>
 <div class="hl"><pre><span></span><code><span class="n">order</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">cancel</span><span class="p">(</span><span class="mi">41</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s2">"customer asked"</span><span class="p">)</span>      <span class="c1"># the record after it</span>
 <span class="n">quote</span> <span class="o">=</span> <span class="n">orders</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">quote</span><span class="p">(</span><span class="mi">41</span><span class="p">)</span>                                <span class="c1"># a Quote message</span>
@@ -2914,6 +2944,7 @@ change:</p>
 <div class="hl"><pre><span></span><code>remote<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--openapi<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>-o<span class="w"> </span>contracts/catalog.v1.json<span class="w">   </span><span class="c1"># commit this</span>
 remote<span class="w"> </span>contract<span class="w"> </span>diff<span class="w"> </span>contracts/catalog.v1.json<span class="w"> </span>contracts.catalog:Catalog<span class="w">          </span><span class="c1"># exits 1 on breaking</span>
 remote<span class="w"> </span>contract<span class="w"> </span>lock<span class="w"> </span>--check<span class="w"> </span>contracts.catalog:Catalog<span class="w">                             </span><span class="c1"># gRPC field numbers</span>
+remote<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--client<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>-o<span class="w"> </span>contracts/catalog_client.py<span class="w"> </span>--check<span class="w">   </span><span class="c1"># the typed client</span>
 </code></pre></div>
 
 <p>A breaking change within <code>v1</code> prints what breaks and why:</p>
@@ -3462,6 +3493,7 @@ same dictionary to <code>logging.config.dictConfig</code>.</p>
 <div class="hl"><pre><span></span><code>pytest<span class="w">                                                       </span><span class="c1"># your tests, with fake() for every service you call</span>
 remote<span class="w"> </span>contract<span class="w"> </span>diff<span class="w"> </span>contracts/catalog.v1.json<span class="w"> </span>contracts.catalog:Catalog
 remote<span class="w"> </span>contract<span class="w"> </span>lock<span class="w"> </span>--check<span class="w"> </span>contracts.catalog:Catalog<span class="w">       </span><span class="c1"># if you serve gRPC</span>
+remote<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--client<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>-o<span class="w"> </span>contracts/catalog_client.py<span class="w"> </span>--check<span class="w">   </span><span class="c1"># if you commit the typed client</span>
 remote<span class="w"> </span>doctor<span class="w"> </span>--settings<span class="w"> </span>myproject.settings<span class="w"> </span>--strict<span class="w"> </span>--no-read-secrets<span class="w">   </span><span class="c1"># a Django project</span>
 remote<span class="w"> </span>doctor<span class="w"> </span>--config<span class="w"> </span>remote.toml<span class="w"> </span>--env<span class="w"> </span>--strict<span class="w"> </span>--no-read-secrets<span class="w">      </span><span class="c1"># FastAPI, Flask, any other</span>
 </code></pre></div>
@@ -4150,6 +4182,16 @@ service with no section refuses to build instead of falling back to
 <td style="text-align: left;"></td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>remote export --client TARGET [-o FILE]</code></td>
+<td style="text-align: left;">Writes the contract&rsquo;s <a href="#calling-with-types-for-the-editor-and-mypy">typed client</a>, for mypy, pyright and the editor</td>
+<td style="text-align: left;"></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote export ... -o FILE --check</code></td>
+<td style="text-align: left;">Writes nothing: whether <code>FILE</code> is what any of the three would write</td>
+<td style="text-align: left;"><code>1</code> when it is not, <code>2</code> without <code>-o</code></td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>remote contract diff OLD NEW [--json]</code></td>
 <td style="text-align: left;">Sorts every difference into breaking or compatible</td>
 <td style="text-align: left;"><code>1</code> on a breaking change within a version, <code>2</code> when they cannot be compared</td>
@@ -4279,7 +4321,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.client</code></td>
-<td style="text-align: left;"><code>client(service, backend=None, asynchronous=False)</code></td>
+<td style="text-align: left;"><code>client(service, backend=None, asynchronous=False)</code>; <code>service</code> is the <code>@service</code> class or its typed client</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.testing</code></td>
@@ -4487,6 +4529,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Call a service</td>
 <td style="text-align: left;"><code>client(Service)</code> with a <code>REMOTE_SERVICES[name]</code> section</td>
 <td style="text-align: left;"><a href="#calling">Calling</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Calls a type checker can check</td>
+<td style="text-align: left;"><code>remote export --client module:Service -o service_client.py</code>, commit it, <code>client(ServiceClient)</code>. Export it again after changing the contract; never edit it</td>
+<td style="text-align: left;"><a href="#calling-with-types-for-the-editor-and-mypy">Calling</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Call from async code</td>

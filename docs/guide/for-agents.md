@@ -52,6 +52,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
 | An event written with the record (outbox) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
+| Calls a type checker can check | `remote export --client module:Service -o service_client.py`, commit it, `client(ServiceClient)`. Export it again after changing the contract; never edit it | [Calling](calling.md#with-types-for-the-editor-and-mypy) |
 | Call from async code | `client(Service, asynchronous=True)`, `await ...aget()`, `async for` | [Calling](calling.md#async) |
 | A record that saves itself | `class X(RemoteModel, contract=Service.Resource)`, `from remote_framework import RemoteModel` | [Calling](calling.md#a-record-that-saves-itself-without-django) |
 | A Django model of a remote resource | the same, `from remote_framework.django import RemoteModel` | [Calling](calling.md#a-django-model-from-the-contract) |

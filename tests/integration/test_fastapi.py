@@ -118,6 +118,20 @@ class TestTheRouter:
 
 
 class TestTheClientDependency:
+    def test_a_dependency_gives_the_typed_client_it_was_asked_for(self):
+        pytest.importorskip('httpcore')
+        from remote_framework.typed import TypedClient
+
+        class TallerClient(TypedClient, service=Taller):
+            pass
+        taller = fake(Taller).async_backend(versioned=False)
+        remote_client(TallerClient, backend=taller)()
+        try:
+            assert type(remote_client(TallerClient, backend=taller)()) is TallerClient
+        finally:
+            import asyncio
+            asyncio.run(close_clients())
+
     def test_a_route_calls_another_service_through_depends(self):
         import asyncio
         pytest.importorskip('httpcore')

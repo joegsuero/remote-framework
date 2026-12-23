@@ -48,7 +48,7 @@ class Inventory:
 | From the contract | |
 |:--|:--|
 | **Servers, in any framework** | `contract_router` (FastAPI), `wsgi_app` (Flask or any WSGI server), `asgi_app` (any ASGI app), `serve()` (Django), `grpc_server`. One framework-free handler behind all of them, so each answers every request the same way |
-| **A typed client** | `client(Inventory).Stock.objects.filter(quantity__gt=0)`. An undeclared filter is refused before any request is sent |
+| **A typed client** | `client(Inventory).Stock.objects.filter(quantity__gt=0)`. An undeclared filter is refused before any request is sent, and with `remote export --client` by mypy, pyright and your editor |
 | **Adapters for each framework's idioms** | FastAPI `Depends(remote_client(Inventory))` and `Depends(signed())`; a Django model, `class Stock(RemoteModel, contract=Inventory.Stock)`, for forms and the admin; plain WSGI and ASGI apps for the rest |
 | **Test fakes** | `fake(Inventory)` runs the real server code in memory. No HTTP mocks |
 | **Schemas** | OpenAPI 3.1, read back too, and a `.proto` with field numbers locked in a committed file |

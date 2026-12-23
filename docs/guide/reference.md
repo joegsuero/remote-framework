@@ -114,6 +114,8 @@ The `remote` command is installed with the package (also
 | `remote doctor [--settings MODULE \| --config FILE --env --app MODULE[:NAME]] [--strict] [--json] [--online] [--no-read-secrets]` | Audits the configuration and reports what is unsafe, missing, or quietly doing nothing | `1` on a critical finding (with `--strict`, on a warning too) |
 | `remote export --openapi TARGET [-o FILE]` | Writes the contract as OpenAPI 3.1 JSON, byte-stable | |
 | `remote export --proto TARGET [-o FILE]` | Writes a `.proto` for gRPC clients in other languages; needs the lock | |
+| `remote export --client TARGET [-o FILE]` | Writes the contract's [typed client](calling.md#with-types-for-the-editor-and-mypy), for mypy, pyright and the editor | |
+| `remote export ... -o FILE --check` | Writes nothing: whether `FILE` is what any of the three would write | `1` when it is not, `2` without `-o` |
 | `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers, next to the contract's module | `1` with `--check` when missing or behind, `2` when the class has no source file and no `-o` says where the lock goes |
 | `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
@@ -161,7 +163,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | Import | What |
 |:--|:--|
 | `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
-| `remote_framework.client` | `client(service, backend=None, asynchronous=False)` |
+| `remote_framework.client` | `client(service, backend=None, asynchronous=False)`; `service` is the `@service` class or its typed client |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |

@@ -27,7 +27,7 @@ import json as _json
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 from urllib.parse import urlencode, urlsplit
 
 from .backends.base import BaseBackend
@@ -40,6 +40,9 @@ if TYPE_CHECKING:
     from .contract import ResourceSpec, ServiceSpec
     from .handler import MemoryStore
     from .serving import Response
+    from .typed import TypedClient
+
+    _C = TypeVar('_C', bound=TypedClient)
 
 
 class MockResponse:
@@ -576,16 +579,33 @@ class Fake:
         backend.async_transport = cast(Any, _InProcess())
         return backend
 
-    def async_client(self) -> ServiceClient:
-        """The generated client over :meth:`async_backend`."""
-        from .client import client
-        return client(self._declaration or self.spec,
-                      backend=self.async_backend(versioned=False))
+    @overload
+    def async_client(self, typed: type[_C]) -> _C: ...
+    @overload
+    def async_client(self, typed: None = None) -> ServiceClient: ...
+    def async_client(self, typed: Any = None) -> Any:
+        """The generated client over :meth:`async_backend`; see :meth:`client`."""
+        return self._client(typed, self.async_backend(versioned=False))
 
-    def client(self) -> ServiceClient:
-        """The contract's generated client, talking to this fake."""
+    @overload
+    def client(self, typed: type[_C]) -> _C: ...
+    @overload
+    def client(self, typed: None = None) -> ServiceClient: ...
+    def client(self, typed: Any = None) -> Any:
+        """The contract's generated client, talking to this fake.
+
+        ``client(CatalogClient)`` gives it the types of the class
+        ``remote export --client`` wrote for this contract.
+        """
+        return self._client(typed, self.backend(versioned=False))
+
+    def _client(self, typed: Any, backend: Any) -> Any:
         from .client import client
-        return client(self._declaration or self.spec, backend=self.backend(versioned=False))
+        from .contract import contract_of
+        if typed is not None and contract_of(typed) != self.spec:
+            raise TypeError(f'{typed.__name__} is the client of another contract than '
+                            f'{self.spec.name} {self.spec.version}, which this fake serves')
+        return client(typed or self._declaration or self.spec, backend=backend)
 
     def attach(self, *models: Any) -> Fake:
         """Point these models at the fake until :meth:`detach`."""

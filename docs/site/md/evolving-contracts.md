@@ -36,6 +36,7 @@ change:
 remote export --openapi contracts.catalog:Catalog -o contracts/catalog.v1.json   # commit this
 remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog          # exits 1 on breaking
 remote contract lock --check contracts.catalog:Catalog                             # gRPC field numbers
+remote export --client contracts.catalog:Catalog -o contracts/catalog_client.py --check   # the typed client
 ```
 
 A breaking change within `v1` prints what breaks and why:
