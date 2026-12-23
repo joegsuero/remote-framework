@@ -216,7 +216,8 @@ class ContractApp:
                  anonymous: bool = False,
                  actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
                  hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
-                 idempotency: Any = True) -> None:
+                 idempotency: Any = True,
+                 scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None) -> None:
         spec = service if isinstance(service, ServiceSpec) else contract_of(service)
         if not isinstance(spec, ServiceSpec):
             raise ConfigurationError(f'{service!r} is a resource; serve the service')
@@ -236,9 +237,11 @@ class ContractApp:
                      f'name. It has {", ".join(names)}'
                      for name in sorted(set(stores) - set(names))]
         # A hook under a misspelt resource name would simply never run.
-        problems += [f'hooks for {name}: no resource of {spec.name} {spec.version} has '
+        # A misspelt scope would limit nothing.
+        problems += [f'{what} for {name}: no resource of {spec.name} {spec.version} has '
                      f'that name. It has {", ".join(names)}'
-                     for name in sorted(set(hooks or {}) - set(names))]
+                     for what, given in (('hooks', hooks), ('scopes', scopes))
+                     for name in sorted(set(given or {}) - set(names))]
         if problems:
             raise ConfigurationError(
                 f'{spec.name} {spec.version} cannot be served: ' + '; '.join(problems))
@@ -258,7 +261,8 @@ class ContractApp:
             handler = ResourceHandler(resource, stores[resource.name],
                                       actions=(actions or {}).get(resource.name),
                                       hooks=(hooks or {}).get(resource.name),
-                                      idempotency=kept)
+                                      idempotency=kept,
+                                      scope=(scopes or {}).get(resource.name))
             self.handlers[resource.name] = handler
             collection = collection_path(spec, resource)
             self._collections[collection] = handler

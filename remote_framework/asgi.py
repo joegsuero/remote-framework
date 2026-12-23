@@ -77,15 +77,20 @@ def asgi_app(service: Any, stores: Mapping[str, Any],
              run_sync: Callable[..., Awaitable[Any]] | None = None,
              actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
              hooks: Mapping[str, Any] | None = None,
-             idempotency: Any = True) -> ContractASGIApp:
+             idempotency: Any = True,
+             scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None
+             ) -> ContractASGIApp:
     """An ASGI application serving ``service`` over ``stores`` (name -> Store).
 
     ``actions`` maps a resource name to ``{action: implementation}``.
+    ``scopes`` maps a resource name to ``{field: function}``: whose records a
+    request may see (:mod:`remote_framework.scopes`).
     ``idempotency``: where answers to ``Idempotency-Key`` writes are kept
     (``remote_framework.idempotency``); ``False`` keeps none.
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions, hooks=hooks, idempotency=idempotency)
+                      actions=actions, hooks=hooks, idempotency=idempotency,
+                      scopes=scopes)
     run: Callable[..., Awaitable[Any]] = run_sync or (
         lambda function, *args: asyncio.to_thread(function, *args))
 

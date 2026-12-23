@@ -123,7 +123,9 @@ _PATH_CONVERTERS: dict[type, str] = {int: 'int', uuid.UUID: 'uuid', str: 'str'}
 def serve(service: Any,
           actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
           hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
-          idempotency: Any = True, **querysets: Any) -> list[Any]:
+          idempotency: Any = True,
+          scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
+          **querysets: Any) -> list[Any]:
     """URL patterns serving ``service``, one queryset per resource.
 
     ``service`` is a class decorated with ``@service``, or its ``ServiceSpec``.
@@ -134,6 +136,8 @@ def serve(service: Any,
     this process's own by default, a shared one such as
     ``DjangoCacheIdempotencyStore()`` behind several workers, or ``False``
     for none.
+    ``scopes`` maps a resource name to ``{field: function}``: whose records a
+    request may see (:mod:`remote_framework.scopes`).
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not isinstance(spec, ServiceSpec):
@@ -142,13 +146,14 @@ def serve(service: Any,
             f'decorated with @service')
 
     problems = _configuration_problems(spec, querysets)
-    for taken in ('actions', 'hooks', 'idempotency'):
+    for taken in ('actions', 'hooks', 'idempotency', 'scopes'):
         if taken in {resource.name for resource in spec.resources}:
             problems.append(f"a resource called {taken!r} cannot be passed to serve(), "
                             f"whose {taken}= argument has that name")
     names = [resource.name for resource in spec.resources]
-    problems += [f'hooks for {name}: no resource of {spec.name} {spec.version} has that '
-                 f'name' for name in sorted(set(hooks or {}) - set(names))]
+    problems += [f'{what} for {name}: no resource of {spec.name} {spec.version} has that '
+                 f'name' for what, given in (('hooks', hooks), ('scopes', scopes))
+                 for name in sorted(set(given or {}) - set(names))]
     if problems:
         listing = '\n'.join(f'  - {problem}' for problem in problems)
         raise ImproperlyConfigured(
@@ -160,7 +165,8 @@ def serve(service: Any,
         try:
             viewset = _viewset(resource, querysets[resource.name],
                                (actions or {}).get(resource.name), spec,
-                               hooks=(hooks or {}).get(resource.name), idempotency=kept)
+                               hooks=(hooks or {}).get(resource.name), idempotency=kept,
+                               scope=(scopes or {}).get(resource.name))
         except ConfigurationError as error:
             raise ImproperlyConfigured(str(error))
         route = collection_path(spec, resource).lstrip('/')
@@ -763,9 +769,10 @@ def _viewset(resource: ResourceSpec, queryset: Any,
              actions: Mapping[str, Callable[..., Any]] | None = None,
              service: ServiceSpec | None = None,
              hooks: Mapping[str, Callable[..., Any]] | None = None,
-             idempotency: Any = None) -> type[_ContractViewSet]:
+             idempotency: Any = None,
+             scope: Mapping[str, Callable[[], Any]] | None = None) -> type[_ContractViewSet]:
     handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions,
-                              hooks=hooks, idempotency=idempotency)
+                              hooks=hooks, idempotency=idempotency, scope=scope)
     if handler.asynchronous:
         raise ConfigurationError(
             f'{resource.name} cannot be served by serve(): '

@@ -747,6 +747,7 @@ Every door takes the same keyword arguments:
 | `authenticate=` | How callers prove who they are, e.g. `signed()`. Required, unless `anonymous=True` |
 | `actions=` | `{"ResourceName": {"action_name": implementation}}`. Every declared action needs one, or the door refuses to start |
 | `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
+| `scopes=` | `{"ResourceName": {"field": fn}}`: whose records a request may see ([Each user their own records](#each-user-their-own-records)) |
 | `idempotency=` | `True` (the store `REMOTE_MODEL_IDEMPOTENCY_STORE` names, else one per process), `False`, or a store |
 
 A door checks what it can **when it is built**: a missing store, a missing
@@ -1370,6 +1371,56 @@ from the peer certificate, a token's subject. Anything else (`True`) admits
 the request without naming a caller, and a resource with `callers=` refuses
 it. `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` makes a gateway's `X-User-Id` the
 request's user, never its caller.
+
+### Each user their own records
+
+`callers=` says which service may call. Which user a record belongs to is said
+where the resource is served, with `scopes=`: the field that holds the owner,
+and a function that answers whose records this request may see.
+
+```python
+from remote_framework.context import current_context
+
+app = asgi_app(Orders, stores, authenticate=signed(),
+               scopes={"Order": {"customer": lambda: current_context().user_id}})
+```
+
+A record outside the scope does not exist for the request:
+
+| Operation | What happens |
+|:--|:--|
+| `list`, and its count | They leave it out |
+| `get`, `update`, `delete`, an action on it | The `404` of a key no record has, before a hook or an action runs |
+| `create` | The new record is the request's own. Another owner in the body is a `400` |
+| `update` | It cannot give the record to somebody else: a `400` |
+
+The function takes no arguments, runs on every request, and may be `async` in
+a door with an event loop. It answers one of these:
+
+| Answer | Meaning |
+|:--|:--|
+| A value | Records whose field has it. Text, as a user id is, is read by the field's type |
+| A list | Records whose field has any of them. An empty one shows none |
+| `ANY_VALUE`, from `remote_framework.scopes` | No limit: an administrator, a nightly job |
+| `None`, or what is not a value of the field | A `403`, and a warning in the log. A request that carries no user never sees every record |
+
+```python
+def whose():
+    if current_caller() == "backoffice":
+        return ANY_VALUE
+    return current_context().user_id
+```
+
+- The field has to be in the contract. It can be `read_only`, and then a
+  create takes it from the scope alone.
+- With several fields, a record has to pass all of them: a tenant and a user.
+- An action on the collection has no record to check. Read
+  `current_context()` in it.
+- Behind a gateway, `user_id` is the user only if this service believes the
+  gateway: `REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["gateway"]`
+  ([The end user, across a hop](production.md#identity-between-services)).
+  Without it `user_id` is the gateway's own name.
+- A hook and an action are your code: what they write is not checked.
 
 ### Users' tokens, at the edge
 
@@ -2064,6 +2115,7 @@ test_a_reservation_takes_units_until_none_are_left()
 | `served.attach(Model)` / `served.detach()` | Point any other `RemoteModel` at it |
 | `served.calls` | Every request: `method`, `path`, `query`, `body`, `headers` |
 | `fake(..., caller="orders")`, `with served.calling_as("other"):` | Who the requests come from, for a contract with `callers=`: no caller is a `401`, one it does not name a `403`, as on the real service |
+| `fake(..., scopes=SCOPES)`, `with request_context(user_id="7"):` | The service's own [scopes](serving.md#each-user-their-own-records), and who the request is for |
 
 ```python run
 with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as served:
@@ -2362,6 +2414,8 @@ For **every service** that calls or serves a contract:
       against your identity provider's keys. ([Users' tokens](serving.md#users-tokens-at-the-edge))
 - [ ] Every resource that not every caller should reach says who may:
       `callers=` in the contract. ([Who may call](contracts.md#who-may-call))
+- [ ] Records that belong to a user or a tenant are limited to theirs where
+      they are served: `scopes=`. ([Each user their own records](serving.md#each-user-their-own-records))
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live
@@ -3178,12 +3232,12 @@ is a 503: a shared store that did not answer, so the request was refused.
 |:--|:--|
 | `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)`; `service` is the `@service` class or its typed client |
-| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
+| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None, scopes=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
-| `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
+| `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, scopes=None, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
-| `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (WSGI) |
+| `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True, scopes=None)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (WSGI) |
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
@@ -3195,6 +3249,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
 | `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |
 | `remote_framework.concurrency` | `fan_out`, `capture(deadline=True)`, `restore` |
+| `remote_framework.scopes` | `ANY_VALUE`, what a function in `scopes=` answers for no limit |
 | `remote_framework.context` | `request_context`, `current_context`, `current_caller`, `calling_as` |
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
@@ -3264,6 +3319,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Bound the time of a request | `with deadline(seconds):` | [Calling](calling.md#deadlines) |
 | Calls in threads or Celery | `fan_out(...)`, `capture()` / `restore()` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Deferred work that outlives the request | `capture(deadline=False)` or `capture(deadline=seconds)` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
+| Each user sees only their own records | `scopes={"Order": {"customer": lambda: current_context().user_id}}` in the door, never an `if` after a `get` in each caller | [Serving](serving.md#each-user-their-own-records) |
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
 | Test what happens when that service is down | `with served.failing(503):`, `with served.failing(RemoteTimeout, on="Stock.reserve", work_done=True):` | [Testing](testing.md#a-service-that-is-down) |
 | Change a contract safely | `remote contract diff old.json module:Class` in CI | [Evolving contracts](evolving-contracts.md) |

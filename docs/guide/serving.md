@@ -24,6 +24,7 @@ Every door takes the same keyword arguments:
 | `authenticate=` | How callers prove who they are, e.g. `signed()`. Required, unless `anonymous=True` |
 | `actions=` | `{"ResourceName": {"action_name": implementation}}`. Every declared action needs one, or the door refuses to start |
 | `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
+| `scopes=` | `{"ResourceName": {"field": fn}}`: whose records a request may see ([Each user their own records](#each-user-their-own-records)) |
 | `idempotency=` | `True` (the store `REMOTE_MODEL_IDEMPOTENCY_STORE` names, else one per process), `False`, or a store |
 
 A door checks what it can **when it is built**: a missing store, a missing
@@ -647,6 +648,56 @@ from the peer certificate, a token's subject. Anything else (`True`) admits
 the request without naming a caller, and a resource with `callers=` refuses
 it. `REMOTE_MODEL_TRUST_IDENTITY_HEADERS` makes a gateway's `X-User-Id` the
 request's user, never its caller.
+
+### Each user their own records
+
+`callers=` says which service may call. Which user a record belongs to is said
+where the resource is served, with `scopes=`: the field that holds the owner,
+and a function that answers whose records this request may see.
+
+```python
+from remote_framework.context import current_context
+
+app = asgi_app(Orders, stores, authenticate=signed(),
+               scopes={"Order": {"customer": lambda: current_context().user_id}})
+```
+
+A record outside the scope does not exist for the request:
+
+| Operation | What happens |
+|:--|:--|
+| `list`, and its count | They leave it out |
+| `get`, `update`, `delete`, an action on it | The `404` of a key no record has, before a hook or an action runs |
+| `create` | The new record is the request's own. Another owner in the body is a `400` |
+| `update` | It cannot give the record to somebody else: a `400` |
+
+The function takes no arguments, runs on every request, and may be `async` in
+a door with an event loop. It answers one of these:
+
+| Answer | Meaning |
+|:--|:--|
+| A value | Records whose field has it. Text, as a user id is, is read by the field's type |
+| A list | Records whose field has any of them. An empty one shows none |
+| `ANY_VALUE`, from `remote_framework.scopes` | No limit: an administrator, a nightly job |
+| `None`, or what is not a value of the field | A `403`, and a warning in the log. A request that carries no user never sees every record |
+
+```python
+def whose():
+    if current_caller() == "backoffice":
+        return ANY_VALUE
+    return current_context().user_id
+```
+
+- The field has to be in the contract. It can be `read_only`, and then a
+  create takes it from the scope alone.
+- With several fields, a record has to pass all of them: a tenant and a user.
+- An action on the collection has no record to check. Read
+  `current_context()` in it.
+- Behind a gateway, `user_id` is the user only if this service believes the
+  gateway: `REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["gateway"]`
+  ([The end user, across a hop](production.md#identity-between-services)).
+  Without it `user_id` is the gateway's own name.
+- A hook and an action are your code: what they write is not checked.
 
 ### Users' tokens, at the edge
 

@@ -93,6 +93,16 @@ class TestTheRouter:
         assert client.get('/v1/categories/1/').status_code == 200
         assert client.get('/v1/categorys/').status_code == 404
 
+    @pytest.mark.parametrize('nombre, status', [('eje', 200), ('otra', 404)])
+    def test_a_scope_hides_a_record(self, nombre, status):
+        scopes = {'Pieza': {'nombre': lambda: nombre}}
+        application = FastAPI()
+        application.include_router(contract_router(
+            Taller, {'Pieza': store()}, anonymous=True, scopes=scopes))
+        client = TestClient(application)
+
+        assert client.get('/v1/piezas/1/').status_code == status
+
     def test_it_answers_as_every_other_server(self):
         client = TestClient(app_with(anonymous=True))
 
