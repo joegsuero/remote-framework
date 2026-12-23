@@ -90,6 +90,48 @@ with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as serv
     assert len(served.calls) == 1
 ```
 
+## A service that is down
+
+`served.failing(...)` fails what is requested inside the block, and your code
+gets the exception it would get in production. Without arguments it is a `503`:
+
+```python run
+from remote_framework.exceptions import RemoteModelException, RemoteTimeout
+
+
+def shown(inventory, sku):
+    try:
+        return str(available(inventory, sku))
+    except RemoteModelException:
+        return "ask in the shop"
+
+
+with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as served:
+    inventory = served.client()
+    with served.failing():
+        assert shown(inventory, "TRN-1") == "ask in the shop"
+
+    # The service took the units, and its answer was lost on the way.
+    with served.failing(RemoteTimeout, on="Stock.reserve", times=1, work_done=True):
+        for attempt in range(2):
+            try:
+                inventory.Stock.reserve("TRN-1", quantity=1, idempotency_key="order-7")
+            except RemoteTimeout:
+                pass                    # and your code tries again
+    assert inventory.Stock.get("TRN-1").reserved == 1      # once, thanks to the key
+```
+
+| | |
+|:--|:--|
+| `failing(503)`, `failing(429, retry_after=5)` | The service, or a proxy before it, answers that: a `429` or a `5xx`. Any other status is an answer of the contract, and the fake gives it when the request earns it |
+| `failing(RemoteTimeout)` | No answer in time. Also `RemoteConnectionError`, and `UnresolvableHost` for a service that is not there |
+| `slow(0.2)` | The answer takes that long, and the time really passes. A shorter timeout or `deadline()` ends the wait with a `RemoteTimeout` |
+| `on="Stock"`, `on="Stock.reserve"` | Only that resource, or that operation (`list`, `get`, `create`, `update`, `delete` or an action) |
+| `times=1` | Only the first requests that match. The next ones are answered |
+| `work_done=True` | The service does the work and only the answer is lost |
+
+A fake's client does not retry by itself, so a test sees each failure.
+
 ## Read-only fields need a source
 
 A read-only field that is never null and has no `initial` -- a creation

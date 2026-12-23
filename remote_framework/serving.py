@@ -444,6 +444,28 @@ class ContractApp:
                 return f'{path[:start]}{{id}}{path[end:]}'
         return None
 
+    def operation_of(self, method: str, path: str) -> str | None:
+        """``Resource.operation`` for a request, the action's name for an
+        action; ``None`` for one this app does not serve."""
+        if path in self._collections:
+            name = {'GET': 'list', 'POST': 'create'}.get(method)
+            return f'{self._collections[path].resource.name}.{name}' if name else None
+        for pattern, handler in self._items:
+            match = pattern.match(path)
+            if match and method == 'POST':
+                name = match.group(1) if match.group(1) in _collection_actions(handler) else None
+            elif match:
+                name = {'GET': 'get', 'PUT': 'update', 'PATCH': 'update',
+                        'DELETE': 'delete'}.get(method)
+            else:
+                continue
+            return f'{handler.resource.name}.{name}' if name else None
+        for pattern, handler in self._actions:
+            match = pattern.match(path)
+            if match and method == 'POST':
+                return f'{handler.resource.name}.{match.group(2)}'
+        return None
+
     def _route(self, request: Request) -> Operation[Response]:
         handler = self._collections.get(request.path)
         if handler is not None:

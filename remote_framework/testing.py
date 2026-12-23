@@ -21,9 +21,12 @@ accepts forms the server reads differently. It is what
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import contextlib
 import json as _json
+import threading
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
@@ -31,7 +34,12 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 from urllib.parse import urlencode, urlsplit
 
 from .backends.base import BaseBackend
-from .exceptions import RemoteAPIError
+from .exceptions import (
+    RemoteAPIError,
+    RemoteConnectionError,
+    RemoteTimeout,
+    UnresolvableHost,
+)
 
 if TYPE_CHECKING:
     from .backends.async_http import AsyncHttpBackend
@@ -364,6 +372,37 @@ class _FakeResponse:
         return _json.loads(self.text)
 
 
+class _Fault:
+    """One :meth:`Fake.failing` or :meth:`Fake.slow` in force."""
+
+    def __init__(self, on: str | None, times: int | None,
+                 failure: int | type[RemoteConnectionError] | None = None,
+                 retry_after: int | None = None, work_done: bool = False,
+                 seconds: float = 0) -> None:
+        self.on = on
+        self.left = times
+        self.failure = failure
+        self.retry_after = retry_after
+        self.work_done = work_done
+        self.seconds = seconds
+
+    def raised(self) -> Exception:
+        """What a real transport raises for a request with no answer."""
+        from .pipeline import TransportError, TransportTimeout
+        if self.failure is UnresolvableHost:
+            return UnresolvableHost('fake() was told this name does not resolve')
+        if self.failure is RemoteTimeout:
+            return TransportTimeout(TimeoutError('fake() was told to time out'))
+        return TransportError(ConnectionError('fake() was told to drop the connection'))
+
+    def response(self) -> Response:
+        from .serving import Response
+        headers = ([] if self.retry_after is None
+                   else [('Retry-After', str(self.retry_after))])
+        return Response(cast(int, self.failure),
+                        {'detail': 'fake() was told to fail.'}, headers)
+
+
 class _FakeTransport:
     """Performs each request against the fake's app, in process."""
 
@@ -373,13 +412,53 @@ class _FakeTransport:
 
     def send(self, effect: Any) -> _FakeResponse:
         request = self.request(effect)
-        return _FakeResponse(self.fake.app.handle(request), effect.url)
+        slow, fault = self.fake._faults_for(request)
+        if slow is not None and self._too_slow(slow, effect):
+            # The service got the request and goes on with it: only the
+            # caller stopped waiting.
+            self.fake.app.handle(request)
+            time.sleep(effect.timeout)
+            raise self._timeout(slow)
+        if slow is not None:
+            time.sleep(slow.seconds)
+        if fault is not None and not fault.work_done:
+            return self._failed(fault, effect)
+        response = self.fake.app.handle(request)
+        return self._failed(fault, effect) if fault else _FakeResponse(response, effect.url)
 
     async def asend(self, effect: Any) -> _FakeResponse:
         request = self.request(effect)
+        slow, fault = self.fake._faults_for(request)
+        if slow is not None and self._too_slow(slow, effect):
+            await self._ahandle(request)
+            await asyncio.sleep(effect.timeout)
+            raise self._timeout(slow)
+        if slow is not None:
+            await asyncio.sleep(slow.seconds)
+        if fault is not None and not fault.work_done:
+            return self._failed(fault, effect)
+        response = await self._ahandle(request)
+        return self._failed(fault, effect) if fault else _FakeResponse(response, effect.url)
+
+    async def _ahandle(self, request: Any) -> Response:
         if not self.fake.app.asynchronous:
-            return _FakeResponse(self.fake.app.handle(request), effect.url)
-        return _FakeResponse(await self.fake.app.ahandle(request), effect.url)
+            return self.fake.app.handle(request)
+        return await self.fake.app.ahandle(request)
+
+    @staticmethod
+    def _too_slow(slow: _Fault, effect: Any) -> bool:
+        return effect.timeout is not None and slow.seconds >= effect.timeout
+
+    @staticmethod
+    def _timeout(slow: _Fault) -> Exception:
+        from .pipeline import TransportTimeout
+        return TransportTimeout(TimeoutError(f'fake() was told to take {slow.seconds} s'))
+
+    @staticmethod
+    def _failed(fault: _Fault, effect: Any) -> _FakeResponse:
+        if isinstance(fault.failure, int):
+            return _FakeResponse(fault.response(), effect.url)
+        raise fault.raised()
 
     def request(self, effect: Any) -> Any:
         """The request ``effect`` would send, as a door would hand it to the app."""
@@ -520,6 +599,9 @@ class Fake:
                                authenticate=lambda request: self.caller,
                                actions=actions, hooks=hooks, idempotency=idempotency)
         self._attached: builtins.list[tuple[Any, Any]] = []
+        self._faults: builtins.list[_Fault] = []
+        # A client's gather() or its threads can reach one fault at once.
+        self._faults_lock = threading.Lock()
 
     @contextlib.contextmanager
     def calling_as(self, caller: str | None) -> Iterator[Fake]:
@@ -529,6 +611,88 @@ class Fake:
             yield self
         finally:
             self.caller = before
+
+    @contextlib.contextmanager
+    def failing(self, failure: int | type[RemoteConnectionError] = 503, *,
+                on: str | None = None, times: int | None = None,
+                work_done: bool = False,
+                retry_after: int | None = None) -> Iterator[Fake]:
+        """Fail what is requested inside, as a service that is down fails.
+
+        ``failure`` is the status the service, or the proxy before it, answers
+        (429 or a 5xx), or what a request with no answer raises:
+        ``RemoteTimeout``, ``RemoteConnectionError`` or ``UnresolvableHost``.
+        ``on`` limits it to a resource (``'Stock'``) or to one of its
+        operations (``'Stock.reserve'``); ``times``, to the first requests
+        that match. With ``work_done=True`` the service does the work first
+        and only its answer is lost: the case a retry charges twice.
+        """
+        if isinstance(failure, int):
+            if failure != 429 and not 500 <= failure <= 599:
+                raise ValueError(
+                    f'failing({failure}): 429 or a 5xx. Any other status is an answer '
+                    f'of the contract, and the fake gives it when the request earns '
+                    f'it: seed the record, raise the error in actions=, or use '
+                    f'calling_as() for a 401 or a 403')
+        elif failure not in (RemoteTimeout, RemoteConnectionError, UnresolvableHost):
+            raise ValueError(f'failing({getattr(failure, "__name__", failure)}): a status, '
+                             f'RemoteTimeout, RemoteConnectionError or UnresolvableHost')
+        elif work_done and failure is UnresolvableHost:
+            raise ValueError('failing(UnresolvableHost, work_done=True): a request to a '
+                             'name that does not resolve is never sent')
+        if retry_after is not None and failure not in (429, 503):
+            raise ValueError('retry_after= goes with a 429 or a 503')
+        with self._in_force(_Fault(on, times, failure, retry_after, work_done)):
+            yield self
+
+    @contextlib.contextmanager
+    def slow(self, seconds: float, *, on: str | None = None,
+             times: int | None = None) -> Iterator[Fake]:
+        """Take ``seconds`` to answer what is requested inside.
+
+        They really pass. A client whose timeout or deadline is shorter stops
+        waiting when it ends, with a ``RemoteTimeout``, and the service does
+        the work all the same.
+        """
+        with self._in_force(_Fault(on, times, seconds=seconds)):
+            yield self
+
+    @contextlib.contextmanager
+    def _in_force(self, fault: _Fault) -> Iterator[None]:
+        if fault.on is not None:
+            known = [name for r in self.spec.resources for name in
+                     (r.name, *(f'{r.name}.{o}' for o in r.operations),
+                      *(f'{r.name}.{a.name}' for a in r.actions))]
+            if fault.on not in known:
+                # A misspelt one would fail nothing, and the test would pass.
+                raise ValueError(f'on={fault.on!r}: {self.spec.name} has '
+                                 f'{", ".join(known)}')
+        if fault.left is not None and fault.left < 1:
+            raise ValueError(f'times={fault.left}: at least 1')
+        self._faults.append(fault)
+        try:
+            yield
+        finally:
+            self._faults.remove(fault)
+
+    def _faults_for(self, request: Any) -> tuple[_Fault | None, _Fault | None]:
+        """What slows ``request`` and what fails it: of each, the innermost."""
+        operation = self.app.operation_of(request.method, request.path) or ''
+        slow = failing = None
+        with self._faults_lock:
+            for fault in reversed(self._faults):
+                if fault.left == 0 or fault.on not in (
+                        None, operation, operation.partition('.')[0]):
+                    continue
+                if fault.failure is None and slow is None:
+                    slow = fault
+                elif fault.failure is not None and failing is None:
+                    failing = fault
+                else:
+                    continue
+                if fault.left is not None:
+                    fault.left -= 1
+        return slow, failing
 
     def __getattr__(self, name: str) -> FakeResource:
         resources = self.__dict__.get('_resources', {})
