@@ -193,7 +193,8 @@ def test_two_users_of_one_gateway_do_not_share_an_idempotency_key(orders):
 # --- the handler, over each store ---------------------------------------------------
 
 @pytest.fixture(params=['memory', 'sqlalchemy', 'django'])
-def store(request, db):
+def store(request, db, settings):
+    settings.USE_TZ = True      # the rows carry their offset, and Django 4.2 defaults to False
     return {'memory': lambda: MemoryStore(PRODUCT, rows()), 'sqlalchemy':
             lambda: sqlalchemy_store(rows()), 'django': lambda: django_store(rows())
             }[request.param]()
