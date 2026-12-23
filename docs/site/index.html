@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="45e6d7424aaf869e215b462a968415417091cbfde385f5b91091f838a0ad5a8c">
+<meta name="docs-source-digest" content="7f9543366bfbdbb0ab0f6b48622c1d48cccf6f1fc66f1c9cd1d23350cba5df0c">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -3339,8 +3339,10 @@ so DNS rebinding cannot redirect a call to a metadata endpoint.</p>
 <h2 id="production-identity-between-services">Identity between services</h2>
 <p>Pick one per pair of services; they combine.</p>
 <p><strong>Signed requests</strong> prove the request is the one the caller made: method,
-path, body, a timestamp and a nonce, under HMAC. It is the simplest identity
-that survives TLS terminating at an ingress.</p>
+path, query string, body, a timestamp and a nonce, under HMAC, and the headers
+that change what a write does (<code>Idempotency-Key</code> and
+<code>X-Remote-If-Unchanged</code>). It is the simplest identity that survives TLS
+terminating at an ingress.</p>
 <div class="hl"><pre><span></span><code><span class="c1"># the caller (orders), calling inventory</span>
 <span class="n">REMOTE_SERVICES</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"inventory"</span><span class="p">:</span> <span class="p">{</span>
     <span class="s2">"url"</span><span class="p">:</span> <span class="s2">"http://inventory.internal/api"</span><span class="p">,</span>
@@ -3368,6 +3370,37 @@ may sign with, and a request signed with any of them is accepted.</p>
 
 <p>Each secret in the list is compared in constant time, every one of them,
 so how long a refusal takes does not say which secret came close.</p>
+<p>The headers are covered by a second signature, <code>X-Signature-V2</code>, sent beside
+<code>X-Signature</code>, so services can be upgraded one at a time and in any order:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Caller</th>
+<th style="text-align: left;">Service</th>
+<th style="text-align: left;">What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Upgraded</td>
+<td style="text-align: left;">Upgraded</td>
+<td style="text-align: left;">Everything above is checked. A request that lost its <code>X-Signature-V2</code> on the way is refused</td>
+</tr>
+<tr>
+<td style="text-align: left;">Upgraded</td>
+<td style="text-align: left;">On an earlier version</td>
+<td style="text-align: left;">It checks <code>X-Signature</code>, as it always has</td>
+</tr>
+<tr>
+<td style="text-align: left;">On an earlier version</td>
+<td style="text-align: left;">Upgraded</td>
+<td style="text-align: left;">Served, on <code>X-Signature</code> alone: its <code>Idempotency-Key</code> and its condition are taken as they arrive, until that caller is upgraded</td>
+</tr>
+</tbody>
+</table></div>
+<p>A proxy between two services has to let <code>X-Signature-V2</code> through. What no
+signature covers: the deadline, the correlation id, the trace, and the answer
+to the request. For those, encrypt the hop.</p>
 <p><strong>mTLS and SPIFFE</strong> prove the process holds a private key it never sent:</p>
 <div class="hl"><pre><span></span><code><span class="n">REMOTE_MODEL_TLS_CLIENT_CERT</span> <span class="o">=</span> <span class="s2">"/run/spiffe/svid.pem"</span>
 <span class="n">REMOTE_MODEL_TLS_CLIENT_KEY</span> <span class="o">=</span> <span class="s2">"/run/spiffe/svid.key"</span>

@@ -60,6 +60,7 @@ from .handler import (
 from .idempotency import store_for
 from .observability import REFUSED_METRIC, answered, count
 from .openapi import collection_path
+from .signing import request_target
 from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
@@ -118,14 +119,13 @@ class Request:
 
     @property
     def full_path(self) -> str:
-        """Mount point, path and query string: what the caller sent and signed.
+        """Mount point, path and query string, encoded: what the caller sent and signed.
 
         Not the routed path alone. The client signs the URL it requested, and
         a signature checked against the path under the mount point would fail
         for every app that is not mounted at the root.
         """
-        path = self.root + self.path
-        return f'{path}?{self.query_string}' if self.query_string else path
+        return request_target(self.root + self.path, self.query_string)
 
     def url(self, query_string: str) -> str:
         query = f'?{query_string}' if query_string else ''

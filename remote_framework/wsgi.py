@@ -34,6 +34,7 @@ from .context import calling_as, current_context
 from .deadlines import deadline
 from .observability import answered
 from .serving import ContractApp, Headers, Request, Response, max_body_size, reason, too_large
+from .signing import request_target
 
 #: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified:
 #: ``request.environ['remote.signed_by']`` in Flask.
@@ -127,10 +128,9 @@ def headers_of(environ: WSGIEnvironment) -> Headers:
 
 
 def _paths(environ: WSGIEnvironment) -> tuple[str, str]:
-    """``(path, path with query string)``, mount point included: what the caller signed."""
+    """``(path, request target)``, mount point included: what is routed, and what was signed."""
     path = _text(environ.get('SCRIPT_NAME', '')) + _text(environ.get('PATH_INFO') or '/')
-    query = environ.get('QUERY_STRING', '')
-    return path, (f'{path}?{query}' if query else path)
+    return path, request_target(path, environ.get('QUERY_STRING', ''))
 
 
 def _respond(start_response: StartResponse, response: Response) -> list[bytes]:

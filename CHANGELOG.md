@@ -87,6 +87,12 @@ and is the single source of everything below.
   whole call safe to repeat.
 - A filter, the key of a record and a scope take a member of the contract's
   `Enum`, as a write did: `filter(channel=Channel.WEB)` was a 400.
+- A signed request for a record whose key has a space or an accent in it was
+  a 401 at every door but Django's: the caller signed the path encoded and the
+  service checked it decoded. The asynchronous client could not send such a key at all, signed or
+  not. In FastAPI, a key with a `?` or a `#` in it is a key again.
+- An `X-Request-Deadline-Ms` that is not a finite number is ignored, as any
+  other malformed one, instead of lifting the service's own ceiling.
 - `iterator()` read the whole list into memory before its first record.
 - A slice of a slice (`queryset[10:20][0:5]`) asked for a negative number of
   records, or for some past the end of the first.
@@ -99,6 +105,17 @@ and is the single source of everything below.
   rebinding, and the resolved address is pinned.
 - **Service identity**: HMAC request signing with key rotation and replay
   protection, mutual TLS with SPIFFE IDs, and service tokens.
+- **The signature covers the headers that change what a write does**, the
+  `Idempotency-Key` and the condition of an update, in a second signature sent
+  beside the first (`X-Signature-V2`). Services on an earlier commit keep
+  working with upgraded ones, in both directions; the guide's production page
+  says what each pair checks. A signer of your own that calls
+  `RequestSigner.headers_for()` has to give it the request's headers.
+- **A signature or a timestamp the check cannot read is refused** with a 401:
+  a signature that is not ASCII was a 500, and a timestamp has to be a finite
+  number. `REMOTE_MODEL_SIGNATURE_MAX_AGE` has to be one too, or the service
+  does not start.
+- FastAPI's `signed()` checks the query string exactly as it arrived.
 - **End-user tokens** verified at the edge (JWT and JWKS, the `jwt` extra).
 - **Secrets** read from files, the environment, AWS Secrets Manager or a vault,
   re-read on rotation, and kept out of every log, `repr`, exception and report.

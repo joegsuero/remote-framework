@@ -36,10 +36,12 @@ import copy
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from enum import Enum
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
+from urllib.parse import quote, unquote
 
 try:
     from fastapi import APIRouter, Request, Response
     from starlette.concurrency import run_in_threadpool
+    from starlette.datastructures import URL
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.fastapi needs FastAPI, which is not installed. Install the "
@@ -160,12 +162,24 @@ def _too_large() -> Response:
                     headers=dict(answer.all_headers()))
 
 
+def _path(request: Request) -> str:
+    """The path that was asked for, mount point included, decoded.
+
+    ``request.url`` knows what the mount point adds in each version of
+    Starlette, but pastes the decoded path into a URL and takes it apart
+    again: a key with a ``?`` or a ``#`` in it ended the path there. So it is
+    given the path encoded.
+    """
+    scope = {**request.scope, 'path': quote(request.scope['path'])}
+    return unquote(URL(scope=scope).path)
+
+
 def _endpoint(app: ContractApp, template: str) -> Callable[[Request], Awaitable[Response]]:
     async def endpoint(request: Request) -> Response:
         body = await limited_body(request)
         if body is None:
             return _too_large()
-        full = request.url.path
+        full = _path(request)
         # The root is whatever the route was mounted under -- a router
         # prefix, a mounted sub-app, a proxy's root_path -- and the contract's
         # path is the URL's last segments, as many as the template declares:
@@ -176,7 +190,8 @@ def _endpoint(app: ContractApp, template: str) -> Callable[[Request], Awaitable[
             at = full.rindex('/', 0, at)
         contract_request = ContractRequest(
             method=request.method, path=full[at:], root=full[:at],
-            query_string=request.url.query, headers=Headers(request.headers.items()),
+            query_string=request.scope['query_string'].decode('utf-8', 'replace'),
+            headers=Headers(request.headers.items()),
             body=body, scheme=request.url.scheme,
             host=request.headers.get('host', 'localhost'),
             # Whoever the router's dependencies authenticated: signed() leaves
@@ -251,8 +266,10 @@ def signed(keys: Any = None, max_age: float | None = None,
                 f'service reads.'))
         try:
             request.state.remote_caller = authenticate(ContractRequest(
-                method=request.method, path=request.url.path,
-                query_string=request.url.query,
+                method=request.method, path=_path(request),
+                # As it arrived: request.url.query ends at a "#", and the
+                # route's own request.query_params does not.
+                query_string=request.scope['query_string'].decode('latin-1'),
                 headers=Headers(request.headers.items()), body=body,
                 # Verified already by the ASGI signature middleware in front of
                 # the app: checking again would find the nonce spent and refuse

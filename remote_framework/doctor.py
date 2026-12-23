@@ -30,6 +30,7 @@ acts on it.
 from __future__ import annotations
 
 import importlib
+import math
 import os
 from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, Any, overload
@@ -1071,10 +1072,10 @@ def signature_max_age(audit: Audit) -> Iterator[Finding]:
         return
     raw = audit.value('REMOTE_MODEL_SIGNATURE_MAX_AGE', 300.0)
     max_age = _number(raw, None)
-    if max_age is None:
+    if max_age is None or not math.isfinite(max_age):
         yield Finding(
             CRITICAL, 'signing.max-age-invalid',
-            f'REMOTE_MODEL_SIGNATURE_MAX_AGE is {raw!r}, not a number.')
+            f'REMOTE_MODEL_SIGNATURE_MAX_AGE is {raw!r}, not a number of seconds.')
     elif max_age > 900:
         yield Finding(
             WARNING, 'signing.max-age-long',

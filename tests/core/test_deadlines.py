@@ -107,7 +107,8 @@ class TestTheWireFormat:
         assert (parse_deadline_header(header, time_source=clock).remaining()
                 == pytest.approx(expected))
 
-    @pytest.mark.parametrize('header', [None, '', 'soon', 'PT2S', '2500ms'])
+    @pytest.mark.parametrize('header', [None, '', 'soon', 'PT2S', '2500ms',
+                                        'nan', 'inf', '1e400'])
     def test_junk_degrades_to_no_deadline(self, header):
         # An upstream service sending a malformed header should not turn an
         # otherwise fine request into an error.

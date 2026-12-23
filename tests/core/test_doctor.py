@@ -573,6 +573,7 @@ class TestSigning:
         (3600, 'signing.max-age-long'),
         (5, 'signing.max-age-short'),
         ('soon', 'signing.max-age-invalid'),
+        (float('nan'), 'signing.max-age-invalid'),
     ])
     def test_an_unusable_replay_window_is_reported(self, max_age, code):
         assert code in codes(REMOTE_MODEL_SIGNING_KEY=STRONG_KEY,

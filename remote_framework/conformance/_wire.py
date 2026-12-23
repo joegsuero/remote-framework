@@ -17,7 +17,7 @@ import json
 import sys
 from collections.abc import Callable, Mapping
 from typing import Any, cast
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, unquote_to_bytes, urlencode, urlsplit
 
 from ..codec import dumps
 
@@ -115,12 +115,13 @@ def asgi_call(app: Any, mount: str = '') -> Callable[..., Any]:
     """An awaitable :data:`Call` into an ASGI ``app`` that a server mounts at ``mount``.
 
     The scope is what uvicorn and hypercorn send: ``path`` is the whole path,
-    mount point included, and ``root_path`` is the mount point.
+    mount point included and percent-decoded, and ``root_path`` is the mount
+    point.
     """
     async def call(method: str, path: str, query: str, headers: dict[str, str],
                    body: bytes) -> tuple[int, dict[str, str], bytes]:
         scope = {'type': 'http', 'asgi': {'version': '3.0', 'spec_version': '2.3'},
-                 'http_version': '1.1', 'method': method, 'path': path,
+                 'http_version': '1.1', 'method': method, 'path': unquote(path),
                  'raw_path': path.encode('utf-8'), 'root_path': mount,
                  'query_string': query.encode('latin-1'), 'scheme': 'http',
                  'server': (HOST, 80), 'client': ('127.0.0.1', 50000),
@@ -181,8 +182,8 @@ def wsgi_call(app: Any, mount: str = '') -> Call:
             raise AssertionError(f'{path} is not under the mount point {mount}')
         environ: dict[str, Any] = {
             'REQUEST_METHOD': method, 'SCRIPT_NAME': mount,
-            # PEP 3333: the path arrives as latin-1 decoded bytes.
-            'PATH_INFO': path[len(mount):].encode('utf-8').decode('latin-1'),
+            # PEP 3333: the path arrives percent-decoded, as latin-1 decoded bytes.
+            'PATH_INFO': unquote_to_bytes(path[len(mount):]).decode('latin-1'),
             'QUERY_STRING': query, 'SERVER_NAME': HOST, 'SERVER_PORT': '80',
             'SERVER_PROTOCOL': 'HTTP/1.1', 'REMOTE_ADDR': '127.0.0.1',
             'CONTENT_LENGTH': str(len(body)), 'wsgi.input': io.BytesIO(body),

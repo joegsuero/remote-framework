@@ -6,20 +6,28 @@ something else refuses it. That is why age and nonce are checked here as part
 of verification and not as an optional extra: a verifier that only checks the
 HMAC accepts replays.
 """
+import hashlib
+import hmac
+
 import pytest
 
 from remote_framework.exceptions import ConfigurationError, SecurityError
 from remote_framework.signing import (
+    COVERED_HEADERS,
+    IDENTITY_HEADER,
     KEY_ID_HEADER,
     NONCE_HEADER,
     SIGNATURE_HEADER,
+    SIGNATURE_V2_HEADER,
     TIMESTAMP_HEADER,
+    V2_NONCE,
     DjangoCacheNonceStore,
     NonceStore,
     RequestSigner,
     SignatureVerifier,
     canonical_request,
     new_nonce,
+    request_target,
     sign,
 )
 
@@ -183,6 +191,186 @@ class TestVerification:
 
         with pytest.raises(SecurityError, match='not a number'):
             verifier(clock).verify('POST', PATH, headers, BODY)
+
+
+    @pytest.mark.parametrize('moment', ['nan', 'NaN', 'inf', '-inf', '1e400'])
+    def test_a_timestamp_that_is_no_moment_in_time_is_refused(self, moment):
+        # Signed by somebody who holds the key: only the check on the number
+        # stands between "nan" and a signature that never expires.
+        headers = as_the_first_version(timestamp=moment)
+
+        with pytest.raises(SecurityError, match=TIMESTAMP_HEADER):
+            verifier().verify('POST', PATH, headers, BODY)
+
+    @pytest.mark.parametrize('setting', ['max_age', 'future_tolerance'])
+    @pytest.mark.parametrize('seconds', [float('nan'), float('inf')])
+    def test_a_limit_that_would_accept_any_age_stops_the_service_at_startup(
+            self, setting, seconds):
+        with pytest.raises(ConfigurationError, match=setting):
+            verifier(**{setting: seconds})
+
+    @pytest.mark.parametrize('header', [SIGNATURE_HEADER, SIGNATURE_V2_HEADER])
+    def test_a_signature_that_is_not_ascii_is_refused_like_any_other(self, header):
+        headers = signed() if header == SIGNATURE_V2_HEADER else as_the_first_version()
+        headers[header] = 'v1=\u00e9'
+
+        with pytest.raises(SecurityError, match='does not match'):
+            verifier().verify('POST', PATH, headers, BODY)
+
+    def test_a_vouch_that_is_not_ascii_is_not_believed(self):
+        clock = FakeClock()
+        user = {'X-User-Id': 'ana'}
+        signer = RequestSigner(SECRET, key_id=KEY_ID, clock=clock)
+        headers = {**user, **signer.headers_for('POST', PATH, BODY, user),
+                   IDENTITY_HEADER: 'v1=\u00e9'}
+
+        assert not verifier(clock).vouches_for(headers)
+
+
+KEY = 'Idempotency-Key'
+
+
+class TestTheHeadersItCovers:
+    """A write's key and its condition say what it does, as much as its body."""
+
+    def send(self, headers, **kwargs):
+        signer = RequestSigner(SECRET, key_id=KEY_ID, clock=FakeClock())
+        return {**headers, **signer.headers_for('POST', PATH, BODY, headers, **kwargs)}
+
+    def check(self, headers):
+        return verifier().verify('POST', PATH, headers, BODY)
+
+    @pytest.mark.parametrize('name', COVERED_HEADERS)
+    def test_as_it_was_sent_it_verifies(self, name):
+        assert self.check(self.send({name: 'a'})) == KEY_ID
+
+    @pytest.mark.parametrize('name', COVERED_HEADERS)
+    @pytest.mark.parametrize('change', [
+        lambda headers, name: {**headers, name: 'b'},
+        lambda headers, name: {**headers, name: ''},
+        lambda headers, name: {k: v for k, v in headers.items() if k != name},
+    ], ids=['changed', 'emptied', 'removed'])
+    def test_changed_on_the_way_it_is_refused(self, name, change):
+        with pytest.raises(SecurityError, match='does not match'):
+            self.check(change(self.send({name: 'a'}), name))
+
+    @pytest.mark.parametrize('name', COVERED_HEADERS)
+    @pytest.mark.parametrize('value', ['b', ''])
+    def test_added_on_the_way_it_is_refused(self, name, value):
+        with pytest.raises(SecurityError, match='does not match'):
+            self.check({**self.send({}), name: value})
+
+    def test_one_moved_into_the_other_is_refused(self):
+        sent = self.send({KEY: 'a'})
+
+        with pytest.raises(SecurityError, match='does not match'):
+            self.check({**{k: v for k, v in sent.items() if k != KEY}, COVERED_HEADERS[1]: 'a'})
+
+    def test_deleting_the_signature_that_covers_them_does_not_help(self):
+        # The first version is still there and still valid, and covers no
+        # header: what the nonce says is what refuses this.
+        sent = {**self.send({KEY: 'a'}), KEY: 'b'}
+        del sent[SIGNATURE_V2_HEADER]
+
+        with pytest.raises(SecurityError, match=SIGNATURE_V2_HEADER):
+            self.check(sent)
+
+    def test_nor_does_making_the_nonce_say_there_was_none(self):
+        sent = {**self.send({KEY: 'a'}), KEY: 'b'}
+        del sent[SIGNATURE_V2_HEADER]
+        sent[NONCE_HEADER] = sent[NONCE_HEADER].removeprefix(V2_NONCE)
+
+        with pytest.raises(SecurityError, match='does not match'):
+            self.check(sent)
+
+    def test_the_case_of_the_name_and_blanks_around_the_value_do_not_count(self):
+        # HTTP changes the first and drops the second.
+        sent = self.send({'idempotency-key': ' a\t'})
+        del sent['idempotency-key']
+
+        assert self.check({**sent, KEY: 'a'}) == KEY_ID
+
+    def test_a_value_in_bytes_is_signed_as_it_arrives(self):
+        assert self.check({**self.send({KEY: b'caf\xe9'}), KEY: 'caf\xe9'}) == KEY_ID
+
+
+class TestThePathIsSignedInOneSpelling:
+    """A server hands the path over decoded; the caller had sent it encoded."""
+
+    @pytest.mark.parametrize('sent, received', [
+        ('/v1/products/DRILL%208mm/', '/v1/products/DRILL 8mm/'),
+        ('/v1/products/caf%C3%A9/', '/v1/products/caf\u00e9/'),
+        ('/v1/products/a%3Ab/', '/v1/products/a:b/'),
+        ('/v1/products/a@b.com/', '/v1/products/a@b.com/'),
+        ('/v1/products/a%3Ab@c%20d/', '/v1/products/a:b@c d/'),
+        ('/v1/products/100%25/', '/v1/products/100%/'),
+        ('/v1/products/%2541/', '/v1/products/%41/'),
+        ('/v1/products/%3F%23/', '/v1/products/?#/'),
+        ('', '/'),
+    ])
+    @pytest.mark.parametrize('query', ['', 'name=a%20b&x=%3F'])
+    def test_it_verifies_from_the_path_the_server_decoded(self, sent, received, query):
+        headers = signed(path=f'{sent}?{query}' if query else sent)
+
+        assert verifier().verify(
+            'POST', request_target(received, query), headers, BODY) == KEY_ID
+
+    def test_part_of_the_path_does_not_pass_for_the_query_string(self):
+        headers = signed(path='/v1/products/?page=1')
+
+        with pytest.raises(SecurityError, match='does not match'):
+            verifier().verify('POST', request_target('/v1/products/?page=1'), headers, BODY)
+
+    def test_nor_does_it_for_a_caller_on_the_first_version(self):
+        headers = as_the_first_version(path='/v1/products/?page=1')
+
+        with pytest.raises(SecurityError, match='does not match'):
+            verifier().verify('POST', request_target('/v1/products/?page=1'), headers, BODY)
+
+    def test_the_query_string_is_signed_as_it_is(self):
+        # "a%2Cb" is one value and "a,b" may be two: it is not respelled.
+        headers = signed(path='/v1/products/?in=a%2Cb')
+
+        with pytest.raises(SecurityError, match='does not match'):
+            verifier().verify('POST', '/v1/products/?in=a,b', headers, BODY)
+
+
+def as_the_first_version(path=PATH, timestamp=1_700_000_000, nonce='bm9uY2U'):
+    """What a caller that has not been upgraded sends, written out: its string is
+    a protocol with services already running, whatever this library does next."""
+    material = '\n'.join(('remote-framework-v1', 'POST', path, str(timestamp), nonce,
+                          hashlib.sha256(BODY).hexdigest()))
+    digest = hmac.new(SECRET.encode(), material.encode(), hashlib.sha256).hexdigest()
+    return {'X-Signature': f'v1={digest}', 'X-Signature-Timestamp': str(timestamp),
+            'X-Signature-Nonce': nonce, 'X-Signature-Key-Id': KEY_ID}
+
+
+class TestACallerAndAServiceOnDifferentVersions:
+    """Two services are never upgraded in the same instant."""
+
+    def test_a_caller_on_the_first_version_is_still_served(self):
+        assert verifier().verify('POST', PATH, as_the_first_version(), BODY) == KEY_ID
+
+    def test_its_idempotency_key_is_taken_though_nothing_vouches_for_it(self):
+        headers = {**as_the_first_version(), KEY: 'a'}
+
+        assert verifier().verify('POST', PATH, headers, BODY) == KEY_ID
+
+    @pytest.mark.parametrize('sent, received', [
+        ('/v1/products/DRILL%208mm/', '/v1/products/DRILL 8mm/'),
+        ('/v1/products/a@b.com/', '/v1/products/a@b.com/'),
+        ('/v1/products/a@b%20c/', '/v1/products/a@b c/'),
+    ])
+    def test_its_path_verifies_however_requests_spelled_it(self, sent, received):
+        assert verifier().verify('POST', request_target(received),
+                                 as_the_first_version(path=sent), BODY) == KEY_ID
+
+    def test_a_service_on_the_first_version_takes_what_this_one_sends(self):
+        # Exactly what that verifier computes, from the headers it knows.
+        headers = signed()
+
+        assert headers[SIGNATURE_HEADER] == as_the_first_version(
+            timestamp=headers[TIMESTAMP_HEADER], nonce=headers[NONCE_HEADER])[SIGNATURE_HEADER]
 
 
 class TestRotatingAKey:
