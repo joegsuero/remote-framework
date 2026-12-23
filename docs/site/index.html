@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="72d05425898bda752fa68b205bf4cbe6aaba8b37df04c6497fa9021eada6fa3f">
+<meta name="docs-source-digest" content="08cb0921a0fa44a7f25a23490ce22e6ef58d2a2451fb71f007f7bfe4ac7cc3ce">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2504,6 +2504,37 @@ record is still one of its declaration, so a function that takes a
 
 <p>An action on the collection takes no key; on a <code>RemoteModel</code> it is a method
 of the class, <code>Order.quote(lines=lines)</code>, and <code>await Order.aquote(...)</code>.</p>
+<h3 id="calling-two-that-write-at-once">Two that write at once</h3>
+<p>Two callers read a stock of 10, each takes one, and both write 9: one unit is
+lost and nobody hears of it. Say what the update was decided on, and the
+second one is a <code>RemoteConflict</code> that writes nothing:</p>
+<div class="hl"><pre><span></span><code><span class="n">stock</span> <span class="o">=</span> <span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s2">"TRN-1"</span><span class="p">)</span>
+<span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="s2">"TRN-1"</span><span class="p">,</span> <span class="n">quantity</span><span class="o">=</span><span class="n">stock</span><span class="o">.</span><span class="n">quantity</span> <span class="o">-</span> <span class="mi">1</span><span class="p">,</span>
+                       <span class="n">if_unchanged</span><span class="o">=</span><span class="p">{</span><span class="s2">"quantity"</span><span class="p">:</span> <span class="n">stock</span><span class="o">.</span><span class="n">quantity</span><span class="p">})</span>
+</code></pre></div>
+
+<p>A record remembers what it read, so it needs no values:</p>
+<div class="hl"><pre><span></span><code><span class="n">stock</span><span class="o">.</span><span class="n">quantity</span> <span class="o">-=</span> <span class="mi">1</span>
+<span class="n">stock</span><span class="o">.</span><span class="n">save</span><span class="p">(</span><span class="n">if_unchanged</span><span class="o">=</span><span class="p">[</span><span class="s2">"quantity"</span><span class="p">])</span>       <span class="c1"># or True: no field of the record has changed</span>
+</code></pre></div>
+
+<p>The service compares and writes in one step, in every store. On a conflict,
+<code>refresh()</code> the record and decide again: the change that was not saved is
+still on it until then.</p>
+<ul>
+<li>It is for a decision taken in the caller. When the service can take it, an
+  action is better: <code>Stock.reserve(quantity=1)</code> reads, decides and writes
+  there, and runs again by itself when it loses the race.</li>
+<li>Without <code>if_unchanged</code>, the last write wins, field by field.</li>
+<li>A list, a message or a write-only field cannot be a condition: no store
+  compares the first two as it writes, and nobody can have read the third.</li>
+<li>An update with a condition is not retried after a network failure, as no
+  <code>PATCH</code> is. If its answer was lost, read the record to know.</li>
+<li>A Django <code>RemoteModel</code> with a contract takes the values:
+  <code>stock.save(update_fields=["quantity"], if_unchanged={"quantity": 10})</code>.</li>
+<li>From another language, it is a header of the <code>PATCH</code>:
+  <code>X-Remote-If-Unchanged: {"quantity": 10}</code>. The conflict is a <code>409</code>.</li>
+</ul>
 <h3 id="calling-idempotency-keys">Idempotency keys</h3>
 <p><code>POST</code> and <code>PATCH</code> are not retried after a network error: the server may
 have done the work. Make a write safe to retry with a key derived from what
@@ -2606,7 +2637,8 @@ the same values, and a pickle carries them across as one.</p>
 <ul>
 <li><code>save()</code> sends only the fields that changed since the record was read or
   last saved, so a change someone else made meanwhile to another field
-  survives. A list changed in place counts as a change.</li>
+  survives. For the same field, see <a href="#calling-two-that-write-at-once">Two that write at once</a>.
+  A list changed in place counts as a change.</li>
 <li>A changed read-only field is refused rather than dropped, and a value the
   contract rules out never leaves: both raise <code>RemoteValidationError</code>.</li>
 <li>An action that answers the record refuses to run over unsaved changes,
@@ -2672,7 +2704,7 @@ update with <code>model_dump(exclude_unset=True)</code>. Needs the <code>pydanti
 <td style="text-align: left;"></td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>RemoteConflict</code> (409)</td>
+<td style="text-align: left;"><code>RemoteConflict</code> (409): also an <a href="#calling-two-that-write-at-once"><code>if_unchanged=</code></a> that no longer holds</td>
 <td style="text-align: left;"></td>
 </tr>
 <tr>
@@ -4795,6 +4827,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Each user sees only their own records</td>
 <td style="text-align: left;"><code>scopes={"Order": {"customer": lambda: current_context().user_id}}</code> in the door, never an <code>if</code> after a <code>get</code> in each caller</td>
 <td style="text-align: left;"><a href="#serving-each-user-their-own-records">Serving</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Read a record, decide, write it back</td>
+<td style="text-align: left;"><code>update(pk, ..., if_unchanged={"field": value_read})</code> or <code>record.save(if_unchanged=["field"])</code>; better, an action that decides in the service</td>
+<td style="text-align: left;"><a href="#calling-two-that-write-at-once">Calling</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Test code that calls a service</td>

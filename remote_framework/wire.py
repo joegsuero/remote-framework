@@ -23,6 +23,12 @@ from .contract import constraint_problem, count_problem
 if TYPE_CHECKING:
     from .contract import FieldSpec, MessageSpec, ResourceSpec
 
+#: Carries, as a JSON object, the values an update was decided on: field to the
+#: value read. The service writes only if the record still holds them. A header
+#: and not a part of the body, which is the record's fields alone and is a
+#: message of its own over gRPC, where this is metadata.
+UNCHANGED_HEADER = 'X-Remote-If-Unchanged'
+
 
 def record_problems(resource: ResourceSpec, record: object) -> list[str]:
     """Why ``record`` breaks ``resource``'s contract; empty when it does not.

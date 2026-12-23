@@ -345,15 +345,25 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
         self._update_self_from_instance(created_instance)
 
     def _remote_update(self, backend: Any, pk_value: Any,
-                       update_fields: Collection[str] | None) -> None:
+                       update_fields: Collection[str] | None,
+                       if_unchanged: Mapping[str, Any] | None = None) -> None:
         """Handles the UPDATE operation (PATCH or PUT)."""
+        if if_unchanged is not None and (self.resource is None or not update_fields):
+            # A server that knows nothing of the condition would ignore it, and
+            # a full update writes fields nobody decided on.
+            raise ValueError('if_unchanged= goes with update_fields=, on a model declared '
+                             'with contract=')
         data = self._get_serializable_data(update_fields=update_fields, creating=False)
         self._judge('update', data)
 
         # Use PATCH if update_fields is present and backend supports it
         if update_fields and hasattr(backend, 'patch'):
+            condition = {}
+            if self.resource is not None and if_unchanged is not None:
+                from ..client import on_condition
+                condition = on_condition(self.resource, if_unchanged)
             updated_instance = backend.patch(
-                self.__class__, pk_value, data=data)
+                self.__class__, pk_value, data=data, **condition)
         else:
             # For PUT/full update, ensure all fields are sent if update_fields was passed
             if update_fields:
@@ -365,8 +375,14 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
         self._update_self_from_instance(updated_instance)
 
     def save(self, force_insert: bool = False, force_update: bool = False,
-             update_fields: Collection[str] | None = None) -> None:
-        """Saves instance to the remote service (CREATE or UPDATE)."""
+             update_fields: Collection[str] | None = None,
+             if_unchanged: Mapping[str, Any] | None = None) -> None:
+        """Saves instance to the remote service (CREATE or UPDATE).
+
+        With ``update_fields``, ``if_unchanged`` maps fields to the values they
+        were read with: if the service holds others by now, nothing is written
+        and it is a ``RemoteConflict``.
+        """
         if force_insert and force_update:
             raise ValueError("Cannot force both insert and update")
 
@@ -377,10 +393,12 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
         is_create = force_insert or (pk_value is None and not force_update)
 
         try:
+            if is_create and if_unchanged is not None:
+                raise ValueError('if_unchanged= is for a record the service already has')
             if is_create:
                 self._remote_create(backend)
             elif pk_value is not None:
-                self._remote_update(backend, pk_value, update_fields)
+                self._remote_update(backend, pk_value, update_fields, if_unchanged)
             else:
                 # Should not happen if logic is correct, but handles a safe fallback
                 raise ValueError(

@@ -43,7 +43,7 @@ import warnings
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
-from .binding.rest import parse_value
+from .binding.rest import comparable, parse_value
 from .contract import (
     FieldSpec,
     ServiceSpec,
@@ -245,6 +245,31 @@ def _keyed(idempotency_key: str | None) -> dict[str, str]:
 
 
 _WARNED: set[tuple[str, str]] = set()
+
+
+#: The longest condition an update carries: servers and proxies cap what all the
+#: headers of a request may take, many of them at 8 KB.
+MAX_CONDITION = 4096
+
+
+def on_condition(resource: ResourceSpec,
+                 if_unchanged: Mapping[str, Any] | None) -> dict[str, str]:
+    """``if_unchanged=`` for the backend: the values as they travel, or nothing."""
+    from .codec import dumps
+    from .handler import to_wire
+    if if_unchanged is None:
+        return {}
+    if not if_unchanged:
+        # An empty one would write whatever the record holds.
+        raise ValueError('if_unchanged={} names no field: give the value read of each one '
+                         'the update was decided on')
+    _refuse(resource.name, comparable(resource, if_unchanged))
+    text = dumps({name: to_wire(resource.field(name), value)
+                  for name, value in if_unchanged.items()}, sort_keys=True)
+    if len(text) > MAX_CONDITION:
+        raise ValueError(f'if_unchanged= takes {len(text)} bytes and travels in a header: '
+                         f'name only the fields the update was decided on')
+    return {'if_unchanged': text}
 
 
 def _warn_deprecated(resource: ResourceSpec, names: Iterable[str]) -> None:
@@ -549,18 +574,31 @@ class ResourceClient:
         self._writable(values)
         return self._backend.create(self._model, values, **_keyed(idempotency_key))
 
-    def update(self, pk: Any, **values: Any) -> Any:
-        """Change the named fields of one record (a PATCH)."""
-        self._require('update')
-        _warn_deprecated(self.resource, values)
-        self._writable(values)
-        return self._backend.patch(self._model, pk, values)
+    def update(self, pk: Any, if_unchanged: Mapping[str, Any] | None = None,
+               **values: Any) -> Any:
+        """Change the named fields of one record (a PATCH).
 
-    async def aupdate(self, pk: Any, **values: Any) -> Any:
+        ``if_unchanged`` maps the fields the change was decided on to the
+        values read: if the record holds others by now, nothing is written
+        and it is a :class:`~remote_framework.exceptions.RemoteConflict`::
+
+            stock = inventory.Stock.get(sku)
+            inventory.Stock.update(sku, units=stock.units - 1,
+                                   if_unchanged={'units': stock.units})
+        """
         self._require('update')
         _warn_deprecated(self.resource, values)
         self._writable(values)
-        return await self._backend.apatch(self._model, pk, values)
+        return self._backend.patch(self._model, pk, values,
+                                   **on_condition(self.resource, if_unchanged))
+
+    async def aupdate(self, pk: Any, if_unchanged: Mapping[str, Any] | None = None,
+                      **values: Any) -> Any:
+        self._require('update')
+        _warn_deprecated(self.resource, values)
+        self._writable(values)
+        return await self._backend.apatch(self._model, pk, values,
+                                          **on_condition(self.resource, if_unchanged))
 
     def delete(self, pk: Any) -> None:
         self._require('delete')

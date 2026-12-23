@@ -479,7 +479,24 @@ class RemoteModel(metaclass=RemoteModelMeta):
 
     # --- writing ------------------------------------------------------------
 
-    def save(self, idempotency_key: str | None = None) -> None:
+    def _condition(self, if_unchanged: bool | Iterable[str]) -> dict[str, Any] | None:
+        """The values read of the fields a save is conditioned on."""
+        if if_unchanged is False:
+            return None
+        if not self._remote_saved:
+            raise ValueError(f'save(if_unchanged=...) is for a record read from the service, '
+                             f'and this {type(self).__name__} is new')
+        if isinstance(if_unchanged, str):
+            if_unchanged = (if_unchanged,)
+        from .binding.rest import comparable
+        resource = type(self).resource
+        names = ([spec.name for spec in resource.fields
+                  if not spec.pk and not comparable(resource, [spec.name])]
+                 if if_unchanged is True else list(if_unchanged))
+        return {name: self._remote_read.get(name) for name in names}
+
+    def save(self, idempotency_key: str | None = None,
+             if_unchanged: bool | Iterable[str] = False) -> None:
         """Send the record to the service: created if new, else its changes, as a PATCH.
 
         Only :attr:`changed_fields` travel, so a field another caller changed
@@ -487,25 +504,35 @@ class RemoteModel(metaclass=RemoteModelMeta):
         changed, no request. The record then holds what the service answered.
         ``idempotency_key`` makes a create safe to send again; a
         PATCH of the same values leaves the same record, so needs none.
+
+        ``if_unchanged=True`` saves only if no field of the record has changed
+        in the service since it was read, and names of fields, only if those
+        have not: otherwise nothing is written and it is a
+        :class:`~remote_framework.exceptions.RemoteConflict`. ``refresh()``
+        the record and decide again.
         """
         client = self._client()
+        condition = self._condition(if_unchanged)
         if self._remote_saved:
             changes = self._to_send()
             if not changes:
                 return
-            record = client.update(self._key('save'), **changes)
+            record = client.update(self._key('save'), if_unchanged=condition, **changes)
         else:
             record = client.create(idempotency_key=idempotency_key, **self._to_send())
         self._adopt(record)
 
-    async def asave(self, idempotency_key: str | None = None) -> None:
+    async def asave(self, idempotency_key: str | None = None,
+                    if_unchanged: bool | Iterable[str] = False) -> None:
         """:meth:`save`, awaited."""
         client = self._client()
+        condition = self._condition(if_unchanged)
         if self._remote_saved:
             changes = self._to_send()
             if not changes:
                 return
-            record = await client.aupdate(self._key('save'), **changes)
+            record = await client.aupdate(self._key('save'), if_unchanged=condition,
+                                          **changes)
         else:
             record = await client.acreate(idempotency_key=idempotency_key, **self._to_send())
         self._adopt(record)

@@ -73,7 +73,7 @@ from ..pipeline import (
 )
 from ..querystring import MatchesNothing, encode_filters
 from .grpc_url import http_equivalent, is_grpc_url
-from .http import AsyncPages, HttpBackend
+from .http import AsyncPages, HttpBackend, _on_condition
 
 if TYPE_CHECKING:
     from ..contract import ActionSpec, FieldSpec, ResourceSpec, ServiceSpec
@@ -406,9 +406,11 @@ class GrpcBackend(AsyncPages, HttpBackend):
 
     def _prepare(self, resource: ResourceSpec, operation: str | tuple[str, str], message: Any,
                  verb: str, idempotent: bool,
-                 key: str | None = None) -> tuple[str, str, dict[str, Any]]:
+                 key: str | None = None,
+                 if_unchanged: str | None = None) -> tuple[str, str, dict[str, Any]]:
         rpc = self.protobuf.rpc_for(resource, operation)
-        headers = idempotency_headers(key, idempotent)
+        headers = {**idempotency_headers(key, idempotent),
+                   **_on_condition(if_unchanged).get('headers', {})}
         return rpc, self._url(rpc), {'data': message.SerializeToString(), 'headers': headers}
 
     def _answer(self, rpc: str, response: Any, resource: ResourceSpec,
@@ -422,8 +424,10 @@ class GrpcBackend(AsyncPages, HttpBackend):
         return self.protobuf.message(response_name).FromString(response.content)
 
     def _call(self, resource: ResourceSpec, operation: str | tuple[str, str], message: Any,
-              verb: str, idempotent: bool = False, key: str | None = None) -> Any:
-        rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key)
+              verb: str, idempotent: bool = False, key: str | None = None,
+              if_unchanged: str | None = None) -> Any:
+        rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key,
+                                         if_unchanged)
         try:
             response = self._request_with_retry(verb, url, **kwargs)
         except REMOTE_EXCEPTIONS:
@@ -432,8 +436,9 @@ class GrpcBackend(AsyncPages, HttpBackend):
 
     async def _acall(self, resource: ResourceSpec, operation: str | tuple[str, str],
                      message: Any, verb: str, idempotent: bool = False,
-                     key: str | None = None) -> Any:
-        rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key)
+                     key: str | None = None, if_unchanged: str | None = None) -> Any:
+        rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key,
+                                         if_unchanged)
 
         async def perform(effect: Effect) -> Any:
             if isinstance(effect, Sleep):
@@ -558,20 +563,24 @@ class GrpcBackend(AsyncPages, HttpBackend):
         message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=False)
         return self._record(model, self._call(r, 'update', message, 'PUT'))
 
-    def patch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
+    def patch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any],
+              if_unchanged: str | None = None) -> Any:
         r = model.resource
         message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=True)
-        return self._record(model, self._call(r, 'update', message, 'PATCH'))
+        return self._record(model, self._call(r, 'update', message, 'PATCH',
+                                              if_unchanged=if_unchanged))
 
     async def aupdate(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         r = model.resource
         message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=False)
         return self._record(model, await self._acall(r, 'update', message, 'PUT'))
 
-    async def apatch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
+    async def apatch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any],
+                     if_unchanged: str | None = None) -> Any:
         r = model.resource
         message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=True)
-        return self._record(model, await self._acall(r, 'update', message, 'PATCH'))
+        return self._record(model, await self._acall(r, 'update', message, 'PATCH',
+                                                     if_unchanged=if_unchanged))
 
     def delete(self, model: type[Any], remote_id: Any, get_instance: bool = False) -> bool:
         r = model.resource

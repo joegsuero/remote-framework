@@ -56,7 +56,7 @@ from ..pipeline import (  # noqa: F401 -- drive_async re-exported
     idempotency_headers,
 )
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
-from .http import AsyncPages, HttpBackend, _acting, _errors_of, _keyed, logger
+from .http import AsyncPages, HttpBackend, _acting, _errors_of, _keyed, _on_condition, logger
 
 if TYPE_CHECKING:
     from ..contract import ActionSpec, ErrorSpec
@@ -348,10 +348,12 @@ class AsyncHttpBackend(AsyncPages, HttpBackend):
                                   errors=_errors_of(model, 'update'))
         return model(**result)
 
-    async def apatch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
+    async def apatch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any],
+                     if_unchanged: str | None = None) -> Any:
         result = await self._call(f'PATCH {model.__name__} {remote_id}', 'PATCH',
                                   self._build_url(model, remote_id), json=data,
-                                  errors=_errors_of(model, 'update'))
+                                  errors=_errors_of(model, 'update'),
+                                  **_on_condition(if_unchanged))
         return model(**result)
 
     async def adelete(self, model: type[Any], remote_id: Any) -> Any:

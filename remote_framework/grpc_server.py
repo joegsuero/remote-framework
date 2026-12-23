@@ -57,7 +57,8 @@ from .exceptions import SecurityError
 from .handler import BusinessError, HandlerError, InvalidInput, NotFound, deprecation_headers
 from .observability import current_server_span
 from .openapi import filter_parameters
-from .serving import ContractApp, Headers, Request, _once
+from .serving import ContractApp, Headers, Request, _once, only_updates
+from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
     from .binding.protobuf import ProtobufBinding
@@ -314,6 +315,8 @@ class _Door:
             raise InvalidInput({'non_field_errors': [
                 f"not in this service's contract: {', '.join(undeclared)}. The client's is "
                 f"newer: deploy the service first"]})
+        if operation != 'update':
+            only_updates(request.headers)
         if operation == 'list':
             page = handler.list(parse_list(resource, _query(resource, message, b)))
             answer = b.message(f'{resource.name}Page')(count=page.count,
@@ -332,7 +335,9 @@ class _Door:
             if operation == 'create':
                 return b.record(resource, handler.create(body, **_once(request)))
             return b.record(resource, handler.update(str(message.pk), body,
-                                                     partial=message.partial))
+                                                     partial=message.partial,
+                                                     if_unchanged=request.headers.get(
+                                                         UNCHANGED_HEADER)))
         # Every named operation returned above: what is left is an action.
         _, name = cast('tuple[str, str]', operation)
         action = resource.action(name)

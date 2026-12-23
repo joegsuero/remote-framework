@@ -45,6 +45,8 @@ _MODULES = {decimal.Decimal: 'from decimal import Decimal', datetime.date: 'impo
             datetime.datetime: 'import datetime', uuid.UUID: 'import uuid'}
 
 _KEY = 'idempotency_key: str | None = ...'
+#: The condition of an update.
+_UNCHANGED = 'if_unchanged: Mapping[str, object] | None = ...'
 
 
 def client_name(service: ServiceSpec) -> str:
@@ -280,9 +282,10 @@ class _Writer:
             both.append(('create', ['self'], [
                 *self._parameters(writable, annotations), _KEY], record))
         if 'update' in operations:
-            both.append(('update', ['self', key], self._parameters(
+            self.abc.add('Mapping')
+            both.append(('update', ['self', key], [*self._parameters(
                 [field for field in writable if not field.pk], annotations, optional=True),
-                record))
+                _UNCHANGED], record))
         if 'delete' in operations:
             both.append(('delete', ['self', key], [], 'None'))
         for name, first, named, answer in both:

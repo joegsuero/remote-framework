@@ -53,6 +53,7 @@ from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_struct
 from ..signing import RequestSigner
 from ..tls import RotationWatcher, TLSConfig
 from ..transport import install as install_pinning
+from ..wire import UNCHANGED_HEADER
 from .auth.base import raw_setting
 from .base import BaseBackend
 from .http_transport import REQUESTS_CONNECTION_EXCEPTIONS, RequestsTransport  # noqa: F401
@@ -104,6 +105,11 @@ def _keyed(idempotency_key: str | None) -> dict[str, dict[str, str]]:
     """``headers=`` for a write the caller keyed, or nothing: a request
     without the header is the same request it always was."""
     return {} if idempotency_key is None else {'headers': idempotency_headers(idempotency_key)}
+
+
+def _on_condition(if_unchanged: str | None) -> dict[str, dict[str, str]]:
+    """``headers=`` for an update on a condition, or nothing."""
+    return {} if if_unchanged is None else {'headers': {UNCHANGED_HEADER: if_unchanged}}
 
 
 def _errors_of(model: type[Any], operation: str | ActionSpec) -> tuple[ErrorSpec, ...]:
@@ -521,13 +527,14 @@ class HttpBackend(RequestPolicy, BaseBackend):
             raise RemoteConnectionError(
                 f"Unexpected error during update operation: {e}")
 
-    def patch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
+    def patch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any],
+              if_unchanged: str | None = None) -> Any:
         """Partial resource update (PATCH). Overrides BaseBackend."""
         try:
             url = self._build_url(model, remote_id)
             serialized_data = json_serializer(data)
             response = self._request_with_retry(
-                'PATCH', url, json=serialized_data)
+                'PATCH', url, json=serialized_data, **_on_condition(if_unchanged))
             result = self._handle_response(
                 response, f"PATCH {model.__name__} {remote_id}",
                 _errors_of(model, 'update'))

@@ -93,7 +93,8 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
 )
 from .idempotency import store_for
 from .openapi import collection_path
-from .serving import refusal_headers
+from .serving import only_updates, refusal_headers
+from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
     from .binding.rest import Query
@@ -682,6 +683,8 @@ class _ContractViewSet(viewsets.ViewSet):
         # dispatch, so the caller is known by then and cleared by
         # finalize_response(), which dispatch() reaches on every path.
         self._caller_token: Token[str | None] = set_caller(_caller(request))
+        if request.method not in ('PUT', 'PATCH'):
+            only_updates(request.headers)
 
     def finalize_response(self, request: Any, response: Any, *args: Any, **kwargs: Any) -> Any:
         token = self.__dict__.pop('_caller_token', None)
@@ -715,11 +718,15 @@ class _ContractViewSet(viewsets.ViewSet):
                         status=201)
 
     def update(self, request: Any, **kwargs: Any) -> Any:
-        return Response(self.contract_handler.update(self._key(kwargs), request.data))
+        return Response(self.contract_handler.update(
+            self._key(kwargs), request.data,
+            if_unchanged=request.headers.get(UNCHANGED_HEADER)))
 
     def partial_update(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.update(self._key(kwargs), request.data,
-                                                     partial=True))
+                                                     partial=True,
+                                                     if_unchanged=request.headers.get(
+                                                         UNCHANGED_HEADER)))
 
     def destroy(self, request: Any, **kwargs: Any) -> Any:
         self.contract_handler.delete(self._key(kwargs))
