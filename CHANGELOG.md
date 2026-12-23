@@ -57,6 +57,11 @@ and is the single source of everything below.
 
 ### Fixed
 
+- A write that carries a name the contract does not have is refused, naming it:
+  a field, one inside a message, or an action's parameter. It was ignored, so a
+  typo, or a client newer than the service, lost the value without an error. The
+  generated client refuses it before the request. gRPC refuses a filter newer
+  than the service too, which answered every record.
 - An action or a hook that raises `Conflict` answers it, once and in its own
   words. It was run again up to twenty times, as if it had lost a race for the
   record, and its reason was replaced.

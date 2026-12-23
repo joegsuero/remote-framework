@@ -117,7 +117,7 @@ A field is an annotation, with a `Field(...)` for anything beyond its type.
 | `min_length=`, `pattern=` | For text, the same way |
 | `min_items=`, `max_items=` | How many items a list may hold: `lines: list[Line] = Field(min_items=1)` refuses an order with no lines. `min_length` and the bounds apply to each item, these to the list |
 | `default=` | Used when a create leaves the field out. Makes it optional on create |
-| `read_only=True` | The server's to set; ignored in a write |
+| `read_only=True` | The server's to set; ignored in a write, so a record can be sent back whole |
 | `write_only=True` | Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency |
 | `initial=` | Where a read-only field starts on create |
 | `ref="Customer"` / `ref="catalog.Product"` | Holds the key of another resource, of this service or another. It travels as the key, never as a nested record |

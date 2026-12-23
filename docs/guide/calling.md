@@ -141,8 +141,8 @@ list is counted once.
 
 A filter, an ordering or an
 operation the contract does not declare raises `InvalidFilter` before any
-request; a value it rules out raises `RemoteValidationError` with
-`status_code=None`.
+request; a value it rules out in a write, or a name it does not have, raises
+`RemoteValidationError` with `status_code=None`.
 
 ### With types, for the editor and mypy
 

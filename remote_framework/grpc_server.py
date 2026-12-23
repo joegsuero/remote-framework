@@ -304,6 +304,14 @@ class _Door:
     def _run(self, handler: ResourceHandler, operation: str | tuple[str, str], message: Any,
              request: Request) -> Any:
         resource, b = handler.resource, self.binding
+        writes = operation in ('create', 'update')
+        undeclared = b.undeclared(message)
+        # The mask of a write has the names, which say more than the numbers.
+        if undeclared and not (writes and set(message.fields)
+                               - {spec.name for spec in resource.fields}):
+            raise InvalidInput({'non_field_errors': [
+                f"not in this service's contract: {', '.join(undeclared)}. The client's is "
+                f"newer: deploy the service first"]})
         if operation == 'list':
             page = handler.list(parse_list(resource, _query(resource, message, b)))
             answer = b.message(f'{resource.name}Page')(count=page.count,
@@ -315,8 +323,10 @@ class _Door:
         if operation == 'delete':
             handler.delete(str(message.pk))
             return b.message('Empty')()
-        if operation in ('create', 'update'):
+        if writes:
             body = b.from_message(message.values, resource.fields, only=set(message.fields))
+            # A name in the mask that no field has: refused by the handler, by name.
+            body.update((name, None) for name in message.fields if name not in body)
             if operation == 'create':
                 return b.record(resource, handler.create(body, **_once(request)))
             return b.record(resource, handler.update(str(message.pk), body,

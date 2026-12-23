@@ -18,6 +18,12 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
 | Answering one more [business error](contracts.md#business-errors), or one less | Changing an error's status, or removing a value it carries |
 
+Compatible means **the service first, then its clients**. An answer may bring
+a field an older client does not know, and it is left out. A write may not: a
+field, a parameter or a filter the service does not declare is a 400 that names
+it, over HTTP and gRPC, because a value ignored is a value lost without an
+error.
+
 Changing an error's `code` is removing one and adding another: compatible for
 `contract diff`, since a client that does not know the new code still gets an
 error with its status, but its `except OutOfStock` stops matching. Keep the
