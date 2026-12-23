@@ -58,7 +58,7 @@ from .base import BaseBackend
 from .http_transport import REQUESTS_CONNECTION_EXCEPTIONS, RequestsTransport  # noqa: F401
 
 if TYPE_CHECKING:
-    from ..contract import ActionSpec
+    from ..contract import ActionSpec, ErrorSpec, ResourceSpec
     from ..resilience import CircuitBreaker
     from .base import SettingsReader
     from .http_transport import Transport
@@ -104,6 +104,19 @@ def _keyed(idempotency_key: str | None) -> dict[str, dict[str, str]]:
     """``headers=`` for a write the caller keyed, or nothing: a request
     without the header is the same request it always was."""
     return {} if idempotency_key is None else {'headers': idempotency_headers(idempotency_key)}
+
+
+def _errors_of(model: type[Any], operation: str | ActionSpec) -> tuple[ErrorSpec, ...]:
+    """The business errors the contract of ``model`` lists for ``operation``; none
+    for a model written by hand, which has no contract."""
+    resource: ResourceSpec | None = getattr(model, 'resource', None)
+    return () if resource is None else resource.errors_for(operation)
+
+
+def _acting(model: type[Any], remote_id: Any, action: ActionSpec) -> str:
+    """How an action is named in the message of an error."""
+    return f'{model.__name__}.{action.name}' + ('' if action.on_collection else f' {remote_id}')
+
 
 class HttpBackend(RequestPolicy, BaseBackend):
 
@@ -423,7 +436,10 @@ class HttpBackend(RequestPolicy, BaseBackend):
         """
         url = f'{self._build_url(model, None if action.on_collection else remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
-        return self.request('POST', url, json=json_serializer(params), headers=headers)
+        response = self._request_with_retry('POST', url, json=json_serializer(params),
+                                            headers=headers)
+        return self._handle_response(response, _acting(model, remote_id, action),
+                                     _errors_of(model, action))
 
     def health(self) -> Any:
         """The service's ``GET /_health`` answer, under the base URL."""
@@ -452,7 +468,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
             response = self._request_with_retry(
                 'POST', url, json=serialized_data, **_keyed(idempotency_key))
             result = self._handle_response(
-                response, f"CREATE {model.__name__}")
+                response, f"CREATE {model.__name__}",
+                _errors_of(model, 'create'))
             return model(**result)
         except REMOTE_EXCEPTIONS:
             raise
@@ -468,7 +485,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
             response = self._request_with_retry(
                 'PUT', url, json=serialized_data)
             result = self._handle_response(
-                response, f"UPDATE {model.__name__} {remote_id}")
+                response, f"UPDATE {model.__name__} {remote_id}",
+                _errors_of(model, 'update'))
             return model(**result)
         except REMOTE_EXCEPTIONS:
             raise
@@ -484,7 +502,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
             response = self._request_with_retry(
                 'PATCH', url, json=serialized_data)
             result = self._handle_response(
-                response, f"PATCH {model.__name__} {remote_id}")
+                response, f"PATCH {model.__name__} {remote_id}",
+                _errors_of(model, 'update'))
             return model(**result)
         except REMOTE_EXCEPTIONS:
             raise
@@ -499,7 +518,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
             params = {'get_instance': True} if get_instance else {}
             response = self._request_with_retry('DELETE', url, params=params)
             result = self._handle_response(
-                response, f"DELETE {model.__name__} {remote_id}")
+                response, f"DELETE {model.__name__} {remote_id}",
+                _errors_of(model, 'delete'))
 
             # Return model instance if data is returned, otherwise return result (True or None)
             if isinstance(result, dict):
@@ -576,9 +596,20 @@ class HttpBackend(RequestPolicy, BaseBackend):
         except Exception:
             return response.text
 
-    def _api_error(self, response: Any, operation: str) -> RemoteAPIError:
-        """Build the most specific exception for an error response."""
+    def _api_error(self, response: Any, operation: str,
+                   errors: Sequence[ErrorSpec] = ()) -> RemoteAPIError:
+        """Build the most specific exception for an error response: one of the
+        business errors the operation declares, else the one its status names."""
         status = response.status_code
+        if errors:
+            from ..client import business_error
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            declared = business_error(errors, status, body)
+            if declared is not None:
+                return declared
         error_class = exception_for_status(status)
         message = (f"Error in {operation}: {status} - "
                    f"{self._error_excerpt(response)}")
@@ -590,7 +621,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
             kwargs['retry_after'] = self._retry_after_seconds(response)
         return error_class(message, **kwargs)
 
-    def _handle_response(self, response: Any, operation: str) -> Any:
+    def _handle_response(self, response: Any, operation: str,
+                         errors: Sequence[ErrorSpec] = ()) -> Any:
         """Handle HTTP response with proper error handling."""
         _warn_if_deprecated(response)
 
@@ -601,7 +633,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         # which is the only part of this method another transport's response
         # would lack.
         if 400 <= response.status_code < 600:
-            raise self._api_error(response, operation)
+            raise self._api_error(response, operation, errors)
 
         try:
             return response.json()

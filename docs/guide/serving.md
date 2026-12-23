@@ -381,12 +381,10 @@ An implementation receives the record (a deep copy) and the action's
 parameters, already validated, and returns what to change:
 
 ```python
-from remote_framework.handler import InvalidInput
-
 def reserve(record, quantity):
     available = record["quantity"] - record["reserved"]
     if available < quantity:
-        raise InvalidInput({"quantity": [f"only {available} left"]})   # a 400, by field
+        raise OutOfStock(f"only {available} left", available=available)
     return {"reserved": record["reserved"] + quantity}                # None: no change
 ```
 
@@ -404,6 +402,34 @@ of each race no longer collide again at once.
 Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
+
+### Business errors
+
+Raise a [`DomainError`](contracts.md#business-errors) the contract lists for
+the action, or, from a hook, for the write. Every door answers it the same,
+with its status and
+
+```json
+{"detail": "only 3 left", "code": "out_of_stock", "data": {"available": 3}}
+```
+
+and over gRPC as `FAILED_PRECONDITION` (`PERMISSION_DENIED` for a 403,
+`NOT_FOUND` for a 404 or a 410) with the code and the data as JSON in the
+`remote-error` trailing metadata. It is an answer, so it is given once: the
+implementation is not run again, and a `Conflict` it raises itself is not
+either.
+
+- One the operation does **not** list is a 500, and the log says where to list
+  it: a caller cannot handle what the contract never mentioned.
+- One **another service** answered, raised by its client inside your hook or
+  action, passes on if your operation lists that same class. If not, it is
+  answered by its status, as any [failure of that
+  service](#another-services-error).
+- For a value that is wrong whatever the state of things, raise
+  `remote_framework.handler.InvalidInput({"quantity": ["must be even"]})`: a
+  400 by field, declared nowhere.
+
+### Actions on the collection
 
 An action on the collection (`@action(on="collection")`) has no record: its
 implementation receives only the parameters and returns the message, or
@@ -669,7 +695,7 @@ What ties a key to its body is kept beside the answer. Set
 HMAC under that secret; without it, a plain SHA-256 of the body, which
 whoever reads a shared store can test guesses against. So without the secret
 a request whose body carries a `write_only` field -- a password to
-`autenticar` -- is served but not remembered, and its repeat runs again;
+`authenticate` -- is served but not remembered, and its repeat runs again;
 the log and `remote doctor` say so. Set the secret before the first keyed
 request: a repeat of a request kept before it was set is refused as
 another body (422). Answers never hold a write-only field.
@@ -682,6 +708,7 @@ gets `remote_framework.handler.DependencyFailed` or the error's own status:
 | The other service | This request answers |
 |:--|:--|
 | 400, errors by field | 400, the same errors by field |
+| A [business error](#business-errors) this operation lists too | The same error |
 | 409 | 409, retry it |
 | Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it gave one |
 | Out of time | 504 |

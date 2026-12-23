@@ -449,7 +449,7 @@ class TestTheDoors:
         with override_settings(USE_TZ=True), \
                 pytest.raises(ImproperlyConfigured, match='no event loop'):
             serve(Catalog, actions={'Product': {'close': close, 'destination': close,
-                                                'tally': close}},
+                                                'sell': close, 'tally': close}},
                   Product=Tabla.objects.all())
 
 

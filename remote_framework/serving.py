@@ -639,7 +639,7 @@ def refusal(error: HandlerError) -> Response:
     """The answer to a :class:`HandlerError`: its status, its message, and
     ``Retry-After`` when waiting is what makes it go away (``KeyInUse``)."""
     headers = refusal_headers(error)
-    return Response(error.status, {'detail': str(error)}, headers)
+    return Response(error.status, error.body(), headers)
 
 
 def refusal_headers(error: HandlerError) -> list[tuple[str, str]]:

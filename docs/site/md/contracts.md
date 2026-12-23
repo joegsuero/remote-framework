@@ -187,6 +187,56 @@ method on that path is the item's, with the action's name as its key: only
 breaking change for `contract diff`, because a client still calls it where
 it was.
 
+## Business errors
+
+A rule of the business that says no -- out of stock, already paid -- is part
+of what a caller has to handle, so it is part of the contract. Declare it once,
+at module level, and list it in each operation that may answer it:
+
+```python run
+from remote_framework import DomainError
+
+
+class OutOfStock(DomainError, status=409):
+    """There are not enough units left."""
+    available: int = Field(ge=0)
+
+
+class AccountBlocked(DomainError, status=403):
+    """This account may not order."""
+
+
+@service(name="shelf", version="v1")
+class Shelf:
+    class Item(Resource, operations=["get", "create"],
+               errors={"create": [AccountBlocked]}):      # raised by a hook
+        id: int = Field(pk=True)
+        units: int = Field(ge=0)
+
+        @action(errors=[OutOfStock])                       # raised by the action
+        def take(self, units: int) -> "Shelf.Item": ...
+
+
+assert [error.code for error in contract_of(Shelf).errors] == ["account_blocked", "out_of_stock"]
+```
+
+The service raises `OutOfStock("only 3 left", available=3)`, and the caller
+catches the same class with `error.available` as an `int`
+([Serving](serving.md#business-errors), [Calling](calling.md#business-errors)).
+
+| In the class header | Default | Meaning |
+|:--|:--|:--|
+| `status=` | `409` | One of 402, 403, 404, 409, 410, 422, 423 or 451. 400, 401, 429 and 5xx stay the framework's, since clients act on them by themselves |
+| `code=` | the name in snake case, `out_of_stock` | What travels and what other languages compare. Rename the class later and keep the old `code=`, or clients stop recognising it |
+
+The docstring's first line is the message when none is given. Fields take the
+same options as a `Message`'s. `errors=` on the resource takes `create`,
+`update` and `delete`, the operations a hook runs in; an action lists its
+own. One code is one error across a service.
+
+A value a field's own rules refuse needs none of this: it is a 400 by field
+already. Declare an error for what depends on the state of things.
+
 ## Type checking
 
 mypy and pyright read a contract as it is written: `price: Decimal =

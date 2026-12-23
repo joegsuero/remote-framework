@@ -40,6 +40,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | A field with rules | `Field(ge=, le=, max_length=, pattern=, filterable=[...])` | [Contracts](contracts.md#fields) |
 | A nested structure | `class Line(Message)`, used as `list[Line]` or `Optional[Line]` | [Contracts](contracts.md#messages) |
 | A business verb | `@action()` method with `...` body; implementation in the door | [Contracts](contracts.md#actions), [Serving](serving.md#actions) |
+| A business rule that refuses | `class OutOfStock(DomainError, status=409)`, listed in `@action(errors=[...])` or the resource's `errors={"create": [...]}`; raise it in the implementation, `except OutOfStock` in the caller. Never a sentence to parse | [Contracts](contracts.md#business-errors) |
 | Serve from FastAPI | `contract_router(Service, stores, dependencies=[Depends(signed())], actions=...)` | [Serving](serving.md#fastapi) |
 | Serve from Flask | `RemoteFramework(app)`, then `app.register_blueprint(contract_blueprint(Service, stores, authenticate=signed(), ...))` | [Serving](serving.md#flask) |
 | Serve from any WSGI server | `wsgi_app(Service, stores, authenticate=signed(), ...)` | [Serving](serving.md#any-wsgi-server) |
@@ -80,6 +81,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | `<service> <version> has no protobuf lock` | gRPC without the committed lock | `remote contract lock module:Class` and commit the file |
 | `<Resource>.<op> is only for the callers its contract names, and this request was not authenticated as any` | A 401: `callers=` names who may call, and the request carried no identity | Sign the request (a `signing_key` and `signing_key_id`); in a test, `fake(..., caller="<id>")` |
 | `'<id>' is not among the callers the contract of <Resource>.<op> allows` | A 403: authenticated, not named | Add the caller to `callers=` if it should be allowed, which is a contract change; never use another service's key |
+| `The service refused the request with an error its own contract does not declare` | A 500: an action or hook raised a `DomainError` its operation does not list | Add it to that operation's `errors=`, as the service's log says; do not turn it into another exception |
 | `callers names who may call some operations, not <op>` | A `callers={...}` mapping leaves an operation out | Name it, with the callers that may call it |
 | `... cannot be the remote model of ...` | A `RemoteModel(contract=...)` body contradicts the contract | Remove the field or attribute named; keep `Meta` and methods |
 | `... so it is a Django model, and remote_framework.RemoteModel is now ...` | A Django model (a `Meta` or Django fields) imports the model that needs no framework | `from remote_framework.django import RemoteModel` |

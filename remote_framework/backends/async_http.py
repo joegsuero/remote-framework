@@ -56,10 +56,10 @@ from ..pipeline import (  # noqa: F401 -- drive_async re-exported
 )
 from ..querystring import MatchesNothing
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
-from .http import HttpBackend, _keyed, logger
+from .http import HttpBackend, _acting, _errors_of, _keyed, logger
 
 if TYPE_CHECKING:
-    from ..contract import ActionSpec
+    from ..contract import ActionSpec, ErrorSpec
     from ..pipeline import Effect, Send
     from ..tls import RotationWatcher, TLSConfig
 
@@ -307,10 +307,11 @@ class AsyncHttpBackend(HttpBackend):
             return await self.async_transport.send(effect)
         return await drive_async(self._policy(method, url, **kwargs), perform)
 
-    async def _call(self, operation: str, method: str, url: str, **kwargs: Any) -> Any:
+    async def _call(self, operation: str, method: str, url: str,
+                    errors: Sequence[ErrorSpec] = (), **kwargs: Any) -> Any:
         try:
             response = await self._arequest_with_retry(method, url, **kwargs)
-            return self._handle_response(response, operation)
+            return self._handle_response(response, operation, errors)
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as error:
@@ -351,29 +352,35 @@ class AsyncHttpBackend(HttpBackend):
     async def acreate(self, model: type[Any], data: Mapping[str, Any],
                       idempotency_key: str | None = None) -> Any:
         result = await self._call(f'CREATE {model.__name__}', 'POST', self._build_url(model),
-                                  json=data, **_keyed(idempotency_key))
+                                  json=data, **_keyed(idempotency_key),
+                                  errors=_errors_of(model, 'create'))
         return model(**result)
 
     async def aupdate(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         result = await self._call(f'UPDATE {model.__name__} {remote_id}', 'PUT',
-                                  self._build_url(model, remote_id), json=data)
+                                  self._build_url(model, remote_id), json=data,
+                                  errors=_errors_of(model, 'update'))
         return model(**result)
 
     async def apatch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         result = await self._call(f'PATCH {model.__name__} {remote_id}', 'PATCH',
-                                  self._build_url(model, remote_id), json=data)
+                                  self._build_url(model, remote_id), json=data,
+                                  errors=_errors_of(model, 'update'))
         return model(**result)
 
     async def adelete(self, model: type[Any], remote_id: Any) -> Any:
         return await self._call(f'DELETE {model.__name__} {remote_id}', 'DELETE',
-                                self._build_url(model, remote_id))
+                                self._build_url(model, remote_id),
+                                  errors=_errors_of(model, 'delete'))
 
     async def aact(self, model: type[Any], remote_id: Any, action: ActionSpec,
                    params: Mapping[str, Any], idempotency_key: str | None = None) -> Any:
         """:meth:`HttpBackend.act`, awaited."""
         url = f'{self._build_url(model, None if action.on_collection else remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
-        return await self.arequest('POST', url, json=json_serializer(params), headers=headers)
+        return await self._call(_acting(model, remote_id, action), 'POST', url,
+                                json=json_serializer(params), headers=headers,
+                                errors=_errors_of(model, action))
 
     async def ahealth(self) -> Any:
         """:meth:`HttpBackend.health`, awaited."""

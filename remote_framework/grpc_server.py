@@ -54,7 +54,7 @@ from .config import SETTINGS
 from .context import CORRELATION_HEADER, calling_as
 from .deadlines import DEADLINE_HEADER
 from .exceptions import SecurityError
-from .handler import HandlerError, InvalidInput, NotFound, deprecation_headers
+from .handler import BusinessError, HandlerError, InvalidInput, NotFound, deprecation_headers
 from .observability import current_server_span
 from .openapi import filter_parameters
 from .serving import ContractApp, Headers, Request, _once
@@ -73,6 +73,10 @@ logger = logging.getLogger(__name__)
 
 #: Trailing metadata holding the errors by field of an INVALID_ARGUMENT, as JSON.
 ERRORS_METADATA = 'remote-errors'
+
+#: Trailing metadata holding a declared business error, as JSON: its status,
+#: code and values. The gRPC code says the family; this says which error it is.
+ERROR_METADATA = 'remote-error'
 
 #: The handler's HTTP statuses, as gRPC codes; and back, in the backend.
 CODE_FOR_STATUS: dict[int, grpc.StatusCode] = {
@@ -98,6 +102,13 @@ _SERVER_FAULTS = frozenset({
 })
 
 
+def _business_code(status: int) -> grpc.StatusCode:
+    """The gRPC code of a business error: FAILED_PRECONDITION -- do not retry until
+    something changes -- where ABORTED, a 409's, would invite a retry."""
+    return {403: grpc.StatusCode.PERMISSION_DENIED, 404: grpc.StatusCode.NOT_FOUND,
+            410: grpc.StatusCode.NOT_FOUND}.get(status, grpc.StatusCode.FAILED_PRECONDITION)
+
+
 def answered_rpc(code: grpc.StatusCode) -> None:
     """Record the code a refused call was answered with, on its server span."""
     span = current_server_span()
@@ -115,9 +126,10 @@ DEPENDENCY_METADATA = 'x-remote-dependency'
 
 class _Refused(Exception):
     def __init__(self, code: grpc.StatusCode, detail: str, errors: Any = None,
-                 dependency: bool = False) -> None:
+                 dependency: bool = False, business: BusinessError | None = None) -> None:
         super().__init__(detail)
         self.code, self.detail, self.errors = code, detail, errors
+        self.business = business
         self.dependency = dependency
 
 
@@ -199,6 +211,10 @@ class _Door:
                 trailing = []
                 if refused.errors is not None:
                     trailing.append((ERRORS_METADATA, json.dumps(refused.errors, default=str)))
+                if refused.business is not None:
+                    trailing.append((ERROR_METADATA, json.dumps(
+                        {'status': refused.business.status, 'code': refused.business.code,
+                         'data': refused.business.data})))
                 if refused.dependency:
                     trailing.append((DEPENDENCY_METADATA, 'failed'))
                 if trailing:
@@ -258,6 +274,8 @@ class _Door:
                     raise _Refused(grpc.StatusCode.INVALID_ARGUMENT, str(error), error.errors)
                 except NotFound as error:
                     raise _Refused(grpc.StatusCode.NOT_FOUND, str(error))
+                except BusinessError as error:
+                    raise _Refused(_business_code(error.status), str(error), business=error)
                 except HandlerError as error:
                     code = CODE_FOR_STATUS.get(error.status, grpc.StatusCode.INTERNAL)
                     detail = 'Internal server error.' if error.status >= 500 and \
@@ -393,5 +411,5 @@ def _health_handler(served: str) -> grpc.GenericRpcHandler:
             response_serializer=lambda message: message.SerializeToString())})
 
 
-__all__ = ['ERRORS_METADATA', 'HEALTH_METHOD', 'grpc_handlers', 'grpc_server',
-           'health_messages']
+__all__ = ['ERRORS_METADATA', 'ERROR_METADATA', 'HEALTH_METHOD', 'grpc_handlers',
+           'grpc_server', 'health_messages']

@@ -9,10 +9,14 @@ record or re-record when the contract changes.
 ```python run
 from decimal import Decimal
 
-from remote_framework import Field, Resource, action, service
-from remote_framework.exceptions import InvalidFilter, RemoteValidationError
-from remote_framework.handler import InvalidInput
+from remote_framework import DomainError, Field, Resource, action, service
+from remote_framework.exceptions import InvalidFilter
 from remote_framework.testing import fake
+
+
+class OutOfStock(DomainError, status=409):
+    """There are not enough units left."""
+    available: int = Field(ge=0)
 
 
 @service(name="inventory", version="v1")
@@ -22,13 +26,14 @@ class Inventory:
         quantity: int = Field(ge=0, filterable=["gt"])
         reserved: int = Field(read_only=True, initial=0)
 
-        @action(idempotent=True)
+        @action(idempotent=True, errors=[OutOfStock])
         def reserve(self, quantity: int) -> "Inventory.Stock": ...
 
 
 def reserve(record, quantity):
-    if record["quantity"] - record["reserved"] < quantity:
-        raise InvalidInput({"quantity": ["not enough stock"]})
+    left = record["quantity"] - record["reserved"]
+    if left < quantity:
+        raise OutOfStock(available=left)
     return {"reserved": record["reserved"] + quantity}
 
 
@@ -51,9 +56,9 @@ def test_a_reservation_takes_units_until_none_are_left():
 
         try:
             inventory.Stock.reserve("TRN-1", quantity=2)
-        except RemoteValidationError as error:
-            assert error.error_dict == {"quantity": ["not enough stock"]}
-            assert error.status_code == 400          # the server answered, as in production
+        except OutOfStock as error:
+            assert error.available == 1
+            assert error.status_code == 409          # the server answered, as in production
 
 
 test_a_reservation_takes_units_until_none_are_left()

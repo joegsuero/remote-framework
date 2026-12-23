@@ -21,6 +21,10 @@ actions, references, enumerations, value constraints, pagination, deprecation
 and which callers may use what. It is validated in memory, where it is written,
 and is the single source of everything below.
 
+- **Business errors** (`DomainError`): declared in the contract with a code, a
+  status and typed values, raised by the service and caught by the caller as the
+  same class, over HTTP and gRPC. Every `RemoteAPIError` has `.code`. In the
+  OpenAPI document and in `remote contract diff`.
 - **Servers in any framework**, from one contract: FastAPI
   (`remote_framework.fastapi`), Flask (`remote_framework.flask`), Django and DRF
   (`serve()`), any ASGI or WSGI app (`asgi_app`, `wsgi_app`) and gRPC
@@ -43,6 +47,12 @@ and is the single source of everything below.
   without Django is configured the same way.
 - **`remote doctor`**, which audits a configuration and says what is unsafe
   before a request proves it.
+
+### Fixed
+
+- An action or a hook that raises `Conflict` answers it, once and in its own
+  words. It was run again up to twenty times, as if it had lost a race for the
+  record, and its reason was replaced.
 
 ### Security
 

@@ -40,6 +40,7 @@ piece of the framework-free core.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import decimal
 import enum
@@ -55,7 +56,7 @@ from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Se
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar, cast, overload
 
-from .exceptions import ContractError
+from .exceptions import ContractError, RemoteAPIError
 
 if TYPE_CHECKING:
     from typing_extensions import dataclass_transform
@@ -69,6 +70,8 @@ else:
 if TYPE_CHECKING:
     #: Who may call each operation, as a :class:`ResourceSpec` keeps it.
     _CallerTable = tuple[tuple[str, tuple[str, ...]], ...]
+    #: The errors of each operation, as a :class:`ResourceSpec` keeps them.
+    _ErrorTable = tuple[tuple[str, tuple['ErrorSpec', ...]], ...]
     #: A bound of a number field, as :class:`FieldSpec` keeps it.
     _Bound = int | float | decimal.Decimal
 
@@ -76,6 +79,7 @@ _F = TypeVar('_F', bound=Callable[..., Any])
 _T = TypeVar('_T', bound=type)
 _R = TypeVar('_R', bound='Resource')
 _M = TypeVar('_M', bound='Message')
+_E = TypeVar('_E', bound='DomainError')
 
 # --- THE VOCABULARY ---------------------------------------------------------
 
@@ -1107,6 +1111,128 @@ def _message_field_problems(fields: Sequence[FieldSpec]) -> list[str]:
     return problems
 
 
+#: The statuses a declared error may answer with. What the framework answers
+#: itself is left out -- 400 and 401, 429, every 5xx -- so that a status a client
+#: or a proxy acts on (refresh the token, wait, retry) never means a business rule.
+ERROR_STATUSES = (402, 403, 404, 409, 410, 422, 423, 451)
+
+#: How an error is told apart on the wire.
+_ERROR_CODE = re.compile(r'[a-z][a-z0-9_]*')
+
+
+@dataclass(frozen=True)
+class ErrorSpec:
+    """A business error an operation may answer with: a code that never changes,
+    an HTTP status, and the values that go with it.
+
+    ``description`` is prose for whoever reads the contract, and
+    ``declaration`` the :class:`DomainError` class it came from, which is what
+    the client raises: neither is part of what two contracts are compared by.
+    """
+
+    name: str
+    code: str
+    status: int = 409
+    fields: Sequence[FieldSpec] = ()
+    description: str = dataclasses.field(default='', compare=False)
+    declaration: Any = dataclasses.field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        fields = tuple(self.fields) if _is_collection(self.fields) else None
+        problems: list[str] = []
+        if not (isinstance(self.name, str) and _IDENTIFIER.fullmatch(self.name)):
+            problems.append(f'error name {self.name!r} is not an ASCII identifier starting '
+                            f'with a letter: it becomes a schema of the OpenAPI document')
+        if not (isinstance(self.code, str) and _ERROR_CODE.fullmatch(self.code)):
+            problems.append(f"code {self.code!r}: clients in any language compare it, so it "
+                            f"is lowercase letters, digits and underscores: 'out_of_stock'")
+        if isinstance(self.status, bool) or self.status not in ERROR_STATUSES:
+            problems.append(f"status {self.status!r}: a declared error answers one of "
+                            f"{', '.join(map(str, ERROR_STATUSES))}. 400, 401, 429 and 5xx "
+                            f"are the framework's own answers, which clients act on by "
+                            f"themselves")
+        if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
+            problems.append('fields must be a list of FieldSpec')
+        else:
+            problems += [problem.replace('a message', 'an error')
+                         for problem in _message_field_problems(fields)]
+            problems += [f"{f.name}: every error already has an attribute called that; "
+                         f"rename the field" for f in fields if f.name in _ERROR_ATTRIBUTES]
+        if problems:
+            raise ContractError(f'error {self.name!r}', problems)
+        object.__setattr__(self, 'fields', fields)
+
+    def messages(self) -> list[MessageSpec]:
+        """Every message its fields hold, at any depth."""
+        found: dict[str, MessageSpec] = {}
+        for field in self.fields:
+            if field.message is not None:
+                for inner in field.message.messages():
+                    found.setdefault(inner.name, inner)
+        return list(found.values())
+
+
+def _errors(where: str, errors: Any) -> tuple[tuple[ErrorSpec, ...], list[str]]:
+    """``(canonical errors, problems)`` for the errors of one operation: specs or
+    :class:`DomainError` classes, kept sorted so equal declarations compare equal."""
+    if not _is_collection(errors):
+        return (), [f"{where}: errors takes a list of DomainError classes, such as "
+                    f"[OutOfStock], not {errors!r}"]
+    specs: list[ErrorSpec] = []
+    problems: list[str] = []
+    for error in errors:
+        if isinstance(error, ErrorSpec):
+            specs.append(error)
+        elif _is_error_class(error):
+            specs.append(error.__remote_contract__)
+        else:
+            problems.append(f"{where}: {_type_name(error)} is not a business error. Declare "
+                            f"it: class OutOfStock(DomainError, status=409)")
+    codes = [spec.code for spec in specs]
+    problems += [f"{where}: the code {code!r} is listed more than once, and a client could "
+                 f"not tell which error it got"
+                 for code in sorted({c for c in codes if codes.count(c) > 1})]
+    return tuple(sorted(specs, key=lambda spec: spec.code)), problems
+
+
+#: The operations that can answer with a declared error, besides the actions:
+#: the ones the service's own code runs in, through a hook.
+ERROR_OPERATIONS = ('create', 'update', 'delete')
+
+
+def _operation_errors(errors: Any, operations: Sequence[str],
+                      ) -> tuple[_ErrorTable | None, list[str]]:
+    """``(canonical errors, problems)`` for a resource: ``None``, or pairs of
+    ``(operation, errors)`` in the order of :data:`OPERATIONS`."""
+    if errors is None:
+        return None, []
+    if not isinstance(errors, dict):
+        if _is_collection(errors) and all(_is_collection(item) and len(item) == 2
+                                          for item in errors):
+            errors = dict(errors)
+        else:
+            return None, ["errors says which operation answers each one: "
+                          "errors={'create': [AccountBlocked]}. An action lists its own, "
+                          "@action(errors=[...])"]
+    problems: list[str] = []
+    table: dict[str, tuple[ErrorSpec, ...]] = {}
+    for operation, listed in errors.items():
+        if operation not in ERROR_OPERATIONS:
+            problems.append(f"errors names {operation!r}: only {', '.join(ERROR_OPERATIONS)} "
+                            f"run code of the service, in a hook, that could raise one. An "
+                            f"action lists its own, @action(errors=[...])")
+        elif operation not in operations:
+            problems.append(f"errors names {operation!r}, which is not one of its operations "
+                            f"({', '.join(operations)})")
+        else:
+            table[operation], listed_problems = _errors(operation, listed)
+            problems += listed_problems
+    if problems:
+        return None, problems
+    return tuple((operation, table[operation]) for operation in ERROR_OPERATIONS
+                 if table.get(operation)) or None, []
+
+
 @dataclass(frozen=True)
 class ActionSpec:
     """An operation that is not CRUD: on one record, ``POST .../{pk}/<name>/``,
@@ -1128,6 +1254,8 @@ class ActionSpec:
     #: on none, as a verb of the resource as a whole -- a quote for a cart, a
     #: check against the catalogue.
     on: str = 'record'
+    #: The business errors it may answer with (:class:`ErrorSpec`).
+    errors: Sequence[ErrorSpec] = ()
 
     def __post_init__(self) -> None:
         params = tuple(self.params) if _is_collection(self.params) else None
@@ -1159,8 +1287,11 @@ class ActionSpec:
             problems.append(f"returns is 'record', 'nothing' or a message, not "
                             f"{self.returns!r}")
         problems += _flag_problems(self.name, idempotent=self.idempotent)
+        errors, error_problems = _errors(str(self.name), self.errors)
+        problems += error_problems
         if problems:
             raise ContractError(f'action {self.name!r}', problems)
+        object.__setattr__(self, 'errors', errors)
         object.__setattr__(self, 'params', params)
 
     def param(self, name: str) -> FieldSpec:
@@ -1182,7 +1313,8 @@ ACTION_TARGETS = ('record', 'collection')
 
 
 def action(_function: object = None, *, idempotent: bool = False,
-           callers: Sequence[str] | None = None, on: str = 'record') -> Callable[[_F], _F]:
+           callers: Sequence[str] | None = None, on: str = 'record',
+           errors: Sequence[type[DomainError]] = ()) -> Callable[[_F], _F]:
     """Mark a method of a resource as an action of the contract::
 
         class Order(Resource, operations=['list', 'get']):
@@ -1204,6 +1336,13 @@ def action(_function: object = None, *, idempotent: bool = False,
 
         @action(on='collection')
         def quote(self, lines: list[Line]) -> Quote: ...
+
+    ``errors`` lists the business errors it may answer with, each a
+    :class:`DomainError`: the implementation raises one, and the client
+    catches the same class::
+
+        @action(errors=[OutOfStock])
+        def reserve(self, quantity: int) -> 'Product': ...
     """
     if _function is not None:
         raise TypeError('@action takes its options as keywords: @action() or '
@@ -1226,7 +1365,7 @@ def action(_function: object = None, *, idempotent: bool = False,
                 f'RemoteModel(contract=...).')
         # A function attribute, read back by _actions_from_class.
         declared_only.__remote_action__ = {  # type: ignore[attr-defined]
-            'idempotent': idempotent, 'callers': callers, 'on': on}
+            'idempotent': idempotent, 'callers': callers, 'on': on, 'errors': errors}
         return cast(_F, declared_only)
     return mark
 
@@ -1253,6 +1392,9 @@ class ResourceSpec:
     #: Who may call each operation: ``None``, or ``(operation, identities)``
     #: pairs. An operation not named is open to whoever the door admits.
     callers: Any = None
+    #: The business errors of ``create``, ``update`` and ``delete``: given as a
+    #: mapping, kept as ``(operation, errors)`` pairs, ``None`` when none has any.
+    errors: Any = None
 
     def __post_init__(self) -> None:
         actions = tuple(self.actions) if _is_collection(self.actions) else None
@@ -1266,6 +1408,8 @@ class ResourceSpec:
         problems += _page_problems(self.page_size, self.max_page_size, operations)
         callers, caller_problems = _callers(self.callers, operations)
         problems += caller_problems
+        errors, error_problems = _operation_errors(self.errors, operations)
+        problems += error_problems
 
         if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
             problems.append('fields must be a list of FieldSpec')
@@ -1284,6 +1428,17 @@ class ResourceSpec:
         object.__setattr__(self, 'fields', fields)
         object.__setattr__(self, 'operations', operations)
         object.__setattr__(self, 'callers', callers)
+        object.__setattr__(self, 'errors', errors)
+
+    def errors_for(self, operation: str | ActionSpec) -> tuple[ErrorSpec, ...]:
+        """The business errors ``operation`` may answer with: a CRUD operation's
+        name, or an :class:`ActionSpec`."""
+        if isinstance(operation, ActionSpec):
+            return tuple(operation.errors)
+        for name, errors in self.errors or ():
+            if name == operation:
+                return cast('tuple[ErrorSpec, ...]', errors)
+        return ()
 
     def callers_for(self, operation: str | ActionSpec) -> frozenset[str] | None:
         """The identities that may call ``operation`` -- a CRUD operation's name,
@@ -1358,6 +1513,12 @@ class ServiceSpec:
         """
         return _messages_of(self.resources)
 
+    @property
+    def errors(self) -> tuple[ErrorSpec, ...]:
+        """Every business error its operations may answer with, by code."""
+        found = {error.name: error for _where, error in _error_uses(self.resources)}
+        return tuple(sorted(found.values(), key=lambda error: error.code))
+
     def message(self, name: str) -> MessageSpec:
         for candidate in self.messages:
             if candidate.name == name:
@@ -1365,9 +1526,27 @@ class ServiceSpec:
         raise KeyError(f"service {self.name} {self.version} uses no message {name!r}")
 
 
-def _holders(resources: Iterable[ResourceSpec]) -> Iterator[tuple[str, MessageSpec | None]]:
+def _error_uses(resources: Iterable[ResourceSpec]) -> Iterator[tuple[str, ErrorSpec]]:
+    """``(where, error)`` for every error each operation lists."""
+    for resource in resources:
+        for operation, errors in resource.errors or ():
+            for error in errors:
+                yield f'{resource.name} {operation}', error
+        for act in resource.actions:
+            for error in act.errors:
+                yield f'{resource.name}.{act.name}()', error
+
+
+def _holders(resources: Iterable[ResourceSpec],
+             errors: bool = True) -> Iterator[tuple[str, MessageSpec | None]]:
     """``(where, FieldSpec or MessageSpec)``: every field, parameter and answer
-    of the resources that can hold a message."""
+    of the resources that can hold a message; and every field of their errors,
+    unless ``errors`` is false."""
+    resources = list(resources)
+    if errors:
+        for where, error in _error_uses(resources):
+            for field in error.fields:
+                yield f'{where} {error.name}.{field.name}', field.message
     for resource in resources:
         for field in resource.fields:
             yield f'{resource.name}.{field.name}', field.message
@@ -1377,9 +1556,10 @@ def _holders(resources: Iterable[ResourceSpec]) -> Iterator[tuple[str, MessageSp
             yield f'{resource.name}.{act.name}()', act.message
 
 
-def _messages_of(resources: Iterable[ResourceSpec]) -> tuple[MessageSpec, ...]:
+def _messages_of(resources: Iterable[ResourceSpec],
+                 errors: bool = True) -> tuple[MessageSpec, ...]:
     found: dict[str, MessageSpec] = {}
-    for _where, message in _holders(resources):
+    for _where, message in _holders(resources, errors):
         if message is not None:
             for inner in message.messages():
                 found.setdefault(inner.name, inner)
@@ -1472,6 +1652,7 @@ def _service_resource_problems(resources: object, service_name: str | None = Non
 
     problems = _reference_problems(resources, service_name)
     problems += _message_name_problems(resources)
+    problems += _error_name_problems(resources)
     seen: dict[str, str] = {}
     for resource in resources:
         key = resource.name.lower()
@@ -1516,6 +1697,36 @@ def _message_name_problems(resources: Sequence[ResourceSpec]) -> list[str]:
                 continue
             if problem not in problems:
                 problems.append(problem)
+    return problems
+
+
+def _error_name_problems(resources: Sequence[ResourceSpec]) -> list[str]:
+    """One code and one name, one error: a client tells errors apart by the code,
+    and the OpenAPI document by the name, which a resource or a message may have."""
+    taken = {resource.name.lower(): f'the resource {resource.name}' for resource in resources}
+    taken.update({message.name.lower(): f'the message {message.name}'
+                  for message in _messages_of(resources)})
+    problems: list[str] = []
+    by_code: dict[str, ErrorSpec] = {}
+    by_name: dict[str, ErrorSpec] = {}
+    for where, error in _error_uses(resources):
+        problem = None
+        other = taken.get(error.name.lower())
+        first = by_code.setdefault(error.code, error)
+        namesake = by_name.setdefault(error.name.lower(), error)
+        if other is not None:
+            problem = f"{where}: the error {error.name} is named as {other}. Rename the error"
+        elif first != error or first.declaration is not error.declaration:
+            problem = (f"{where}: two different errors have the code {error.code!r}, "
+                       f"{first.name} and {error.name}; a client could not tell which one it "
+                       f"got")
+        elif namesake != error:
+            problem = (f"{where}: two different errors are called {error.name}"
+                       if namesake.name == error.name else
+                       f"{where}: the errors {namesake.name} and {error.name} differ only in "
+                       f"case")
+        if problem is not None and problem not in problems:
+            problems.append(problem)
     return problems
 
 
@@ -1650,6 +1861,8 @@ class Resource:
 
     Every annotated attribute is a field, and ``Field(...)`` gives it options.
     ``operations`` defaults to ``['list', 'get']``: writing is opt-in.
+    ``errors`` names the business errors a write may answer with,
+    ``errors={'create': [AccountBlocked]}``: see :class:`DomainError`.
 
     A resource is a declaration, not a record, and it has no instances yet.
     """
@@ -1664,10 +1877,11 @@ class Resource:
                           page_size: int = DEFAULT_PAGE_SIZE,
                           max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
                           callers: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
+                          errors: Mapping[str, Sequence[type[DomainError]]] | None = None,
                           ) -> None:
         super().__init_subclass__()
         cls.__remote_contract__ = _resource_from_class(
-            cls, operations, page_size, max_page_size, callers)
+            cls, operations, page_size, max_page_size, callers, errors)
 
     # An instance of a resource is a record of it: what the generated client
     # (remote_framework.client) answers, typed by the very annotations the
@@ -1813,24 +2027,37 @@ def _is_message_class(value: object) -> bool:
 
 
 def _message_from_class(cls: type[Message]) -> MessageSpec:
+    fields, problems = _structure_fields(cls, Message, 'message')
+    if problems:
+        raise ContractError(cls.__qualname__, problems)
+    try:
+        return MessageSpec(name=cls.__name__, fields=tuple(fields))
+    except ContractError as error:
+        raise ContractError(cls.__qualname__, list(error.problems))
+
+
+def _structure_fields(cls: type, base: type, what: str) -> tuple[list[FieldSpec], list[str]]:
+    """``(fields, problems)`` of a class that declares fields and no identity:
+    a message, or an error."""
+    article = 'an' if what[0] in 'aeiou' else 'a'
     problems: list[str] = []
-    if cls.__bases__ != (Message,):
-        bases = ', '.join(base.__qualname__ for base in cls.__bases__)
-        problems.append(f"it inherits from {bases}; a message derives from Message alone, "
-                        f"and declares its fields in full")
+    if cls.__bases__ != (base,):
+        bases = ', '.join(parent.__qualname__ for parent in cls.__bases__)
+        problems.append(f"it inherits from {bases}; {article} {what} derives from "
+                        f"{base.__name__} alone, and declares its fields in full")
     annotations = _own_annotations(cls)
     for attr, value in cls.__dict__.items():
         if attr.startswith('_') or attr in annotations:
             continue
         if getattr(value, '__remote_action__', None) is not None:
-            problems.append(f"{attr}: an action acts on a record; a message has none")
+            problems.append(f"{attr}: an action acts on a record; {article} {what} has none")
         elif isinstance(value, _METHOD_TYPES):
             continue
         else:
             problem = _stray_attribute_problem(attr, value)
             if problem:
-                problems.append(problem.replace('A resource', 'A message')
-                                .replace('a resource', 'a message'))
+                problems.append(problem.replace('A resource', f'{article.capitalize()} {what}')
+                                .replace('a resource', f'{article} {what}'))
     fields: list[FieldSpec] = []
     for name, annotation in annotations.items():
         declared = cls.__dict__.get(name, _UNSET)
@@ -1844,12 +2071,154 @@ def _message_from_class(cls: type[Message]) -> MessageSpec:
         problems += field_problems
         if spec is not None:
             fields.append(spec)
+    return fields, problems
+
+
+# --- BUSINESS ERRORS --------------------------------------------------------
+
+
+def _positional(*, default: str, kw_only: bool) -> Any:
+    """Read by type checkers alone: the message is the one positional argument."""
+    return default
+
+
+@dataclass_transform(kw_only_default=True, field_specifiers=(Field, _positional))
+class _DeclaredError:
+    """What gives a type checker the constructor of every :class:`DomainError`."""
+
+
+class DomainError(_DeclaredError, RemoteAPIError):
+    """A business rule said no, as a class both sides share::
+
+        class OutOfStock(DomainError, status=409):
+            '''There are not enough units left.'''
+            available: int = Field(ge=0)
+
+        class Product(Resource, operations=['list', 'get']):
+            id: int = Field(pk=True)
+
+            @action(errors=[OutOfStock])
+            def reserve(self, quantity: int) -> 'Product': ...
+
+    The service raises it, ``raise OutOfStock('only 3 left', available=3)``, and
+    the caller catches that same class, with its values in their types::
+
+        try:
+            catalog.Product.reserve(7, quantity=5)
+        except OutOfStock as error:
+            offer(error.available)
+
+    Declared at module level, like a :class:`Message`, and listed by each
+    operation that may answer it: an action's ``errors=``, or the resource's
+    ``errors={'create': [...]}`` for what a hook raises. ``code`` is what
+    travels, ``out_of_stock`` for this one unless ``code=`` says otherwise;
+    renaming the class changes it, so a class renamed once clients depend on
+    it keeps its old ``code=``. ``status`` is one of :data:`ERROR_STATUSES`.
+    Without a message, the first line of the docstring is it.
+
+    It is a :class:`~remote_framework.RemoteAPIError`, so code that catches
+    those still catches it. ``status_code`` is ``None`` on one raised here, and
+    the answer's status on one another service sent.
+    """
+
+    if TYPE_CHECKING:
+        __remote_contract__: ClassVar[ErrorSpec]
+        message: str = _positional(default='', kw_only=False)
+
+    def __init_subclass__(cls, *, status: int = 409, code: str | None = None,
+                          _spec: ErrorSpec | None = None, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls.__remote_contract__ = (_error_from_class(cls, status, code) if _spec is None
+                                   else _spec)
+
+    def __new__(cls: type[_E], *args: Any, **values: Any) -> _E:
+        if cls is DomainError:
+            raise TypeError('DomainError is the base of a declaration; declare a subclass '
+                            'and raise that')
+        return super().__new__(cls)
+
+    def __init__(self, message: str = '', **values: Any) -> None:
+        spec = type(self).__remote_contract__
+        names = [field.name for field in spec.fields]
+        unknown = sorted(set(values) - set(names))
+        missing = [f.name for f in spec.fields
+                   if f.name not in values and not f.has_default and not f.nullable]
+        if unknown or missing:
+            raise TypeError(
+                f"{type(self).__name__} takes a message and "
+                + (f"the fields {', '.join(names)}" if names else 'no fields')
+                + (f"; unknown: {', '.join(unknown)}" if unknown else '')
+                + (f"; missing: {', '.join(missing)}" if missing else ''))
+        for field in spec.fields:
+            value = values.get(field.name, field.default if field.has_default else None)
+            setattr(self, field.name, list(value) if field.many and isinstance(value, tuple)
+                    else value)
+        super().__init__(message or _default_message(spec))
+        self.code = spec.code
+
+    def as_dict(self) -> dict[str, Any]:
+        """The values that go with it, by field name; a message inside, as a dict too."""
+        return {field.name: _plain(getattr(self, field.name))
+                for field in type(self).__remote_contract__.fields}
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # An exception rebuilds itself from its args, which hold the message alone.
+        # A class read from a document is in no module: its contract travels instead.
+        spec = type(self).__remote_contract__
+        return _rebuilt_error, (type(self) if spec.declaration is not None else spec,
+                                self.message, {field.name: getattr(self, field.name)
+                                               for field in spec.fields}), dict(self.__dict__)
+
+
+def _rebuilt_error(kind: type[DomainError] | ErrorSpec, message: str,
+                   values: dict[str, Any]) -> DomainError:
+    return (error_class(kind) if isinstance(kind, ErrorSpec) else kind)(message, **values)
+
+
+#: What an error already is, so that no field of one can hide it.
+_ERROR_ATTRIBUTES = frozenset(dir(DomainError)) | {
+    'args', 'code', 'data', 'detail', 'message', 'response_data', 'status', 'status_code'}
+
+
+def _default_message(spec: ErrorSpec) -> str:
+    first = spec.description.strip().split('\n', 1)[0].strip()
+    return first or spec.code.replace('_', ' ')
+
+
+def _is_error_class(value: object) -> bool:
+    return (isinstance(value, type) and issubclass(value, DomainError)
+            and value is not DomainError)
+
+
+def _error_from_class(cls: type[DomainError], status: int, code: str | None) -> ErrorSpec:
+    fields, problems = _structure_fields(cls, DomainError, 'error')
     if problems:
         raise ContractError(cls.__qualname__, problems)
+    if code is None:
+        # OutOfStock -> out_of_stock, VATNumberMissing -> vat_number_missing
+        code = re.sub(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', '_',
+                      cls.__name__).lower()
     try:
-        return MessageSpec(name=cls.__name__, fields=tuple(fields))
+        return ErrorSpec(name=cls.__name__, code=code, status=status, fields=tuple(fields),
+                         description=inspect.cleandoc(cls.__dict__.get('__doc__') or ''),
+                         declaration=cls)
     except ContractError as error:
         raise ContractError(cls.__qualname__, list(error.problems))
+
+
+_ERROR_CLASSES: dict[ErrorSpec, type[DomainError]] = {}
+
+
+def error_class(spec: ErrorSpec) -> type[DomainError]:
+    """The :class:`DomainError` an error is raised as: its declaration, or, for one
+    read from an OpenAPI document, a class with its name and fields."""
+    if spec.declaration is not None:
+        return cast('type[DomainError]', spec.declaration)
+    if spec not in _ERROR_CLASSES:
+        _ERROR_CLASSES[spec] = types.new_class(
+            spec.name, (DomainError,), {'_spec': spec},
+            lambda body: body.update(__module__=__name__))
+    return _ERROR_CLASSES[spec]
 
 
 def _own_annotations(cls: type) -> dict[str, Any]:
@@ -2043,7 +2412,7 @@ def _stray_attribute_problem(attr: str, value: object) -> str | None:
 def _resource_from_class(cls: type[Resource], operations: Sequence[str],
                          page_size: int = DEFAULT_PAGE_SIZE,
                          max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
-                         callers: Any = None) -> ResourceSpec:
+                         callers: Any = None, errors: Any = None) -> ResourceSpec:
     problems: list[str] = []
     if cls.__bases__ != (Resource,):
         bases = ', '.join(base.__qualname__ for base in cls.__bases__)
@@ -2108,7 +2477,7 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
         return ResourceSpec(name=cls.__name__, fields=tuple(fields),
                             operations=canonical_operations, page_size=page_size,
                             max_page_size=max_page_size, actions=actions,
-                            callers=callers)
+                            callers=callers, errors=errors)
     except ContractError as error:
         raise ContractError(cls.__qualname__, list(error.problems))
 
@@ -2122,7 +2491,6 @@ def _declared_callers(callers: Any, operations: Sequence[str], actions: tuple[Ac
     key -- or each action's own ``callers=`` -- every action. An operation
     left out of a restriction would be open, and nothing would say so.
     """
-    import dataclasses
     if callers is None:
         return None, actions, []
     if isinstance(callers, dict):
@@ -2189,7 +2557,8 @@ def _actions_from_class(cls: type[Resource]) -> tuple[tuple[ActionSpec, ...], li
             actions.append(ActionSpec(name=attr, params=tuple(params), returns=returns,
                                       idempotent=marked['idempotent'],
                                       callers=marked.get('callers'),
-                                      on=marked.get('on', 'record')))
+                                      on=marked.get('on', 'record'),
+                                      errors=marked.get('errors', ())))
         except ContractError as error:
             problems += [f'{attr}: {p}' for p in error.problems]
     return tuple(actions), problems

@@ -54,7 +54,7 @@ import uuid
 from collections.abc import Container, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from ..contract import MessageSpec, ServiceSpec, contract_of
+from ..contract import MessageSpec, ServiceSpec, _messages_of, contract_of
 from ..exceptions import ConfigurationError, ContractError
 from ..openapi import filter_parameters
 
@@ -201,7 +201,8 @@ def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
                 # An action on the collection names no record.
                 ([] if act.on_collection else [pk])
                 + [(p.name, kind(p.type), not p.many, p.many) for p in act.params])
-    for message in spec.messages:
+    # Not those only an error holds: an error travels as JSON, in the metadata.
+    for message in _messages_of(spec.resources, errors=False):
         add(message.name, [(f.name, kind(f.type), f.nullable, f.many) for f in message.fields])
     add('Empty', [])
     return layout

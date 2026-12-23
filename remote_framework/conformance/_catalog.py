@@ -2,8 +2,8 @@
 
 One small service that still touches every kind of field the contract has: a
 decimal, a nullable integer, a boolean, a date-time, an enumeration, a list of
-scalars and a message, two actions on a record
-and one on the collection, bounds and a page smaller than the data, so that a read crosses pages.
+scalars and a message, three actions on a record, one of them with a business
+error of its own, and one on the collection, bounds and a page smaller than the data, so that a read crosses pages.
 
 It is fixed on purpose. A suite whose contract the implementation under test
 chooses certifies only what that implementation chose to show.
@@ -20,7 +20,16 @@ import typing as t
 from decimal import Decimal
 from typing import Any
 
-from ..contract import Field, Message, Resource, ResourceSpec, action, contract_of, service
+from ..contract import (
+    DomainError,
+    Field,
+    Message,
+    Resource,
+    ResourceSpec,
+    action,
+    contract_of,
+    service,
+)
 from ..handler import InvalidInput
 
 UTC = datetime.timezone.utc
@@ -35,6 +44,12 @@ class Address(Message):
 class Tally(Message):
     """What the action on the collection answers."""
     lines: int
+
+
+class OutOfStock(DomainError, status=409):
+    """There are not enough units left."""
+    available: int = Field(ge=0)
+    price: Decimal
 
 
 @service(name='catalog', version='v1')
@@ -61,6 +76,9 @@ class Catalog:
         @action()
         def destination(self) -> Address: ...
 
+        @action(errors=[OutOfStock])
+        def sell(self, units: t.Annotated[int, Field(ge=1)]) -> 'Catalog.Product': ...
+
         @action(on='collection')
         def tally(self, skus: t.Annotated[list[str], Field(min_items=1)]) -> Tally: ...
 
@@ -82,6 +100,14 @@ def destination(record: dict[str, Any]) -> Any:
     return record['address'] or Address(street='Store pickup')
 
 
+def sell(record: dict[str, Any], units: int) -> dict[str, Any]:
+    """Takes units off the stock, or raises the error its contract declares."""
+    if units > (record['stock'] or 0):
+        raise OutOfStock(f"only {record['stock'] or 0} left", available=record['stock'] or 0,
+                         price=record['price'])
+    return {'stock': record['stock'] - units}
+
+
 def tally(skus: list[str]) -> Tally:
     """An action on the collection: no record, only its parameters."""
     return Tally(lines=len(skus))
@@ -90,7 +116,7 @@ def tally(skus: list[str]) -> Tally:
 #: What a server takes as ``actions=``: one implementation for every server
 #: and store, so that a difference in the answer is the server's.
 ACTIONS: dict[str, dict[str, Any]] = {'Product': {'close': close, 'destination': destination,
-                                                           'tally': tally}}
+                                                  'sell': sell, 'tally': tally}}
 
 
 def at(day: int) -> datetime.datetime:

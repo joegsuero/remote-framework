@@ -12,7 +12,7 @@ import enum
 from decimal import Decimal
 from typing import Annotated, Literal, Optional
 
-from remote_framework import Field, Message, Resource, action, service
+from remote_framework import DomainError, Field, Message, Resource, action, service
 
 
 class Address(Message):
@@ -30,6 +30,12 @@ class Quote(Message):
     lines: list[Line]
 
 
+class NotForSale(DomainError, status=409):
+    """It is not for sale."""
+    product: int
+    until: Optional[datetime.date] = Field(default=None)
+
+
 class Channel(enum.Enum):
     WEB = 'web'
     STORE = 'store'
@@ -38,7 +44,7 @@ class Channel(enum.Enum):
 @service(name='orders', version='v1')
 class Orders:
     class Order(Resource, operations=['list', 'get', 'create'], page_size=50,
-                max_page_size=200, callers=['gateway']):
+                max_page_size=200, callers=['gateway'], errors={'create': [NotForSale]}):
         id: int = Field(pk=True)
         channel: Channel = Field(filterable=True)
         lines: list[Line]
@@ -52,7 +58,7 @@ class Orders:
         @action(idempotent=True)
         def cancel(self, reason: Annotated[str, Field(max_length=200)] = '') -> 'Orders.Order': ...
 
-        @action()
+        @action(errors=[NotForSale])
         def quote(self) -> Quote: ...
 
         @action(on='collection')
@@ -66,3 +72,14 @@ order = Orders.Order(id=1, channel=Channel.WEB, lines=[Line(product=3, quantity=
 total: Decimal = order.total
 quantity: int = Line(product=3, quantity=1).quantity
 street: str = Address(street='Calle 1').street
+
+
+def refuse(product: int) -> int:
+    """A business error: raised with a message or without, caught with its values."""
+    try:
+        if product > 3:
+            raise NotForSale(product=product)
+        raise NotForSale('back in May', product=product, until=datetime.date(2027, 5, 1))
+    except NotForSale as error:
+        status: Optional[int] = error.status_code
+        return error.product + len(error.message) + (status or 0)

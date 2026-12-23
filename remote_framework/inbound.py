@@ -392,10 +392,23 @@ def remote_error_answer(error: BaseException) -> Refusal | None:
     or cut by the breaker, a 503 or 504; anything else -- it refused this
     service's credentials -- a 502, because the caller of this service did
     nothing wrong. Every framework's ``install_error_handlers`` answers from
-    here, so FastAPI and Flask cannot disagree on it. What the other service
+    here, so FastAPI and Flask cannot disagree on it. A business error raised by
+    this service's own route is answered as its contract doors answer it, with its
+    status, code and values. What the other service
     said is logged with the correlation id and kept out of the answer, but
     for its errors by field.
     """
+    from .contract import DomainError
+    if isinstance(error, DomainError):
+        if error.status_code is None:
+            # Raised by this service, not sent by another: its own answer.
+            from .handler import business_error
+            answer = business_error('a route', error)
+            return answer.status, answer.body(), []
+        # Another service's: the caller was promised none of its codes.
+        from .exceptions import exception_for_status
+        error = exception_for_status(error.status_code)(
+            f'{error.code}: {error.message}', status_code=error.status_code)
     for kind, status, detail in _remote_error_table():
         if isinstance(error, kind):
             from .exceptions import RemoteValidationError
