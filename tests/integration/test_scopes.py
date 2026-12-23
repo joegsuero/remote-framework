@@ -380,5 +380,5 @@ def test_an_asgi_app_serves_it():
     app = asgi_app(Orders, stores, anonymous=True, actions=ACTIONS,
                    scopes={'Order': {'customer': lambda: 7}})
 
-    assert asgi_call(app)('GET', '/v1/orders/1/', '', {}, b'')[0] == 200
-    assert asgi_call(app)('GET', '/v1/orders/2/', '', {}, b'')[0] == 404
+    assert asyncio.run(asgi_call(app)('GET', '/v1/orders/1/', '', {}, b''))[0] == 200
+    assert asyncio.run(asgi_call(app)('GET', '/v1/orders/2/', '', {}, b''))[0] == 404
