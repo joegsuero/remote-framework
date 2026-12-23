@@ -48,6 +48,9 @@ and is the single source of everything below.
 - **Test fakes** generated from the contract (`testing.fake()`), and a public
   conformance suite (`remote_framework.conformance`) that any third-party
   server or store can pass.
+- **Failures in tests**: `served.failing(503)`, `served.failing(RemoteTimeout,
+  work_done=True)` and `served.slow(0.2)` make a fake behave as a service that is
+  down, that lost its answer or that takes too long.
 - **`remote call`**, one signed call to a service from a terminal:
   `remote call contracts.catalog:Catalog Product get 7`.
 - **OpenAPI 3.1 and protobuf** exported from the contract, OpenAPI read back

@@ -2080,6 +2080,48 @@ with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as serv
     assert len(served.calls) == 1
 ```
 
+## A service that is down
+
+`served.failing(...)` fails what is requested inside the block, and your code
+gets the exception it would get in production. Without arguments it is a `503`:
+
+```python run
+from remote_framework.exceptions import RemoteModelException, RemoteTimeout
+
+
+def shown(inventory, sku):
+    try:
+        return str(available(inventory, sku))
+    except RemoteModelException:
+        return "ask in the shop"
+
+
+with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as served:
+    inventory = served.client()
+    with served.failing():
+        assert shown(inventory, "TRN-1") == "ask in the shop"
+
+    # The service took the units, and its answer was lost on the way.
+    with served.failing(RemoteTimeout, on="Stock.reserve", times=1, work_done=True):
+        for attempt in range(2):
+            try:
+                inventory.Stock.reserve("TRN-1", quantity=1, idempotency_key="order-7")
+            except RemoteTimeout:
+                pass                    # and your code tries again
+    assert inventory.Stock.get("TRN-1").reserved == 1      # once, thanks to the key
+```
+
+| | |
+|:--|:--|
+| `failing(503)`, `failing(429, retry_after=5)` | The service, or a proxy before it, answers that: a `429` or a `5xx`. Any other status is an answer of the contract, and the fake gives it when the request earns it |
+| `failing(RemoteTimeout)` | No answer in time. Also `RemoteConnectionError`, and `UnresolvableHost` for a service that is not there |
+| `slow(0.2)` | The answer takes that long, and the time really passes. A shorter timeout or `deadline()` ends the wait with a `RemoteTimeout` |
+| `on="Stock"`, `on="Stock.reserve"` | Only that resource, or that operation (`list`, `get`, `create`, `update`, `delete` or an action) |
+| `times=1` | Only the first requests that match. The next ones are answered |
+| `work_done=True` | The service does the work and only the answer is lost |
+
+A fake's client does not retry by itself, so a test sees each failure.
+
 ## Read-only fields need a source
 
 A read-only field that is never null and has no `initial` -- a creation
@@ -3136,7 +3178,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 |:--|:--|
 | `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)`; `service` is the `@service` class or its typed client |
-| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)` |
+| `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, **querysets)`, `DjangoStore` (`server` extra) |
@@ -3223,6 +3265,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Calls in threads or Celery | `fan_out(...)`, `capture()` / `restore()` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Deferred work that outlives the request | `capture(deadline=False)` or `capture(deadline=seconds)` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
+| Test what happens when that service is down | `with served.failing(503):`, `with served.failing(RemoteTimeout, on="Stock.reserve", work_done=True):` | [Testing](testing.md#a-service-that-is-down) |
 | Change a contract safely | `remote contract diff old.json module:Class` in CI | [Evolving contracts](evolving-contracts.md) |
 | Look at a running service | `remote call module:Service Resource get KEY --config remote.toml`; a write happens for real | [Calling](calling.md#from-a-terminal) |
 | Prepare a deploy | the checklist, then `remote doctor --strict` | [Production](production.md) |
