@@ -165,7 +165,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)`; `service` is the `@service` class or its typed client |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None, scopes=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
-| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
+| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, scopes=None, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |

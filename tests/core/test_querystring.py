@@ -5,6 +5,8 @@ what the ORM call meant; ``tests/integration/end_to_end/
 test_server_round_trip.py`` proves the rules against the real server. These
 pin the rules themselves, so a regression names the rule it broke.
 """
+import enum
+
 import pytest
 
 from remote_framework.exceptions import InvalidFilter
@@ -52,6 +54,15 @@ class TestSequences:
     def test_members_are_encoded_like_single_values(self):
         assert encode_filters({'is_staff__in': [True, False]}) == {
             'is_staff__in': 'true,false'}
+
+    def test_a_member_of_an_enum_travels_as_its_value(self):
+        class Channel(enum.Enum):
+            WEB = 'web'
+            STORE = 'store'
+
+        assert encode_filters({'channel': Channel.WEB,
+                               'channel__in': [Channel.WEB, Channel.STORE]}) == {
+            'channel': 'web', 'channel__in': 'web,store'}
 
     def test_a_range_travels_the_same_way(self):
         assert encode_filters({'id__range': (1, 5)}) == {'id__range': '1,5'}

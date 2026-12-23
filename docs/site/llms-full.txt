@@ -79,8 +79,11 @@ depends on it.
 - **Not a full ORM over the network.** No joins or aggregates across
   services. `.update()` and `.delete()` on a queryset send one request per
   record, in sequence.
-- **Not event-driven.** No queues, outbox or sagas. Write hooks with
-  compensation cover the common two-service case; beyond that, use a broker.
+- **Not event-driven.** No queues and no broker. A write across services has
+  hooks that undo their steps, an event can be written
+  [with the record](serving.md#writes-that-go-with-the-record), and
+  [undos outlive the process](serving.md#undos-that-outlive-the-process).
+  Delivering events is your broker's job.
 - **Not a service mesh.** It does mTLS because a client must hold its own
   key, not to replace your mesh's traffic policy.
 
@@ -1658,6 +1661,10 @@ catalog.Product.objects.in_bulk([7, 9])          # {7: ..., 9: ...}, without tho
 catalog.ping()                                   # the service's health route, through the policy
 ```
 
+Where the contract declares an `Enum`, a filter, a key and a write take its
+member or its value: `filter(status=Status.ACTIVE)` is `filter(status="active")`.
+What comes back is the value.
+
 Iterating a query follows the server's pages until the answer is whole, and
 keeps every record. For a list too long to hold, `iterator()` reads a page when
 you reach it and keeps none:
@@ -1736,7 +1743,8 @@ Flask's `remote_client(CatalogClient)` and, in a test,
 `fake(Catalog).client(CatalogClient)`.
 
 Types are what travels: an `Enum` field comes back as its values, so it is a
-`Literal` of them, and a message is an instance of its class, not a dict. A
+`Literal` of them, here and in what a call takes (`channel="web"`, not
+`Channel.WEB`), and a message is an instance of its class, not a dict. A
 record is still one of its declaration, so a function that takes a
 `Catalog.Product` takes it.
 
@@ -3014,7 +3022,7 @@ still the maintainer's to decide. This page is for whoever ships the library.
 |:--|:--|
 | Name | `remote-framework` on PyPI; `import remote_framework` |
 | Version | `0.5.0`, beta (`Development Status :: 4 - Beta`). `0.4.0` was never published; its changes ship in `0.5.0` |
-| Test suite | About 4,070 tests, meant to be green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job). CI and the release workflow run only once the account's Actions billing allows jobs to start |
+| Test suite | About 4,900 tests, green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job). |
 | Lint | `ruff check .` clean, in CI |
 | Package | The wheel installs into a clean virtualenv and passes the `package` CI job: extras, imports without Django, a contract served and called, a Django model declared from a contract |
 | Real use | A four-service shop (Django, FastAPI, Flask; HTTP and gRPC) built on it: [microservices-demo](https://github.com/joegsuero/microservices-demo). Its findings are fixed |
@@ -3083,11 +3091,10 @@ The tag starts `release.yml`, which:
 4. **creates the GitHub release** with the files and the CHANGELOG section as
    notes.
 
-The account's artifact storage is full, so jobs do not hand files to each
-other. Each job rebuilds from the tag, and checks the build is the one the
-first job verified: the wheel by its SHA-256 (it is reproducible), the sdist
-by a digest of every member's name, mode and bytes (setuptools stamps build
-times into it).
+Jobs do not hand files to each other. Each one rebuilds from the tag, and
+checks the build is the one the first job verified: the wheel by its SHA-256
+(it is reproducible), the sdist by a digest of every member's name, mode and
+bytes (setuptools stamps build times into it).
 
 ## After the release
 
@@ -3305,7 +3312,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)`; `service` is the `@service` class or its typed client |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None, scopes=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
-| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. `remote_framework.models` still gives the model until 1.0, with a `DeprecationWarning` |
+| `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
 | `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, scopes=None, **querysets)`, `DjangoStore` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |

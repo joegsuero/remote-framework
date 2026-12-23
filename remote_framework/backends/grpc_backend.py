@@ -73,7 +73,7 @@ from ..pipeline import (
     drive_async,
     idempotency_headers,
 )
-from ..querystring import MatchesNothing, encode_filters
+from ..querystring import MatchesNothing, encode_filters, plain
 from .grpc_url import http_equivalent, is_grpc_url
 from .http import AsyncPages, HttpBackend, _on_condition
 
@@ -602,7 +602,7 @@ class GrpcBackend(AsyncPages, HttpBackend):
         return self.list(model, filters=filters, limit=0)['count']
 
     def _key(self, resource: ResourceSpec, pk: Any) -> dict[str, Any]:
-        return {'pk': pk}
+        return {'pk': plain(pk)}
 
     def _record(self, model: type[Any], message: Any) -> Any:
         return model(**self.protobuf.record_values(model.resource, message))
@@ -642,25 +642,25 @@ class GrpcBackend(AsyncPages, HttpBackend):
 
     def update(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         r = model.resource
-        message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=False)
+        message = self._write(r, f'Update{r.name}Request', data, pk=plain(remote_id), partial=False)
         return self._record(model, self._call(r, 'update', message, 'PUT'))
 
     def patch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any],
               if_unchanged: str | None = None) -> Any:
         r = model.resource
-        message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=True)
+        message = self._write(r, f'Update{r.name}Request', data, pk=plain(remote_id), partial=True)
         return self._record(model, self._call(r, 'update', message, 'PATCH',
                                               if_unchanged=if_unchanged))
 
     async def aupdate(self, model: type[Any], remote_id: Any, data: Mapping[str, Any]) -> Any:
         r = model.resource
-        message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=False)
+        message = self._write(r, f'Update{r.name}Request', data, pk=plain(remote_id), partial=False)
         return self._record(model, await self._acall(r, 'update', message, 'PUT'))
 
     async def apatch(self, model: type[Any], remote_id: Any, data: Mapping[str, Any],
                      if_unchanged: str | None = None) -> Any:
         r = model.resource
-        message = self._write(r, f'Update{r.name}Request', data, pk=remote_id, partial=True)
+        message = self._write(r, f'Update{r.name}Request', data, pk=plain(remote_id), partial=True)
         return self._record(model, await self._acall(r, 'update', message, 'PATCH',
                                                      if_unchanged=if_unchanged))
 
@@ -683,7 +683,7 @@ class GrpcBackend(AsyncPages, HttpBackend):
         wire = {p.name: to_wire(p, params[p.name]) for p in action.params if p.name in params}
         return self.protobuf.to_message(
             f'{"".join(x[:1].upper() + x[1:] for x in action.name.split("_"))}'
-            f'{r.name}Request', wire if action.on_collection else dict(wire, pk=remote_id))
+            f'{r.name}Request', wire if action.on_collection else dict(wire, pk=plain(remote_id)))
 
     def _acted(self, model: type[Any], action: ActionSpec, message: Any) -> Any:
         if action.returns == 'nothing':

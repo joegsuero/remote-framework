@@ -75,8 +75,11 @@ depends on it.
 - **Not a full ORM over the network.** No joins or aggregates across
   services. `.update()` and `.delete()` on a queryset send one request per
   record, in sequence.
-- **Not event-driven.** No queues, outbox or sagas. Write hooks with
-  compensation cover the common two-service case; beyond that, use a broker.
+- **Not event-driven.** No queues and no broker. A write across services has
+  hooks that undo their steps, an event can be written
+  [with the record](serving.md#writes-that-go-with-the-record), and
+  [undos outlive the process](serving.md#undos-that-outlive-the-process).
+  Delivering events is your broker's job.
 - **Not a service mesh.** It does mTLS because a client must hold its own
   key, not to replace your mesh's traffic policy.
 

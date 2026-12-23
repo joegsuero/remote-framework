@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="ce209f629cd1beba3452f8d0c59acc11a3b320a43216cbeeb4fc268da1ce78cb">
+<meta name="docs-source-digest" content="45e6d7424aaf869e215b462a968415417091cbfde385f5b91091f838a0ad5a8c">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -526,8 +526,11 @@ depends on it.</p>
 <li><strong>Not a full ORM over the network.</strong> No joins or aggregates across
   services. <code>.update()</code> and <code>.delete()</code> on a queryset send one request per
   record, in sequence.</li>
-<li><strong>Not event-driven.</strong> No queues, outbox or sagas. Write hooks with
-  compensation cover the common two-service case; beyond that, use a broker.</li>
+<li><strong>Not event-driven.</strong> No queues and no broker. A write across services has
+  hooks that undo their steps, an event can be written
+  <a href="#serving-writes-that-go-with-the-record">with the record</a>, and
+  <a href="#serving-undos-that-outlive-the-process">undos outlive the process</a>.
+  Delivering events is your broker&rsquo;s job.</li>
 <li><strong>Not a service mesh.</strong> It does mTLS because a client must hold its own
   key, not to replace your mesh&rsquo;s traffic policy.</li>
 </ul>
@@ -2430,6 +2433,9 @@ or <code>grpcs://</code> is gRPC. Nothing else in your code changes; gRPC needs 
 <span class="n">catalog</span><span class="o">.</span><span class="n">ping</span><span class="p">()</span>                                   <span class="c1"># the service's health route, through the policy</span>
 </code></pre></div>
 
+<p>Where the contract declares an <code>Enum</code>, a filter, a key and a write take its
+member or its value: <code>filter(status=Status.ACTIVE)</code> is <code>filter(status="active")</code>.
+What comes back is the value.</p>
 <p>Iterating a query follows the server&rsquo;s pages until the answer is whole, and
 keeps every record. For a list too long to hold, <code>iterator()</code> reads a page when
 you reach it and keeps none:</p>
@@ -2494,7 +2500,8 @@ contract: put it in CI. It works wherever a client is made:
 Flask&rsquo;s <code>remote_client(CatalogClient)</code> and, in a test,
 <code>fake(Catalog).client(CatalogClient)</code>.</p>
 <p>Types are what travels: an <code>Enum</code> field comes back as its values, so it is a
-<code>Literal</code> of them, and a message is an instance of its class, not a dict. A
+<code>Literal</code> of them, here and in what a call takes (<code>channel="web"</code>, not
+<code>Channel.WEB</code>), and a message is an instance of its class, not a dict. A
 record is still one of its declaration, so a function that takes a
 <code>Catalog.Product</code> takes it.</p>
 <h3 id="calling-actions">Actions</h3>
@@ -3963,7 +3970,7 @@ still the maintainer&rsquo;s to decide. This page is for whoever ships the libra
 </tr>
 <tr>
 <td style="text-align: left;">Test suite</td>
-<td style="text-align: left;">About 4,070 tests, meant to be green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job). CI and the release workflow run only once the account&rsquo;s Actions billing allows jobs to start</td>
+<td style="text-align: left;">About 4,900 tests, green on every supported pair: Python 3.10 to 3.14 by Django 4.2 to 6.1 (21 Django jobs, plus the FastAPI and Flask floors, lint and the clean-wheel job).</td>
 </tr>
 <tr>
 <td style="text-align: left;">Lint</td>
@@ -4046,11 +4053,10 @@ git<span class="w"> </span>push<span class="w"> </span>origin<span class="w"> </
 <li><strong>creates the GitHub release</strong> with the files and the CHANGELOG section as
    notes.</li>
 </ol>
-<p>The account&rsquo;s artifact storage is full, so jobs do not hand files to each
-other. Each job rebuilds from the tag, and checks the build is the one the
-first job verified: the wheel by its SHA-256 (it is reproducible), the sdist
-by a digest of every member&rsquo;s name, mode and bytes (setuptools stamps build
-times into it).</p>
+<p>Jobs do not hand files to each other. Each one rebuilds from the tag, and
+checks the build is the one the first job verified: the wheel by its SHA-256
+(it is reproducible), the sdist by a digest of every member&rsquo;s name, mode and
+bytes (setuptools stamps build times into it).</p>
 <h2 id="releasing-after-the-release">After the release</h2>
 <div class="hl"><pre><span></span><code>python<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>/tmp/check<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>/tmp/check/bin/pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"remote-framework[fastapi]==0.5.0"</span>
 /tmp/check/bin/python<span class="w"> </span>-c<span class="w"> </span><span class="s2">"import remote_framework; print(remote_framework.__version__)"</span>
@@ -4611,7 +4617,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.django</code></td>
-<td style="text-align: left;"><code>RemoteModel</code>, <code>RemoteManager</code>: the Django model (<code>django</code> extra). <code>load_settings(paths, namespace, from_env=False)</code>: TOML files and the environment into <code>settings.py</code>. <code>remote_framework.models</code> still gives the model until 1.0, with a <code>DeprecationWarning</code></td>
+<td style="text-align: left;"><code>RemoteModel</code>, <code>RemoteManager</code>: the Django model (<code>django</code> extra). <code>load_settings(paths, namespace, from_env=False)</code>: TOML files and the environment into <code>settings.py</code>.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.pydantic</code></td>

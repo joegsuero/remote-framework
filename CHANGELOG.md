@@ -85,6 +85,8 @@ and is the single source of everything below.
   given a `field_name`. They work in the generated client and in both `RemoteModel`s, have
   awaited forms, and `bulk_create()` takes an idempotency key that makes the
   whole call safe to repeat.
+- A filter, the key of a record and a scope take a member of the contract's
+  `Enum`, as a write did: `filter(channel=Channel.WEB)` was a 400.
 - `iterator()` read the whole list into memory before its first record.
 - A slice of a slice (`queryset[10:20][0:5]`) asked for a negative number of
   records, or for some past the end of the first.
