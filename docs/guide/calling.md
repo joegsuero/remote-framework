@@ -157,6 +157,12 @@ one request per record, stopping at the first error. With
 only what was left is created. `in_bulk()` needs the key to be
 `filterable=["in"]` in the contract.
 
+A key can be any text, and one that comes from a user can go in as it is: the
+client encodes it, so it says which record and never where the request goes.
+The exception is a key with a `/` in it, which is only served over gRPC. An
+HTTP server decodes the path before it routes, so the record is a
+`RemoteNotFound`, even if it exists.
+
 ### From a terminal
 
 A service that checks signatures answers 401 to `curl`. `remote call` makes one
@@ -431,7 +437,9 @@ Failures are typed by what you can conclude from them:
 | `RemoteRateLimited` (429): `.retry_after` | |
 | `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
 
-A `RemoteAPIError` proves the request arrived; a `RemoteConnectionError`
+A `RemoteAPIError` proves the request arrived, but for one case: a key that no
+URL can hold (empty, `None`, `.` or `..`) is a `RemoteNotFound` and nothing is
+sent. A `RemoteConnectionError`
 proves nothing, which is why writes are not retried after one. The exception
 is `UnresolvableHost`: a name that does not resolve (a stopped container,
 a typo) means nothing left this process, so the call is retried whatever its

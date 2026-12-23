@@ -91,6 +91,11 @@ and is the single source of everything below.
   a 401 at every door but Django's: the caller signed the path encoded and the
   service checked it decoded. The asynchronous client could not send such a key at all, signed or
   not. In FastAPI, a key with a `?` or a `#` in it is a key again.
+- A record whose key has a `?`, a `#`, a `%` or a `:` in it was not found over
+  HTTP: the client put the key in the URL as it was. It is encoded now, in every
+  client and in `fake()`. A key with a `/` in it still needs gRPC, because an
+  HTTP server decodes it before it routes. An empty key, `None`, `.` and `..`
+  are a `RemoteNotFound` without a request.
 - An `X-Request-Deadline-Ms` that is not a finite number is ignored, as any
   other malformed one, instead of lifting the service's own ceiling.
 - `iterator()` read the whole list into memory before its first record.
@@ -116,6 +121,8 @@ and is the single source of everything below.
   number. `REMOTE_MODEL_SIGNATURE_MAX_AGE` has to be one too, or the service
   does not start.
 - FastAPI's `signed()` checks the query string exactly as it arrived.
+- **A key is only a key.** What is in the key of a record can no longer change
+  the path or the host a request goes to.
 - **End-user tokens** verified at the edge (JWT and JWKS, the `jwt` extra).
 - **Secrets** read from files, the environment, AWS Secrets Manager or a vault,
   re-read on rotation, and kept out of every log, `repr`, exception and report.

@@ -66,6 +66,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger('remote_framework.http')
 
+#: What :meth:`HttpBackend._build_url` takes in place of a key: no record, the list.
+_COLLECTION = object()
+
 #: Longest error-response excerpt copied into an exception message. Bodies end
 #: up in logs and in Sentry, and can carry PII or secrets.
 MAX_ERROR_BODY_CHARS = 500
@@ -467,7 +470,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
         the caller's own ``idempotency_key``, and is then retried as safely:
         the server answers a repeat without running it again.
         """
-        url = f'{self._build_url(model, None if action.on_collection else remote_id)}{action.name}/'
+        url = f'{self._build_url(model, _COLLECTION if action.on_collection else remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
         response = self._request_with_retry('POST', url, json=json_serializer(params),
                                             headers=headers)
@@ -567,13 +570,15 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
     # --- URL & PARAMETER BUILDING ---
 
-    def _build_url(self, model: type[Any], resource_id: Any = None) -> str:
+    def _build_url(self, model: type[Any], resource_id: Any = _COLLECTION) -> str:
         """Build complete URL for endpoint with security validation."""
         self._validate_model_config(model)
 
         endpoint = model.get_remote_endpoint()
         base_url = model.get_remote_base_url() or self.base_url
-        url = (rest.collection_url(base_url, endpoint) if resource_id is None
+        # Not None for the collection: None is what a record that was never
+        # saved has for a key, and its URL is not the list's.
+        url = (rest.collection_url(base_url, endpoint) if resource_id is _COLLECTION
                else rest.item_url(base_url, endpoint, resource_id))
 
         # Validate URL against security policies

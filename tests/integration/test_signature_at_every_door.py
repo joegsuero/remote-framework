@@ -18,9 +18,10 @@ from django.test import override_settings
 from remote_framework import Field, Resource, action, contract_of, service
 from remote_framework.asgi import RemoteSignatureMiddleware as ASGISignature
 from remote_framework.asgi import asgi_app
+from remote_framework.binding.rest import item_url
 from remote_framework.client import client
 from remote_framework.conformance._wire import asgi_call, blocking, wsgi_call
-from remote_framework.exceptions import RemoteAuthenticationError
+from remote_framework.exceptions import RemoteAuthenticationError, RemoteNotFound
 from remote_framework.handler import MemoryStore
 from remote_framework.middleware import RemoteSignatureMiddleware as DjangoSignature
 from remote_framework.serving import signed
@@ -31,6 +32,7 @@ from remote_framework.signing import (
     RequestSigner,
     sign,
 )
+from remote_framework.testing import fake
 from remote_framework.wire import UNCHANGED_HEADER
 from remote_framework.wsgi import RemoteSignatureMiddleware as WSGISignature
 from remote_framework.wsgi import wsgi_app
@@ -39,7 +41,8 @@ SECRET = 'a-long-random-secret-for-shop-to-catalog'
 KEYS = {'shop': SECRET}
 KEY = 'Idempotency-Key'
 #: Record keys a URL cannot hold as they are, and some it can.
-NAMES = ['DRILL', 'DRILL 8mm', 'CAFÉ', 'ana@example.com', 'a+b', '100%']
+NAMES = ['DRILL', 'DRILL 8mm', 'CAFÉ', 'ana@example.com', 'a+b', '100%', 'a:b', 'a?b',
+         'a#b', 'a%2Fb', 'a&b;c=1']
 
 
 @service(name='catalog', version='v1')
@@ -58,7 +61,7 @@ class Shop:
     def __init__(self):
         self.runs = []
         self.stores = {'Product': MemoryStore(contract_of(Catalog).resource('Product'), [
-            {'sku': name, 'name': 'x'} for name in [*NAMES, 'a:b', 'a?b', 'a#b']])}
+            {'sku': name, 'name': 'x'} for name in [*NAMES, 'a/b', '/DRILL']])}
         self.actions = {'Product': {'charge': self.charge}}
 
     def charge(self, record, amount):
@@ -183,21 +186,33 @@ def on_the_first_version(request, timestamp=None):
 
 
 class TestTheKeyOfARecord:
-    # The last one as a caller that encodes its keys itself would send it.
     @every_door
-    @pytest.mark.parametrize('name', [*NAMES, 'a%3Ab'])
+    @pytest.mark.parametrize('name', NAMES)
     @pytest.mark.parametrize('version', ['upgraded', 'not upgraded'])
     def test_any_key_the_client_can_send_is_served(self, door, name, version):
-        request = prepared('GET', f'/v1/products/{name}/')
+        request = prepared('GET', item_url('', 'v1/products/', name))
         if version == 'not upgraded':
             on_the_first_version(request)
 
         assert status(door, request) == 200
 
+    @every_door
+    @pytest.mark.parametrize('version', ['upgraded', 'not upgraded'])
+    def test_a_caller_that_encodes_more_than_it_has_to_is_served(self, door, version):
+        request = prepared('GET', '/v1/products/a%3Ab/')
+        if version == 'not upgraded':
+            on_the_first_version(request)
+
+        assert status(door, request) == 200
+
+    # A server hands "%2F" over as "/", so no door can tell it from the end of
+    # the key. The record is not found, and no other one is served for it.
     @every_contract_door
-    @pytest.mark.parametrize('name', ['a%3Fb', 'a%23b'])
-    def test_a_key_that_holds_a_piece_of_url_is_served_too(self, door, name):
-        assert status(door, prepared('GET', f'/v1/products/{name}/')) == 200
+    @pytest.mark.parametrize('name', ['a/b', '/DRILL', 'x/../DRILL', 'DRILL/charge'])
+    def test_a_key_with_a_slash_reaches_no_other_record(self, door, name):
+        request = prepared('GET', item_url('', 'v1/products/', name))
+
+        assert status(door, request) in (404, 405)
 
     @every_door
     def test_a_path_that_swallows_the_query_string_is_refused(self, door):
@@ -271,6 +286,17 @@ class TestWhatIsNotASignature:
         assert status(door, request) == 401
 
 
+class TestTheFake:
+    """What a test reads from the fake is what the service would answer."""
+
+    @pytest.mark.parametrize('name', NAMES)
+    def test_it_reads_any_key(self, name):
+        with fake(Catalog, seed={'Product': [{'sku': name, 'name': 'x'}]},
+                  actions={'Product': {'charge': lambda record, amount: {}}}) as served:
+            assert served.client().Product.get(name).sku == name
+            assert served.calls[-1].path == f'/v1/products/{name}/'
+
+
 class _Quiet(WSGIRequestHandler):
     def log_message(self, *args):
         """Silence."""
@@ -312,6 +338,24 @@ class TestOverASocket:
 
         assert asyncio.run(read()).sku == name
 
+    @pytest.mark.parametrize('name', NAMES)
+    def test_it_writes_and_acts_on_any_key(self, catalog, shop, name):
+        assert catalog.Product.update(name, name='y').sku == name
+        assert catalog.Product.charge(name, amount=5).sku == name
+        written = [row['sku'] for row in shop.stores['Product'].records() if row['name'] == 'y']
+        assert written == [name]
+
+    @pytest.mark.parametrize('name', ['x/../DRILL', '/DRILL', '//127.0.0.1:1/x',
+                                      'http://127.0.0.1:1/x', '..', '.', '', None])
+    def test_a_key_never_says_where_the_request_goes(self, catalog, shop, name):
+        # Of another record or of another host, it would carry this caller's
+        # credentials there. Not found, by the service that was asked.
+        with pytest.raises(RemoteNotFound):
+            catalog.Product.get(name)
+        with pytest.raises(RemoteNotFound):
+            catalog.Product.update(name, name='y')
+        assert all(row['name'] == 'x' for row in shop.stores['Product'].records())
+
     def test_a_keyed_write_and_a_conditional_one_go_through(self, catalog, shop):
         catalog.Product.charge('DRILL', amount=5, idempotency_key='order-41')
         catalog.Product.charge('DRILL', amount=5, idempotency_key='order-41')
@@ -335,6 +379,11 @@ class TestGRPC:
             with override_settings(REMOTE_SERVICES={'catalog': section}):
                 yield client(Catalog)
             server.stop(None).wait()
+
+    @pytest.mark.parametrize('name', ['a/b', 'a?b', 'DRILL 8mm'])
+    def test_it_reads_any_key_a_slash_included(self, served, name):
+        # The key travels in the message, not in a URL.
+        assert served.Product.get(name).sku == name
 
     def test_a_key_changed_on_the_way_is_refused_and_the_retry_charges_once(
             self, served, shop, monkeypatch):

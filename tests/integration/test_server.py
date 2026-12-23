@@ -17,6 +17,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.urls import include, path
 
 from remote_framework import Field, Resource, service
+from remote_framework.binding.rest import item_url
 from remote_framework.server import serve
 from tests.serverapp.models import Producto
 
@@ -452,6 +453,19 @@ class TestTheContractDecidesWhatAWriteRequires:
         assert response.status_code == 200, response.content
         assert Producto.objects.filter(sku='A-1').exists()
         assert not Producto.objects.filter(sku='Z-9').exists()
+
+    @pytest.mark.parametrize('sku', ['DRILL 8mm', 'caf\u00e9', 'a:b', 'a?b', 'a#b', '100%'])
+    def test_a_record_is_found_by_any_key_the_client_encodes(self, mount, rows, sku):
+        @service(name='catalogo', version='v1')
+        class Almacen:
+            class Producto(Resource, operations=['get', 'update']):
+                sku: str = Field(pk=True, read_only=False, max_length=20)
+                nombre: str = Field(max_length=100)
+
+        Producto.objects.filter(sku='A-1').update(sku=sku)
+        url = item_url('/api', 'v1/productos/', sku)
+
+        assert mount(Almacen).get(url).json()['sku'] == sku
 
 
 class TestEveryAnswerIsAPageOfTheContractSize:

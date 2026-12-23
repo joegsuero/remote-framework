@@ -2,6 +2,7 @@
 import pytest
 
 from remote_framework.binding import rest
+from remote_framework.exceptions import RemoteNotFound
 
 
 class TestURLs:
@@ -17,6 +18,30 @@ class TestURLs:
     def test_an_item_url_ends_in_a_slash(self):
         assert rest.item_url('https://c.test/api', 'items', 7) == \
             'https://c.test/api/items/7/'
+
+    @pytest.mark.parametrize('pk, segment', [
+        ('DRILL 8mm', 'DRILL%208mm'), ('caf\u00e9', 'caf%C3%A9'), ('a/b', 'a%2Fb'),
+        ('a?b', 'a%3Fb'), ('a#b', 'a%23b'), ('100%', '100%25'), ('a%2Fb', 'a%252Fb'),
+        ('x/../a', 'x%2F..%2Fa'), ('/a', '%2Fa'), ('https://d.test/a', 'https:%2F%2Fd.test%2Fa'),
+        ('...', '...'), ('a\tb', 'a%09b'),
+    ])
+    def test_a_key_is_one_segment_of_the_path_whatever_is_in_it(self, pk, segment):
+        assert rest.item_url('https://c.test/api', 'items', pk) == \
+            f'https://c.test/api/items/{segment}/'
+
+    def test_what_a_path_may_hold_is_left_as_it_is(self):
+        # A service that checks only the first signature verifies them so.
+        pk = "a:b@c.d+e,f;g=h&i!j$k'l(m)n*o~p-q_r"
+
+        assert rest.item_url('https://c.test/api', 'items', pk) == \
+            f'https://c.test/api/items/{pk}/'
+
+    @pytest.mark.parametrize('pk', ['', '.', '..', None])
+    def test_a_key_no_url_can_hold_is_a_record_that_is_not_there(self, pk):
+        with pytest.raises(RemoteNotFound, match='Nothing was sent') as caught:
+            rest.item_url('https://c.test/api', 'items', pk)
+
+        assert caught.value.status_code == 404
 
 
 class TestListParams:
