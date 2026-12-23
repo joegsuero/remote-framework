@@ -301,7 +301,8 @@ class SignatureGate:
               body: bytes | str | None) -> tuple[str | None, Refusal | None]:
         """``(key id, None)`` for a good signature, ``(None, (status, body))`` for a refusal.
 
-        ``full_path`` is the path with its query string: what the caller
+        ``full_path`` is the path and query string as in the request line
+        (:func:`~remote_framework.signing.request_target`): what the caller
         signed. A refusal is logged here, so every framework logs it alike.
         """
         from .handler import HandlerError

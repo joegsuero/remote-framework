@@ -43,6 +43,7 @@ how long a second is, is not.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -270,6 +271,10 @@ def parse_deadline_header(value: Any,
     try:
         milliseconds = float(str(value).strip())
     except (TypeError, ValueError):
+        return None
+    if not math.isfinite(milliseconds):
+        # "nan" is a number to float() and compares as neither more nor less
+        # than anything, so it would win over this service's own ceiling.
         return None
     if milliseconds <= 0:
         # Already spent by the time it reached us. Zero, not negative: the

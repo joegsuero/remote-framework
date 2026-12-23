@@ -12,11 +12,26 @@ verify. So every signature carries a timestamp and a nonce, and the verifier
 refuses anything old or anything it has already seen. Signing without both is
 the mistake this module exists to not make.
 
-**The signed material.** Method, path with query string, timestamp, nonce and
-a hash of the body -- joined with newlines under a version marker, so the
-scheme can change without ambiguity about which one produced a given
+**The signed material.** Method, path, query string, timestamp, nonce, a hash
+of the body, and the headers that change what a write does
+(:data:`COVERED_HEADERS`: the ``Idempotency-Key`` it runs once under, and the
+values it is conditional on) -- joined with newlines under a version marker,
+so the scheme can change without ambiguity about which one produced a given
 signature. Signing happens on the *prepared* request, because that is the only
 place where the query string and the body are what will actually be sent.
+
+**The path is signed in one spelling.** ``/caf%C3%A9/`` on the wire is
+``/café/`` by the time a WSGI or an ASGI server hands it over, so each side
+signs the path percent-encoded afresh from its decoded form: what the service
+routes on, however it was written on the way.
+
+**Two versions travel together.** ``X-Signature`` is the first one, which
+covers no header and which every deployed verifier checks. ``X-Signature-V2``
+covers all of the above. A verifier that does not know it ignores it; one that
+does must not be talked out of it by somebody who deletes the header, so the
+nonce of a request that carries one says so (:data:`V2_NONCE`), and the nonce
+is inside both signatures. A request whose nonce does not say so comes from a
+caller not yet upgraded, and is held to the first version, as before.
 
 **The host is not signed.** A caller sees a URL, a server sees a ``Host``
 header, and every proxy in between is entitled to rewrite it, so signing it
@@ -26,10 +41,10 @@ exactly one pair of services. Sharing one key across three services lets any
 of them replay the others' traffic.
 
 **Who the request is for.** The identity headers (``X-User-Id``,
-``X-Tenant-Id``) are not in the signed material above: that string is the
-version every deployed verifier checks, and changing it would refuse every
-request between an upgraded caller and a service not yet upgraded. A signer
-that sends them adds ``X-Signature-Identity`` instead: an HMAC of those
+``X-Tenant-Id``) are not in the signed material above: which headers they are
+is a setting, and a service whose settings do not name the caller's would
+refuse every request instead of not believing the user. A signer that sends
+them adds ``X-Signature-Identity`` instead: an HMAC of those
 values, with the same key, bound to the request's nonce. A verifier that
 does not know the header ignores it; one that does believes the identity
 headers only when it matches.
@@ -41,14 +56,17 @@ import base64
 import hashlib
 import hmac
 import logging
+import math
 import os
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote, unquote_to_bytes
 
 from .exceptions import ConfigurationError, SecurityError
 from .secret import SecretRef, is_ref, reveal
+from .wire import UNCHANGED_HEADER
 
 #: One secret as settings hold it: the value, or a reference to it.
 Secret = str | bytes | SecretRef
@@ -70,13 +88,27 @@ logger = logging.getLogger('remote_framework.signing')
 
 #: Version marker for the canonical string. Bump it if the material changes.
 SCHEME = 'remote-framework-v1'
+#: The version that also covers :data:`COVERED_HEADERS`.
+SCHEME_V2 = 'remote-framework-v2'
 
 SIGNATURE_HEADER = 'X-Signature'
+#: The signature under :data:`SCHEME_V2`, beside the first one.
+SIGNATURE_V2_HEADER = 'X-Signature-V2'
 TIMESTAMP_HEADER = 'X-Signature-Timestamp'
 NONCE_HEADER = 'X-Signature-Nonce'
 KEY_ID_HEADER = 'X-Signature-Key-Id'
 #: Vouches for the identity headers a signed request carries.
 IDENTITY_HEADER = 'X-Signature-Identity'
+
+#: How the nonce of a request that carries :data:`SIGNATURE_V2_HEADER` starts.
+#: Inside both signatures, so nobody on the way can delete the second one and
+#: have the request pass on the first, which does not cover the headers.
+V2_NONCE = 'v2.'
+
+#: The headers a request's meaning depends on, in the order they are signed.
+#: Changed on the way, the first makes a retried write run twice, and the
+#: second makes a conditional update erase what somebody else wrote.
+COVERED_HEADERS = ('Idempotency-Key', UNCHANGED_HEADER)
 
 #: Version marker for what :data:`IDENTITY_HEADER` covers.
 IDENTITY_SCHEME = 'remote-framework-identity-v1'
@@ -129,6 +161,58 @@ def canonical_request(method: str, path: str, timestamp: int | str, nonce: str,
     )).encode('utf-8')
 
 
+def request_target(path: str, query: str = '') -> str:
+    """The path a server decoded, and its raw query string, as one URL again.
+
+    What a door gives :meth:`SignatureVerifier.verify`. Put together as they
+    are, a ``?`` that was ``%3F`` in the path would read as the start of the
+    query string.
+    """
+    encoded = quote(path.encode('utf-8', 'surrogatepass'), safe='/')
+    return f'{encoded}?{query}' if query else encoded
+
+
+def _decoded(target: str) -> tuple[bytes, str]:
+    """``(path, query)`` of a request target: the path decoded, the query as it is."""
+    path, _, query = target.partition('?')
+    return unquote_to_bytes(path.encode('utf-8', 'surrogatepass')) or b'/', query
+
+
+def _header_line(headers: HeaderGetter | None, name: str) -> str:
+    """One covered header, as signed: a header that is absent is not an empty one.
+
+    Without the blanks around it, which HTTP drops on the way. A header value
+    cannot hold a newline, so no two sets of headers produce the same lines.
+    """
+    value: str | bytes | None = None if headers is None else _lookup(headers, name)
+    if value is None:
+        return ''
+    if isinstance(value, bytes):        # requests takes either
+        value = value.decode('latin-1')
+    return '=' + value.strip(' \t')
+
+
+def canonical_request_v2(method: str, target: str, timestamp: int | str, nonce: str,
+                         body: bytes | str | None,
+                         headers: HeaderGetter | None = None) -> bytes:
+    """The exact bytes :data:`SIGNATURE_V2_HEADER` covers.
+
+    ``target`` is the path and query string as in the request line. A fixed
+    number of lines, none of which can hold a newline.
+    """
+    path, query = _decoded(target)
+    return '\n'.join((
+        SCHEME_V2,
+        method.upper(),
+        quote(path, safe='/'),
+        query,
+        str(timestamp),
+        nonce,
+        hashlib.sha256(_body_bytes(body)).hexdigest(),
+        *(_header_line(headers, name) for name in COVERED_HEADERS),
+    )).encode('utf-8', 'surrogatepass')
+
+
 def _secret_bytes(secret: str | bytes) -> bytes:
     return secret.encode('utf-8') if isinstance(secret, str) else secret
 
@@ -139,6 +223,17 @@ def sign(secret: str | bytes, method: str, path: str, timestamp: int | str,
     return hmac.new(
         _secret_bytes(secret),
         canonical_request(method, path, timestamp, nonce, body),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def sign_v2(secret: str | bytes, method: str, target: str, timestamp: int | str,
+            nonce: str, body: bytes | str | None,
+            headers: HeaderGetter | None = None) -> str:
+    """The hex HMAC of :func:`canonical_request_v2`."""
+    return hmac.new(
+        _secret_bytes(secret),
+        canonical_request_v2(method, target, timestamp, nonce, body, headers),
         hashlib.sha256,
     ).hexdigest()
 
@@ -223,15 +318,21 @@ class RequestSigner:
                     headers: HeaderGetter | None = None) -> dict[str, str]:
         """The signature headers for one request.
 
-        ``headers`` are the ones the request already carries: when any of
+        ``headers`` are the ones the request already carries. Those of
+        :data:`COVERED_HEADERS` are inside the signature, present or absent: a
+        request sent with an ``Idempotency-Key`` that was not given here is
+        refused, as one added on the way would be. When any of
         :attr:`identity_headers` is among them, :data:`IDENTITY_HEADER`
         vouches for them, so a service that believes this caller about its
         user can tell the value is the one this caller sent.
         """
         timestamp = int(self._clock())
-        nonce = new_nonce()
+        nonce = V2_NONCE + new_nonce()
+        secret = self.secret
         signed = {
-            SIGNATURE_HEADER: f'v1={sign(self.secret, method, path, timestamp, nonce, body)}',
+            SIGNATURE_HEADER: f'v1={sign(secret, method, path, timestamp, nonce, body)}',
+            SIGNATURE_V2_HEADER:
+                f'v2={sign_v2(secret, method, path, timestamp, nonce, body, headers)}',
             TIMESTAMP_HEADER: str(timestamp),
             NONCE_HEADER: nonce,
         }
@@ -240,7 +341,7 @@ class RequestSigner:
         if headers:
             values = tuple(_lookup(headers, name) for name in self.identity_headers)
             if any(values):
-                signed[IDENTITY_HEADER] = f'v1={sign_identity(self.secret, nonce, values)}'
+                signed[IDENTITY_HEADER] = f'v1={sign_identity(secret, nonce, values)}'
         return signed
 
     def __call__(self, request: PreparedRequest) -> PreparedRequest:
@@ -365,6 +466,12 @@ class SignatureVerifier:
                 if not reveal(secret):
                     raise ConfigurationError(
                         f'The signing key for {key_id!r} is empty.')
+        for name, seconds in (('max_age', max_age), ('future_tolerance', future_tolerance)):
+            if not math.isfinite(seconds):
+                # No age is over "nan" or infinity, so nothing would ever be stale.
+                raise ConfigurationError(
+                    f'{name}={seconds!r} would accept a signature of any age, for ever. '
+                    f'Give it in seconds; for max_age, REMOTE_MODEL_SIGNATURE_MAX_AGE.')
         self.keys = keys
         self.max_age = max_age
         self.future_tolerance = future_tolerance
@@ -374,6 +481,10 @@ class SignatureVerifier:
     def verify(self, method: str, path: str, headers: Mapping[str, str],
                body: bytes | str | None) -> str | None:
         """Raise :class:`SecurityError` unless the request is signed and fresh.
+
+        ``path`` is the path and query string as in the request line, still
+        percent-encoded; from a server that hands the path over decoded,
+        :func:`request_target` puts them back together.
 
         Returns the key id that signed it, so the caller can be identified by
         the key it holds.
@@ -386,14 +497,26 @@ class SignatureVerifier:
                 'The request is not signed: '
                 f'{SIGNATURE_HEADER}, {TIMESTAMP_HEADER} and {NONCE_HEADER} '
                 'are all required.')
+        covers_headers = nonce.startswith(V2_NONCE)
+        if covers_headers:
+            signature = headers.get(SIGNATURE_V2_HEADER)
+            if not signature:
+                raise SecurityError(
+                    f'The request lost its {SIGNATURE_V2_HEADER} on the way: its '
+                    f'nonce says it was sent with one. Something between the caller '
+                    f'and this service drops headers it does not know.')
 
         key_id = headers.get(KEY_ID_HEADER)
         secrets = self._secrets_for(key_id)
         age = self._age_of(timestamp)
 
-        if not _any_matches(signature, (
-                f'v1={sign(secret, method, path, timestamp, nonce, body)}'
-                for secret in secrets)):
+        expected = (
+            (f'v2={sign_v2(secret, method, path, timestamp, nonce, body, headers)}'
+             for secret in secrets)
+            if covers_headers else
+            (f'v1={sign(secret, method, spelling, timestamp, nonce, body)}'
+             for secret in secrets for spelling in _spellings(path)))
+        if not _any_matches(signature, expected):
             # Constant time, and the message says nothing about how close it
             # was: a verifier that leaks that is an oracle.
             raise SecurityError('The request signature does not match.')
@@ -455,6 +578,11 @@ class SignatureVerifier:
             raise SecurityError(
                 f'{TIMESTAMP_HEADER} is not a number.') from None
 
+        if not math.isfinite(signed_at):
+            # float() reads "nan" as a number, and no comparison with it is
+            # true: it would be neither too old nor too new, for ever.
+            raise SecurityError(f'{TIMESTAMP_HEADER} is not a moment in time.')
+
         age = self._clock() - signed_at
         if age > self.max_age:
             raise SecurityError(
@@ -475,13 +603,31 @@ def _candidates(secrets: Secret | Sequence[Secret]) -> list[Any]:
     return [secrets]
 
 
+def _spellings(target: str) -> list[str]:
+    """The ways a first-version caller may have written, and signed, ``target``.
+
+    That version signs the path as the caller spelled it, which a server that
+    decodes it cannot see. A caller in this library sends what ``requests``
+    makes of the URL: every character that may stand in a path left as it is,
+    unless the caller had encoded it. Both spellings decode to the same path,
+    so neither lets a signature serve for another one.
+    """
+    path, query = _decoded(target)
+    rest = f'?{query}' if query else ''
+    return list(dict.fromkeys((target, quote(path, safe='/') + rest,
+                               quote(path, safe="/!$&'()*+,:;=@[]") + rest)))
+
+
 def _any_matches(given: str, expected: Iterable[str]) -> bool:
     """Whether ``given`` is one of ``expected``, comparing against every one.
 
     Each comparison is constant time and none is skipped after a match, so
-    how long the check takes does not say which secret signed.
+    how long the check takes does not say which secret signed. In bytes:
+    ``compare_digest`` raises on text that is not ASCII, and ``given`` is
+    whatever the caller wrote in a header.
     """
+    presented = given.encode('utf-8', 'surrogatepass')
     matched = False
     for candidate in expected:
-        matched = hmac.compare_digest(candidate, given) or matched
+        matched = hmac.compare_digest(candidate.encode('utf-8'), presented) or matched
     return matched

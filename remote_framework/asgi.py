@@ -47,6 +47,7 @@ from .serving import (  # noqa: F401
     reason,
     too_large,
 )
+from .signing import request_target
 
 #: Where :class:`RemoteSignatureMiddleware` leaves the key id it verified, in
 #: ``scope['state']``. ``remote_caller`` is also what
@@ -174,7 +175,7 @@ def _route_of(scope: Scope) -> str | None:
 
 
 def _paths(scope: Scope) -> tuple[str, str]:
-    """``(path, path with query string)``, as the caller requested and signed them.
+    """``(path, request target)``: what is routed, and what the caller signed.
 
     The mount point is part of what the caller signed. Servers disagree on
     whether ``path`` already includes ``root_path``; add it when it does not.
@@ -183,8 +184,7 @@ def _paths(scope: Scope) -> tuple[str, str]:
     path = scope['path']
     if root and not path.startswith(root):
         path = root + path
-    query = scope.get('query_string', b'').decode('latin-1')
-    return path, (f'{path}?{query}' if query else path)
+    return path, request_target(path, scope.get('query_string', b'').decode('latin-1'))
 
 
 class _Disconnected(Exception):

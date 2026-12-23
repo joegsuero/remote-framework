@@ -42,6 +42,8 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "is not installed. Install the async extra: "
         "pip install 'remote-framework[async]'") from error
 
+from requests.utils import requote_uri
+
 from ..binding import rest
 from ..binding.rest import HEALTH_PATH
 from ..codec import dumps
@@ -246,7 +248,10 @@ class HttpcoreTransport:
         target = urlsplit(effect.url)
         params = kwargs.get('params') or {}
         query = _query_string(params) if params else target.query
-        url = urlunsplit((target.scheme, target.netloc, target.path or '/', query, ''))
+        # Encoded as requests does it: a key with a space or an accent in it
+        # is not a path httpcore can send.
+        url = requote_uri(urlunsplit((target.scheme, target.netloc, target.path or '/',
+                                      query, '')))
         headers = {**self.backend.session.headers, **(kwargs.get('headers') or {})}
         # requests asks for gzip and decompresses; httpcore does neither, so
         # an encoded answer would reach the JSON parser compressed.
@@ -263,7 +268,8 @@ class HttpcoreTransport:
             headers['Content-Length'] = str(len(body))
         signer = self.backend.signer
         if signer is not None:
-            path = target.path + (f'?{query}' if query else '')
+            sent = urlsplit(url)
+            path = sent.path + (f'?{sent.query}' if sent.query else '')
             headers.update(signer.headers_for(effect.method, path, body, headers))
         return url, body, {k: str(v) for k, v in headers.items()}
 

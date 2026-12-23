@@ -45,6 +45,14 @@ class TestTheDeadline:
     def test_junk_is_ignored_rather_than_refused(self):
         assert inbound.deadline_for(headers(X_Request_Deadline_Ms='soon')) is None
 
+    @override_settings(REMOTE_MODEL_DEADLINE=10.0)
+    def test_a_budget_that_is_not_a_number_does_not_lift_the_ceiling(self):
+        # "nan" is less than nothing and more than nothing: taken as a number,
+        # it won over the ceiling and never ran out.
+        budget = inbound.deadline_for(headers(X_Request_Deadline_Ms='nan'))
+
+        assert budget.remaining() == pytest.approx(10.0, abs=0.1)
+
     @override_settings(REMOTE_MODEL_DEADLINE_HEADER='X-Budget-Ms')
     def test_the_header_name_is_configurable(self):
         budget = inbound.deadline_for(headers(X_Budget_Ms='1500'))

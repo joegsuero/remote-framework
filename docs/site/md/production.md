@@ -56,8 +56,10 @@ A service section can override the global profile:
 Pick one per pair of services; they combine.
 
 **Signed requests** prove the request is the one the caller made: method,
-path, body, a timestamp and a nonce, under HMAC. It is the simplest identity
-that survives TLS terminating at an ingress.
+path, query string, body, a timestamp and a nonce, under HMAC, and the headers
+that change what a write does (`Idempotency-Key` and
+`X-Remote-If-Unchanged`). It is the simplest identity that survives TLS
+terminating at an ingress.
 
 ```python
 # the caller (orders), calling inventory
@@ -90,6 +92,19 @@ REMOTE_MODEL_SIGNING_KEYS = {"orders": [EnvSecret("ORDERS_KEY_NEW"),
 
 Each secret in the list is compared in constant time, every one of them,
 so how long a refusal takes does not say which secret came close.
+
+The headers are covered by a second signature, `X-Signature-V2`, sent beside
+`X-Signature`, so services can be upgraded one at a time and in any order:
+
+| Caller | Service | What happens |
+|:--|:--|:--|
+| Upgraded | Upgraded | Everything above is checked. A request that lost its `X-Signature-V2` on the way is refused |
+| Upgraded | On an earlier version | It checks `X-Signature`, as it always has |
+| On an earlier version | Upgraded | Served, on `X-Signature` alone: its `Idempotency-Key` and its condition are taken as they arrive, until that caller is upgraded |
+
+A proxy between two services has to let `X-Signature-V2` through. What no
+signature covers: the deadline, the correlation id, the trace, and the answer
+to the request. For those, encrypt the hop.
 
 **mTLS and SPIFFE** prove the process holds a private key it never sent:
 
