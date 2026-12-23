@@ -26,7 +26,13 @@ from typing import Any, ClassVar, Literal
 
 import pytest
 
-from ..exceptions import InvalidFilter, RemoteAPIError, RemoteNotFound, RemoteValidationError
+from ..exceptions import (
+    InvalidFilter,
+    RemoteAPIError,
+    RemoteConflict,
+    RemoteNotFound,
+    RemoteValidationError,
+)
 from ..handler import Conflict, InvalidInput, MemoryStore, ResourceHandler, Store
 from ._catalog import (
     ACTIONS,
@@ -211,6 +217,22 @@ class Conformance:
             'Long screw', ['x'], 10, Address(street='1 Main St', zip='28001'))
         assert remote.Product.update(1, tags=[], stock=None).as_dict()['tags'] == []
         assert remote.Product.get(1).stock is None
+
+    def test_an_update_decided_on_what_changed_since_writes_nothing(self, remote: Any) -> None:
+        read = remote.Product.get(1)
+        remote.Product.update(1, stock=9)
+
+        with pytest.raises(RemoteConflict, match='stock changed since it was read'):
+            remote.Product.update(1, name='x', if_unchanged={
+                'stock': read.stock, 'price': read.price})
+        assert remote.Product.get(1).name == 'Screw'
+
+        read = remote.Product.get(1)
+        after = remote.Product.update(1, stock=8, if_unchanged={
+            name: getattr(read, name)
+            for name in ('id', 'stock', 'price', 'active', 'created', 'status')})
+        assert after.stock == 8
+        assert remote.Product.update(2, stock=1, if_unchanged={'stock': None}).stock == 1
 
     def test_it_stores_a_list_and_fills_the_defaults(self, remote: Any) -> None:
         created = remote.Product.create(sku='E-1', name='Staple', price=Decimal('0.01'),

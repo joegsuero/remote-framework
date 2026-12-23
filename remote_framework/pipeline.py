@@ -42,6 +42,7 @@ from .exceptions import (
 from .logging import redact
 from .observability import DURATION_METRIC, RETRY_METRIC, Span, get_instrumentation
 from .resilience import CircuitOpen, service_key
+from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
     from .security import IPAddress
@@ -344,6 +345,11 @@ class RequestPolicy:
         writes are not retried unless the caller supplies an
         ``Idempotency-Key``, which asserts the server deduplicates by it.
         """
+        if any(key.lower() == UNCHANGED_HEADER.lower() for key in (headers or {})):
+            # Written by a first try whose answer was lost, the record no
+            # longer holds what was read, and the repeat would be told that
+            # somebody else changed it.
+            return False
         if method.upper() in IDEMPOTENT_METHODS:
             return True
         return any(key.lower() == IDEMPOTENCY_KEY_HEADER

@@ -104,6 +104,7 @@ class TestTheTypes:
 
         assert update.startswith('def update(self, pk: uuid.UUID, *, name: str=...')
         assert 'idempotency_key' not in update
+        assert 'if_unchanged: Mapping[str, object] | None=...' in update
 
     def test_filters_are_the_ones_the_contract_allows_with_their_types(self, parts):
         assert parts['PieceQuery']['filter'] == (

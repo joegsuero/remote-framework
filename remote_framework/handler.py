@@ -38,7 +38,7 @@ from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Se
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from .binding.rest import Query, cursor_after, parse_value
+from .binding.rest import Query, comparable, cursor_after, parse_value
 from .context import current_caller, current_context
 from .contract import (
     DomainError,
@@ -52,7 +52,7 @@ from .deadlines import compensating, remaining_time
 from .effects import Call, Operation, Resume, Wait, is_async, run_async, run_blocking
 from .exceptions import ConfigurationError
 from .scopes import Limits, Scope
-from .wire import record_problems, value_problem
+from .wire import UNCHANGED_HEADER, record_problems, value_problem
 
 if TYPE_CHECKING:
     from .binding.rest import Condition
@@ -948,16 +948,16 @@ class ResourceHandler:
                 f'{resource.name}.{name}: read-only and never null, so the server has '
                 f'to fill it on every create. Pass generate={{{name!r}: callable}}, or '
                 f'fill it in a create hook' for name in missing))
-        needs_condition = (resource.actions or 'update' in self.hooks or 'delete' in self.hooks
-                           or (self.scope.rules and 'update' in resource.operations))
+        needs_condition = (resource.actions or 'delete' in self.hooks
+                           or 'update' in resource.operations)
         if needs_condition and not _updates_conditionally(store):
             raise ConfigurationError(
                 f'{resource.name}: {type(store).__name__}.update() takes no `expected`, '
-                f'so an action could not tell that the record changed while it ran: two '
-                f'at once would both read the same value and the second write would '
-                f'erase the first (two reservations of the last unit both succeed). '
-                f'Implement update(pk, values, expected=None) as Store documents it '
-                f'')
+                f'so an action, or an update with if_unchanged=, could not tell that the '
+                f'record changed meanwhile: two at once would both read the same value and '
+                f'the second write would erase the first (two reservations of the last '
+                f'unit both succeed). Implement update(pk, values, expected=None) as '
+                f'Store documents it')
         declared = {act.name for act in resource.actions}
         missing = sorted(declared - set(self.actions))
         unknown = sorted(set(self.actions) - declared)
@@ -1035,13 +1035,21 @@ class ResourceHandler:
         """:meth:`create` on the running event loop."""
         return await run_async(self._create_once(body, idempotency_key, caller), run_sync)
 
-    def update(self, pk_text: Any, body: Any, partial: bool = False) -> dict[str, Any]:
-        return run_blocking(self._update(pk_text, body, partial))
+    def update(self, pk_text: Any, body: Any, partial: bool = False,
+               if_unchanged: str | None = None) -> dict[str, Any]:
+        """Change one record; the record after it.
+
+        ``if_unchanged`` is the request's ``X-Remote-If-Unchanged``: with it,
+        a record that no longer holds those values is a :class:`Conflict`
+        that names the fields, and nothing is written.
+        """
+        return run_blocking(self._update(pk_text, body, partial, if_unchanged))
 
     async def aupdate(self, pk_text: Any, body: Any, partial: bool = False,
+                      if_unchanged: str | None = None,
                       run_sync: RunSync | None = None) -> dict[str, Any]:
         """:meth:`update` on the running event loop."""
-        return await run_async(self._update(pk_text, body, partial), run_sync)
+        return await run_async(self._update(pk_text, body, partial, if_unchanged), run_sync)
 
     def delete(self, pk_text: Any) -> None:
         run_blocking(self._delete(pk_text))
@@ -1201,7 +1209,8 @@ class ResourceHandler:
                 steps.open = False
                 steps.pending = []
 
-    def _update(self, pk_text: Any, body: Any, partial: bool) -> Operation[dict[str, Any]]:
+    def _update(self, pk_text: Any, body: Any, partial: bool,
+                if_unchanged: str | None = None) -> Operation[dict[str, Any]]:
         self._authorize('update')
         pk = self._pk(pk_text)
         limits = yield from self._limits()
@@ -1217,7 +1226,10 @@ class ResourceHandler:
                            for name in limits.allowed}, **body}
         values = yield from self._in(body, creating=False, partial=partial, pk=pk,
                                      limits=limits)
+        wanted = self._wanted(if_unchanged)
         hook = self.hooks.get('update')
+        if hook is None and wanted:
+            return self._out((yield from self._update_unchanged(pk, values, wanted, limits)))
         if hook is None:
             record = yield Call(self.store.update, pk, values, **condition)
             if record is None:
@@ -1225,10 +1237,70 @@ class ResourceHandler:
             return self._out(record)
         # With a hook, a read-decide-write like an action's: the hook decides
         # on the record it was shown, and the write holds only if it still is.
+        def decide(record: _Record, write: _Write) -> Operation[_Record]:
+            self._still(pk, record, wanted)
+            return _hooked(hook, (dict(record), dict(values)), write)
         with self._business_errors('update'), _attempt():
-            return self._out((yield from self._cycle(
-                pk, 'update', lambda record, write: _hooked(
-                    hook, (dict(record), dict(values)), write), limits)))
+            return self._out((yield from self._cycle(pk, 'update', decide, limits)))
+
+    def _wanted(self, header: str | None) -> dict[str, Any]:
+        """The values an update was decided on, from its header."""
+        if header is None:
+            return {}
+        try:
+            given = json.loads(header)
+        except ValueError:
+            given = None
+        if not isinstance(given, dict) or not given:
+            raise InvalidInput({UNCHANGED_HEADER: [
+                'a JSON object with the value read of each field']})
+        problems = comparable(self.resource, given)
+        wanted: dict[str, Any] = {}
+        for name in given.keys() - problems.keys():
+            try:
+                wanted[name] = (None if given[name] is None
+                                else _from_wire(self.resource.field(name), given[name]))
+            except ValueError as error:
+                problems[name] = [str(error)]
+        if problems:
+            raise InvalidInput({UNCHANGED_HEADER: [
+                f'{name}: {message}' for name, messages in problems.items()
+                for message in messages]})
+        return wanted
+
+    def _still(self, pk: Any, record: _Record, wanted: Mapping[str, Any]) -> None:
+        """:class:`Conflict` unless ``record`` holds the values of ``wanted``."""
+        changed = [name for name, value in wanted.items()
+                   if to_wire(self.resource.field(name), record.get(name))
+                   != to_wire(self.resource.field(name), value)]
+        if changed:
+            raise Conflict(f'{self.resource.name} {pk}: {", ".join(sorted(changed))} changed '
+                           f'since it was read, so nothing was written. Read it again and '
+                           f'decide on what it holds now.')
+
+    def _update_unchanged(self, pk: Any, values: dict[str, Any], wanted: Mapping[str, Any],
+                          limits: Limits) -> Operation[_Record]:
+        """The update of a request that said what it was decided on.
+
+        Compared here, to answer which field changed, and again by the store
+        in the same step as the write, which is what makes it hold.
+        """
+        for last in (False, True):
+            record = yield from self._visible(pk, limits)
+            self._still(pk, record, wanted)
+            try:
+                written = yield Call(self.store.update, pk, values, expected={
+                    name: record[name] for name in {*wanted, *limits.allowed}})
+            except Conflict:
+                # Another write landed between the two. Reading again says
+                # which field it changed.
+                if last:
+                    raise
+                continue
+            if written is None:
+                raise NotFound(self._not_found())
+            return written
+        raise AssertionError    # pragma: no cover - the loop returns or raises
 
     def _delete(self, pk_text: Any) -> Operation[None]:
         self._authorize('delete')

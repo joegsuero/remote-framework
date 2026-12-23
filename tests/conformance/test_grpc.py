@@ -375,3 +375,36 @@ def test_a_model_from_the_contract_answers_the_same_over_grpc(declared_over_grpc
     assert over_grpc_answers[:2] == ('A-1', Decimal('9.99'))
     assert over_grpc_answers[4:] == (['A-1', 'B-2'], {'street': 'Sol 2', 'zip': None},
                                      'closed', 'closed')
+
+
+def test_an_update_on_a_condition_holds_over_grpc_as_over_http(pair):
+    from remote_framework.exceptions import RemoteConflict, RemoteValidationError
+    from remote_framework.wire import UNCHANGED_HEADER
+    said = []
+    for remote in pair:
+        assert remote.Product.update(1, stock=9, if_unchanged={'stock': 10}).stock == 9
+        with pytest.raises(RemoteConflict) as caught:
+            remote.Product.update(1, stock=9, if_unchanged={'stock': 10})
+        said.append(caught.value.message.split(' - ')[-1])
+        assert remote.Product.get(1).stock == 9
+    assert 'stock changed since it was read' in said[0] and 'stock changed' in said[1]
+
+    # What is not an update refuses it, over the wire too.
+    grpc_backend = pair[1].backend
+    message = grpc_backend.protobuf.to_message('DeleteProductRequest', {'pk': 1})
+    with pytest.raises(RemoteValidationError, match=UNCHANGED_HEADER):
+        grpc_backend._call(PRODUCT, 'delete', message, 'DELETE', if_unchanged='{"stock": 9}')
+
+
+def test_it_holds_for_the_asynchronous_client(pair):
+    import asyncio
+
+    from remote_framework import client
+    from remote_framework.exceptions import RemoteConflict
+
+    async def scenario():
+        remote = client(Catalog, backend=pair[1].backend)
+        await remote.Product.aupdate(1, stock=9, if_unchanged={'stock': 10})
+        with pytest.raises(RemoteConflict):
+            await remote.Product.aupdate(1, stock=9, if_unchanged={'stock': 10})
+    asyncio.run(scenario())

@@ -60,6 +60,7 @@ from .handler import (
 from .idempotency import store_for
 from .observability import REFUSED_METRIC, answered, count
 from .openapi import collection_path
+from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
     from .context import RequestContext
@@ -509,6 +510,7 @@ class ContractApp:
             if isinstance(body, Response):
                 return body
         try:
+            only_updates(request.headers)
             result = yield from handler._act_once(key, name, body, **_once(request))
         except InvalidInput as error:
             return Response(400, error.errors)
@@ -524,6 +526,8 @@ class ContractApp:
             return Response(405, {'detail': f'Method "{request.method}" not allowed.'},
                             [('Allow', ', '.join(allowed))])
         try:
+            if request.method not in ('PUT', 'PATCH'):
+                only_updates(request.headers)
             if request.method == 'GET' and key is None:
                 return (yield from self._list(request, handler))
             if request.method == 'GET':
@@ -537,7 +541,8 @@ class ContractApp:
             if request.method == 'POST':
                 return Response(201, (yield from handler._create_once(body, **_once(request))))
             return Response(200, (yield from handler._update(
-                key, body, partial=request.method == 'PATCH')))
+                key, body, partial=request.method == 'PATCH',
+                if_unchanged=request.headers.get(UNCHANGED_HEADER))))
         except (InvalidInput, QueryRefused) as error:
             return Response(400, error.errors)
         except NotFound as error:
@@ -560,6 +565,13 @@ class ContractApp:
 
 
 # --- helpers -----------------------------------------------------------------
+
+def only_updates(headers: Mapping[str, str]) -> None:
+    """Refuse the condition of an update on what is not one: ignored, a caller
+    would delete a record believing it was as they read it."""
+    if headers.get(UNCHANGED_HEADER) is not None:
+        raise InvalidInput({UNCHANGED_HEADER: ['only an update takes a condition']})
+
 
 #: Sent with a 5xx that a dependency of the answering service caused, so the
 #: caller's breaker does not count it against a service that is up.

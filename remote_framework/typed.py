@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator, Iterable, Iterator
     from typing import Generic, TypeVar, overload
 
     from typing_extensions import Self
@@ -49,9 +49,11 @@ if TYPE_CHECKING:
         @property
         def changed_fields(self) -> tuple[str, ...]: ...
 
-        def save(self, idempotency_key: str | None = None) -> None: ...
+        def save(self, idempotency_key: str | None = None,
+                 if_unchanged: bool | Iterable[str] = False) -> None: ...
 
-        async def asave(self, idempotency_key: str | None = None) -> None: ...
+        async def asave(self, idempotency_key: str | None = None,
+                        if_unchanged: bool | Iterable[str] = False) -> None: ...
 
         def refresh(self) -> None: ...
 

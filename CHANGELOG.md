@@ -36,6 +36,10 @@ and is the single source of everything below.
 - **Each user their own records.** `scopes={"Order": {"customer": lambda:
   current_context().user_id}}`, in every server: a record of somebody else is left
   out of a list and is a 404 anywhere else, and a create is the caller's own.
+- **Updates that do not erase another's.** `update(pk, stock=9,
+  if_unchanged={"stock": 10})` and `record.save(if_unchanged=True)` write only if
+  the record still holds what was read, and are a `RemoteConflict` if not, over
+  HTTP and gRPC. A store has to take `expected` in `update()` to serve updates.
 - **Pages by cursor.** Each page of a `list` says after which record the next
   starts, so a record deleted or created while a client reads makes it skip or
   repeat no other, and the database finds a page deep in a table by its index

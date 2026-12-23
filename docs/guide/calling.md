@@ -219,6 +219,42 @@ total = orders.Order.quote(lines=lines)                       # on the collectio
 An action on the collection takes no key; on a `RemoteModel` it is a method
 of the class, `Order.quote(lines=lines)`, and `await Order.aquote(...)`.
 
+### Two that write at once
+
+Two callers read a stock of 10, each takes one, and both write 9: one unit is
+lost and nobody hears of it. Say what the update was decided on, and the
+second one is a `RemoteConflict` that writes nothing:
+
+```python
+stock = inventory.Stock.get("TRN-1")
+inventory.Stock.update("TRN-1", quantity=stock.quantity - 1,
+                       if_unchanged={"quantity": stock.quantity})
+```
+
+A record remembers what it read, so it needs no values:
+
+```python
+stock.quantity -= 1
+stock.save(if_unchanged=["quantity"])       # or True: no field of the record has changed
+```
+
+The service compares and writes in one step, in every store. On a conflict,
+`refresh()` the record and decide again: the change that was not saved is
+still on it until then.
+
+- It is for a decision taken in the caller. When the service can take it, an
+  action is better: `Stock.reserve(quantity=1)` reads, decides and writes
+  there, and runs again by itself when it loses the race.
+- Without `if_unchanged`, the last write wins, field by field.
+- A list, a message or a write-only field cannot be a condition: no store
+  compares the first two as it writes, and nobody can have read the third.
+- An update with a condition is not retried after a network failure, as no
+  `PATCH` is. If its answer was lost, read the record to know.
+- A Django `RemoteModel` with a contract takes the values:
+  `stock.save(update_fields=["quantity"], if_unchanged={"quantity": 10})`.
+- From another language, it is a header of the `PATCH`:
+  `X-Remote-If-Unchanged: {"quantity": 10}`. The conflict is a `409`.
+
 ### Idempotency keys
 
 `POST` and `PATCH` are not retried after a network error: the server may
@@ -339,7 +375,8 @@ Know these before relying on it:
 
 - `save()` sends only the fields that changed since the record was read or
   last saved, so a change someone else made meanwhile to another field
-  survives. A list changed in place counts as a change.
+  survives. For the same field, see [Two that write at once](#two-that-write-at-once).
+  A list changed in place counts as a change.
 - A changed read-only field is refused rather than dropped, and a value the
   contract rules out never leaves: both raise `RemoteValidationError`.
 - An action that answers the record refuses to run over unsaved changes,
@@ -385,7 +422,7 @@ Failures are typed by what you can conclude from them:
 | `RemoteAuthenticationError` (401) | `CircuitOpen`: nothing was sent |
 | `RemotePermissionDenied` (403) | `DeadlineExceeded`: nothing was sent |
 | `RemoteNotFound` (404) | |
-| `RemoteConflict` (409) | |
+| `RemoteConflict` (409): also an [`if_unchanged=`](#two-that-write-at-once) that no longer holds | |
 | `RemoteRateLimited` (429): `.retry_after` | |
 | `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
 

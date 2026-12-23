@@ -454,3 +454,19 @@ def _parsed(spec: FieldSpec, text: str) -> Any:
     if parsed is None:
         raise ValueError(f'not a valid {_TYPE_NAMES[spec.type]}')
     return parsed
+
+
+# --- AN UPDATE ON A CONDITION -------------------------------------------------
+
+def comparable(resource: ResourceSpec, names: Iterable[str]) -> dict[str, list[str]]:
+    """Why each of ``names`` cannot be a condition; empty when all of them can."""
+    problems: dict[str, list[str]] = {}
+    for name in names:
+        spec = next((spec for spec in resource.fields if spec.name == name), None)
+        if spec is None:
+            problems[name] = [f'not a field of {resource.name}']
+        elif spec.write_only:
+            problems[name] = ['write-only: nobody can have read it']
+        elif spec.stored_as_json:
+            problems[name] = ['a list or a message, which no store compares as it writes']
+    return problems
