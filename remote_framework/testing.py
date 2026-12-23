@@ -565,7 +565,8 @@ class Fake:
                  generate: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
                  actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
                  hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
-                 idempotency: Any = True, caller: str | None = None) -> None:
+                 idempotency: Any = True, caller: str | None = None,
+                 scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None) -> None:
         from .contract import ServiceSpec, contract_of
         from .handler import MemoryStore
         from .serving import ContractApp
@@ -597,7 +598,8 @@ class Fake:
         self.caller = caller
         self.app = ContractApp(spec, {name: r.store for name, r in self._resources.items()},
                                authenticate=lambda request: self.caller,
-                               actions=actions, hooks=hooks, idempotency=idempotency)
+                               actions=actions, hooks=hooks, idempotency=idempotency,
+                               scopes=scopes)
         self._attached: builtins.list[tuple[Any, Any]] = []
         self._faults: builtins.list[_Fault] = []
         # A client's gather() or its threads can reach one fault at once.
@@ -822,7 +824,8 @@ def fake(service: type | ServiceSpec,
          generate: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
          actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
          hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
-         idempotency: Any = True, caller: str | None = None) -> Fake:
+         idempotency: Any = True, caller: str | None = None,
+         scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None) -> Fake:
     """A fake of ``service``: its contract, served from memory, in process.
 
     Used as a context manager, it attaches to every ``RemoteModel`` of the
@@ -836,7 +839,9 @@ def fake(service: type | ServiceSpec,
     ``caller`` is who every request comes from, for a contract that names its
     ``callers=``: a resource restricted to ``['shop']`` answers 401 to a fake
     with no caller and 403 to ``caller='otro'``, as the real service would.
+    ``scopes`` are the service's own (:mod:`remote_framework.scopes`): call
+    under ``request_context(user_id=...)`` to be one user or another.
     """
     return Fake(service, seed=seed, generate=generate, actions=actions, hooks=hooks,
-                idempotency=idempotency, caller=caller)
+                idempotency=idempotency, caller=caller, scopes=scopes)
 

@@ -75,15 +75,20 @@ def wsgi_app(service: Any, stores: Mapping[str, Any],
              authenticate: Callable[[Request], Any] | None = None, anonymous: bool = False,
              actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
              hooks: Mapping[str, Any] | None = None,
-             idempotency: Any = True) -> ContractWSGIApp:
+             idempotency: Any = True,
+             scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None
+             ) -> ContractWSGIApp:
     """A WSGI application serving ``service`` over ``stores`` (name -> Store).
 
     ``actions`` maps a resource name to ``{action: implementation}``.
+    ``scopes`` maps a resource name to ``{field: function}``: whose records a
+    request may see (:mod:`remote_framework.scopes`).
     ``idempotency``: where answers to ``Idempotency-Key`` writes are kept
     (``remote_framework.idempotency``); ``False`` keeps none.
     """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions, hooks=hooks, idempotency=idempotency)
+                      actions=actions, hooks=hooks, idempotency=idempotency,
+                      scopes=scopes)
     # At startup, not as a 500 on the first request that reaches an async part.
     app.refuse_without_a_loop('wsgi_app()')
 

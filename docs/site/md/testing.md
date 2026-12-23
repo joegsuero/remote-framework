@@ -74,6 +74,7 @@ test_a_reservation_takes_units_until_none_are_left()
 | `served.attach(Model)` / `served.detach()` | Point any other `RemoteModel` at it |
 | `served.calls` | Every request: `method`, `path`, `query`, `body`, `headers` |
 | `fake(..., caller="orders")`, `with served.calling_as("other"):` | Who the requests come from, for a contract with `callers=`: no caller is a `401`, one it does not name a `403`, as on the real service |
+| `fake(..., scopes=SCOPES)`, `with request_context(user_id="7"):` | The service's own [scopes](serving.md#each-user-their-own-records), and who the request is for |
 
 ```python run
 with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as served:

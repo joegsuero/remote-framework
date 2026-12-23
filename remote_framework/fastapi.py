@@ -70,13 +70,17 @@ def contract_router(service: Any, stores: Mapping[str, Any],
                     actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
                     hooks: Mapping[str, Any] | None = None,
                     tags: list[str | Enum] | None = None,
-                    idempotency: Any = True) -> APIRouter:
+                    idempotency: Any = True,
+                    scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None
+                    ) -> APIRouter:
     """An ``APIRouter`` serving ``service`` over ``stores`` (resource name -> Store).
 
     ``dependencies`` are FastAPI dependencies run before every route -- where
     authentication goes. Without them, ``anonymous=True`` has to say that the
     router serves anyone. ``actions`` maps a resource name to its action
     implementations.
+    ``scopes`` maps a resource name to ``{field: function}``: whose records a
+    request may see (:mod:`remote_framework.scopes`).
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not dependencies and not anonymous:
@@ -87,7 +91,7 @@ def contract_router(service: Any, stores: Mapping[str, Any],
     # Authentication is the dependencies' job here; the app is anonymous
     # because by the time it runs, FastAPI has already decided.
     app = ContractApp(spec, stores, anonymous=True, actions=actions, hooks=hooks,
-                      idempotency=idempotency)
+                      idempotency=idempotency, scopes=scopes)
     document = to_openapi(spec)
     # The dependencies go on each contract route and not on the router, so
     # that the liveness route below stays reachable by a probe that cannot

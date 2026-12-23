@@ -138,10 +138,12 @@ def grpc_handlers(service: Any, stores: Mapping[str, Any],
                   actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
                   hooks: Mapping[str, Any] | None = None, lock: Any = None,
                   health: bool = True,
-                  idempotency: Any = True) -> tuple[grpc.GenericRpcHandler, ...]:
+                  idempotency: Any = True,
+                  scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None
+                  ) -> tuple[grpc.GenericRpcHandler, ...]:
     """The ``GenericRpcHandler``s serving ``service``: its methods, and health."""
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions, hooks=hooks, idempotency=idempotency)
+                      actions=actions, hooks=hooks, idempotency=idempotency, scopes=scopes)
     # grpcio's server runs each call in a thread of its pool, with no loop.
     app.refuse_without_a_loop('grpc_server()')
     door = _Door(app, binding(service, lock))

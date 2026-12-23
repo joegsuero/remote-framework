@@ -142,6 +142,16 @@ class TestTheBlueprint:
         assert client.get('/v1/categories/1/').status_code == 200
         assert client.get('/v1/categorys/').status_code == 404
 
+    @pytest.mark.parametrize('nombre, status', [('eje', 200), ('otra', 404)])
+    def test_a_scope_hides_a_record(self, nombre, status):
+        scopes = {'Pieza': {'nombre': lambda: nombre}}
+        application = flask.Flask(__name__)
+        application.register_blueprint(contract_blueprint(
+            Taller, {'Pieza': store()}, anonymous=True, scopes=scopes))
+        client = application.test_client()
+
+        assert client.get('/v1/piezas/1/').status_code == status
+
     def test_it_answers_as_every_other_server(self):
         client = app_with(anonymous=True).test_client()
 

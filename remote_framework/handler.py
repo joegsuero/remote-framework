@@ -35,10 +35,11 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from .binding.rest import Query, cursor_after, parse_value
-from .context import current_caller
+from .context import current_caller, current_context
 from .contract import (
     DomainError,
     FieldSpec,
@@ -50,6 +51,7 @@ from .contract import (
 from .deadlines import compensating, remaining_time
 from .effects import Call, Operation, Resume, Wait, is_async, run_async, run_blocking
 from .exceptions import ConfigurationError
+from .scopes import Limits, Scope
 from .wire import record_problems, value_problem
 
 if TYPE_CHECKING:
@@ -921,9 +923,12 @@ class ResourceHandler:
     def __init__(self, resource: ResourceSpec, store: Store,
                  actions: Mapping[str, Callable[..., Any]] | None = None,
                  hooks: Mapping[str, Callable[..., Any]] | None = None,
-                 idempotency: Any = None) -> None:
+                 idempotency: Any = None,
+                 scope: Mapping[str, Callable[[], Any]] | None = None) -> None:
         self.resource = resource
         self.store = store
+        #: Whose records a request may see (:mod:`remote_framework.scopes`).
+        self.scope = Scope(resource, scope or {})
         #: Where answers to ``Idempotency-Key`` requests are kept, or ``None``
         #: to keep none (``remote_framework.idempotency``).
         self.idempotency = idempotency
@@ -935,13 +940,16 @@ class ResourceHandler:
                 f'{resource.name}: no hook is called {", ".join(map(repr, odd))}; the '
                 f'hooks are {", ".join(HOOKS)}')
         unfilled = getattr(store, 'unfilled', None)
-        missing = unfilled() if unfilled is not None else []
+        missing = [name for name in (unfilled() if unfilled is not None else [])
+                   if name not in self.scope.rules]
+        self._unfilled = set(unfilled() if unfilled is not None else []) - set(missing)
         if missing and 'create' in resource.operations and 'create' not in self.hooks:
             raise ConfigurationError('; '.join(
                 f'{resource.name}.{name}: read-only and never null, so the server has '
                 f'to fill it on every create. Pass generate={{{name!r}: callable}}, or '
                 f'fill it in a create hook' for name in missing))
-        needs_condition = resource.actions or 'update' in self.hooks or 'delete' in self.hooks
+        needs_condition = (resource.actions or 'update' in self.hooks or 'delete' in self.hooks
+                           or (self.scope.rules and 'update' in resource.operations))
         if needs_condition and not _updates_conditionally(store):
             raise ConfigurationError(
                 f'{resource.name}: {type(store).__name__}.update() takes no `expected`, '
@@ -1084,6 +1092,7 @@ class ResourceHandler:
                   for name, hook in self.hooks.items() if is_async(hook)]
         found += [f'the {name} action of {self.resource.name}'
                   for name, action in self.actions.items() if is_async(action)]
+        found += self.scope.asynchronous
         if self.idempotency is not None:
             found += [f'{type(self.idempotency).__name__}.{name}'
                       for name in ('begin', 'finish', 'abandon')
@@ -1094,6 +1103,8 @@ class ResourceHandler:
         self._authorize('list')
         if 'list' not in self.resource.operations:
             raise HandlerError(f"{self.resource.name} does not allow 'list'")
+        limits = yield from self._limits()
+        query = replace(query, conditions=(*query.conditions, *limits.conditions()))
         limit = (self.resource.page_size if query.limit is None
                  else min(query.limit, self.resource.max_page_size))
         if not getattr(self.store, 'pages_by_cursor', False):
@@ -1121,10 +1132,21 @@ class ResourceHandler:
 
     def _get(self, pk_text: Any) -> Operation[dict[str, Any]]:
         self._authorize('get')
-        record = yield Call(self.store.get, self._pk(pk_text))
-        if record is None:
+        pk = self._pk(pk_text)
+        return self._out((yield from self._visible(pk, (yield from self._limits()))))
+
+    def _limits(self) -> Operation[Limits]:
+        """What this request may see, asked before anything is read."""
+        with _dependencies():
+            return (yield from self.scope.limits())
+
+    def _visible(self, pk: Any, limits: Limits) -> Operation[_Record]:
+        """The record, or the 404 of a key no record has -- the same one for a
+        record of somebody else, which would otherwise be told apart."""
+        record = yield Call(self.store.get, pk)
+        if record is None or not limits.shows(record):
             raise NotFound(self._not_found())
-        return self._out(record)
+        return record
 
     # --- writing ---
 
@@ -1137,8 +1159,21 @@ class ResourceHandler:
                                           secret=_write_only(self.resource.fields)))
 
     def _create(self, body: Any) -> Operation[dict[str, Any]]:
-        values = yield from self._in(body, creating=True, partial=False, pk=None)
+        limits = yield from self._limits()
+        values = yield from self._in(limits.own(body), creating=True, partial=False, pk=None,
+                                     limits=limits)
         hook = self.hooks.get('create')
+        for name in self.scope.rules:
+            if not self.resource.field(name).read_only:
+                continue
+            allowed = limits.allowed.get(name, ())
+            if len(allowed) == 1:
+                values[name] = allowed[0]
+            elif hook is None and (allowed or name in self._unfilled):
+                # Several, or any: which one is not in the request, and the
+                # client cannot write the field.
+                raise NotAllowed(f'This request does not say whose {self.resource.name} '
+                                 f'it creates.')
         if hook is None:
             return self._out((yield Call(self.store.create, values)))
         with _write_steps():
@@ -1169,10 +1204,22 @@ class ResourceHandler:
     def _update(self, pk_text: Any, body: Any, partial: bool) -> Operation[dict[str, Any]]:
         self._authorize('update')
         pk = self._pk(pk_text)
-        values = yield from self._in(body, creating=False, partial=partial, pk=pk)
+        limits = yield from self._limits()
+        condition = {}
+        if limits.allowed:
+            # Before the body is read: what is wrong with it would tell a
+            # record of somebody else from one that does not exist.
+            seen = yield from self._visible(pk, limits)
+            # Written only while it is still the caller's.
+            condition = {'expected': {name: seen.get(name) for name in limits.allowed}}
+            if not partial and isinstance(body, dict):
+                body = {**{name: to_wire(self.resource.field(name), seen[name])
+                           for name in limits.allowed}, **body}
+        values = yield from self._in(body, creating=False, partial=partial, pk=pk,
+                                     limits=limits)
         hook = self.hooks.get('update')
         if hook is None:
-            record = yield Call(self.store.update, pk, values)
+            record = yield Call(self.store.update, pk, values, **condition)
             if record is None:
                 raise NotFound(self._not_found())
             return self._out(record)
@@ -1181,19 +1228,20 @@ class ResourceHandler:
         with self._business_errors('update'), _attempt():
             return self._out((yield from self._cycle(
                 pk, 'update', lambda record, write: _hooked(
-                    hook, (dict(record), dict(values)), write))))
+                    hook, (dict(record), dict(values)), write), limits)))
 
     def _delete(self, pk_text: Any) -> Operation[None]:
         self._authorize('delete')
         pk = self._pk(pk_text)
+        limits = yield from self._limits()
         hook = self.hooks.get('delete')
         if hook is None:
+            if limits.allowed:
+                yield from self._visible(pk, limits)
             if not (yield Call(self.store.delete, pk)):
                 raise NotFound(self._not_found())
             return
-        record = yield Call(self.store.get, pk)
-        if record is None:
-            raise NotFound(self._not_found())
+        record = yield from self._visible(pk, limits)
 
         def remove(_: Any) -> Operation[None]:
             if not (yield from self._stored(Call(self.store.delete, pk))):
@@ -1303,7 +1351,8 @@ class ResourceHandler:
                                 + (f', and its {spec.message.name}: (changes, answer)'
                                    if spec.message is not None else ''))
             return (yield from write(changes))
-        record = yield from self._cycle(pk, name, decide)
+        limits = yield from self._limits()
+        record = yield from self._cycle(pk, name, decide, limits)
         if spec.message is not None:
             return self._answer(spec, answered.get('message'))
         if spec.returns == 'nothing':
@@ -1396,9 +1445,15 @@ class ResourceHandler:
         return result
 
     def _scoped(self, key: str, caller: str | None, what: str) -> str:
-        return hashlib.sha256('\x1f'.join(
-            (self.resource.name, what, '' if caller is None else str(caller), key)
-        ).encode()).hexdigest()
+        parts = [self.resource.name, what, '' if caller is None else str(caller), key]
+        if self.scope.rules:
+            # A gateway calls for every user under one name, and the answer
+            # kept is a record of one of them. Who they are and not what the
+            # scope answered: that can change between a write and its repeat,
+            # which would then run again.
+            context = current_context()
+            parts += [context.tenant or '', context.user_id or '']
+        return hashlib.sha256('\x1f'.join(parts).encode()).hexdigest()
 
     def _request(self, key: str | None, caller: str | None, what: str) -> str | None:
         """What :func:`request_key` derives from, or ``None`` with no usable key.
@@ -1473,17 +1528,15 @@ class ResourceHandler:
         return max(0.0, float(SETTINGS.get_value('REMOTE_MODEL_IDEMPOTENCY_WAIT', 10.0)))
 
     def _cycle(self, pk: Any, what: str,  # type: ignore[return]  # itertools.count() never ends
-               decide: Callable[[_Record, _Write], Operation[_Record]]
-               ) -> Operation[_Record]:
+               decide: Callable[[_Record, _Write], Operation[_Record]],
+               limits: Limits) -> Operation[_Record]:
         """Read, ``decide(record, write)``, and write only if nothing changed in
         between; on a conflict, all of it again. The written record."""
         retries = self._conflict_retries()
         patience = self._conflict_patience()
         started = time.monotonic()
         for attempt in itertools.count():
-            record = yield Call(self.store.get, pk)
-            if record is None:
-                raise NotFound(self._not_found())
+            record = yield from self._visible(pk, limits)
             seen = self._seen(record)
 
             def write(changes: _Record, seen: _Record = seen) -> Operation[_Record]:
@@ -1583,7 +1636,7 @@ class ResourceHandler:
         return f'No {self.resource.name} has that {self.resource.pk.name}.'
 
     def _in(self, body: Any, creating: bool, partial: bool,
-            pk: Any) -> Operation[dict[str, Any]]:
+            pk: Any, limits: Limits) -> Operation[dict[str, Any]]:
         """What a write stores, from its body, field by field.
 
         Read-only fields are ignored rather than refused: a client may send back
@@ -1626,6 +1679,8 @@ class ResourceHandler:
                 values[spec.name] = _from_wire(spec, value)
             except ValueError as error:
                 errors[spec.name] = [str(error)]
+        for name, messages in limits.refused(values).items():
+            errors.setdefault(name, []).extend(messages)
         # Only the values that passed: a store asked about a value of the
         # wrong type would raise instead of answering.
         refused = yield Call(self.store.check, values, pk)

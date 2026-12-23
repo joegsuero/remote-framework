@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="7a8f2a9bd25a08d1c2060a46763ee5a3f277b26675cbaa7a2fe101053695b9ee">
+<meta name="docs-source-digest" content="72d05425898bda752fa68b205bf4cbe6aaba8b37df04c6497fa9021eada6fa3f">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1377,6 +1377,10 @@ uses; nothing about the contract or its callers changes with it.</p>
 <td style="text-align: left;"><code>{"ResourceName": {"create": fn, "update": fn, "delete": fn}}</code></td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>scopes=</code></td>
+<td style="text-align: left;"><code>{"ResourceName": {"field": fn}}</code>: whose records a request may see (<a href="#serving-each-user-their-own-records">Each user their own records</a>)</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>idempotency=</code></td>
 <td style="text-align: left;"><code>True</code> (the store <code>REMOTE_MODEL_IDEMPOTENCY_STORE</code> names, else one per process), <code>False</code>, or a store</td>
 </tr>
@@ -2078,6 +2082,89 @@ from the peer certificate, a token&rsquo;s subject. Anything else (<code>True</c
 the request without naming a caller, and a resource with <code>callers=</code> refuses
 it. <code>REMOTE_MODEL_TRUST_IDENTITY_HEADERS</code> makes a gateway&rsquo;s <code>X-User-Id</code> the
 request&rsquo;s user, never its caller.</p>
+<h3 id="serving-each-user-their-own-records">Each user their own records</h3>
+<p><code>callers=</code> says which service may call. Which user a record belongs to is said
+where the resource is served, with <code>scopes=</code>: the field that holds the owner,
+and a function that answers whose records this request may see.</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.context</span><span class="w"> </span><span class="kn">import</span> <span class="n">current_context</span>
+
+<span class="n">app</span> <span class="o">=</span> <span class="n">asgi_app</span><span class="p">(</span><span class="n">Orders</span><span class="p">,</span> <span class="n">stores</span><span class="p">,</span> <span class="n">authenticate</span><span class="o">=</span><span class="n">signed</span><span class="p">(),</span>
+               <span class="n">scopes</span><span class="o">=</span><span class="p">{</span><span class="s2">"Order"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"customer"</span><span class="p">:</span> <span class="k">lambda</span><span class="p">:</span> <span class="n">current_context</span><span class="p">()</span><span class="o">.</span><span class="n">user_id</span><span class="p">}})</span>
+</code></pre></div>
+
+<p>A record outside the scope does not exist for the request:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Operation</th>
+<th style="text-align: left;">What happens</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>list</code>, and its count</td>
+<td style="text-align: left;">They leave it out</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>get</code>, <code>update</code>, <code>delete</code>, an action on it</td>
+<td style="text-align: left;">The <code>404</code> of a key no record has, before a hook or an action runs</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>create</code></td>
+<td style="text-align: left;">The new record is the request&rsquo;s own. Another owner in the body is a <code>400</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>update</code></td>
+<td style="text-align: left;">It cannot give the record to somebody else: a <code>400</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>The function takes no arguments, runs on every request, and may be <code>async</code> in
+a door with an event loop. It answers one of these:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Answer</th>
+<th style="text-align: left;">Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">A value</td>
+<td style="text-align: left;">Records whose field has it. Text, as a user id is, is read by the field&rsquo;s type</td>
+</tr>
+<tr>
+<td style="text-align: left;">A list</td>
+<td style="text-align: left;">Records whose field has any of them. An empty one shows none</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>ANY_VALUE</code>, from <code>remote_framework.scopes</code></td>
+<td style="text-align: left;">No limit: an administrator, a nightly job</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>None</code>, or what is not a value of the field</td>
+<td style="text-align: left;">A <code>403</code>, and a warning in the log. A request that carries no user never sees every record</td>
+</tr>
+</tbody>
+</table></div>
+<div class="hl"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">whose</span><span class="p">():</span>
+    <span class="k">if</span> <span class="n">current_caller</span><span class="p">()</span> <span class="o">==</span> <span class="s2">"backoffice"</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">ANY_VALUE</span>
+    <span class="k">return</span> <span class="n">current_context</span><span class="p">()</span><span class="o">.</span><span class="n">user_id</span>
+</code></pre></div>
+
+<ul>
+<li>The field has to be in the contract. It can be <code>read_only</code>, and then a
+  create takes it from the scope alone.</li>
+<li>With several fields, a record has to pass all of them: a tenant and a user.</li>
+<li>An action on the collection has no record to check. Read
+  <code>current_context()</code> in it.</li>
+<li>Behind a gateway, <code>user_id</code> is the user only if this service believes the
+  gateway: <code>REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["gateway"]</code>
+  (<a href="#production-identity-between-services">The end user, across a hop</a>).
+  Without it <code>user_id</code> is the gateway&rsquo;s own name.</li>
+<li>A hook and an action are your code: what they write is not checked.</li>
+</ul>
 <h3 id="serving-users-tokens-at-the-edge">Users&rsquo; tokens, at the edge</h3>
 <p>Between services, signatures. Where a user calls in &ndash; the gateway a browser
 or an app reaches &ndash; the request carries a token from your identity provider
@@ -2790,6 +2877,10 @@ record or re-record when the contract changes.</p>
 <td style="text-align: left;"><code>fake(..., caller="orders")</code>, <code>with served.calling_as("other"):</code></td>
 <td style="text-align: left;">Who the requests come from, for a contract with <code>callers=</code>: no caller is a <code>401</code>, one it does not name a <code>403</code>, as on the real service</td>
 </tr>
+<tr>
+<td style="text-align: left;"><code>fake(..., scopes=SCOPES)</code>, <code>with request_context(user_id="7"):</code></td>
+<td style="text-align: left;">The service&rsquo;s own <a href="#serving-each-user-their-own-records">scopes</a>, and who the request is for</td>
+</tr>
 </tbody>
 </table></div>
 <div class="hl"><pre><span></span><code><span class="k">with</span> <span class="n">fake</span><span class="p">(</span><span class="n">Inventory</span><span class="p">,</span> <span class="n">seed</span><span class="o">=</span><span class="n">SEED</span><span class="p">,</span> <span class="n">actions</span><span class="o">=</span><span class="p">{</span><span class="s2">"Stock"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"reserve"</span><span class="p">:</span> <span class="n">reserve</span><span class="p">}})</span> <span class="k">as</span> <span class="n">served</span><span class="p">:</span>
@@ -3133,6 +3224,8 @@ each item links to the section that explains it.</p>
       against your identity provider&rsquo;s keys. (<a href="#serving-users-tokens-at-the-edge">Users&rsquo; tokens</a>)</li>
 <li><span class="box"></span> Every resource that not every caller should reach says who may:
       <code>callers=</code> in the contract. (<a href="#contracts-who-may-call">Who may call</a>)</li>
+<li><span class="box"></span> Records that belong to a user or a tenant are limited to theirs where
+      they are served: <code>scopes=</code>. (<a href="#serving-each-user-their-own-records">Each user their own records</a>)</li>
 <li><span class="box"></span> No secret is written in settings or code: <code>EnvSecret</code>, <code>FileSecret</code>,
       <code>VaultSecret</code> or <code>AWSSecret</code>. (<a href="#production-secrets">Secrets</a>)</li>
 <li><span class="box"></span> With more than one worker or replica, nonces and idempotency keys live
@@ -4454,7 +4547,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.testing</code></td>
-<td style="text-align: left;"><code>fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None)</code>; on it, <code>failing(failure=503, on=None, times=None, work_done=False, retry_after=None)</code>, <code>slow(seconds, on=None, times=None)</code>, <code>calling_as(caller)</code></td>
+<td style="text-align: left;"><code>fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None, scopes=None)</code>; on it, <code>failing(failure=503, on=None, times=None, work_done=False, retry_after=None)</code>, <code>slow(seconds, on=None, times=None)</code>, <code>calling_as(caller)</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.django</code></td>
@@ -4466,7 +4559,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.server</code></td>
-<td style="text-align: left;"><code>serve(service, actions=None, hooks=None, idempotency=True, **querysets)</code>, <code>DjangoStore</code> (<code>server</code> extra)</td>
+<td style="text-align: left;"><code>serve(service, actions=None, hooks=None, idempotency=True, scopes=None, **querysets)</code>, <code>DjangoStore</code> (<code>server</code> extra)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.fastapi</code></td>
@@ -4474,7 +4567,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.wsgi</code></td>
-<td style="text-align: left;"><code>wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True)</code>; <code>RemoteSignatureMiddleware</code>, <code>RemoteContextMiddleware</code>, <code>RemoteDeadlineMiddleware</code> (WSGI)</td>
+<td style="text-align: left;"><code>wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True, scopes=None)</code>; <code>RemoteSignatureMiddleware</code>, <code>RemoteContextMiddleware</code>, <code>RemoteDeadlineMiddleware</code> (WSGI)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.asgi</code></td>
@@ -4519,6 +4612,10 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <tr>
 <td style="text-align: left;"><code>remote_framework.concurrency</code></td>
 <td style="text-align: left;"><code>fan_out</code>, <code>capture(deadline=True)</code>, <code>restore</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.scopes</code></td>
+<td style="text-align: left;"><code>ANY_VALUE</code>, what a function in <code>scopes=</code> answers for no limit</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.context</code></td>
@@ -4693,6 +4790,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Deferred work that outlives the request</td>
 <td style="text-align: left;"><code>capture(deadline=False)</code> or <code>capture(deadline=seconds)</code></td>
 <td style="text-align: left;"><a href="#calling-several-calls-at-once-and-task-queues">Calling</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Each user sees only their own records</td>
+<td style="text-align: left;"><code>scopes={"Order": {"customer": lambda: current_context().user_id}}</code> in the door, never an <code>if</code> after a <code>get</code> in each caller</td>
+<td style="text-align: left;"><a href="#serving-each-user-their-own-records">Serving</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Test code that calls a service</td>

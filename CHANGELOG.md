@@ -33,6 +33,9 @@ and is the single source of everything below.
   (`grpc_server`, no `protoc` needed). Stores for Django models, SQLAlchemy
   tables (sync and async) and memory; write hooks, an outbox and compensation
   steps for multi-service writes.
+- **Each user their own records.** `scopes={"Order": {"customer": lambda:
+  current_context().user_id}}`, in every server: a record of somebody else is left
+  out of a list and is a 404 anywhere else, and a create is the caller's own.
 - **Pages by cursor.** Each page of a `list` says after which record the next
   starts, so a record deleted or created while a client reads makes it skip or
   repeat no other, and the database finds a page deep in a table by its index

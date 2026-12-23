@@ -16,6 +16,8 @@ For **every service** that calls or serves a contract:
       against your identity provider's keys. ([Users' tokens](serving.md#users-tokens-at-the-edge))
 - [ ] Every resource that not every caller should reach says who may:
       `callers=` in the contract. ([Who may call](contracts.md#who-may-call))
+- [ ] Records that belong to a user or a tenant are limited to theirs where
+      they are served: `scopes=`. ([Each user their own records](serving.md#each-user-their-own-records))
 - [ ] No secret is written in settings or code: `EnvSecret`, `FileSecret`,
       `VaultSecret` or `AWSSecret`. ([Secrets](#secrets))
 - [ ] With more than one worker or replica, nonces and idempotency keys live
