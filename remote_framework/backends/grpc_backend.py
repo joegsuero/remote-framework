@@ -46,7 +46,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import threading
+import time
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import SplitResult, urlsplit
@@ -99,6 +101,15 @@ STATUS_FOR_CODE = {
     grpc.StatusCode.DATA_LOSS: 500,
 }
 
+#: Seconds an address that failed is dialled last, doubled each time it fails
+#: again: the first and the longest.
+SET_ASIDE = (5.0, 60.0)
+#: Seconds without a call after which the channel to an address is let go.
+CHANNEL_IDLE = 600.0
+
+#: Replaced by tests that do not want to wait.
+_now = time.monotonic
+
 ERRORS_METADATA = 'remote-errors'
 ERROR_METADATA = 'remote-error'
 
@@ -126,37 +137,81 @@ class GrpcResponse:
 
 
 class GrpcTransport:
-    """Sends a ``Send`` effect as one unary call. One channel per pinned target."""
+    """Sends a ``Send`` effect as one unary call. One channel per pinned target.
+
+    A name with several addresses is a service with several replicas, and the
+    calls go round them. HTTP/2 keeps one connection open for ever, so a
+    client that stayed with the first address that answered sent it everything,
+    and a replica added later got nothing.
+    """
 
     def __init__(self, backend: GrpcBackend) -> None:
         self.backend = backend
         self.rotation: RotationWatcher | None = None
         # A grpc.Channel here, a grpc.aio.Channel in AsyncGrpcTransport.
         self._channels: dict[tuple[Any, ...], Any] = {}
+        #: When each channel was last asked for.
+        self._used: dict[tuple[Any, ...], float] = {}
         self._lock = threading.Lock()
-        #: The approved address that last answered, per ``host:port``. Tried
-        #: first, so an address that refuses costs one failed attempt, not one
-        #: per call.
-        self._answered: dict[str, str] = {}
+        #: Calls made so far to each ``host:port``: whose turn it is.
+        self._turns: dict[str, int] = {}
+        #: The addresses that failed: until when they are dialled last, and
+        #: for how long the next time. An address that refuses costs one
+        #: failed attempt now and then, not one per call.
+        self._aside: dict[tuple[str, str], tuple[float, float]] = {}
 
     # --- the channel ---
 
     def addresses(self, effect: Send) -> list[str]:
-        """Every approved address, the one that last answered first.
+        """Every approved address, in the order to dial them for this call.
 
-        Each cleared the same policy, so dialling the next is safe. Dialling
-        only the first would drop the failover a name with several records
-        has over HTTP -- a headless service with one pod gone, or `localhost`
-        resolving to ::1 first for a server listening on 127.0.0.1.
+        Each call starts at the next one, and those that failed lately go
+        last. Each cleared the same policy, so dialling the next is safe.
+        Dialling only the first would drop the failover a name with several
+        records has over HTTP -- a headless service with one pod gone, or
+        `localhost` resolving to ::1 first for a server on 127.0.0.1.
         """
         parts = urlsplit(effect.url)
-        # A validated URL always names a host.
-        addresses = [str(a) for a in effect.approved] or [cast(str, parts.hostname)]
-        answered = self._answered.get(parts.netloc)
-        if answered in addresses:
-            addresses.remove(answered)
-            addresses.insert(0, answered)
-        return addresses
+        # A validated URL always names a host. In one order, since a DNS
+        # server shuffles its answers and the turns would not come round.
+        addresses = sorted({str(a) for a in effect.approved}) or [cast(str, parts.hostname)]
+        if len(addresses) == 1:
+            return addresses
+        now = _now()
+        with self._lock:
+            # From anywhere: a worker of each of forty processes starting at the
+            # first would send its first call to one replica.
+            turn = self._turns.get(parts.netloc)
+            if turn is None:
+                turn = random.randrange(len(addresses))
+            self._turns[parts.netloc] = turn + 1
+            aside = {address for address in addresses
+                     if self._aside.get((parts.netloc, address), (0.0, 0.0))[0] > now}
+        # The turn goes round those that work: round all of them, the one after
+        # a failed address would get its calls as well as its own.
+        ready = [address for address in addresses if address not in aside]
+        failed = [address for address in addresses if address in aside]
+        return [*_from(ready, turn), *_from(failed, turn)]
+
+    def _answered(self, netloc: str, address: str) -> None:
+        if (netloc, address) in self._aside:
+            with self._lock:
+                self._aside.pop((netloc, address), None)
+
+    def _set_aside(self, netloc: str, address: str, error: grpc.RpcError) -> None:
+        """Dial ``address`` last for a while, if ``error`` says it does not work.
+
+        A timeout too: an address that drops packets never says anything else.
+        One that was only slow gets its calls again in a few seconds.
+        """
+        if error.code() not in (grpc.StatusCode.UNAVAILABLE,
+                                grpc.StatusCode.DEADLINE_EXCEEDED) \
+                or dict(error.trailing_metadata() or ()).get('x-remote-dependency') == 'failed':
+            return
+        first, longest = SET_ASIDE
+        with self._lock:
+            _, pause = self._aside.get((netloc, address), (0.0, first))
+            self._aside[netloc, address] = (_now() + pause, min(pause * 2, longest))
 
     def _target(self, effect: Send,
                 address: str | None = None) -> tuple[SplitResult, bool, str, str]:
@@ -171,7 +226,12 @@ class GrpcTransport:
     def _options(self, parts: SplitResult, secure: bool,
                  authority: str) -> list[tuple[str, Any]]:
         options: list[tuple[str, Any]] = [('grpc.enable_retries', 0),
-                                          ('grpc.default_authority', authority)]
+                                          ('grpc.default_authority', authority),
+                                          # A replica that comes back is dialled
+                                          # when its turn comes, not up to two
+                                          # minutes later.
+                                          ('grpc.max_reconnect_backoff_ms',
+                                           int(SET_ASIDE[0] * 1000))]
         if secure:
             # The certificate is checked against the name, while the socket
             # goes to the approved address.
@@ -198,13 +258,27 @@ class GrpcTransport:
         parts, secure, dialled, authority = self._target(effect, address)
         key: tuple[Any, ...] = (dialled, authority, secure)
         with self._lock:
-            channel = self._channels.get(key)
+            channel = self._channel(key)
             if channel is None:
                 options = self._options(parts, secure, authority)
                 channel = (grpc.secure_channel(dialled, self._credentials(), options=options)
                            if secure else grpc.insecure_channel(dialled, options=options))
                 self._channels[key] = channel
         return channel
+
+    def _channel(self, key: tuple[Any, ...]) -> Any:
+        """The channel already open for ``key``, or ``None``, having let go of
+        those of addresses no call has gone to in a while: every deploy gives
+        the replicas new ones. Under the lock."""
+        now = _now()
+        self._used[key] = now
+        if key not in self._channels:
+            for idle in [k for k, used in self._used.items() if now - used > CHANNEL_IDLE]:
+                # Forgotten, not closed: a call still running on it holds it,
+                # and the last one to let go closes it.
+                del self._used[idle]
+                self._channels.pop(idle, None)
+        return self._channels.get(key)
 
     # --- the call ---
 
@@ -232,10 +306,11 @@ class GrpcTransport:
                 answer, outcome = call.with_call(body, timeout=_seconds(effect.timeout),
                                                  metadata=metadata)
             except grpc.RpcError as error:
+                self._set_aside(parts.netloc, address, error)
                 if address != addresses[-1] and _never_connected(error):
                     continue
                 return _failed(error, effect.url)
-            self._answered[parts.netloc] = address
+            self._answered(parts.netloc, address)
             return GrpcResponse(200, answer, dict(outcome.initial_metadata() or ()),
                                 effect.url)
 
@@ -253,7 +328,7 @@ class AsyncGrpcTransport(GrpcTransport):
         parts, secure, dialled, authority = self._target(effect, address)
         key = (dialled, authority, secure, id(asyncio.get_running_loop()))
         with self._lock:
-            channel = self._channels.get(key)
+            channel = self._channel(key)
             if channel is None:
                 options = self._options(parts, secure, authority)
                 channel = (grpc.aio.secure_channel(dialled, self._credentials(),
@@ -278,10 +353,11 @@ class AsyncGrpcTransport(GrpcTransport):
                 answer = await pending
                 initial = await pending.initial_metadata()
             except grpc.RpcError as error:
+                self._set_aside(parts.netloc, address, error)
                 if address != addresses[-1] and _never_connected(error):
                     continue
                 return _failed(error, effect.url)
-            self._answered[parts.netloc] = address
+            self._answered(parts.netloc, address)
             return GrpcResponse(200, answer, dict(initial or ()), effect.url)
 
     async def aclose(self) -> None:
@@ -289,6 +365,12 @@ class AsyncGrpcTransport(GrpcTransport):
             channels, self._channels = self._channels, {}
         for channel in channels.values():
             await channel.close()
+
+
+def _from(addresses: list[str], turn: int) -> list[str]:
+    """``addresses`` starting at the ``turn``-th, going round."""
+    start = turn % len(addresses) if addresses else 0
+    return addresses[start:] + addresses[:start]
 
 
 def _seconds(timeout: float | tuple[float | None, ...] | None) -> float | None:

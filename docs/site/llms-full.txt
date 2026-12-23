@@ -955,6 +955,9 @@ answers the standard `grpc.health.v1.Health/Check`, unauthenticated, for
 Kubernetes gRPC probes. Without a lock, or with one behind the contract,
 neither side starts; `remote contract lock --check` is the CI step.
 
+With several replicas, the client shares its calls among the addresses of the
+service's name ([Production](production.md#several-replicas-over-grpc)).
+
 ## Stores
 
 A store is where a door keeps records: five methods over dicts of contract
@@ -2737,6 +2740,38 @@ A gRPC door is a separate port: start `grpc_server(...)` in its own process,
 or in the same process next to the HTTP server, and stop it on shutdown
 (`server.stop(grace)`). Each process gets its own connection pools and
 circuit breakers; that is intended.
+
+### Several replicas over gRPC
+
+gRPC keeps one HTTP/2 connection open and sends every call on it, so a
+balancer that shares out *connections* leaves all the work of a client on one
+replica. The generated client shares out the *calls*: when the service's name
+has several addresses, each call goes to the next one. A replica that refuses
+or does not answer is tried last for a few seconds, up to a minute if it keeps
+failing, and one that starts gets its share as soon as the name has its
+address.
+
+For that the name has to resolve to the replicas. In Kubernetes, that is a
+**headless** Service:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata: {name: inventory-grpc}
+spec:
+  clusterIP: None              # the name resolves to every ready pod
+  selector: {app: inventory}
+  ports: [{name: grpc, port: 9002}]
+```
+
+```toml
+[REMOTE_SERVICES.inventory]
+url = "grpcs://inventory-grpc.shop.svc.cluster.local:9002"
+```
+
+A normal Service has one address, and each client process stays on the pod
+that its connection reached. A mesh (Istio, Linkerd) shares out the calls by
+itself, with either kind.
 
 ## Health checks
 
