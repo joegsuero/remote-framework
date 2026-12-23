@@ -571,6 +571,8 @@ surprise:
 - Over gRPC, a SPIFFE requirement on the peer is refused and certificate
   rotation needs a restart.
 - `.update()` and `.delete()` on a queryset send one request per record.
+- Over HTTP, a record whose key has a `/` in it can be created and listed, but
+  not read, updated or deleted by its key. gRPC serves it.
 - The deadline, request context and trace do not cross a hand-made
   `ThreadPoolExecutor`, Celery or RQ: use `fan_out()` or
   `capture()`/`restore()`.

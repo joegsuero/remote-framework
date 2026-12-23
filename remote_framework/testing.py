@@ -31,7 +31,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from .backends.base import BaseBackend
 from .exceptions import (
@@ -469,6 +469,7 @@ class _FakeTransport:
         # the version, which is where the fake routes from.
         marker = f'/{self.fake.spec.version}/'
         path = url.path[url.path.index(marker):] if marker in url.path else url.path
+        path = unquote(path)        # as every server does before it routes
         params = effect.kwargs.get('params') or {}
         query = urlencode([(k, str(item)) for k, v in params.items()
                            for item in (v if isinstance(v, list) else [v])]) \

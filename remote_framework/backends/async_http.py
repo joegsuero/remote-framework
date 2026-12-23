@@ -58,7 +58,16 @@ from ..pipeline import (  # noqa: F401 -- drive_async re-exported
     idempotency_headers,
 )
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
-from .http import AsyncPages, HttpBackend, _acting, _errors_of, _keyed, _on_condition, logger
+from .http import (
+    _COLLECTION,
+    AsyncPages,
+    HttpBackend,
+    _acting,
+    _errors_of,
+    _keyed,
+    _on_condition,
+    logger,
+)
 
 if TYPE_CHECKING:
     from ..contract import ActionSpec, ErrorSpec
@@ -370,7 +379,7 @@ class AsyncHttpBackend(AsyncPages, HttpBackend):
     async def aact(self, model: type[Any], remote_id: Any, action: ActionSpec,
                    params: Mapping[str, Any], idempotency_key: str | None = None) -> Any:
         """:meth:`HttpBackend.act`, awaited."""
-        url = f'{self._build_url(model, None if action.on_collection else remote_id)}{action.name}/'
+        url = f'{self._build_url(model, _COLLECTION if action.on_collection else remote_id)}{action.name}/'
         headers = idempotency_headers(idempotency_key, action.idempotent)
         return await self._call(_acting(model, remote_id, action), 'POST', url,
                                 json=json_serializer(params), headers=headers,

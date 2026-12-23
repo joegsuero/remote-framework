@@ -19,10 +19,10 @@ import uuid
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from ..contract import _TYPE_NAMES
-from ..exceptions import RemoteAPIError
+from ..exceptions import RemoteAPIError, RemoteNotFound
 from ..openapi import filter_parameters
 from ..querystring import (
     EXCLUDE_PREFIX,
@@ -52,6 +52,12 @@ HEALTH_PATH = '/_health'
 READY_PATH = '/_ready'
 
 
+#: What stays as it is in a key: every character a path segment may hold
+#: (RFC 3986). ``requests`` leaves them so too, and a service that signs the
+#: way it did before ``X-Signature-V2`` verifies them only so.
+_KEY_SAFE = "!$&'()*+,:;=@"
+
+
 def collection_url(base_url: str, endpoint: str) -> str:
     """``base_url`` + ``endpoint``, joined without losing either's path.
 
@@ -62,8 +68,23 @@ def collection_url(base_url: str, endpoint: str) -> str:
 
 
 def item_url(base_url: str, endpoint: str, pk: object) -> str:
-    """The URL of one record, with the trailing slash DRF routes expect."""
-    return urljoin(f"{collection_url(base_url, endpoint).rstrip('/')}/", f'{plain(pk)}/')
+    """The URL of one record, with the trailing slash DRF routes expect.
+
+    The key is one segment of the path, whatever is in it: encoded and added,
+    never joined. ``urljoin`` reads it as a reference, so a key with a ``..``
+    or a scheme in it was a request about another record, or to another host.
+
+    Raises :class:`RemoteNotFound` for a key that no URL can say, since no
+    record can be there: a path has no empty segment, and ``.`` and ``..`` are
+    taken out of it on the way even when they are encoded.
+    """
+    key = plain(pk)
+    text = str(key)
+    if key is None or text in ('', '.', '..'):
+        raise RemoteNotFound(
+            f'No record can be asked for by the key {key!r}: it is not one a URL can '
+            f'hold. Nothing was sent.', status_code=404)
+    return f"{collection_url(base_url, endpoint).rstrip('/')}/{quote(text, safe=_KEY_SAFE)}/"
 
 
 def list_params(filters: Mapping[str, Any] | None = None, limit: int | None = None,
