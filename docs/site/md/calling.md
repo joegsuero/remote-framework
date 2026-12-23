@@ -153,6 +153,26 @@ one request per record, stopping at the first error. With
 only what was left is created. `in_bulk()` needs the key to be
 `filterable=["in"]` in the contract.
 
+### From a terminal
+
+A service that checks signatures answers 401 to `curl`. `remote call` makes one
+call through the same client, signed with the keys of the configuration you name:
+
+```bash
+remote call contracts.catalog:Catalog --config remote.toml                      # is it up?
+remote call contracts.catalog:Catalog Product get 7 --config remote.toml
+remote call contracts.catalog:Catalog Product list price__lt=10 ordering=-price limit=5 --env
+remote call contracts.catalog:Catalog Product update 7 price=9.99 brand:=null --env
+remote call contracts.inventory:Inventory Stock reserve TRN-1 quantity=2 --settings shop.settings
+```
+
+`NAME=VALUE` is read by the field's type, and `NAME:=JSON` is for a null, a
+message or a list of them. The answer is JSON on standard output, so it can be
+piped to `jq`; anything else goes to standard error. It exits 1 when the service
+refused or was not reached, and 2 when nothing was sent. A write is a real
+write, on the service the configuration points at. `--url` calls another address
+with the same keys.
+
 ### With types, for the editor and mypy
 
 `client(Catalog)` answers any name, so a type checker cannot tell a

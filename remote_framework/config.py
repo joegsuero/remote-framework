@@ -953,6 +953,7 @@ class ServiceSettings:
             raise ConfigurationError('; '.join(problems))
         self.name = name
         self.base: SettingsLike = base if base is not None else SETTINGS
+        self.section = section
         self._values = {setting_name(key): value for key, value in section.items()}
 
     def get_raw(self, setting_name_: str, default: t.Any = None) -> t.Any:
