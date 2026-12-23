@@ -40,6 +40,8 @@ and is the single source of everything below.
   if_unchanged={"stock": 10})` and `record.save(if_unchanged=True)` write only if
   the record still holds what was read, and are a `RemoteConflict` if not, over
   HTTP and gRPC. A store has to take `expected` in `update()` to serve updates.
+- **gRPC calls shared among the replicas** of a service whose name has several
+  addresses. They all went to the first one that answered.
 - **Pages by cursor.** Each page of a `list` says after which record the next
   starts, so a record deleted or created while a client reads makes it skip or
   repeat no other, and the database finds a page deep in a table by its index

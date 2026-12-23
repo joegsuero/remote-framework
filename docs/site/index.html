@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="08cb0921a0fa44a7f25a23490ce22e6ef58d2a2451fb71f007f7bfe4ac7cc3ce">
+<meta name="docs-source-digest" content="ce209f629cd1beba3452f8d0c59acc11a3b320a43216cbeeb4fc268da1ce78cb">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1644,6 +1644,8 @@ committed lock file.</p>
 answers the standard <code>grpc.health.v1.Health/Check</code>, unauthenticated, for
 Kubernetes gRPC probes. Without a lock, or with one behind the contract,
 neither side starts; <code>remote contract lock --check</code> is the CI step.</p>
+<p>With several replicas, the client shares its calls among the addresses of the
+service&rsquo;s name (<a href="#production-several-replicas-over-grpc">Production</a>).</p>
 <h2 id="serving-stores">Stores</h2>
 <p>A store is where a door keeps records: five methods over dicts of contract
 field to Python value.</p>
@@ -3602,6 +3604,32 @@ passed as keyword arguments. Any object with a <code>read()</code> returning
 or in the same process next to the HTTP server, and stop it on shutdown
 (<code>server.stop(grace)</code>). Each process gets its own connection pools and
 circuit breakers; that is intended.</p>
+<h3 id="production-several-replicas-over-grpc">Several replicas over gRPC</h3>
+<p>gRPC keeps one HTTP/2 connection open and sends every call on it, so a
+balancer that shares out <em>connections</em> leaves all the work of a client on one
+replica. The generated client shares out the <em>calls</em>: when the service&rsquo;s name
+has several addresses, each call goes to the next one. A replica that refuses
+or does not answer is tried last for a few seconds, up to a minute if it keeps
+failing, and one that starts gets its share as soon as the name has its
+address.</p>
+<p>For that the name has to resolve to the replicas. In Kubernetes, that is a
+<strong>headless</strong> Service:</p>
+<div class="hl"><pre><span></span><code><span class="nt">apiVersion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v1</span>
+<span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Service</span>
+<span class="nt">metadata</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="nv">inventory-grpc</span><span class="p p-Indicator">}</span>
+<span class="nt">spec</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">clusterIP</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">None</span><span class="w">              </span><span class="c1"># the name resolves to every ready pod</span>
+<span class="w">  </span><span class="nt">selector</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">app</span><span class="p">:</span><span class="w"> </span><span class="nv">inventory</span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">ports</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[{</span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="nv">grpc</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">9002</span><span class="p p-Indicator">}]</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="k">[REMOTE_SERVICES.inventory]</span>
+<span class="n">url</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"grpcs://inventory-grpc.shop.svc.cluster.local:9002"</span>
+</code></pre></div>
+
+<p>A normal Service has one address, and each client process stays on the pod
+that its connection reached. A mesh (Istio, Linkerd) shares out the calls by
+itself, with either kind.</p>
 <h2 id="production-health-checks">Health checks</h2>
 <div class="hl"><pre><span></span><code><span class="c1"># Kubernetes, HTTP door mounted at /api</span>
 <span class="nt">livenessProbe</span><span class="p">:</span>

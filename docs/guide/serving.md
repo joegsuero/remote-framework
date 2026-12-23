@@ -232,6 +232,9 @@ answers the standard `grpc.health.v1.Health/Check`, unauthenticated, for
 Kubernetes gRPC probes. Without a lock, or with one behind the contract,
 neither side starts; `remote contract lock --check` is the CI step.
 
+With several replicas, the client shares its calls among the addresses of the
+service's name ([Production](production.md#several-replicas-over-grpc)).
+
 ## Stores
 
 A store is where a door keeps records: five methods over dicts of contract

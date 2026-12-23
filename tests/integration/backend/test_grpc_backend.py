@@ -190,9 +190,11 @@ class TestTheDestination:
         answer = transport.send(self.effect(port, '127.0.0.2', '127.0.0.1'))
 
         assert answer.status_code == 200
-        # And the one that answered is dialled first from then on.
-        assert transport.addresses(self.effect(port, '127.0.0.2', '127.0.0.1')) == [
-            '127.0.0.1', '127.0.0.2']
+        # And the one that refuses is dialled last from then on, once it has
+        # had its turn.
+        transport.send(self.effect(port, '127.0.0.2', '127.0.0.1'))
+        assert [transport.addresses(self.effect(port, '127.0.0.2', '127.0.0.1'))
+                for _ in range(2)] == [['127.0.0.1', '127.0.0.2']] * 2
 
     def test_with_no_address_answering_the_last_failure_is_the_error(self, served):
         port = served()
