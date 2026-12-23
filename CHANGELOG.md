@@ -25,6 +25,8 @@ and is the single source of everything below.
   status and typed values, raised by the service and caught by the caller as the
   same class, over HTTP and gRPC. Every `RemoteAPIError` has `.code`. In the
   OpenAPI document and in `remote contract diff`.
+- **A path of its own** for a resource whose plural is not its name with an
+  `s`: `class Category(Resource, path="categories")`.
 - **Servers in any framework**, from one contract: FastAPI
   (`remote_framework.fastapi`), Flask (`remote_framework.flask`), Django and DRF
   (`serve()`), any ASGI or WSGI app (`asgi_app`, `wsgi_app`) and gRPC

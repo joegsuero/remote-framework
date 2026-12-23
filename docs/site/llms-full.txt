@@ -459,10 +459,19 @@ A `Resource` declares:
 | `operations=[...]` | `["list", "get"]` | Any of `list`, `get`, `create`, `update`, `delete`. Everything else is a 405 |
 | `page_size=` | `100` | Records per `list` page |
 | `max_page_size=` | `1000` | The most a client may ask for in one page |
+| `path=` | the name, lower-cased, with an `s` | Its segment of the URL |
 
-A resource is served at `/<version>/<name lower-cased>s/`, so `Order` is at
-`/v1/orders/` and one record at `/v1/orders/{id}/`. The path is derived,
-not English: `Category` is at `/v1/categorys/`.
+A resource is served at `/<version>/<path>/`, so `Order` is at `/v1/orders/`
+and one record at `/v1/orders/{id}/`. The default path is a rule and not
+English, so `Category` would be at `/v1/categorys/`. Give it its own:
+
+```python
+class Category(Resource, path="categories"):
+    ...
+```
+
+Choose it before the contract has clients: moving it later is a breaking
+change, and `remote contract diff` says so.
 
 ## Fields
 
@@ -1011,9 +1020,9 @@ store = SQLAlchemyStore(Catalog.Product, products, engine)
 A column is NULL only where the contract allows it, and every field a client
 may filter or order by is indexed (`index=False` to leave that to you). What
 the contract does not say goes in `unique=` and `types=`. The table is named
-as the URL names the collection (`products`), or `name=`. It is checked as
-any table given to a store is, so a type that cannot hold a field fails
-here, not at the first request.
+as the URL names the collection (`products`, or the resource's `path=`), or
+`name=`. It is checked as any table given to a store is, so a type that cannot
+hold a field fails here, not at the first request.
 
 ## Async
 

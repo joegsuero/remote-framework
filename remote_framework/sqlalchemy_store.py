@@ -597,7 +597,7 @@ def _column_type(spec: Any) -> Any:
 
 def _table_name(resource: ResourceSpec) -> str:
     # What the URL already calls the collection (openapi.collection_path).
-    return f'{resource.name.lower()}s'
+    return resource.path.replace('-', '_')
 
 
 def _problems(resource: ResourceSpec, table: sa.Table) -> list[str]:

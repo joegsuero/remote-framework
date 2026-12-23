@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="1ec43bb85187f03ba7cfd5b1e522007e30cee7af31a10c7b8d18f32a9dd49bef">
+<meta name="docs-source-digest" content="4c40e70338ad144f42b38929d0a5b2946511de6560248db291102055d39a1592">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -970,11 +970,22 @@ per host.</p>
 <td style="text-align: left;"><code>1000</code></td>
 <td style="text-align: left;">The most a client may ask for in one page</td>
 </tr>
+<tr>
+<td style="text-align: left;"><code>path=</code></td>
+<td style="text-align: left;">the name, lower-cased, with an <code>s</code></td>
+<td style="text-align: left;">Its segment of the URL</td>
+</tr>
 </tbody>
 </table></div>
-<p>A resource is served at <code>/&lt;version&gt;/&lt;name lower-cased&gt;s/</code>, so <code>Order</code> is at
-<code>/v1/orders/</code> and one record at <code>/v1/orders/{id}/</code>. The path is derived,
-not English: <code>Category</code> is at <code>/v1/categorys/</code>.</p>
+<p>A resource is served at <code>/&lt;version&gt;/&lt;path&gt;/</code>, so <code>Order</code> is at <code>/v1/orders/</code>
+and one record at <code>/v1/orders/{id}/</code>. The default path is a rule and not
+English, so <code>Category</code> would be at <code>/v1/categorys/</code>. Give it its own:</p>
+<div class="hl"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Category</span><span class="p">(</span><span class="n">Resource</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="s2">"categories"</span><span class="p">):</span>
+    <span class="o">...</span>
+</code></pre></div>
+
+<p>Choose it before the contract has clients: moving it later is a breaking
+change, and <code>remote contract diff</code> says so.</p>
 <h2 id="contracts-fields">Fields</h2>
 <p>A field is an annotation, with a <code>Field(...)</code> for anything beyond its type.</p>
 <div class="scroll"><table>
@@ -1732,9 +1743,9 @@ is the one place that says what a record is:</p>
 <p>A column is NULL only where the contract allows it, and every field a client
 may filter or order by is indexed (<code>index=False</code> to leave that to you). What
 the contract does not say goes in <code>unique=</code> and <code>types=</code>. The table is named
-as the URL names the collection (<code>products</code>), or <code>name=</code>. It is checked as
-any table given to a store is, so a type that cannot hold a field fails
-here, not at the first request.</p>
+as the URL names the collection (<code>products</code>, or the resource&rsquo;s <code>path=</code>), or
+<code>name=</code>. It is checked as any table given to a store is, so a type that cannot
+hold a field fails here, not at the first request.</p>
 <h2 id="serving-async">Async</h2>
 <p>A store&rsquo;s methods, a hook, an action, the idempotency store, <code>authenticate</code>
 and an undo step may be <code>async</code>. <code>asgi_app()</code> and <code>contract_router()</code> await

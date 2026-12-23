@@ -164,6 +164,12 @@ def _resource_changes(old: ResourceSpec, new: ResourceSpec) -> list[Change]:
             f'is identified by {new.pk.name} instead of {old.pk.name}: the URL '
             f'of every record changes'))
 
+    if old.path != new.path:
+        changes.append(Change(
+            BREAKING, name,
+            f'is served at {new.path}/ instead of {old.path}/: a client that asks for '
+            f'the old URL gets a 404'))
+
     changes += _page_changes(name, old, new)
     changes += _action_changes(name, old, new)
     for op in new.operations:
