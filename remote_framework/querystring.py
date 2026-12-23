@@ -28,6 +28,7 @@ rows, so a hand-written ``RemoteModel`` still refuses it.
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -98,7 +99,16 @@ def encode_filters(filters: Mapping[str, Any], repeat: bool = False) -> dict[str
     return encoded
 
 
+def plain(value: Any) -> Any:
+    """``value``, or what a member of an ``Enum`` stands for: what a record holds.
+
+    The text of the member is ``Channel.WEB``, which no server knows.
+    """
+    return value.value if isinstance(value, enum.Enum) else value
+
+
 def _encode_scalar(value: Any) -> Any:
+    value = plain(value)
     if value is True:
         return 'true'
     if value is False:

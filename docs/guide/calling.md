@@ -125,6 +125,10 @@ catalog.Product.objects.in_bulk([7, 9])          # {7: ..., 9: ...}, without tho
 catalog.ping()                                   # the service's health route, through the policy
 ```
 
+Where the contract declares an `Enum`, a filter, a key and a write take its
+member or its value: `filter(status=Status.ACTIVE)` is `filter(status="active")`.
+What comes back is the value.
+
 Iterating a query follows the server's pages until the answer is whole, and
 keeps every record. For a list too long to hold, `iterator()` reads a page when
 you reach it and keeps none:
@@ -203,7 +207,8 @@ Flask's `remote_client(CatalogClient)` and, in a test,
 `fake(Catalog).client(CatalogClient)`.
 
 Types are what travels: an `Enum` field comes back as its values, so it is a
-`Literal` of them, and a message is an instance of its class, not a dict. A
+`Literal` of them, here and in what a call takes (`channel="web"`, not
+`Channel.WEB`), and a message is an instance of its class, not a dict. A
 record is still one of its declaration, so a function that takes a
 `Catalog.Product` takes it.
 

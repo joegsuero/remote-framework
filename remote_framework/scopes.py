@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from .binding.rest import Condition, parse_value
 from .effects import Call, is_async
 from .exceptions import ConfigurationError
+from .querystring import plain
 from .wire import value_problem
 
 if TYPE_CHECKING:
@@ -133,6 +134,7 @@ class Scope:
     def _value(field: FieldSpec, value: Any) -> Any:
         """``value`` as the store keeps it: an identity is text, a key often is not."""
         from .handler import to_wire
+        value = plain(value)
         if value is None:
             raise ValueError('None')
         if isinstance(value, str) and field.type is not str:

@@ -29,6 +29,7 @@ from ..querystring import (
     SEQUENCE_SEPARATOR,
     MatchesNothing,
     encode_filters,
+    plain,
 )
 
 if TYPE_CHECKING:
@@ -62,7 +63,7 @@ def collection_url(base_url: str, endpoint: str) -> str:
 
 def item_url(base_url: str, endpoint: str, pk: object) -> str:
     """The URL of one record, with the trailing slash DRF routes expect."""
-    return urljoin(f"{collection_url(base_url, endpoint).rstrip('/')}/", f'{pk}/')
+    return urljoin(f"{collection_url(base_url, endpoint).rstrip('/')}/", f'{plain(pk)}/')
 
 
 def list_params(filters: Mapping[str, Any] | None = None, limit: int | None = None,
