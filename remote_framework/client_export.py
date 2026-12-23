@@ -238,6 +238,20 @@ class _Writer:
             body.append(_def('order_by', ['self', f'*fields: Literal[{names}]'], [], 'Self'))
         if any(field.searchable for field in resource.fields):
             body.append(_def('search', ['self', '*terms: str'], [], 'Self'))
+        if 'create' in resource.operations:
+            self.abc |= {'Iterable', 'Mapping'}
+            self.typing.add('Any')
+            objs = f'objs: Iterable[{self._path(getattr(self.service, resource.name))} | ' \
+                   f'Mapping[str, Any]]'
+            body += [_def(name_, ['self', objs, 'batch_size: int | None = ...'], [_KEY],
+                          f'list[{record}]', awaited=name_.startswith('a'))
+                     for name_ in ('bulk_create', 'abulk_create')]
+        if 'in' in resource.pk.lookups:
+            self.abc.add('Iterable')
+            pk = self._type(resource.pk, None, True)
+            body += [_def(name_, ['self', f'id_list: Iterable[{pk}] | None = ...'], [],
+                          f'dict[{pk}, {record}]', awaited=name_.startswith('a'))
+                     for name_ in ('in_bulk', 'ain_bulk')]
         return _class(name, [f'Query[{record}]'], f'A query over {resource.name}.', body)
 
     def _filter(self, parameter: str, field: FieldSpec, lookup: str) -> str:

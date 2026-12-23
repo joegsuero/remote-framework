@@ -65,6 +65,10 @@ and is the single source of everything below.
 - An action or a hook that raises `Conflict` answers it, once and in its own
   words. It was run again up to twenty times, as if it had lost a race for the
   record, and its reason was replaced.
+- `bulk_create()` failed over a contract, and so did `in_bulk()` unless it was
+  given a `field_name`. They work in the generated client and in both `RemoteModel`s, have
+  awaited forms, and `bulk_create()` takes an idempotency key that makes the
+  whole call safe to repeat.
 - `iterator()` read the whole list into memory before its first record.
 - A slice of a slice (`queryset[10:20][0:5]`) asked for a negative number of
   records, or for some past the end of the first.

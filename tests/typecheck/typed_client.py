@@ -28,6 +28,8 @@ notes: list[Optional[str]] = [each.note for each in recent.order_by('-total')[:1
 first = recent.first()
 total = first.total if first is not None else None
 how_many: int = recent.count()
+copies: list[int] = [each.id for each in orders.Order.objects.bulk_create(
+    [orders.Order.get(7), {'channel': 'web', 'lines': []}], idempotency_key='copy-7')]
 
 
 async def awaited() -> list[int]:
