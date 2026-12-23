@@ -392,6 +392,7 @@ jobs:
               "remote_framework.contract_diff",
               "remote_framework.wire",
               "remote_framework.client_export",
+              "remote_framework.call",
               "remote_framework.typed",
           ]:
               importlib.import_module(name)

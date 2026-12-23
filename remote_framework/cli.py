@@ -1,9 +1,9 @@
 """``remote`` -- the command line side of the library.
 
-Three subcommands today: ``doctor`` audits a configuration, ``export`` writes
-a contract's schema, and ``contract diff`` fails on a breaking change. The
-roadmap adds ``inspect``, which is why this is a dispatcher and not a single
-script.
+``doctor`` audits a configuration, ``call`` makes one call to a service,
+``export`` writes a contract's schema, ``contract diff`` fails on a breaking
+change, ``contract lock`` keeps protobuf's field numbers and ``reconcile`` runs
+the undos nobody ran.
 
 ``doctor`` audits the configuration a process would start with, so it has to
 build it first. A Django project names its settings module: ``--settings``,
@@ -138,6 +138,59 @@ def _build_parser() -> argparse.ArgumentParser:
         help='write to FILE instead of standard output')
     export.set_defaults(handler=_export_command)
 
+    call = subcommands.add_parser(
+        'call',
+        help='call a service, signed, and print its answer',
+        description=(
+            'One call to a service, through the client of its contract and the '
+            'configuration your process would use: signed, over HTTP or gRPC. '
+            'The answer goes to standard output as JSON. With TARGET alone, ask '
+            'the service whether it is up. A create, an update, a delete or an '
+            'action happens for real, on the service the configuration names.'),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=textwrap.dedent('''\
+            examples:
+              remote call contracts.catalog:Catalog --config remote.toml
+              remote call contracts.catalog:Catalog Product get 7
+              remote call contracts.catalog:Catalog Product list price__lt=10 ordering=-price limit=5
+              remote call contracts.catalog:Catalog Product count status=open
+              remote call contracts.catalog:Catalog Product update 7 price=9.99 tags=steel,m8
+              remote call contracts.catalog:Catalog Product update 7 stock:=null address:='{"street": "Sol 1"}'
+              remote call contracts.inventory:Inventory Stock reserve TRN-1 quantity=2
+
+            exit codes:
+              0 it answered; 1 it refused, or was not reached; 2 nothing was sent'''))
+    call.add_argument(
+        'target', metavar='TARGET',
+        help='the service class, such as contracts.catalog:Catalog, or an exported .json')
+    call.add_argument(
+        'words', metavar='WORD', nargs='*',
+        help='RESOURCE OPERATION [KEY] [NAME=VALUE ...]: an operation or an action of '
+             'the contract, the key of the record when it is on one, and its filters, '
+             'fields or parameters. NAME:=JSON for null, a message or a list of them')
+    call.add_argument(
+        '--url', help="call this address instead of the configured one, with the "
+                      "service's own keys and timeouts")
+    call.add_argument('--user', metavar='ID', help='the user the call is made for')
+    call.add_argument('--tenant', metavar='ID', help='the tenant the call is made for')
+    call.add_argument(
+        '--idempotency-key', metavar='KEY',
+        help='makes a create or an action safe to send again')
+    call.add_argument(
+        '--settings', metavar='MODULE',
+        help='Django settings module (default: $DJANGO_SETTINGS_MODULE)')
+    call.add_argument(
+        '--config', metavar='FILE', action='append', default=[],
+        help='a TOML file of settings; repeat it to layer files, later ones win')
+    call.add_argument(
+        '--env', action='store_true', dest='from_env',
+        help='read the settings present in the environment, after any --config')
+    call.add_argument(
+        '--app', metavar='MODULE[:NAME]',
+        help='import the module whose startup calls configure(); with :NAME, '
+             'also call that function with no arguments')
+    call.set_defaults(handler=_call_command)
+
     contract = subcommands.add_parser(
         'contract', help='work with contracts declared with @service',
         description='Work with contracts declared with @service.')
@@ -223,20 +276,40 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _configured(args: argparse.Namespace) -> str | None:
+    """Read the configuration the options name. Returns an error string, or ``None``."""
+    if not (args.config or args.from_env or args.app):
+        return _setup_django(args.settings)
+    if args.settings:
+        return ('--settings reads a Django settings module; --config, --env and --app '
+                'build a configuration without Django. Give one or the other.')
+    return _configure_without_django(args.config, args.from_env, args.app)
+
+
+def _call_command(args: argparse.Namespace) -> int:
+    from .exceptions import ContractError
+
+    error = _configured(args)
+    if error:
+        print(error, file=sys.stderr)
+        return 2
+    try:
+        spec = _contract_from(args.target)
+        # The class when there is one: its lock is next to its module.
+        service = _import_target(args.target) if ':' in args.target else spec
+    except (LookupError, ContractError) as problem:
+        print(problem, file=sys.stderr)
+        return 2
+    from .call import run
+    return run(service, spec, args.words, url=args.url, user=args.user, tenant=args.tenant,
+               idempotency_key=args.idempotency_key)
+
+
 def _reconcile_command(args: argparse.Namespace) -> int:
     from . import saga
     from .handler import HandlerError
 
-    without_django = bool(args.config or args.from_env or args.app)
-    if without_django and args.settings:
-        print('--settings reads a Django settings module; --config, --env and --app '
-              'build a configuration without Django. Give one or the other.',
-              file=sys.stderr)
-        return 2
-    if without_django:
-        error = _configure_without_django(args.config, args.from_env, args.app)
-    else:
-        error = _setup_django(args.settings)
+    error = _configured(args)
     if error:
         print(error, file=sys.stderr)
         return 2

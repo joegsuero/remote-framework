@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="4c40e70338ad144f42b38929d0a5b2946511de6560248db291102055d39a1592">
+<meta name="docs-source-digest" content="21faee0dd639b56df455460932125d2835e861bbb9d08321a1492fdd3240af52">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2364,6 +2364,22 @@ one request per record, stopping at the first error. With
 <code>idempotency_key="import-42"</code> you can call it again with the same records, and
 only what was left is created. <code>in_bulk()</code> needs the key to be
 <code>filterable=["in"]</code> in the contract.</p>
+<h3 id="calling-from-a-terminal">From a terminal</h3>
+<p>A service that checks signatures answers 401 to <code>curl</code>. <code>remote call</code> makes one
+call through the same client, signed with the keys of the configuration you name:</p>
+<div class="hl"><pre><span></span><code>remote<span class="w"> </span>call<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>--config<span class="w"> </span>remote.toml<span class="w">                      </span><span class="c1"># is it up?</span>
+remote<span class="w"> </span>call<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>Product<span class="w"> </span>get<span class="w"> </span><span class="m">7</span><span class="w"> </span>--config<span class="w"> </span>remote.toml
+remote<span class="w"> </span>call<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>Product<span class="w"> </span>list<span class="w"> </span><span class="nv">price__lt</span><span class="o">=</span><span class="m">10</span><span class="w"> </span><span class="nv">ordering</span><span class="o">=</span>-price<span class="w"> </span><span class="nv">limit</span><span class="o">=</span><span class="m">5</span><span class="w"> </span>--env
+remote<span class="w"> </span>call<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>Product<span class="w"> </span>update<span class="w"> </span><span class="m">7</span><span class="w"> </span><span class="nv">price</span><span class="o">=</span><span class="m">9</span>.99<span class="w"> </span>brand:<span class="o">=</span>null<span class="w"> </span>--env
+remote<span class="w"> </span>call<span class="w"> </span>contracts.inventory:Inventory<span class="w"> </span>Stock<span class="w"> </span>reserve<span class="w"> </span>TRN-1<span class="w"> </span><span class="nv">quantity</span><span class="o">=</span><span class="m">2</span><span class="w"> </span>--settings<span class="w"> </span>shop.settings
+</code></pre></div>
+
+<p><code>NAME=VALUE</code> is read by the field&rsquo;s type, and <code>NAME:=JSON</code> is for a null, a
+message or a list of them. The answer is JSON on standard output, so it can be
+piped to <code>jq</code>; anything else goes to standard error. It exits 1 when the service
+refused or was not reached, and 2 when nothing was sent. A write is a real
+write, on the service the configuration points at. <code>--url</code> calls another address
+with the same keys.</p>
 <h3 id="calling-with-types-for-the-editor-and-mypy">With types, for the editor and mypy</h3>
 <p><code>client(Catalog)</code> answers any name, so a type checker cannot tell a
 mistyped one. Write the contract&rsquo;s typed client once, commit it, and pass it
@@ -4624,6 +4640,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Change a contract safely</td>
 <td style="text-align: left;"><code>remote contract diff old.json module:Class</code> in CI</td>
 <td style="text-align: left;"><a href="#evolving-contracts">Evolving contracts</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Look at a running service</td>
+<td style="text-align: left;"><code>remote call module:Service Resource get KEY --config remote.toml</code>; a write happens for real</td>
+<td style="text-align: left;"><a href="#calling-from-a-terminal">Calling</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Prepare a deploy</td>

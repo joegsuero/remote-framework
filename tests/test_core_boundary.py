@@ -48,6 +48,7 @@ CORE = {
     'remote_framework.backends.grpc_url',
     'remote_framework.client',
     'remote_framework.client_export',
+    'remote_framework.call',
     'remote_framework.binding',
     'remote_framework.binding.protobuf',
     'remote_framework.binding.rest',

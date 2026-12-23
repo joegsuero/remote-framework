@@ -61,6 +61,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Deferred work that outlives the request | `capture(deadline=False)` or `capture(deadline=seconds)` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
 | Change a contract safely | `remote contract diff old.json module:Class` in CI | [Evolving contracts](evolving-contracts.md) |
+| Look at a running service | `remote call module:Service Resource get KEY --config remote.toml`; a write happens for real | [Calling](calling.md#from-a-terminal) |
 | Prepare a deploy | the checklist, then `remote doctor --strict` | [Production](production.md) |
 
 ## When you see this error, do this

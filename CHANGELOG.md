@@ -48,6 +48,8 @@ and is the single source of everything below.
 - **Test fakes** generated from the contract (`testing.fake()`), and a public
   conformance suite (`remote_framework.conformance`) that any third-party
   server or store can pass.
+- **`remote call`**, one signed call to a service from a terminal:
+  `remote call contracts.catalog:Catalog Product get 7`.
 - **OpenAPI 3.1 and protobuf** exported from the contract, OpenAPI read back
   into it, and `remote contract diff`, which fails CI on a breaking change.
 - **Pydantic models** generated from a contract (`remote_framework.pydantic`).
