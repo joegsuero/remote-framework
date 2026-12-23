@@ -960,6 +960,14 @@ field to Python value.
 
 Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
 
+Every answer to `list` is a page: `count`, `next`, `next_cursor`, `previous`
+and `results`. `next_cursor` says after which record the next page starts, and
+goes back as `?cursor=`, with the same filters and ordering; that page's `count`
+is `null`. `?offset=` still jumps to any place, but counts records, so one
+deleted before that place moves the rest. A list ordered by a `float` has no
+cursor, because not every database finds the value equal to the one it
+answered, and is read by offset.
+
 A store of your own implements `list(query, limit, offset)` returning
 `(records, count)`, `get(pk)`, `create(values)`, `update(pk, values,
 expected=None)` and `delete(pk)`, and optionally `check(values, pk=None)` to
@@ -967,7 +975,11 @@ report uniqueness problems before a write. `update` with `expected` must write
 **only if the record still holds those values**, in one step, and raise
 `Conflict` otherwise: that is what keeps two concurrent actions from losing a
 write. Read `MemoryStore` and `SQLAlchemyStore` in `remote_framework/` before
-writing one, and run `tests/conformance/` against it.
+writing one, and run [the conformance suite](testing.md) against it.
+
+It is asked for its pages by offset until it says `pages_by_cursor = True`.
+Then, when `query.after` is not `None`, `list` answers the records past those
+values, one for each name in `query.ordering`, and `None` for the count.
 
 Lists and messages live in a JSON column (`sa.JSON`, `models.JSONField`).
 
@@ -1580,8 +1592,24 @@ catalog.Product.delete(created.id)
 catalog.ping()                                   # the service's health route, through the policy
 ```
 
-Iterating a query follows the server's pages until the answer is whole,
-asking for each page with its own parameters. A filter, an ordering or an
+Iterating a query follows the server's pages until the answer is whole, and
+keeps every record. For a list too long to hold, `iterator()` reads a page when
+you reach it and keeps none:
+
+```python
+for product in catalog.Product.objects.order_by("price").iterator(chunk_size=200):
+    ...
+```
+
+It is `aiterator()` over an asynchronous client. Each page after the first
+starts after the last record of the one before (the server's `next_cursor`), so
+a record that others delete or create meanwhile makes you skip or repeat no
+other. A record whose own ordering field changes while you read may still move
+past you: order by a field that does not change, such as the key, when every
+record counts. The first page carries the total and the rest do not, so a long
+list is counted once.
+
+A filter, an ordering or an
 operation the contract does not declare raises `InvalidFilter` before any
 request; a value it rules out raises `RemoteValidationError` with
 `status_code=None`.
@@ -2075,6 +2103,10 @@ class TestMongoStore(StoreConformance):
     def make_store(self, resource, rows):
         return MongoStore(resource, collection=fresh_collection(), seed=rows)
 ```
+
+For a store that leaves `pages_by_cursor` unset, set `pages_by_cursor = False`
+in the test class too: it cannot pass the test that deletes a record between
+two pages.
 
 An adapter builds its app around the exam's service, stores and actions, and
 says how it is called:

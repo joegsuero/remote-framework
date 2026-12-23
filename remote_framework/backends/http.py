@@ -15,7 +15,7 @@ import builtins
 import logging
 import threading
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
@@ -116,6 +116,31 @@ def _errors_of(model: type[Any], operation: str | ActionSpec) -> tuple[ErrorSpec
 def _acting(model: type[Any], remote_id: Any, action: ActionSpec) -> str:
     """How an action is named in the message of an error."""
     return f'{model.__name__}.{action.name}' + ('' if action.on_collection else f' {remote_id}')
+
+
+class AsyncPages:
+    """``alist`` and ``apages`` over a backend's own ``_aeach_page``."""
+
+    def _aeach_page(self, model: type[Any], paging: rest.Paging,
+                    filters: Mapping[str, Any] | None,
+                    ordering: Sequence[str] | None) -> AsyncIterator[Sequence[Any]]:
+        raise NotImplementedError  # pragma: no cover - each backend's
+
+    async def alist(self, model: type[Any], filters: Mapping[str, Any] | None = None,
+                    limit: int | None = None, offset: int | None = None,
+                    ordering: Sequence[str] | None = None) -> dict[str, Any]:
+        """:meth:`HttpBackend.list`, following pages the same way."""
+        paging = rest.Paging(limit, offset)
+        items = [item async for page in self._aeach_page(model, paging, filters, ordering)
+                 for item in page]
+        return {'results': items, 'count': paging.total}
+
+    def apages(self, model: type[Any], filters: Mapping[str, Any] | None = None,
+               limit: int | None = None, offset: int | None = None,
+               ordering: Sequence[str] | None = None,
+               size: int | None = None) -> AsyncIterator[Sequence[Any]]:
+        """:meth:`HttpBackend.pages`, awaited."""
+        return self._aeach_page(model, rest.Paging(limit, offset, size), filters, ordering)
 
 
 class HttpBackend(RequestPolicy, BaseBackend):
@@ -355,60 +380,62 @@ class HttpBackend(RequestPolicy, BaseBackend):
         or ``count`` rows have been seen.
 
         ``next`` is read as a signal, never followed as a URL: the next page is
-        asked for with this request's own parameters and a larger offset. A
+        asked for with this request's own parameters and the ``next_cursor`` of
+        the last, or a larger offset if it had none. A
         URL the server chose could point anywhere -- at an internal host the
         validator would only see after the fact -- and following it would
         hand a compromised service a way to make this one fetch for it.
         """
-        # A model generated from a contract talks to a server that reads a
-        # repeated `in`; a hand-written one may not.
-        repeat = getattr(model, 'resource', None) is not None
-        try:
-            self._build_query_params(filters, limit, offset, ordering, repeat)
-        except MatchesNothing:
-            return {'results': [], 'count': 0}
+        paging = rest.Paging(limit, offset)
+        items = [item for page in self._each_page(model, paging, filters, ordering)
+                 for item in page]
+        return {'results': items, 'count': paging.total}
 
+    def pages(self, model: type[Any], filters: Mapping[str, Any] | None = None,
+              limit: int | None = None, offset: int | None = None,
+              ordering: Sequence[str] | None = None,
+              size: int | None = None) -> Iterator[Sequence[Any]]:
+        """The rows of :meth:`list`, a page at a time as each is asked for."""
+        return self._each_page(model, rest.Paging(limit, offset, size), filters, ordering)
+
+    def _each_page(self, model: type[Any], paging: rest.Paging,
+                   filters: Mapping[str, Any] | None,
+                   ordering: Sequence[str] | None) -> Iterator[Sequence[Any]]:
         try:
+            query = self._list_query(model, filters, ordering)
+            if query is None:
+                paging.total = 0
+                return
             url = self._build_url(model)
-            items: list[Any] = []
-            total: int | None = None
-            position = offset
-            while True:
-                wanted = None if limit is None else limit - len(items)
-                params = self._build_query_params(filters, wanted, position,
-                                                  ordering, repeat)
-                response = self._request_with_retry('GET', url, params=params)
-                data = self._handle_response(response, f"LIST {model.__name__}")
-                page, total = self._extract_list_data(data)
-                items += page
-                if not self._more_after(data, page, limit, items,
-                                        (position or 0) + len(page), total):
-                    break
-                position = (position or 0) + len(page)
-            if limit is not None and limit > 0:
-                items = items[:limit]
-            return {'results': items, 'count': total}
+            while not paging.done:
+                response = self._request_with_retry(
+                    'GET', url, params=rest.list_params(**paging.ask(), **query))
+                page = self._read_page(paging, self._handle_response(
+                    response, f"LIST {model.__name__}"))
+                yield page
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
             raise RemoteConnectionError(
                 f"Unexpected error during list operation: {e}")
 
-    @staticmethod
-    def _more_after(data: Any, page: Sequence[Any], limit: int | None, items: Sequence[Any],
-                    seen: int, total: int | None) -> bool:
-        """Whether another page is worth asking for."""
-        if limit == 0:
-            return False          # the count alone was asked for
-        if not (isinstance(data, dict) and data.get('next')):
-            return False
-        if not page:
-            return False          # a server that says "more" and sends none
-        if limit is not None and len(items) >= limit:
-            return False
-        # A server that ignored the offset would answer the same page forever
-        # with a next link; the count is what ends that.
-        return total is None or seen < total
+    def _list_query(self, model: type[Any], filters: Mapping[str, Any] | None,
+                    ordering: Sequence[str] | None) -> dict[str, Any] | None:
+        """What every page of a list is asked for with; ``None`` if nothing can match."""
+        # A model generated from a contract talks to a server that reads a
+        # repeated `in`; a hand-written one may not.
+        repeat = getattr(model, 'resource', None) is not None
+        try:
+            rest.list_params(filters, repeat=repeat)
+        except MatchesNothing:
+            return None
+        return {'filters': filters, 'ordering': ordering, 'repeat': repeat}
+
+    def _read_page(self, paging: rest.Paging, data: Any) -> Sequence[Any]:
+        items, total = self._extract_list_data(data)
+        envelope = data if isinstance(data, dict) else {}
+        return paging.take(items, total, bool(envelope.get('next')),
+                           envelope.get('next_cursor'))
 
     def request(self, method: str, url: str, **kwargs: Any) -> Any:
         """Execute a raw request to a specific URL."""
@@ -550,13 +577,6 @@ class HttpBackend(RequestPolicy, BaseBackend):
     def _extract_list_data(self, data: Any) -> tuple[builtins.list[Any], int | None]:
         """``(items, total)`` from a list response. See :func:`rest.page`."""
         return rest.page(data)
-
-    def _build_query_params(self, filters: Mapping[str, Any] | None = None,
-                            limit: int | None = None, offset: int | None = None,
-                            ordering: Sequence[str] | None = None,
-                            repeat: bool = False) -> dict[str, Any]:
-        """The query string of a list. See :func:`rest.list_params`."""
-        return rest.list_params(filters, limit, offset, ordering, repeat=repeat)
 
     def _validate_model_config(self, model: type[Any]) -> None:
         """Ensure the model has a remote endpoint configured."""

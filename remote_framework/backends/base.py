@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import builtins
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from remote_framework.backends.exceptions import ConfigurationError
@@ -60,6 +60,15 @@ class BaseBackend(ABC):
              ordering: Sequence[str] | None = None) -> dict[str, Any]:
         """Retrieve a list of remote objects."""
         pass
+
+    def pages(self, model: type[Any], filters: Mapping[str, Any] | None = None,
+              limit: int | None = None, offset: int | None = None,
+              ordering: Sequence[str] | None = None,
+              size: int | None = None) -> Iterator[Sequence[Any]]:
+        """The rows of :meth:`list` in pages of at most ``size``, each asked for
+        when it is reached (default: one page, with all of them)."""
+        yield self.list(model, filters=filters, limit=limit, offset=offset,
+                        ordering=ordering)['results']
 
     @abstractmethod
     def get(self, model: type[Any], remote_id: Any) -> Any:

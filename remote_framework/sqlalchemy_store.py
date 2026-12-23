@@ -85,6 +85,10 @@ _COLUMN_TYPES: dict[type, tuple[type, ...]] = {
 
 _UTC = datetime.timezone.utc
 
+#: Where each database puts a null, ascending. Another one is told where.
+_NULLS_LAST = frozenset({'postgresql', 'oracle'})
+_NULLS_FIRST = frozenset({'sqlite', 'mysql', 'mariadb', 'mssql'})
+
 
 class _OnATable:
     """What both stores are: the table's checks, the conversions and every statement.
@@ -97,6 +101,7 @@ class _OnATable:
     resource: ResourceSpec
     table: sa.Table
     _pk: sa.Column[Any]
+    _dialect: str
 
     def _on(self, resource: Any, table: sa.Table) -> None:
         if not isinstance(resource, ResourceSpec):
@@ -182,13 +187,47 @@ class _OnATable:
 
     # --- the statements ---------------------------------------------------------
 
-    def _counted(self, query: Query) -> tuple[sa.Select[Any], sa.Select[Any]]:
-        """The count of ``query``, and its rows, unpaged."""
+    pages_by_cursor = True
+
+    def _counted(self, query: Query) -> tuple[sa.Select[Any] | None, sa.Select[Any]]:
+        """The count of ``query``, and its rows, unpaged; no count past a cursor."""
         where = self._where(query)
-        order = [self.table.c[name.lstrip('-')].desc() if name.startswith('-')
-                 else self.table.c[name].asc() for name in query.ordering]
-        return (sa.select(sa.func.count()).select_from(self.table).where(*where),
-                sa.select(self.table).where(*where).order_by(*order))
+        order: list[sa.ColumnElement[Any]] = []
+        for name in query.ordering:
+            column = self.table.c[name.lstrip('-')]
+            keys: list[sa.ColumnElement[Any]] = [column]
+            if column.nullable and self._dialect not in _NULLS_LAST | _NULLS_FIRST:
+                # Said rather than assumed: a page past a cursor has to know.
+                keys.insert(0, sa.case((column.is_(None), 0), else_=1))
+            order += [key.desc() if name.startswith('-') else key.asc() for key in keys]
+        rows = sa.select(self.table).where(*where).order_by(*order)
+        if query.after is not None:
+            return None, rows.where(self._past(query))
+        return sa.select(sa.func.count()).select_from(self.table).where(*where), rows
+
+    def _past(self, query: Query) -> sa.ColumnElement[bool]:
+        """The rows past ``query.after``: after it in the first column of the
+        ordering, or level there and after it in the next, and so on."""
+        past: sa.ColumnElement[bool] = sa.false()
+        for name, value in reversed(list(zip(query.ordering, query.after or (), strict=True))):
+            field, backwards = name.lstrip('-'), name.startswith('-')
+            column = self.table.c[field]
+            nulls_ahead = (self._dialect in _NULLS_LAST) is not backwards
+            if value is None:
+                past = sa.and_(column.is_(None), past)
+                if not nulls_ahead:
+                    past = sa.or_(column.is_not(None), past)
+                continue
+            # A parameter even for a boolean, which SQLAlchemy would write into
+            # the SQL and refuse to compare with > there.
+            value = sa.literal(self._in({field: value})[field], column.type)
+            # Not `beyond or (level and past)`, which is the same rows: a range
+            # on the first column is what lets an index start at the place.
+            past = (sa.and_(column <= value, sa.or_(column < value, past)) if backwards
+                    else sa.and_(column >= value, sa.or_(column > value, past)))
+            if nulls_ahead and column.nullable:
+                past = sa.or_(column.is_(None), past)
+        return past
 
     def _one(self, pk: Any) -> sa.Select[Any]:
         return sa.select(self.table).where(self._pk == pk)
@@ -272,6 +311,7 @@ class SQLAlchemyStore(_OnATable, Store):
                 f'{type(engine).__name__}.{hint}')
         self._on(resource, table)
         self.engine = engine
+        self._dialect = engine.dialect.name
 
     def ready(self) -> bool:
         """Whether the database answers, and has the table: ``GET /_ready``."""
@@ -280,10 +320,11 @@ class SQLAlchemyStore(_OnATable, Store):
         return True
 
     def list(self, query: Query, limit: int,
-             offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
+             offset: int) -> tuple[builtins.list[dict[str, Any]], int | None]:
         count_of, rows_of = self._counted(query)
         with self.engine.connect() as connection:
-            count = connection.execute(count_of).scalar_one()
+            count = (None if count_of is None
+                     else connection.execute(count_of).scalar_one())
             if limit == 0:
                 return [], count
             rows = connection.execute(rows_of.limit(limit).offset(offset)).all()
@@ -397,6 +438,7 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
                 f'{type(engine).__name__}.{hint}')
         self._on(resource, table)
         self.engine = engine
+        self._dialect = engine.dialect.name
 
     async def ready(self) -> bool:
         """As :meth:`SQLAlchemyStore.ready`, awaited."""
@@ -406,10 +448,11 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
         return True
 
     async def list(self, query: Query, limit: int,  # type: ignore[override]  # the async form
-                   offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
+                   offset: int) -> tuple[builtins.list[dict[str, Any]], int | None]:
         count_of, rows_of = self._counted(query)
         async with self.engine.connect() as connection:
-            count = (await connection.execute(count_of)).scalar_one()
+            count = (None if count_of is None
+                     else (await connection.execute(count_of)).scalar_one())
             if limit == 0:
                 return [], count
             rows = (await connection.execute(rows_of.limit(limit).offset(offset))).all()

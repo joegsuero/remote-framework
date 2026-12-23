@@ -31,6 +31,11 @@ and is the single source of everything below.
   (`grpc_server`, no `protoc` needed). Stores for Django models, SQLAlchemy
   tables (sync and async) and memory; write hooks, an outbox and compensation
   steps for multi-service writes.
+- **Pages by cursor.** Each page of a `list` says after which record the next
+  starts, so a record deleted or created while a client reads makes it skip or
+  repeat no other, and the database finds a page deep in a table by its index
+  instead of counting up to it. The total comes with the first page alone.
+  `iterator()` and `aiterator()` read a page at a time without keeping the rest.
 - **A generated client** (`remote_framework.client`), synchronous and
   asynchronous, over HTTP or gRPC. `remote export --client` writes its types
   from the contract, so mypy, pyright and an editor know every field, action,
@@ -55,6 +60,9 @@ and is the single source of everything below.
 - An action or a hook that raises `Conflict` answers it, once and in its own
   words. It was run again up to twenty times, as if it had lost a race for the
   record, and its reason was replaced.
+- `iterator()` read the whole list into memory before its first record.
+- A slice of a slice (`queryset[10:20][0:5]`) asked for a negative number of
+  records, or for some past the end of the first.
 
 ### Security
 

@@ -58,6 +58,7 @@ try:
     from django.conf import settings
     from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
     from django.core.exceptions import ValidationError as DjangoValidationError
+    from django.db import connections
     from django.db.models import Q
     from django.urls import path
     from django.utils.timezone import now as django_now
@@ -469,7 +470,34 @@ class DjangoStore(Store):
     def _one(self, pk: Any) -> Any:
         return self.queryset.all().filter(**{self.resource.pk.name: pk}).first()
 
-    def list(self, query: Query, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+    pages_by_cursor = True
+
+    def _past(self, query: Query) -> Q:
+        """The rows past ``query.after``: after it in the first column of the
+        ordering, or level there and after it in the next, and so on."""
+        # Where the database puts a null, which is where ORDER BY did.
+        nulls_last = connections[self.queryset.db].features.nulls_order_largest
+        past = Q(pk__in=[])
+        for name, value in reversed(builtins.list(zip(query.ordering, query.after or (), strict=True))):
+            field = name.lstrip('-')
+            column = self._attnames.get(field, field)
+            nulls_ahead = nulls_last if not name.startswith('-') else not nulls_last
+            if value is None:
+                past &= Q(**{f'{column}__isnull': True})
+                if not nulls_ahead:
+                    past |= Q(**{f'{column}__isnull': False})
+                continue
+            beyond = 'lt' if name.startswith('-') else 'gt'
+            # Not `beyond or (level and past)`, which is the same rows: a range
+            # on the first column is what lets an index start at the place.
+            past = Q(**{f'{column}__{beyond}e': value}) & (
+                Q(**{f'{column}__{beyond}': value}) | past)
+            if nulls_ahead and self.model._meta.get_field(field).null:
+                past |= Q(**{f'{column}__isnull': True})
+        return past
+
+    def list(self, query: Query, limit: int,
+             offset: int) -> tuple[list[dict[str, Any]], int | None]:
         rows = self.queryset.all()
         for condition in query.conditions:
             value = (list(condition.value) if condition.lookup == 'in'
@@ -487,7 +515,11 @@ class DjangoStore(Store):
         rows = rows.order_by(*[('-' if name.startswith('-') else '')
                                + self._attnames.get(name.lstrip('-'), name.lstrip('-'))
                                for name in query.ordering])
-        count = rows.count()
+        count = None
+        if query.after is None:
+            count = rows.count()
+        else:
+            rows = rows.filter(self._past(query))
         page = [] if limit == 0 else rows[offset:offset + limit]
         return [self._record(instance) for instance in page], count
 
@@ -659,12 +691,15 @@ class _ContractViewSet(viewsets.ViewSet):
                            request.query_params.lists())
         page = self.contract_handler.list(query)
         url = request.build_absolute_uri()
-        return Response({'count': page.count,
-                         'next': _link(url, page.limit, page.offset + page.limit)
-                         if page.has_next else None,
-                         'previous': _link(url, page.limit, page.offset - page.limit)
-                         if page.has_previous else None,
-                         'results': page.records})
+        for name in ('limit', 'offset', 'cursor'):
+            url = remove_query_param(url, name)
+
+        def link(place: dict[str, Any]) -> str:
+            at = url
+            for name, value in place.items():
+                at = replace_query_param(at, name, value)
+            return at
+        return Response(page.body(link))
 
     def retrieve(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.get(self._key(kwargs)))
@@ -705,13 +740,6 @@ class _ContractViewSet(viewsets.ViewSet):
             return Response(exc.body(), status=exc.status,
                             headers=dict(refusal_headers(exc)))
         return super().handle_exception(exc)
-
-
-def _link(url: str, limit: int, offset: int) -> str:
-    url = replace_query_param(url, 'limit', limit)
-    if offset <= 0:
-        return remove_query_param(url, 'offset')
-    return replace_query_param(url, 'offset', offset)
 
 
 def _caller(request: Any) -> str | None:

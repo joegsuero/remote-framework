@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="efd5d3181d091fb375de01009fc494b35a6ca7aa4e7c8545c79257eaea221244">
+<meta name="docs-source-digest" content="62f8160e97c1b8a4c00078962ed490073e59f674242b757148dd002c2db3a3cd">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1663,6 +1663,13 @@ field to Python value.</p>
 </tbody>
 </table></div>
 <p>Each takes the <code>Resource</code> class or its spec (<code>contract_of(Catalog).resource("Product")</code>).</p>
+<p>Every answer to <code>list</code> is a page: <code>count</code>, <code>next</code>, <code>next_cursor</code>, <code>previous</code>
+and <code>results</code>. <code>next_cursor</code> says after which record the next page starts, and
+goes back as <code>?cursor=</code>, with the same filters and ordering; that page&rsquo;s <code>count</code>
+is <code>null</code>. <code>?offset=</code> still jumps to any place, but counts records, so one
+deleted before that place moves the rest. A list ordered by a <code>float</code> has no
+cursor, because not every database finds the value equal to the one it
+answered, and is read by offset.</p>
 <p>A store of your own implements <code>list(query, limit, offset)</code> returning
 <code>(records, count)</code>, <code>get(pk)</code>, <code>create(values)</code>, <code>update(pk, values,
 expected=None)</code> and <code>delete(pk)</code>, and optionally <code>check(values, pk=None)</code> to
@@ -1670,7 +1677,10 @@ report uniqueness problems before a write. <code>update</code> with <code>expect
 <strong>only if the record still holds those values</strong>, in one step, and raise
 <code>Conflict</code> otherwise: that is what keeps two concurrent actions from losing a
 write. Read <code>MemoryStore</code> and <code>SQLAlchemyStore</code> in <code>remote_framework/</code> before
-writing one, and run <code>tests/conformance/</code> against it.</p>
+writing one, and run <a href="#testing">the conformance suite</a> against it.</p>
+<p>It is asked for its pages by offset until it says <code>pages_by_cursor = True</code>.
+Then, when <code>query.after</code> is not <code>None</code>, <code>list</code> answers the records past those
+values, one for each name in <code>query.ordering</code>, and <code>None</code> for the count.</p>
 <p>Lists and messages live in a JSON column (<code>sa.JSON</code>, <code>models.JSONField</code>).</p>
 <h3 id="serving-the-table-from-the-contract">The table, from the contract</h3>
 <p><code>table_for</code> declares the SQLAlchemy table a store checks for, so the contract
@@ -2317,8 +2327,21 @@ or <code>grpcs://</code> is gRPC. Nothing else in your code changes; gRPC needs 
 <span class="n">catalog</span><span class="o">.</span><span class="n">ping</span><span class="p">()</span>                                   <span class="c1"># the service's health route, through the policy</span>
 </code></pre></div>
 
-<p>Iterating a query follows the server&rsquo;s pages until the answer is whole,
-asking for each page with its own parameters. A filter, an ordering or an
+<p>Iterating a query follows the server&rsquo;s pages until the answer is whole, and
+keeps every record. For a list too long to hold, <code>iterator()</code> reads a page when
+you reach it and keeps none:</p>
+<div class="hl"><pre><span></span><code><span class="k">for</span> <span class="n">product</span> <span class="ow">in</span> <span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">order_by</span><span class="p">(</span><span class="s2">"price"</span><span class="p">)</span><span class="o">.</span><span class="n">iterator</span><span class="p">(</span><span class="n">chunk_size</span><span class="o">=</span><span class="mi">200</span><span class="p">):</span>
+    <span class="o">...</span>
+</code></pre></div>
+
+<p>It is <code>aiterator()</code> over an asynchronous client. Each page after the first
+starts after the last record of the one before (the server&rsquo;s <code>next_cursor</code>), so
+a record that others delete or create meanwhile makes you skip or repeat no
+other. A record whose own ordering field changes while you read may still move
+past you: order by a field that does not change, such as the key, when every
+record counts. The first page carries the total and the rest do not, so a long
+list is counted once.</p>
+<p>A filter, an ordering or an
 operation the contract does not declare raises <code>InvalidFilter</code> before any
 request; a value it rules out raises <code>RemoteValidationError</code> with
 <code>status_code=None</code>.</p>
@@ -2814,6 +2837,9 @@ missing.</p>
         <span class="k">return</span> <span class="n">MongoStore</span><span class="p">(</span><span class="n">resource</span><span class="p">,</span> <span class="n">collection</span><span class="o">=</span><span class="n">fresh_collection</span><span class="p">(),</span> <span class="n">seed</span><span class="o">=</span><span class="n">rows</span><span class="p">)</span>
 </code></pre></div>
 
+<p>For a store that leaves <code>pages_by_cursor</code> unset, set <code>pages_by_cursor = False</code>
+in the test class too: it cannot pass the test that deletes a record between
+two pages.</p>
 <p>An adapter builds its app around the exam&rsquo;s service, stores and actions, and
 says how it is called:</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">starlette.applications</span><span class="w"> </span><span class="kn">import</span> <span class="n">Starlette</span>

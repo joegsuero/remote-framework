@@ -98,7 +98,14 @@ class TestRouting:
         _, body, _ = call(application, 'GET', '/v1/piezas/', query='nombre=x&limit=2',
                           root='/api')
 
-        assert body['next'] == 'http://testserver/api/v1/piezas/?nombre=x&limit=2&offset=2'
+        assert body['next'] == ('http://testserver/api/v1/piezas/?nombre=x&limit=2&cursor='
+                                + body['next_cursor'])
+
+        _, second, _ = call(application, 'GET', '/v1/piezas/', root='/api',
+                            query=body['next'].split('?')[1])
+        assert [r['id'] for r in second['results']] == [3]
+        assert second['next'] is None
+        assert second['previous'] == 'http://testserver/api/v1/piezas/?nombre=x&limit=2'
 
     def test_an_error_inside_never_reaches_the_caller(self, caplog):
         class Broken(MemoryStore):

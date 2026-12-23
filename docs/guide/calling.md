@@ -122,8 +122,24 @@ catalog.Product.delete(created.id)
 catalog.ping()                                   # the service's health route, through the policy
 ```
 
-Iterating a query follows the server's pages until the answer is whole,
-asking for each page with its own parameters. A filter, an ordering or an
+Iterating a query follows the server's pages until the answer is whole, and
+keeps every record. For a list too long to hold, `iterator()` reads a page when
+you reach it and keeps none:
+
+```python
+for product in catalog.Product.objects.order_by("price").iterator(chunk_size=200):
+    ...
+```
+
+It is `aiterator()` over an asynchronous client. Each page after the first
+starts after the last record of the one before (the server's `next_cursor`), so
+a record that others delete or create meanwhile makes you skip or repeat no
+other. A record whose own ordering field changes while you read may still move
+past you: order by a field that does not change, such as the key, when every
+record counts. The first page carries the total and the rest do not, so a long
+list is counted once.
+
+A filter, an ordering or an
 operation the contract does not declare raises `InvalidFilter` before any
 request; a value it rules out raises `RemoteValidationError` with
 `status_code=None`.

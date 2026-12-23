@@ -42,6 +42,11 @@ def _add_conditions(conditions: dict[str, Any], new: dict[str, Any], method: str
         conditions[key] = value
 
 
+def _check_chunk(chunk_size: int | None) -> None:
+    if chunk_size is not None and chunk_size < 1:
+        raise ValueError(f'chunk_size={chunk_size}: at least one record at a time')
+
+
 class RemoteQuerySet:
     """QuerySet for remote models mimicking Django ORM over HTTP APIs."""
 
@@ -352,8 +357,30 @@ class RemoteQuerySet:
         return clone
 
     def iterator(self, chunk_size: int | None = None) -> Iterator[Any]:
-        """Return iterator over results."""
-        return iter(self)
+        """The results, read a page at a time as they are reached.
+
+        For a list too long to hold: iterating the queryset itself fetches and
+        keeps every record first. Nothing is cached here, so a second call asks
+        again. ``chunk_size`` is how many records to ask for at a time, up to
+        the most the service answers; its own page size if not given.
+        """
+        _check_chunk(chunk_size)
+        if self._cached_raw is not None or not hasattr(self._backend, 'pages'):
+            return iter(self)
+        self._refuse_async_only()
+        return self._stream(chunk_size)
+
+    def _stream(self, chunk_size: int | None) -> Iterator[Any]:
+        try:
+            for page in self._backend.pages(
+                    self.model, filters=self._conditions(), limit=self._limit,
+                    offset=self._offset, ordering=self._ordering, size=chunk_size):
+                for item in page:
+                    yield self._materialise(item)
+        except REMOTE_EXCEPTIONS:
+            raise
+        except Exception as e:
+            raise RemoteConnectionError(f"Failed to iterate over queryset: {e}")
 
     # === INTERNAL METHODS ===
 
@@ -373,27 +400,30 @@ class RemoteQuerySet:
         clone._raw_mode = self._raw_mode
         return clone
 
-    def _fetch_raw(self) -> list[dict[str, Any]]:
-        """Fetch and cache raw results from backend."""
-        if self._cached_raw is not None:
-            return self._cached_raw
+    def _conditions(self) -> dict[str, Any]:
+        """The filters and the exclusions, as a backend takes them."""
+        return {**self._filters,
+                **{f'exclude__{key}': value for key, value in self._excludes.items()}}
+
+    def _refuse_async_only(self) -> None:
         if getattr(self._backend, 'async_only', False):
-            # Said here, before the catch-all below would report a programming
-            # error as a connection failure.
+            # Said here, before a catch-all would report a programming error
+            # as a connection failure.
             raise AsyncOnly(
                 f'{type(self._backend).__name__} is asynchronous: iterate this '
                 f'queryset with `async for`, or await acount()/aget()/aexists(); '
                 f'or use an HttpBackend')
 
-        try:
-            # Merge filters and exclusion filters
-            merged_filters = self._filters.copy()
-            for key, value in self._excludes.items():
-                merged_filters[f'exclude__{key}'] = value
+    def _fetch_raw(self) -> list[dict[str, Any]]:
+        """Fetch and cache raw results from backend."""
+        if self._cached_raw is not None:
+            return self._cached_raw
+        self._refuse_async_only()
 
+        try:
             data = self._backend.list(
                 self.model,
-                filters=merged_filters,
+                filters=self._conditions(),
                 limit=self._limit,
                 offset=self._offset,
                 ordering=self._ordering
@@ -413,16 +443,12 @@ class RemoteQuerySet:
         """Handles queryset slicing (e.g., qs[1:5])."""
         clone = self._clone()
         start = key.start or 0
+        clone._offset = start + (self._offset or 0)
 
-        # Adjust start for existing offset
-        if self._offset:
-            start += self._offset
-        clone._offset = start
-
-        # Calculate new limit
-        if key.stop is not None:
-            clone._limit = key.stop - start
-
+        # Counted from this queryset's own start, and never past its end.
+        ends = [end for end in (key.stop, self._limit) if end is not None]
+        if ends:
+            clone._limit = max(min(ends) - start, 0)
         if key.step is not None:
             raise NotImplementedError("Slicing step not supported")
         return clone
@@ -486,10 +512,7 @@ class RemoteQuerySet:
             raise TypeError(
                 f'{type(self._backend).__name__} is synchronous: iterate this '
                 f'queryset without async, or use AsyncHttpBackend')
-        merged = self._filters.copy()
-        for key, value in self._excludes.items():
-            merged[f'exclude__{key}'] = value
-        data = await alist(self.model, filters=merged, limit=self._limit,
+        data = await alist(self.model, filters=self._conditions(), limit=self._limit,
                            offset=self._offset, ordering=self._ordering)
         self._cached_raw = data.get('results', [])
         self._cached_count = data.get('count', len(self._cached_raw))
@@ -498,6 +521,20 @@ class RemoteQuerySet:
     async def __aiter__(self) -> AsyncIterator[Any]:
         for item in await self._afetch_raw():
             yield self._materialise(item)
+
+    async def aiterator(self, chunk_size: int | None = None) -> AsyncIterator[Any]:
+        """:meth:`iterator`, awaited: ``async for x in qs.aiterator()``."""
+        _check_chunk(chunk_size)
+        apages = getattr(self._backend, 'apages', None)
+        if self._cached_raw is not None or apages is None:
+            async for item in self:
+                yield item
+            return
+        async for page in apages(self.model, filters=self._conditions(), limit=self._limit,
+                                 offset=self._offset, ordering=self._ordering,
+                                 size=chunk_size):
+            for item in page:
+                yield self._materialise(item)
 
     async def acount(self) -> int:
         if self._cached_count is not None:

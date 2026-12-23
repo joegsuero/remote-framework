@@ -121,6 +121,11 @@ class Conformance:
         the asynchronous test."""
         return None
 
+    #: Whether what is under test pages by cursor. ``False`` for a store that
+    #: leaves ``Store.pages_by_cursor`` unset: it is asked for its pages by
+    #: offset, and a record deleted meanwhile does make another be skipped.
+    pages_by_cursor: ClassVar[bool] = True
+
     def disconnect(self, client: Any) -> None:
         """Releases what :meth:`connect` opened. Nothing, by default."""
 
@@ -147,6 +152,26 @@ class Conformance:
 
     def test_it_searches(self, remote: Any) -> None:
         assert skus(remote.Product.objects.search('nut').order_by('id')) == ['A-2', 'B-2']
+
+    def test_a_record_deleted_between_two_pages_makes_no_other_be_skipped(
+            self, remote: Any) -> None:
+        if not self.pages_by_cursor:
+            pytest.skip(f'{type(self).__name__} pages by offset')
+        reading = remote.Product.objects.order_by('-price').iterator()
+        first = [next(reading).sku, next(reading).sku]      # one page, whole
+        remote.Product.delete(1)
+
+        assert first + skus(reading) == ['A-1', 'B-2', 'A-2', 'B-1', 'C-1']
+
+    @pytest.mark.parametrize('ordering', ['stock', '-stock'])
+    def test_pages_ordered_by_a_field_with_nulls_hold_every_record_once(
+            self, remote: Any, ordering: str) -> None:
+        found = [(p.stock, p.sku) for p in remote.Product.objects.order_by(ordering)]
+        stocks = [stock for stock, _ in found if stock is not None]
+
+        # Where the null goes is each database's; that it is read once is not.
+        assert sorted(sku for _, sku in found) == ['A-1', 'A-2', 'B-1', 'B-2', 'C-1']
+        assert stocks == sorted(stocks, reverse=ordering.startswith('-'))
 
     def test_an_empty_in_matches_nothing(self, remote: Any) -> None:
         assert skus(remote.Product.objects.filter(id__in=[])) == []

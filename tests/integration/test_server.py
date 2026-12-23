@@ -105,9 +105,14 @@ class TestItServesTheContract:
         count = client.get(COLLECTION, {'limit': 0}).json()
 
         assert [r['sku'] for r in page['results']] == ['A-1', 'A-2']
-        assert 'offset=2' in page['next']
-        assert count == {'count': 3, 'next': None, 'previous': None,
+        assert count == {'count': 3, 'next': None, 'next_cursor': None, 'previous': None,
                          'results': []}
+        assert page['next'] == (f'http://testserver{COLLECTION}?cursor={page["next_cursor"]}'
+                                '&limit=2')
+        second = client.get(page['next']).json()
+        assert [r['sku'] for r in second['results']] == ['B-1']
+        assert (second['count'], second['next']) == (None, None)
+        assert second['previous'] == f'http://testserver{COLLECTION}?limit=2'
 
     def test_an_offset_without_a_limit_skips_and_still_counts_all(self, mount,
                                                                    rows):

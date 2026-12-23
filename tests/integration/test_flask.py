@@ -123,7 +123,9 @@ class TestTheBlueprint:
         client = outer.test_client()
 
         page = client.get(f'/edge{prefix}/v1/piezas/?limit=1').get_json()
-        assert page['next'] == f'http://localhost/edge{prefix}/v1/piezas/?limit=1&offset=1'
+        assert page['next'] == (f'http://localhost/edge{prefix}/v1/piezas/?limit=1&cursor='
+                                + page['next_cursor'])
+        assert client.get(page['next']).get_json()['results'][0]['nombre'] == 'tuerca'
         assert client.get(f'/edge{prefix}/v1/piezas/2/').get_json()['nombre'] == 'tuerca'
 
     def test_it_answers_as_every_other_server(self):

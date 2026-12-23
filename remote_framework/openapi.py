@@ -310,8 +310,10 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
         f'{resource.name}.Page': {
             'type': 'object',
             'properties': {
-                'count': {'type': 'integer', 'minimum': 0},
+                # Null in a page asked for by its cursor: counted once, not per page.
+                'count': {'type': ['integer', 'null'], 'minimum': 0},
                 'next': {'type': ['string', 'null'], 'format': 'uri'},
+                'next_cursor': {'type': ['string', 'null']},
                 'previous': {'type': ['string', 'null'], 'format': 'uri'},
                 'results': {'type': 'array', 'items': _ref(resource.name)},
             },
@@ -629,6 +631,10 @@ def _list_parameters(resource: ResourceSpec) -> list[dict[str, Any]]:
                f'next says where the rest is. 0 returns the count alone.'),
         _query('offset', {'type': 'integer', 'minimum': 0},
                'How many records to skip.'),
+        _query('cursor', {'type': 'string'},
+               'The next_cursor of the page before, to start after its last record: '
+               'a record deleted or created meanwhile skips or repeats no other. '
+               'Send the same filters and ordering with it, and no offset.'),
     ]
 
     orderable = [field.name for field in resource.fields if field.orderable]
@@ -1332,7 +1338,7 @@ class _Reader:
                         f"GET {path}: a query parameter has no name, and OpenAPI "
                         f"requires one; nothing can be filtered by it")
                     continue
-                if name in ('limit', 'offset'):
+                if name in ('limit', 'offset', 'cursor'):
                     continue
                 if name == 'ordering':
                     orderable |= self._ordering(where, parameter, properties)

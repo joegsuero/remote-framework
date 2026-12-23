@@ -152,6 +152,10 @@ class TestMongoStore(StoreConformance):
         return MongoStore(resource, collection=fresh_collection(), seed=rows)
 ```
 
+For a store that leaves `pages_by_cursor` unset, set `pages_by_cursor = False`
+in the test class too: it cannot pass the test that deletes a record between
+two pages.
+
 An adapter builds its app around the exam's service, stores and actions, and
 says how it is called:
 

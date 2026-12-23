@@ -37,7 +37,7 @@ import uuid
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from .binding.rest import Query, parse_value
+from .binding.rest import Query, cursor_after, parse_value
 from .context import current_caller
 from .contract import (
     DomainError,
@@ -382,8 +382,16 @@ class Store:
     may leave out list fields from the comparison, and has to say so.
     """
 
+    #: Whether ``list`` reads ``query.after``. When it is not ``None``, the page
+    #: starts at the first record whose place in ``query.ordering`` is past
+    #: those values, and the store answers ``(records, None)``: nobody counts a
+    #: list again on every page. A store that sets this pages without skipping
+    #: or repeating a record when others are written or deleted meanwhile; one
+    #: that does not is asked by offset, and does both.
+    pages_by_cursor = False
+
     def list(self, query: Query, limit: int,
-             offset: int) -> tuple[list[dict[str, Any]], int]:  # pragma: no cover - protocol
+             offset: int) -> tuple[list[dict[str, Any]], int | None]:  # pragma: no cover
         raise NotImplementedError
 
     def get(self, pk: Any) -> dict[str, Any] | None:  # pragma: no cover - protocol
@@ -426,7 +434,8 @@ class AsyncStore(Store):
     """
 
     async def list(self, query: Query, limit: int,  # type: ignore[override]  # the async form
-                   offset: int) -> tuple[builtins.list[dict[str, Any]], int]:  # pragma: no cover
+                   offset: int
+                   ) -> tuple[builtins.list[dict[str, Any]], int | None]:  # pragma: no cover
         raise NotImplementedError
 
     async def get(self, pk: Any) -> dict[str, Any] | None:  # type: ignore[override]  # async form
@@ -811,21 +820,37 @@ def _updates_conditionally(store: Store) -> bool:
 # --- THE HANDLER --------------------------------------------------------------
 
 class Page:
-    """One page of a list: wire records, the total, and where the next page starts."""
+    """One page of a list: wire records, the total, and where the next page starts.
 
-    __slots__ = ('records', 'count', 'limit', 'offset')
+    ``count`` is ``None`` in a page asked for by its cursor.
+    """
 
-    def __init__(self, records: list[dict[str, Any]], count: int, limit: int,
-                 offset: int) -> None:
+    __slots__ = ('records', 'count', 'limit', 'offset', 'has_next', 'next_cursor')
+
+    def __init__(self, records: list[dict[str, Any]], count: int | None, limit: int,
+                 offset: int, has_next: bool = False, next_cursor: str | None = None) -> None:
         self.records, self.count, self.limit, self.offset = records, count, limit, offset
-
-    @property
-    def has_next(self) -> bool:
-        return self.limit > 0 and self.offset + len(self.records) < self.count
+        self.has_next, self.next_cursor = has_next, next_cursor
 
     @property
     def has_previous(self) -> bool:
         return self.limit > 0 and self.offset > 0
+
+    def body(self, link: Callable[[dict[str, Any]], str]) -> dict[str, Any]:
+        """The answer of the HTTP doors. ``link`` makes the URL of this request with
+        the parameters it is given in place of its ``limit``, ``offset`` and ``cursor``."""
+        following: dict[str, Any] = (
+            {'offset': self.offset + self.limit} if self.next_cursor is None
+            else {'cursor': self.next_cursor})
+        before = self.offset - self.limit
+        return {
+            'count': self.count,
+            'next': link({'limit': self.limit, **following}) if self.has_next else None,
+            'next_cursor': self.next_cursor,
+            'previous': link({'limit': self.limit, **({'offset': before} if before > 0 else {})})
+            if self.has_previous else None,
+            'results': self.records,
+        }
 
 
 #: Runs again of an action that lost a race, at most.
@@ -1059,9 +1084,28 @@ class ResourceHandler:
             raise HandlerError(f"{self.resource.name} does not allow 'list'")
         limit = (self.resource.page_size if query.limit is None
                  else min(query.limit, self.resource.max_page_size))
-        records, count = yield Call(self.store.list, query, limit, query.offset)
-        return Page([self._out(record) for record in records], count, limit,
-                    query.offset)
+        if not getattr(self.store, 'pages_by_cursor', False):
+            # Where a cursor points is unknown to it, and the position the
+            # cursor also carries is as good a place as this store can offer.
+            records, count = yield Call(self.store.list, query, limit, query.offset)
+            page = [self._out(record) for record in records]
+            return Page(page, count, limit, query.offset,
+                        has_next=limit > 0 and query.offset + len(page) < count)
+        # One record more than the page: whether there is another is seen, not
+        # worked out from a count that was true before the rows were read.
+        records, count = yield Call(self.store.list, query, limit + 1 if limit else 0,
+                                    0 if query.after is not None else query.offset)
+        if query.after is not None and count is not None:
+            raise ConfigurationError(
+                f'{type(self.store).__name__} says it pages by cursor and counted a list '
+                f'asked for by one: its list() ignores query.after, and would answer the '
+                f'first page for ever. Read query.after and answer (records, None), or '
+                f'leave pages_by_cursor unset')
+        page = [self._out(record) for record in records[:limit]]
+        has_next = len(records) > limit
+        return Page(page, count, limit, query.offset, has_next, cursor_after(
+            self.resource, query.ordering, page[-1], query.offset + len(page))
+            if has_next else None)
 
     def _get(self, pk_text: Any) -> Operation[dict[str, Any]]:
         self._authorize('get')
@@ -1745,16 +1789,25 @@ class MemoryStore(Store):
                 return {self.resource.pk.name: ['a record with this key already exists']}
         return {}
 
-    def list(self, query: Query, limit: int, offset: int) -> tuple[list[dict[str, Any]], int]:
+    pages_by_cursor = True
+
+    def list(self, query: Query, limit: int,
+             offset: int) -> tuple[list[dict[str, Any]], int | None]:
         with self._lock:
             found = [r for r in self._records
                      if all(_matches(r, c) for c in query.conditions)
                      and _searched(r, query)]
-        found.sort(key=_sort_key(query.ordering))
+        place = _sort_key(query.ordering)
+        found.sort(key=place)
+        count: int | None = len(found)
+        if query.after is not None:
+            last = place({name.lstrip('-'): value
+                          for name, value in zip(query.ordering, query.after, strict=True)})
+            found, count = [r for r in found if last < place(r)], None
         page = [] if limit == 0 else found[offset:offset + limit]
         # Deep copies: a list or a message handed out is not the one stored,
         # or changing it would change the record behind every check.
-        return [copy.deepcopy(r) for r in page], len(found)
+        return [copy.deepcopy(r) for r in page], count
 
     def get(self, pk: Any) -> dict[str, Any] | None:
         with self._lock:
@@ -1844,6 +1897,7 @@ class AsyncMemoryStore(AsyncStore):
 
     #: It runs :func:`with_the_write`'s steps, as the store inside does.
     runs_steps_with_the_write = True
+    pages_by_cursor = True
 
     def __init__(self, resource: Any, records: Iterable[Mapping[str, Any]] = (),
                  generate: Mapping[str, Callable[[], Any]] | None = None) -> None:
@@ -1859,7 +1913,7 @@ class AsyncMemoryStore(AsyncStore):
         return self.memory.check(values, pk)
 
     async def list(self, query: Query, limit: int,  # type: ignore[override]  # the async form
-                   offset: int) -> tuple[builtins.list[dict[str, Any]], int]:
+                   offset: int) -> tuple[builtins.list[dict[str, Any]], int | None]:
         await asyncio.sleep(0)
         return self.memory.list(query, limit, offset)
 
