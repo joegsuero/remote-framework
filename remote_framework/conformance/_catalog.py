@@ -2,7 +2,7 @@
 
 One small service that still touches every kind of field the contract has: a
 decimal, a nullable integer, a boolean, a date-time, an enumeration, a list of
-scalars and a message, three actions on a record, one of them with a business
+scalars and a message, writes in batches, three actions on a record, one of them with a business
 error of its own, and one on the collection, bounds and a page smaller than the data, so that a read crosses pages.
 
 It is fixed on purpose. A suite whose contract the implementation under test
@@ -57,7 +57,7 @@ class Catalog:
     """The service every implementation under test serves."""
 
     class Product(Resource, operations=['list', 'get', 'create', 'update', 'delete'],
-                   page_size=2, max_page_size=3):
+                   page_size=2, max_page_size=3, batch=4):
         id: int = Field(pk=True, filterable=['in'], orderable=True)
         sku: str = Field(max_length=20, filterable=['exact', 'in', 'startswith'],
                          orderable=True)

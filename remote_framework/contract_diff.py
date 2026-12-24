@@ -170,6 +170,7 @@ def _resource_changes(old: ResourceSpec, new: ResourceSpec) -> list[Change]:
             f'is served at {new.path}/ instead of {old.path}/: a client that asks for '
             f'the old URL gets a 404'))
 
+    changes += _batch_changes(name, old, new)
     changes += _page_changes(name, old, new)
     changes += _action_changes(name, old, new)
     for op in new.operations:
@@ -580,6 +581,21 @@ def _choice_changes(where: str, old: FieldSpec, new: FieldSpec) -> list[Change]:
     changes += [Change(COMPATIBLE, where, f'can also be {value!r} now')
                 for value in added]
     return changes
+
+
+def _batch_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Change]:
+    if old.batch == new.batch:
+        return []
+    if new.batch is None:
+        return [Change(BREAKING, name, 'takes no batch now: a client that sends its records '
+                                       'together gets a 405')]
+    if old.batch is None:
+        return [Change(COMPATIBLE, name, f'takes up to {new.batch} records in one write now')]
+    if new.batch < old.batch:
+        return [Change(BREAKING, name,
+                       f'takes at most {new.batch} records in one write instead of '
+                       f'{old.batch}: a client that sends more is refused')]
+    return [Change(COMPATIBLE, name, f'takes up to {new.batch} records in one write now')]
 
 
 def _page_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Change]:

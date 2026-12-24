@@ -140,6 +140,9 @@ OPERATIONS = ('list', 'get', 'create', 'update', 'delete')
 #: served from a contract a ``delete`` that nobody asked for.
 DEFAULT_OPERATIONS = ('list', 'get')
 
+#: The operations a resource with ``batch=`` runs on many records in one request.
+BATCHED = ('create', 'update', 'delete')
+
 #: How many records a page of ``list`` holds when the client asks for no
 #: ``limit``, and the most it holds when it asks for more. Every answer is a
 #: page, and a page without a ceiling is a way to make a server
@@ -511,6 +514,23 @@ def _page_problems(page_size: Any, max_page_size: Any,
             "allow, and an exported document could not carry them. Add "
             "'list' to its operations, or drop them")
     return problems
+
+
+#: The most records ``batch=`` may allow. A batch is one transaction, and one
+#: that holds thousands of rows locked makes everybody else wait for it.
+MAX_BATCH = 1000
+
+
+def _batch_problems(batch: Any, operations: Container[str]) -> list[str]:
+    if batch is None:
+        return []
+    if isinstance(batch, bool) or not isinstance(batch, int) or not 2 <= batch <= MAX_BATCH:
+        return [f"batch={batch!r}: how many records one request may write, from 2 to "
+                f"{MAX_BATCH}. A longer list is sent in several"]
+    if not any(operation in operations for operation in BATCHED):
+        return ["batch only applies to 'create', 'update' and 'delete', and the resource "
+                "allows none of them. Add one to its operations, or drop it"]
+    return []
 
 
 def _action_problems(actions: Iterable[ActionSpec], field_names: Iterable[str]) -> list[str]:
@@ -1416,6 +1436,9 @@ class ResourceSpec:
     #: Its segment of the URL, after the version. Given as ``None``, the name
     #: lower-cased with an ``s``: a rule, not English.
     path: str = None  # type: ignore[assignment]  # __post_init__ fills it in
+    #: The most records one request may create, update or delete together, or
+    #: ``None``: one request per record.
+    batch: int | None = None
 
     def __post_init__(self) -> None:
         if self.path is None:
@@ -1431,6 +1454,7 @@ class ResourceSpec:
         if self.path != default_path(self.name):    # else the name's problem
             problems += _path_problems(self.path)
         problems += _page_problems(self.page_size, self.max_page_size, operations)
+        problems += _batch_problems(self.batch, operations)
         callers, caller_problems = _callers(self.callers, operations)
         problems += caller_problems
         errors, error_problems = _operation_errors(self.errors, operations)
@@ -1894,6 +1918,8 @@ class Resource:
     ``operations`` defaults to ``['list', 'get']``: writing is opt-in.
     ``errors`` names the business errors a write may answer with,
     ``errors={'create': [AccountBlocked]}``: see :class:`DomainError`.
+    ``batch=500`` lets one request write up to that many records, all of them
+    or none.
 
     A resource is a declaration, not a record, and it has no instances yet.
     """
@@ -1909,10 +1935,10 @@ class Resource:
                           max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
                           callers: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
                           errors: Mapping[str, Sequence[type[DomainError]]] | None = None,
-                          path: str | None = None) -> None:
+                          path: str | None = None, batch: int | None = None) -> None:
         super().__init_subclass__()
         cls.__remote_contract__ = _resource_from_class(
-            cls, operations, page_size, max_page_size, callers, errors, path)
+            cls, operations, page_size, max_page_size, callers, errors, path, batch)
 
     # An instance of a resource is a record of it: what the generated client
     # (remote_framework.client) answers, typed by the very annotations the
@@ -2444,7 +2470,7 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
                          page_size: int = DEFAULT_PAGE_SIZE,
                          max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
                          callers: Any = None, errors: Any = None,
-                         path: str | None = None) -> ResourceSpec:
+                         path: str | None = None, batch: int | None = None) -> ResourceSpec:
     problems: list[str] = []
     if cls.__bases__ != (Resource,):
         bases = ', '.join(base.__qualname__ for base in cls.__bases__)
@@ -2495,6 +2521,7 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
         problems += _unlisted_capability_problems(fields, canonical_operations)
         problems += _unwritten_default_problems(fields, canonical_operations)
         problems += _page_problems(page_size, max_page_size, canonical_operations)
+        problems += _batch_problems(batch, canonical_operations)
 
     if problems:
         raise ContractError(cls.__qualname__, problems)
@@ -2510,7 +2537,8 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
                             operations=canonical_operations, page_size=page_size,
                             max_page_size=max_page_size, actions=actions,
                             callers=callers, errors=errors,
-                            path=default_path(cls.__name__) if path is None else path)
+                            path=default_path(cls.__name__) if path is None else path,
+                            batch=batch)
     except ContractError as error:
         raise ContractError(cls.__qualname__, list(error.problems))
 

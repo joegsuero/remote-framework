@@ -59,7 +59,7 @@ from .handler import (
 )
 from .idempotency import store_for
 from .observability import REFUSED_METRIC, answered, count
-from .openapi import collection_path
+from .openapi import batched, collection_path
 from .signing import request_target
 from .wire import UNCHANGED_HEADER
 
@@ -253,6 +253,8 @@ class ContractApp:
         #: Resource name -> its handler: what another door (gRPC) serves through.
         self.handlers: dict[str, ResourceHandler] = {}
         self._collections: dict[str, ResourceHandler] = {}
+        #: The path of each batch -> its handler and operation.
+        self._batches: dict[str, tuple[ResourceHandler, str]] = {}
         self._items: list[tuple[re.Pattern[str], ResourceHandler]] = []
         self._actions: list[tuple[re.Pattern[str], ResourceHandler]] = []
         # One per door, so repeats are recognised whichever resource they hit;
@@ -267,6 +269,8 @@ class ContractApp:
             self.handlers[resource.name] = handler
             collection = collection_path(spec, resource)
             self._collections[collection] = handler
+            for segment, operation in batched(resource).items():
+                self._batches[f'{collection}{segment}/'] = handler, operation
             self._items.append((re.compile(re.escape(collection) + r'([^/]+)/$'),
                                 handler))
             self._actions.append((re.compile(re.escape(collection) + r'([^/]+)/([^/]+)/$'),
@@ -436,7 +440,7 @@ class ContractApp:
         path, or the item's and the action's with ``{id}`` where the key goes.
         ``None`` for a path this app does not serve. What names the request's
         server span, so it must not carry the id (one operation per record)."""
-        if path in self._collections:
+        if path in self._collections or path in self._batches:
             return path
         for pattern, handler in self._items:
             match = pattern.match(path)
@@ -455,6 +459,9 @@ class ContractApp:
         if path in self._collections:
             name = {'GET': 'list', 'POST': 'create'}.get(method)
             return f'{self._collections[path].resource.name}.{name}' if name else None
+        if method == 'POST' and path in self._batches:
+            handler, name = self._batches[path]
+            return f'{handler.resource.name}.{name}'
         for pattern, handler in self._items:
             match = pattern.match(path)
             if match and method == 'POST':
@@ -478,6 +485,10 @@ class ContractApp:
                        (('GET', 'list'), ('POST', 'create'))
                        if operation in handler.resource.operations]
             return (yield from self._call(request, handler, None, allowed))
+        if request.method == 'POST' and request.path in self._batches:
+            # Any other method is the item's, as with an action on the
+            # collection: a text key may be any word.
+            return (yield from self._batch(request, *self._batches[request.path]))
         for pattern, handler in self._items:
             match = pattern.match(request.path)
             if match and request.method == 'POST' \
@@ -519,6 +530,18 @@ class ContractApp:
         except HandlerError as error:
             return refusal(error)
         return Response(204) if result is None else Response(200, result)
+
+    def _batch(self, request: Request, handler: ResourceHandler,
+               operation: str) -> Operation[Response]:
+        body = _json_body(request)
+        if isinstance(body, Response):
+            return body
+        try:
+            only_updates(request.headers)
+            answer = yield from handler._batch(operation, body, **_once(request))
+        except HandlerError as error:
+            return refusal(error)
+        return Response(201 if operation == 'create' else 200, answer)
 
     def _call(self, request: Request, handler: ResourceHandler, key: str | None,
               allowed: list[str]) -> Operation[Response]:

@@ -5,13 +5,14 @@ contract the first sent the insides of the objects and the second a filter
 named ``remote_id``, which no contract has.
 """
 import asyncio
+import dataclasses
 import datetime
 from decimal import Decimal
 
 import pytest
 
-from remote_framework import Field, RemoteModel, Resource, service
-from remote_framework.conformance import ACTIONS, Catalog, rows
+from remote_framework import Field, RemoteModel, Resource, contract_of, service
+from remote_framework.conformance import ACTIONS, PRODUCT, Catalog, rows
 from remote_framework.exceptions import InvalidFilter, RemoteValidationError
 from remote_framework.testing import fake
 
@@ -76,15 +77,20 @@ class TestBulkCreate:
         with pytest.raises(TypeError, match='int is neither'):
             objects.bulk_create([7])
 
-    def test_with_a_key_it_can_be_repeated_whole(self, catalog, objects):
-        first = objects.bulk_create([values('X-1')], idempotency_key='import-7')
-        # The one that failed half way is sent again with those that were left.
-        again = objects.bulk_create([values('X-1'), values('X-2')], idempotency_key='import-7')
+    def test_with_a_key_it_can_be_repeated_whole(self):
+        # One record to a request, and so one to a key: test_batch.py has many.
+        alone = dataclasses.replace(PRODUCT, batch=None, actions=())
+        with fake(dataclasses.replace(contract_of(Catalog), resources=[alone])) as served:
+            objects = served.client().Product.objects
+            first = objects.bulk_create([values('X-1')], idempotency_key='import-7')
+            # The one that failed half way is sent again with those that were left.
+            again = objects.bulk_create([values('X-1'), values('X-2')],
+                                        idempotency_key='import-7')
 
-        assert again[0] == first[0]
-        assert objects.count() == 7
-        with pytest.raises(RemoteValidationError, match='different request'):
-            objects.bulk_create([values('other')], idempotency_key='import-7')
+            assert again[0].as_dict() == first[0].as_dict()
+            assert objects.count() == 2
+            with pytest.raises(RemoteValidationError, match='different request'):
+                objects.bulk_create([values('other')], idempotency_key='import-7')
 
     def test_a_write_only_field_is_missing_and_not_null(self):
         # What a record holds for it is not its value: sent as null, a nullable

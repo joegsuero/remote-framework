@@ -57,7 +57,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from ..contract import MessageSpec, ServiceSpec, _messages_of, contract_of
 from ..exceptions import ConfigurationError, ContractError
-from ..openapi import filter_parameters
+from ..openapi import batched, filter_parameters
 
 try:
     from google.protobuf import descriptor_pb2, descriptor_pool, message_factory, timestamp_pb2
@@ -75,7 +75,8 @@ if TYPE_CHECKING:
     _Service = ServiceSpec | type
     #: A lock as given: the dict, or the path of its file.
     _Lock = Mapping[str, Any] | str | os.PathLike[str]
-    #: What an operation is: its name, or ``('act', name)`` for an action.
+    #: What an operation is: its name, ``('act', name)`` for an action, or
+    #: ``('batch', name)`` for one of the first run on many records.
     _Operation = str | tuple[str, str]
     #: ``(rpc, resource, operation, request, response)``.
     _Method = tuple[str, ResourceSpec, _Operation, str, str]
@@ -120,7 +121,7 @@ def methods(spec: ServiceSpec) -> list[_Method]:
     """``[(rpc, resource, operation, request, response)]``, in a stable order.
 
     ``operation`` is ``'list'``, ``'get'``, ``'create'``, ``'update'``,
-    ``'delete'`` or ``('act', name)``.
+    ``'delete'``, ``('batch', name)`` or ``('act', name)``.
     """
     found: list[_Method] = []
     for r in spec.resources:
@@ -135,6 +136,9 @@ def methods(spec: ServiceSpec) -> list[_Method]:
             found.append((f'Update{n}', r, 'update', f'Update{n}Request', n))
         if 'delete' in r.operations:
             found.append((f'Delete{n}', r, 'delete', f'Delete{n}Request', 'Empty'))
+        for operation in batched(r).values():
+            rpc = f'Batch{operation.capitalize()}{n}'
+            found.append((rpc, r, ('batch', operation), f'{rpc}Request', f'{rpc}Response'))
         for act in r.actions:
             rpc = f'{_camel(act.name)}{n}'
             answer = (act.message.name if act.message is not None
@@ -200,6 +204,12 @@ def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
             add(f'Update{r.name}Request', [pk, ('values', f'{r.name}Input', False, False),
                                            ('fields', str, False, True),
                                            ('partial', bool, False, False)])
+        for operation in batched(r).values():
+            name = f'{operation.capitalize()}{r.name}'
+            add(f'Batch{name}Request', [('pks', kind(r.pk.type), False, True)]
+                if operation == 'delete' else [('records', f'{name}Request', False, True)])
+            add(f'Batch{name}Response', [('records', r.name, False, True)]
+                if operation == 'create' else [('count', int, False, False)])
         for act in r.actions:
             add(f'{_camel(act.name)}{r.name}Request',
                 # An action on the collection names no record.
@@ -466,13 +476,13 @@ class ProtobufBinding:
                 continue
             field = fields[spec.name]
             if field.is_repeated:
-                values[spec.name] = [self._wire(spec, item)
+                values[spec.name] = [self.wire(spec, item)
                                      for item in getattr(message, spec.name)]
             elif field.has_presence and not message.HasField(spec.name):
                 if only is not None or spec.nullable:
                     values[spec.name] = None
             else:
-                values[spec.name] = self._wire(spec, getattr(message, spec.name))
+                values[spec.name] = self.wire(spec, getattr(message, spec.name))
         return values
 
     def undeclared(self, message: Any) -> list[str]:
@@ -489,7 +499,7 @@ class ProtobufBinding:
                     found += self.undeclared(item)
         return found
 
-    def _wire(self, spec: FieldSpec, value: Any) -> Any:
+    def wire(self, spec: FieldSpec, value: Any) -> Any:
         if spec.message is not None:
             # Every field of it, as an answer carries them all.
             return self.from_message(value, spec.message.fields)

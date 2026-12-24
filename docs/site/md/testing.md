@@ -197,7 +197,7 @@ class TestMongoStore(StoreConformance):
 
 For a store that leaves `pages_by_cursor` unset, set `pages_by_cursor = False`
 in the test class too: it cannot pass the test that deletes a record between
-two pages.
+two pages. For one without `write_many`, set `writes_together = False`.
 
 An adapter builds its app around the exam's service, stores and actions, and
 says how it is called:

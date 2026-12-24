@@ -499,7 +499,8 @@ class GrpcBackend(AsyncPages, HttpBackend):
                 operation: str | tuple[str, str]) -> Any:
         if 400 <= response.status_code:
             raise self._api_error(response, rpc, resource.errors_for(
-                operation if isinstance(operation, str) else resource.action(operation[1])))
+                operation if isinstance(operation, str) else operation[1]
+                if operation[0] == 'batch' else resource.action(operation[1])))
         _, _, _, response_name = self.protobuf.methods[rpc]
         from .http import _warn_if_deprecated
         _warn_if_deprecated(response)
@@ -675,6 +676,44 @@ class GrpcBackend(AsyncPages, HttpBackend):
         message = self.protobuf.to_message(f'Delete{r.name}Request', self._key(r, remote_id))
         await self._acall(r, 'delete', message, 'DELETE')
         return True
+
+    def _batch_message(self, resource: ResourceSpec, operation: str,
+                       items: Sequence[Any]) -> Any:
+        name = f'{operation.capitalize()}{resource.name}'
+        if operation == 'delete':
+            return self.protobuf.to_message(f'Batch{name}Request',
+                                            {'pks': [plain(key) for key in items]})
+        message = self.protobuf.to_message(f'Batch{name}Request', {})
+        for item in items:
+            if operation == 'create':
+                message.records.append(self._write(resource, f'{name}Request', item))
+                continue
+            key = resource.pk.name
+            message.records.append(self._write(
+                resource, f'{name}Request',
+                {field: value for field, value in item.items() if field != key},
+                pk=plain(item[key]), partial=True))
+        return message
+
+    def _batch_answer(self, resource: ResourceSpec, operation: str, message: Any) -> Any:
+        if operation == 'create':
+            return {'records': [self.protobuf.record_values(resource, record)
+                                for record in message.records]}
+        return {'count': message.count}
+
+    def batch(self, model: type[Any], operation: str, items: Sequence[Any],
+              idempotency_key: str | None = None) -> Any:
+        r = model.resource
+        return self._batch_answer(r, operation, self._call(
+            r, ('batch', operation), self._batch_message(r, operation, items), 'POST',
+            key=idempotency_key))
+
+    async def abatch(self, model: type[Any], operation: str, items: Sequence[Any],
+                     idempotency_key: str | None = None) -> Any:
+        r = model.resource
+        return self._batch_answer(r, operation, await self._acall(
+            r, ('batch', operation), self._batch_message(r, operation, items), 'POST',
+            key=idempotency_key))
 
     def _action_message(self, model: type[Any], remote_id: Any, action: ActionSpec,
                         params: Mapping[str, Any]) -> Any:

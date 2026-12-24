@@ -73,8 +73,8 @@ depends on it.
 - **Not a generic REST client.** It speaks the REST binding its own servers
   serve. For a third-party API, use that API's SDK.
 - **Not a full ORM over the network.** No joins or aggregates across
-  services. `.update()` and `.delete()` on a queryset send one request per
-  record, in sequence.
+  services. A queryset's `.update()` reads its records and writes them by key,
+  many to a request [where the contract says so](calling.md#many-at-once).
 - **Not event-driven.** No queues and no broker. A write across services has
   hooks that undo their steps, an event can be written
   [with the record](serving.md#writes-that-go-with-the-record), and

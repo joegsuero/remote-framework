@@ -9,6 +9,9 @@ the server, the client and the fakes share.
 - Paths are ``/v1/products/`` and ``/v1/products/{id}/``: the major version,
   then the resource's ``path``, which is its name lower-cased with an ``s``
   unless it declares another (``x-remote-path`` on its schema).
+- A resource that takes batches (``x-remote-batch`` on its schema, the most
+  records of one) has ``_batch_create/``, ``_batch_update/`` and
+  ``_batch_delete/`` under that, for the operations it allows.
 - ``list`` is a GET on the collection and always answers a page:
   ``{count, next, previous, results}``. ``create`` is a POST there; ``get``,
   ``update`` (PUT and PATCH) and ``delete`` act on the item.
@@ -42,6 +45,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from .codec import default as wire_form
 from .contract import (
+    BATCHED,
     DEFAULT_MAX_PAGE_SIZE,
     DEFAULT_PAGE_SIZE,
     LOOKUPS,
@@ -121,6 +125,20 @@ def _collection_path(version: str, path: str) -> str:
 
 def _item_path(version: str, path: str, pk_name: str) -> str:
     return f'{_collection_path(version, path)}{{{pk_name}}}/'
+
+
+#: The segment after the collection's at which a batch is written, by operation.
+#: No key hides behind one, since a record is never asked for with POST; and no
+#: action has the name, since none begins with an underscore.
+BATCH_SEGMENTS = {f'_batch_{operation}': operation for operation in BATCHED}
+
+
+def batched(resource: ResourceSpec) -> dict[str, str]:
+    """``{segment: operation}`` for the batches ``resource`` takes; empty without ``batch=``."""
+    if resource.batch is None:
+        return {}
+    return {segment: operation for segment, operation in BATCH_SEGMENTS.items()
+            if operation in resource.operations}
 
 
 def _declared_path(name: str, schema: Any) -> str:
@@ -330,6 +348,11 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
     if resource.path != default_path(resource.name):
         # The paths say it too, but not which resource each belongs to.
         schemas[resource.name]['x-remote-path'] = resource.path
+    if resource.batch is not None:
+        schemas[resource.name]['x-remote-batch'] = resource.batch
+    for operation in batched(resource).values():
+        schemas[f'{resource.name}.{operation.capitalize()}Batch'] = _batch_schema(
+            resource, operation)
     for act in resource.actions:
         if act.params:
             schemas[f'{resource.name}.{act.name}'] = _params_schema(resource, act)
@@ -347,6 +370,28 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
             description=f'The fields changing a {resource.name} may carry; '
                         f'none is required.')
     return schemas
+
+
+def _batch_schema(resource: ResourceSpec, operation: str) -> dict[str, Any]:
+    """The body of a batch: up to ``batch`` records, or keys for a delete."""
+    key = _value_schema(resource.pk, nullable=False)
+    holds = {
+        'create': _ref(f'{resource.name}.Create'),
+        # The key is in each record: a batch has one URL for all of them.
+        'update': {'allOf': [_ref(f'{resource.name}.Patch'), {
+            'type': 'object', 'properties': {resource.pk.name: key},
+            'required': [resource.pk.name]}]},
+        'delete': key,
+    }[operation]
+    name = 'keys' if operation == 'delete' else 'records'
+    return {
+        'type': 'object',
+        'properties': {name: {'type': 'array', 'items': holds, 'minItems': 1,
+                              'maxItems': resource.batch}},
+        'required': [name],
+        'description': f'The {resource.name} records to {operation} together: all of them, '
+                       f'or none if one is refused.',
+    }
 
 
 def _message_schema(message: MessageSpec) -> dict[str, Any]:
@@ -497,6 +542,9 @@ def _resource_paths(service: ServiceSpec, resource: ResourceSpec) -> dict[str, A
     paths: dict[str, Any] = {}
     if collection:
         paths[collection_path(service, resource)] = collection
+    for segment, operation in batched(resource).items():
+        paths[f'{collection_path(service, resource)}{segment}/'] = {
+            'post': _batch_operation(resource, operation)}
     pk_parameter = {'name': resource.pk.name, 'in': 'path', 'required': True,
                     'schema': _value_schema(resource.pk, nullable=False)}
     for act in resource.actions:
@@ -520,6 +568,30 @@ def _resource_paths(service: ServiceSpec, resource: ResourceSpec) -> dict[str, A
             **item,
         }
     return paths
+
+
+def _batch_operation(resource: ResourceSpec, name: str) -> dict[str, Any]:
+    if name == 'create':
+        answer = _json_response(f'The {resource.name} records, as stored, in their order.', {
+            'type': 'object', 'required': ['records'], 'properties': {
+                'records': {'type': 'array', 'items': _ref(resource.name)}}})
+    else:
+        answer = _json_response(
+            f'How many {resource.name} records were written. A key no record has is '
+            f'left out, and not an error.', {
+                'type': 'object', 'required': ['count'], 'properties': {
+                    'count': {'type': 'integer', 'minimum': 0}}})
+    operation = _operation(
+        resource, f'{name}_batch', f'{name.capitalize()} several {resource.name} records '
+        f'together, or none.',
+        {'201' if name == 'create' else '200': answer,
+         '400': _json_response('A record was refused, and none was written. The names say '
+                               'which: "record 3: price".', _ref(VALIDATION_ERROR_SCHEMA))},
+        requestBody={'required': True, 'content': {'application/json': {
+            'schema': _ref(f'{resource.name}.{name.capitalize()}Batch')}}})
+    _restricted(operation, resource.callers_for(name))
+    _refusing(operation, resource.errors_for(name))
+    return operation
 
 
 def _restricted(operation: dict[str, Any], callers: frozenset[str] | None) -> None:
@@ -971,16 +1043,22 @@ class _Reader:
                       paths: dict[str, Any]) -> dict[str, dict[str, list[_Served]]]:
         """Resource name -> {operation: (method, path, operation object)}."""
         expected: dict[str, tuple[str, dict[str, str]]] = {}
+        batches: set[str] = set()
         for name, schema in declared.items():
             pk = schema.get('x-remote-primary-key') if isinstance(schema, dict) else None
             at = _declared_path(name, schema)
             expected[_collection_path(self.version, at)] = (name, _COLLECTION_METHODS)
+            if isinstance(schema, dict) and 'x-remote-batch' in schema:
+                batches |= {f'{_collection_path(self.version, at)}{segment}/'
+                            for segment in BATCH_SEGMENTS}
             if isinstance(pk, str):
                 expected[_item_path(self.version, at, pk)] = (name, _ITEM_METHODS)
 
         served: dict[str, dict[str, list[_Served]]] = {}
         self.actions: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
         for path, item in paths.items():
+            if path in batches:
+                continue        # x-remote-batch and the operations say it all
             owner = self._action_path(declared, path)
             if owner is not None:
                 name, action_name = owner
@@ -1125,6 +1203,7 @@ class _Reader:
                                     page_size=page_size,
                                     max_page_size=max_page_size,
                                     path=_declared_path(name, schema),
+                                    batch=schema.get('x-remote-batch'),
                                     actions=self._read_actions(name, schemas),
                                     callers=self._callers(where, operations),
                                     errors=self._operation_errors(where, operations))
