@@ -340,8 +340,8 @@ def install_error_handlers(app: _App) -> _App:
 
     A route that calls another service and lets its error escape gets a 500
     from FastAPI. With these handlers: the other service's 400 is a 400 with
-    its errors by field, its 404 a 404, its 409 a 409; down, out of time or
-    cut by the breaker, a 503 or 504; anything else -- it refused this
+    its errors by field, its 404 a 404, its 409 a 409; down, out of time,
+    cut by the breaker or over its rate limit, a 503 or 504; anything else -- it refused this
     service's credentials -- a 502. What every route of the shop's front
     wrote by hand. The contract's own routes need none of
     this: a hook or an action's dependency errors are answered by the handler.

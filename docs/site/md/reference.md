@@ -144,7 +144,7 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | A [`DomainError`](contracts.md#business-errors) of the contract | The service refused with a business error the operation declares, whatever its status. `.code`, `.message` and its own fields; `status_code` is `None` on one raised here |
 | `RemoteRateLimited` | 429, with `.retry_after` |
 | `RemoteServerError` | 5xx |
-| `RemoteUnavailable` | 502, 503, 504 |
+| `RemoteUnavailable` | 502, 503, 504, with `.retry_after` or `None` |
 | `RemoteConnectionError` | The network failed: the service may never have seen the request |
 | `RemoteTimeout` | A timeout after sending: the service may have done the work |
 | `UnresolvableHost` | The service's name did not resolve: nothing was sent. A `RemoteConnectionError`, retried for any method and counted by the breaker |

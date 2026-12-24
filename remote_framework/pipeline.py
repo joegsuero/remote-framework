@@ -20,6 +20,7 @@ share: ``status_code``, ``headers``, ``is_redirect`` and ``url``.
 from __future__ import annotations
 
 import logging
+import math
 import random
 import time
 import uuid
@@ -375,9 +376,11 @@ class RequestPolicy:
         if not raw:
             return None
         try:
-            return max(0.0, float(raw.strip()))
+            seconds = float(raw.strip())
         except (TypeError, ValueError):
             return None
+        # "inf" and "nan" are floats too, and no time to wait.
+        return max(0.0, seconds) if math.isfinite(seconds) else None
 
     def _retry_delay(self, attempt: int) -> float:
         """Full-jitter exponential backoff, in seconds.

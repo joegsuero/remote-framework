@@ -826,9 +826,10 @@ class DependencyFailed(HandlerError):
 
     dependency = True
 
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, retry_after: float | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 @contextlib.contextmanager
@@ -838,10 +839,11 @@ def _dependencies() -> Iterator[None]:
     Without it, the error from the generated client was a 500 here, and every
     service wrote the same translation by hand: the other
     service's 400 is this request's 400, with its errors by field; its 409 a
-    409; down, cut by the breaker or out of time, a 503 or 504 -- the caller
-    may retry later; anything else (it refused this service's credentials,
-    or answered 404 to something the hook did not handle) a 502, since it is
-    not the caller's doing.
+    409; down, cut by the breaker, out of time or taking no more requests from
+    this service for now (its 429), a 503 or 504 -- the caller may retry later,
+    and ``Retry-After`` says when if the other service did; anything else (it
+    refused this service's credentials, or answered 404 to something the hook
+    did not handle) a 502, since it is not the caller's doing.
 
     A :class:`~remote_framework.DomainError` passes through: whether it is
     this operation's answer is for its contract to say, once the hooks have
@@ -857,6 +859,7 @@ def _dependencies() -> Iterator[None]:
         RemoteAPIError,
         RemoteConflict,
         RemoteConnectionError,
+        RemoteRateLimited,
         RemoteServerError,
         RemoteTimeout,
         RemoteValidationError,
@@ -886,7 +889,13 @@ def _dependencies() -> Iterator[None]:
     except (RemoteConnectionError, RemoteServerError, CircuitOpen) as error:
         _log_dependency(error)
         raise DependencyFailed(503, f'a service this one depends on is unavailable: '
-                                    f'{type(error).__name__}') from error
+                                    f'{type(error).__name__}',
+                               retry_after=getattr(error, 'retry_after', None)) from error
+    except RemoteRateLimited as error:
+        # Not a 429 here: it is this service that asked too much, not its caller.
+        _log_dependency(error)
+        raise DependencyFailed(503, 'a service this one depends on takes no more requests '
+                                    'from it for now', error.retry_after) from error
     except RemoteAPIError as error:
         _log_dependency(error)
         raise DependencyFailed(502, f'a service this one depends on refused the request: '

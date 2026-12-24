@@ -498,8 +498,8 @@ def install_error_handlers(app: Flask) -> Flask:
     the rules FastAPI's ``install_error_handlers`` answers with
     (:func:`remote_framework.inbound.remote_error_answer`): the other
     service's 400 is a 400 with its errors by field, its 404 a 404, its 409 a
-    409; down, out of time or cut by the breaker, a 503 or 504; anything else
-    a 502. :class:`RemoteFramework` installs them unless told not to. The
+    409; down, out of time, cut by the breaker or over its rate limit, a 503 or
+    504; anything else a 502. :class:`RemoteFramework` installs them unless told not to. The
     contract's own routes need none of this: the handler answers those.
     """
     from .inbound import remote_error_answer, remote_error_kinds

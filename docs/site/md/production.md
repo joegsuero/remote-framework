@@ -419,7 +419,9 @@ every door takes: `limits="100/s"`, or `limits=False` for a door without them.
 What is over the limit is answered `429` with `Retry-After` (gRPC
 `RESOURCE_EXHAUSTED`), before its body is parsed or the store asked. The caller
 gets [`RemoteRateLimited`](calling.md#errors), with the seconds in
-`retry_after`. The client does not wait and retry by itself.
+`retry_after`. The client does not wait and retry by itself. If that caller is
+serving a request of its own and lets the error escape, it answers `503` with the
+same `Retry-After`: [its own caller did nothing wrong](serving.md#another-services-error).
 
 - **Who is a caller:** the identity the door verified, as for `callers=`: a
   signing key, a service token, the user of a bearer token or of DRF. Requests

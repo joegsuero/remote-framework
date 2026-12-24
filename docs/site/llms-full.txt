@@ -894,7 +894,7 @@ framework:
 | `RemoteSignatureMiddleware` | Refuses a request that is not signed, is stale or was seen before (`401`), for the paths `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` names (default: every path). The key id that signed is the request's `current_caller()`. Refuses to start without `REMOTE_MODEL_SIGNING_KEYS` |
 | `RemoteContextMiddleware` | Adopts the correlation id (or makes one) and echoes it back, continues the caller's trace, and fills the [request context](calling.md#request-context) that the calls your route makes carry on |
 | `RemoteDeadlineMiddleware` | Runs the request under the tighter of the caller's `X-Request-Deadline-Ms` and `REMOTE_MODEL_DEADLINE`, so the calls your route makes get what is left |
-| `RemoteErrorMiddleware` | Answers another service's error that escapes your route by whose fault it is, as `install_error_handlers` does in FastAPI and Flask: its 400 or 422 by field, its 404 and 409 as they were, 503 or 504 with `X-Remote-Dependency: failed` when it is down or out of time, 502 otherwise. Django, and any ASGI or WSGI app |
+| `RemoteErrorMiddleware` | Answers another service's error that escapes your route by whose fault it is, as `install_error_handlers` does in FastAPI and Flask: its 400 or 422 by field, its 404 and 409 as they were, 503 or 504 with `X-Remote-Dependency: failed` when it is down, out of time or over its rate limit, 502 otherwise. Django, and any ASGI or WSGI app |
 
 | Framework | Import | Install |
 |:--|:--|:--|
@@ -1518,7 +1518,8 @@ gets `remote_framework.handler.DependencyFailed` or the error's own status:
 | 400, errors by field | 400, the same errors by field |
 | A [business error](#business-errors) this operation lists too | The same error |
 | 409 | 409, retry it |
-| Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it gave one |
+| Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it is known |
+| 429: this service went over its [rate limit](production.md#rate-limits) there | 503, with its `Retry-After`. Not a 429, since the caller did not go over anything |
 | Out of time | 504 |
 | Anything else (refused this service's credentials, a 404 the hook did not handle) | 502 |
 
@@ -2110,7 +2111,7 @@ Failures are typed by what you can conclude from them:
 | `RemoteNotFound` (404) | |
 | `RemoteConflict` (409): also an [`if_unchanged=`](#two-that-write-at-once) that no longer holds | |
 | `RemoteRateLimited` (429): `.retry_after` | |
-| `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
+| `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504): `.retry_after`, if the service said it | |
 
 A `RemoteAPIError` proves the request arrived, but for one case: a key that no
 URL can hold (empty, `None`, `.` or `..`) is a `RemoteNotFound` and nothing is
@@ -2164,8 +2165,9 @@ from `remote_framework.flask`); in Django views,
 `remote_framework.middleware.RemoteErrorMiddleware` in `MIDDLEWARE`; and in any
 other ASGI or WSGI app, `RemoteErrorMiddleware` from `remote_framework.asgi`
 or `remote_framework.wsgi`. All of them answer with the same statuses: the other service's
-400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
-or out of time, 502 for anything else. The answer is in your service's own
+400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down,
+out of time or limiting this one (with `Retry-After` when it is known), 502
+for anything else. The answer is in your service's own
 words and the other service's text goes to your log, as at a door
 ([Serving](serving.md#another-services-error)).
 
@@ -3014,7 +3016,9 @@ every door takes: `limits="100/s"`, or `limits=False` for a door without them.
 What is over the limit is answered `429` with `Retry-After` (gRPC
 `RESOURCE_EXHAUSTED`), before its body is parsed or the store asked. The caller
 gets [`RemoteRateLimited`](calling.md#errors), with the seconds in
-`retry_after`. The client does not wait and retry by itself.
+`retry_after`. The client does not wait and retry by itself. If that caller is
+serving a request of its own and lets the error escape, it answers `503` with the
+same `Retry-After`: [its own caller did nothing wrong](serving.md#another-services-error).
 
 - **Who is a caller:** the identity the door verified, as for `callers=`: a
   signing key, a service token, the user of a bearer token or of DRF. Requests
@@ -3535,7 +3539,7 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | A [`DomainError`](contracts.md#business-errors) of the contract | The service refused with a business error the operation declares, whatever its status. `.code`, `.message` and its own fields; `status_code` is `None` on one raised here |
 | `RemoteRateLimited` | 429, with `.retry_after` |
 | `RemoteServerError` | 5xx |
-| `RemoteUnavailable` | 502, 503, 504 |
+| `RemoteUnavailable` | 502, 503, 504, with `.retry_after` or `None` |
 | `RemoteConnectionError` | The network failed: the service may never have seen the request |
 | `RemoteTimeout` | A timeout after sending: the service may have done the work |
 | `UnresolvableHost` | The service's name did not resolve: nothing was sent. A `RemoteConnectionError`, retried for any method and counted by the breaker |
