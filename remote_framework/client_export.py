@@ -318,8 +318,27 @@ class _Writer:
         declaration = getattr(self.service, resource.name)
         for act in resource.actions:
             body += self._action(resource, declaration, act, on_record=False)
+            if act.batch is not None:
+                body += self._batched_action(resource, declaration, act)
         return _class(f'{resource.name}Resource', ['TypedResource'],
                       f'The operations of {resource.name}.', body)
+
+    def _batched_action(self, resource: ResourceSpec, declaration: type,
+                        act: ActionSpec) -> list[str]:
+        self.abc |= {'Iterable', 'Mapping'}
+        self.typing.add('Any')
+        answer = self._answered(resource, declaration, act)
+        return [_def(name, ['self', 'items: Iterable[Mapping[str, Any]]',
+                            'batch_size: int | None = ...'], [_KEY],
+                     answer if answer == 'None' else f'list[{answer}]',
+                     awaited=name.startswith('a'))
+                for name in (f'bulk_{act.name}', f'abulk_{act.name}')]
+
+    def _answered(self, resource: ResourceSpec, declaration: type, act: ActionSpec) -> str:
+        if act.message is None:
+            return f'{resource.name}Record' if act.returns == 'record' else 'None'
+        annotation = inspect.signature(getattr(declaration, act.name)).return_annotation
+        return self._message(act.message, _resolved(declaration, 'return', annotation))
 
     def _action(self, resource: ResourceSpec, declaration: type, act: ActionSpec,
                 on_record: bool) -> list[str]:
@@ -330,10 +349,7 @@ class _Writer:
         first = ['self']
         if not on_record and not act.on_collection:
             first.append(f'pk: {self._type(resource.pk, None, True)}')
-        answer = (f'{resource.name}Record' if act.returns == 'record' else
-                  'None' if act.message is None else
-                  self._message(act.message, _resolved(declaration, 'return',
-                                                       signature.return_annotation)))
+        answer = self._answered(resource, declaration, act)
         named = [*self._parameters(act.params, annotations), _KEY]
         return [_def(act.name, first, named, answer),
                 _def(f'a{act.name}', first, named, answer, awaited=True)]

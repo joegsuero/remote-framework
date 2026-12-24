@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any, cast
 from .contract import _type_name
 
 if TYPE_CHECKING:
-    from .contract import ErrorSpec, FieldSpec, MessageSpec, ResourceSpec, ServiceSpec
+    from .contract import ActionSpec, ErrorSpec, FieldSpec, MessageSpec, ResourceSpec, ServiceSpec
 
     #: One side of a bound: ``(value, exclusive)``, or ``None`` when it is open.
     _Bounded = tuple[Any, bool]
@@ -521,6 +521,7 @@ def _action_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Cha
                                   'network failure, and may now act twice'))
         elif after.idempotent and not before.idempotent:
             changes.append(Change(COMPATIBLE, where, 'is idempotent now'))
+        changes += _batch_changes(where, before, after)
         old_params = {p.name: p for p in before.params}
         new_params = {p.name: p for p in after.params}
         for param_name, param in old_params.items():
@@ -587,7 +588,8 @@ def _choice_changes(where: str, old: FieldSpec, new: FieldSpec) -> list[Change]:
     return changes
 
 
-def _batch_changes(name: str, old: ResourceSpec, new: ResourceSpec) -> list[Change]:
+def _batch_changes(name: str, old: ResourceSpec | ActionSpec,
+                   new: ResourceSpec | ActionSpec) -> list[Change]:
     if old.batch == new.batch:
         return []
     if new.batch is None:

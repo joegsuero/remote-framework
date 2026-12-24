@@ -73,10 +73,10 @@ class Catalog:
         @action(idempotent=True)
         def close(self, reason: str) -> 'Catalog.Product': ...
 
-        @action()
+        @action(batch=4)
         def destination(self) -> Address: ...
 
-        @action(errors=[OutOfStock])
+        @action(errors=[OutOfStock], batch=4)
         def sell(self, units: t.Annotated[int, Field(ge=1)]) -> 'Catalog.Product': ...
 
         @action(on='collection')

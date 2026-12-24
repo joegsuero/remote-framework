@@ -69,6 +69,7 @@ from .http import (
     _kept,
     _keyed,
     _on_condition,
+    _repeatable,
     logger,
 )
 
@@ -395,7 +396,9 @@ class AsyncHttpBackend(AsyncPages, HttpBackend):
         return await self._call(_batching(model, operation), 'POST',
                                 self._batch_url(model, operation),
                                 json=json_serializer(_batch_body(operation, items)),
-                                errors=_errors_of(model, operation), **_keyed(idempotency_key))
+                                headers=idempotency_headers(idempotency_key, _repeatable(
+                                    model.resource, operation)),
+                                errors=_errors_of(model, model.resource.batch_of(operation)))
 
     async def ahealth(self) -> Any:
         """:meth:`HttpBackend.health`, awaited."""

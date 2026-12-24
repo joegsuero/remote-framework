@@ -139,6 +139,12 @@ def _batch_body(operation: str, items: Sequence[Any]) -> dict[str, Any]:
     return {'keys' if operation == 'delete' else 'records': list(items)}
 
 
+def _repeatable(resource: ResourceSpec, operation: str) -> bool:
+    """Whether a batch of ``operation`` is sent under a key of its own, to be retried."""
+    what = resource.batch_of(operation)
+    return not isinstance(what, str) and what.idempotent
+
+
 def _batching(model: type[Any], operation: str) -> str:
     return f'{operation.upper()} several {model.__name__}'
 
@@ -601,17 +607,21 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
     def batch(self, model: type[Any], operation: str, items: Sequence[Any],
               idempotency_key: str | None = None) -> Any:
-        """Create, update or delete ``items`` in one request, all or none: the
-        answer as it came, ``{'records': [...]}`` or ``{'count': n}``.
+        """Create, update or delete ``items`` in one request, or run on each the
+        action called ``operation``, all or none: the answer as it came,
+        ``{'records': [...]}``, ``{'count': n}``, the ``{'answers': [...]}`` of
+        an action that answers a message, or ``None``.
 
-        ``items`` are the values of each record, with its key for an update,
-        or the keys to delete.
+        ``items`` are the values of each record, or the action's parameters,
+        with its key unless it is a create; or the keys to delete.
         """
         response = self._request_with_retry(
             'POST', self._batch_url(model, operation),
-            json=json_serializer(_batch_body(operation, items)), **_keyed(idempotency_key))
+            json=json_serializer(_batch_body(operation, items)),
+            headers=idempotency_headers(idempotency_key,
+                                        _repeatable(model.resource, operation)))
         return self._handle_response(response, _batching(model, operation),
-                                     _errors_of(model, operation))
+                                     _errors_of(model, model.resource.batch_of(operation)))
 
     def _batch_url(self, model: type[Any], operation: str) -> str:
         return f'{self._build_url(model)}_batch_{operation}/'

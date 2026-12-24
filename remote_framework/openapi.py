@@ -11,7 +11,8 @@ the server, the client and the fakes share.
   unless it declares another (``x-remote-path`` on its schema).
 - A resource that takes batches (``x-remote-batch`` on its schema, the most
   records of one) has ``_batch_create/``, ``_batch_update/`` and
-  ``_batch_delete/`` under that, for the operations it allows.
+  ``_batch_delete/`` under that, for the operations it allows; and
+  ``_batch_<action>/`` for an action that does (``x-remote-batch`` on it).
 - ``x-remote-cache`` on a resource's schema is for how many seconds what a client
   read is good.
 - ``list`` is a GET on the collection and always answers a page:
@@ -129,18 +130,28 @@ def _item_path(version: str, path: str, pk_name: str) -> str:
     return f'{_collection_path(version, path)}{{{pk_name}}}/'
 
 
-#: The segment after the collection's at which a batch is written, by operation.
+#: The segment after the collection's at which a batch is written, by operation;
+#: an action's is made the same way.
 #: No key hides behind one, since a record is never asked for with POST; and no
 #: action has the name, since none begins with an underscore.
 BATCH_SEGMENTS = {f'_batch_{operation}': operation for operation in BATCHED}
 
 
 def batched(resource: ResourceSpec) -> dict[str, str]:
-    """``{segment: operation}`` for the batches ``resource`` takes; empty without ``batch=``."""
-    if resource.batch is None:
-        return {}
-    return {segment: operation for segment, operation in BATCH_SEGMENTS.items()
-            if operation in resource.operations}
+    """``{segment: operation}`` for the batches ``resource`` takes, an action by its name;
+    empty without ``batch=``."""
+    written = {} if resource.batch is None else {
+        segment: operation for segment, operation in BATCH_SEGMENTS.items()
+        if operation in resource.operations}
+    return {**written, **{f'_batch_{act.name}': act.name for act in resource.actions
+                          if act.batch is not None}}
+
+
+def _batch_name(resource: ResourceSpec, operation: str) -> str:
+    """The schema of the body of a batch."""
+    # An action's has its name as it is, as the schema of its parameters has.
+    return f'{resource.name}.{operation}.Batch' if operation not in BATCHED \
+        else f'{resource.name}.{operation.capitalize()}Batch'
 
 
 def _declared_path(name: str, schema: Any) -> str:
@@ -356,8 +367,7 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
         # Not as Cache-Control: an HTTP cache would find it by its URL, whoever asked.
         schemas[resource.name]['x-remote-cache'] = resource.cache
     for operation in batched(resource).values():
-        schemas[f'{resource.name}.{operation.capitalize()}Batch'] = _batch_schema(
-            resource, operation)
+        schemas[_batch_name(resource, operation)] = _batch_schema(resource, operation)
     for act in resource.actions:
         if act.params:
             schemas[f'{resource.name}.{act.name}'] = _params_schema(resource, act)
@@ -380,6 +390,20 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
 def _batch_schema(resource: ResourceSpec, operation: str) -> dict[str, Any]:
     """The body of a batch: up to ``batch`` records, or keys for a delete."""
     key = _value_schema(resource.pk, nullable=False)
+    if operation not in BATCHED:
+        act = resource.action(operation)
+        keyed = {'type': 'object', 'properties': {resource.pk.name: key},
+                 'required': [resource.pk.name]}
+        return {
+            'type': 'object',
+            'properties': {'records': {
+                'type': 'array', 'minItems': 1, 'maxItems': act.batch,
+                'items': {'allOf': [_ref(f'{resource.name}.{act.name}'), keyed]}
+                if act.params else keyed}},
+            'required': ['records'],
+            'description': f'The {resource.name} records to {act.name} together, each its key '
+                           f'and its parameters: all of them, or none if one is refused.',
+        }
     holds = {
         'create': _ref(f'{resource.name}.Create'),
         # The key is in each record: a batch has one URL for all of them.
@@ -576,6 +600,8 @@ def _resource_paths(service: ServiceSpec, resource: ResourceSpec) -> dict[str, A
 
 
 def _batch_operation(resource: ResourceSpec, name: str) -> dict[str, Any]:
+    if name not in BATCHED:
+        return _action_batch(resource, resource.action(name))
     if name == 'create':
         answer = _json_response(f'The {resource.name} records, as stored, in their order.', {
             'type': 'object', 'required': ['records'], 'properties': {
@@ -593,9 +619,34 @@ def _batch_operation(resource: ResourceSpec, name: str) -> dict[str, Any]:
          '400': _json_response('A record was refused, and none was written. The names say '
                                'which: "record 3: price".', _ref(VALIDATION_ERROR_SCHEMA))},
         requestBody={'required': True, 'content': {'application/json': {
-            'schema': _ref(f'{resource.name}.{name.capitalize()}Batch')}}})
+            'schema': _ref(_batch_name(resource, name))}}})
     _restricted(operation, resource.callers_for(name))
     _refusing(operation, resource.errors_for(name))
+    return operation
+
+
+def _action_batch(resource: ResourceSpec, act: ActionSpec) -> dict[str, Any]:
+    if act.returns == 'nothing':
+        responses: dict[str, Any] = {'204': {'description': 'Done, on all of them.'}}
+    else:
+        name, holds = (('records', resource.name) if act.message is None
+                       else ('answers', act.message.name))
+        responses = {'200': _json_response(
+            f'What {act.name} answers for each, in their order.', {
+                'type': 'object', 'required': [name], 'properties': {
+                    name: {'type': 'array', 'items': _ref(holds)}}})}
+    responses['400'] = _json_response(
+        'A record was refused, and none was written. The names say which: '
+        '"record 3: quantity".', _ref(VALIDATION_ERROR_SCHEMA))
+    responses['404'] = _json_response(
+        f'No {resource.name} has one of the keys, and none was written.', _ref(ERROR_SCHEMA))
+    operation = _operation(
+        resource, f'{act.name}_batch', f'{act.name} several {resource.name} records '
+        f'together, or none.', responses,
+        requestBody={'required': True, 'content': {'application/json': {
+            'schema': _ref(_batch_name(resource, act.name))}}})
+    _restricted(operation, resource.callers_for(act))
+    _refusing(operation, resource.errors_for(act))
     return operation
 
 
@@ -651,6 +702,8 @@ def _action_operation(resource: ResourceSpec, act: ActionSpec) -> dict[str, Any]
     if not act.on_collection:
         responses['404'] = _not_found(resource)
     extra: dict[str, Any] = {'x-remote-idempotent': act.idempotent}
+    if act.batch is not None:
+        extra['x-remote-batch'] = act.batch
     if act.params:
         extra['requestBody'] = {'required': True, 'content': {'application/json': {
             'schema': _ref(f'{resource.name}.{act.name}')}}}
@@ -1059,6 +1112,14 @@ class _Reader:
             if isinstance(pk, str):
                 expected[_item_path(self.version, at, pk)] = (name, _ITEM_METHODS)
 
+        for path, item in paths.items():
+            # An action says it of its own batch.
+            owner = self._action_path(declared, path)
+            post = item.get('post') if isinstance(item, dict) else None
+            if owner is not None and isinstance(post, dict) and 'x-remote-batch' in post:
+                at = _declared_path(owner[0], declared[owner[0]])
+                batches.add(f'{_collection_path(self.version, at)}_batch_{owner[1]}/')
+
         served: dict[str, dict[str, list[_Served]]] = {}
         self.actions: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
         for path, item in paths.items():
@@ -1149,6 +1210,7 @@ class _Reader:
                     name=action_name, params=params, returns=returns,
                     idempotent=operation.get('x-remote-idempotent') is True,
                     callers=operation.get('x-remote-callers'),
+                    batch=operation.get('x-remote-batch'),
                     errors=self._listed_errors(where, operation),
                     # The path says it: a key in it, or none.
                     on='record' if '{' in path else 'collection'))
