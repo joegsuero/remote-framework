@@ -28,6 +28,7 @@ from remote_framework.client_export import client_name, to_client
 from remote_framework.exceptions import ConfigurationError
 from remote_framework.testing import fake
 from remote_framework.typed import TypedClient
+from tests.typecheck import typed_contract
 
 TYPECHECK = pathlib.Path(__file__).parent.parent / 'typecheck'
 
@@ -114,6 +115,13 @@ class TestTheTypes:
         assert "fields: Iterable[Literal['name'," in query['bulk_update']
         assert query['adelete'] == 'async def adelete(self) -> int:\n    ...'
         assert not {'update', 'bulk_update', 'delete'} & set(parts['LogQuery'])
+
+    def test_a_query_loads_what_the_contract_refers_to(self, parts):
+        query = written(typed_contract.Orders)['OrderQuery']
+
+        assert query['with_related'] == (
+            'def with_related(self, *, lines__product: RelatedSource=...) -> Self:\n    ...')
+        assert 'with_related' not in parts['PieceQuery']       # it refers to nothing
 
     def test_filters_are_the_ones_the_contract_allows_with_their_types(self, parts):
         assert parts['PieceQuery']['filter'] == (

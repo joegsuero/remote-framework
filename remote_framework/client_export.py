@@ -32,6 +32,7 @@ from .contract import (
 )
 from .exceptions import ConfigurationError
 from .openapi import filter_parameters
+from .related import references
 
 if TYPE_CHECKING:
     from .contract import ActionSpec, MessageSpec, ResourceSpec
@@ -240,6 +241,11 @@ class _Writer:
             body.append(_def('order_by', ['self', f'*fields: Literal[{names}]'], [], 'Self'))
         if any(field.searchable for field in resource.fields):
             body.append(_def('search', ['self', '*terms: str'], [], 'Self'))
+        refer = list(references(resource.fields))
+        if refer:
+            self.bases.add('RelatedSource')
+            body.append(_def('with_related', ['self'], [
+                f'{path}: RelatedSource = ...' for path in refer], 'Self'))
         if 'create' in resource.operations:
             self.abc |= {'Iterable', 'Mapping'}
             self.typing.add('Any')

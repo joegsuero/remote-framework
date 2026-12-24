@@ -5,6 +5,7 @@ As in ``mistyped_contract.py``: each line that must fail names its error code.
 
 from remote_framework.client import client
 from tests.typecheck.orders_client import OrdersClient
+from tests.typecheck.typed_contract import Orders
 
 orders = client(OrdersClient)
 order = orders.Order.get(7)
@@ -24,6 +25,8 @@ orders.Order.objects.filter(note='x')   # error: call-arg
 orders.Order.objects.filter(channel__in='web')   # error: arg-type
 orders.Order.objects.order_by('note')   # error: arg-type
 orders.Order.objects.bulk_create([7])   # error: list-item
+orders.Order.objects.with_related(product=orders.Order)   # error: call-arg
+orders.Order.objects.with_related(lines__product=Orders.Order)   # error: arg-type
 orders.Order.objects.search('x')   # error: attr-defined
 order.delete()   # error: attr-defined
 order.status = 'lost'   # error: assignment

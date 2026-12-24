@@ -23,11 +23,13 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Iterable, Iterator
-    from typing import Generic, TypeVar, overload
+    from typing import Generic, TypeAlias, TypeVar, overload
 
     from typing_extensions import Self
 
+    from .client import ContractQuerySet, ResourceClient
     from .contract import ResourceSpec, ServiceSpec
+    from .remote_model import RemoteModel
 
     R = TypeVar('R', covariant=True)
 
@@ -45,6 +47,9 @@ if TYPE_CHECKING:
 
     class Record:
         """What a record read through the client can do besides holding its fields."""
+
+        #: What ``with_related()`` read with it, by the name it was asked under.
+        related: dict[str, Any]
 
         @property
         def changed_fields(self) -> tuple[str, ...]: ...
@@ -123,6 +128,11 @@ if TYPE_CHECKING:
         """One resource of a typed client; its operations are the subclass's."""
 
         resource: ResourceSpec
+
+    #: What ``with_related()`` takes for a reference: a resource of a client,
+    #: typed or not, a queryset of it, or a ``RemoteModel``.
+    RelatedSource: TypeAlias = (TypedResource | Query[Any] | ResourceClient | ContractQuerySet
+                                | type[RemoteModel])
 
 else:
     from .client import ServiceClient

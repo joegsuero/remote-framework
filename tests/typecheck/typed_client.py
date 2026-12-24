@@ -3,10 +3,19 @@
 import datetime
 from typing import Literal, Optional
 
+from remote_framework import Field, Resource, service
 from remote_framework.client import client
 from remote_framework.testing import fake
 from tests.typecheck.orders_client import OrdersClient
 from tests.typecheck.typed_contract import Line, Orders, Quote
+
+
+@service(name='catalog', version='v1')
+class Goods:
+    class Product(Resource, operations=['list']):
+        id: int = Field(pk=True, filterable=['in'])
+        name: str
+
 
 orders = client(OrdersClient)
 
@@ -28,6 +37,10 @@ notes: list[Optional[str]] = [each.note for each in recent.order_by('-total')[:1
 first = recent.first()
 total = first.total if first is not None else None
 how_many: int = recent.count()
+products = client(Goods).Product
+beside = recent.with_related(lines__product=products).order_by('-total').first()
+named: list[str] = [] if beside is None else [
+    beside.related['lines__product'][line.product].name for line in beside.lines]
 copies: list[int] = [each.id for each in orders.Order.objects.bulk_create(
     [orders.Order.get(7), {'channel': 'web', 'lines': []}], idempotency_key='copy-7')]
 

@@ -42,6 +42,11 @@ and is the single source of everything below.
   written whole or not at all, in one transaction, and an error names its record.
   A thousand creates over a local socket took 0.14 s instead of 4. Without
   `batch=`, nothing changes. A store of your own needs `write_many()` to serve it.
+- **Records of another service, read at once.**
+  `Order.objects.with_related(product=catalog.Product)` reads the products of
+  every order in the list with one request for each hundred of them, over HTTP or
+  gRPC, and leaves each in `order.related["product"]`. A key inside a list of
+  messages is `lines__product`. It takes what the contract declares with `ref=`.
 - **Updates that do not erase another's.** `update(pk, stock=9,
   if_unchanged={"stock": 10})` and `record.save(if_unchanged=True)` write only if
   the record still holds what was read, and are a `RemoteConflict` if not, over
