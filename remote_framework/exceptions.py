@@ -260,9 +260,17 @@ class RemoteUnavailable(RemoteServerError):
     """The service is down, overloaded or unreachable through a gateway.
 
     502, 503 and 504. Retrying later is reasonable; retrying immediately is not.
+    ``retry_after`` is how much later, in seconds, when the server said so with a
+    ``Retry-After`` header.
     """
 
     status_codes = (502, 503, 504)
+
+    def __init__(self, message: Any, status_code: int | None = None,
+                 response_data: Any = None, retry_after: float | None = None) -> None:
+        self.retry_after = retry_after
+        super().__init__(message, status_code=status_code,
+                         response_data=response_data)
 
 
 # --- THE SERVICE MAY NEVER HAVE ANSWERED ------------------------------------

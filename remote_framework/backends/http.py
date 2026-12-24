@@ -33,6 +33,7 @@ from ..exceptions import (
     RemoteAPIError,
     RemoteConnectionError,
     RemoteRateLimited,
+    RemoteUnavailable,
     SecurityError,
     exception_for_status,
 )
@@ -696,7 +697,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             'status_code': status,
             'response_data': self._error_payload(response),
         }
-        if error_class is RemoteRateLimited:
+        if issubclass(error_class, (RemoteRateLimited, RemoteUnavailable)):
             kwargs['retry_after'] = self._retry_after_seconds(response)
         return error_class(message, **kwargs)
 

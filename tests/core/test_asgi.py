@@ -347,6 +347,7 @@ ESCAPED = [
     (lambda e: e.RemoteUnavailable('down', 503), 503),
     (lambda e: e.RemoteConnectionError('refused'), 503),
     (lambda e: e.RemoteTimeout('slow'), 504),
+    (lambda e: e.RemoteRateLimited('too many', 429, retry_after=2), 503),
     (lambda e: e.RemoteAuthenticationError('bad key', 401), 502),
 ]
 

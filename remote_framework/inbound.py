@@ -352,6 +352,7 @@ def _remote_error_table() -> tuple[
         RemoteConflict,
         RemoteConnectionError,
         RemoteNotFound,
+        RemoteRateLimited,
         RemoteServerError,
         RemoteTimeout,
         RemoteValidationError,
@@ -376,6 +377,9 @@ def _remote_error_table() -> tuple[
         (RemoteConnectionError, 503, _UNAVAILABLE),
         (RemoteServerError, 503, _UNAVAILABLE),
         (CircuitOpen, 503, _UNAVAILABLE),
+        # Not a 429: it is this service that asked too much, not its caller.
+        (RemoteRateLimited, 503, 'A service this one depends on takes no more requests '
+                                 'for now. Try again later.'),
         (RemoteAPIError, 502, 'A service this one depends on refused the request.'),
     )
 
@@ -389,8 +393,9 @@ def remote_error_answer(error: BaseException) -> Refusal | None:
     """``(status, body)`` for another service's error escaping a route, or ``None``.
 
     Whose fault it is decides the status: the other service's 400 or 422 is
-    the same, with its errors by field, its 404 a 404, its 409 a 409; down, out of time
-    or cut by the breaker, a 503 or 504; anything else -- it refused this
+    the same, with its errors by field, its 404 a 404, its 409 a 409; down, out of time,
+    cut by the breaker or taking no more requests from this service (its 429), a
+    503 or 504, with ``Retry-After`` when it is known; anything else -- it refused this
     service's credentials -- a 502, because the caller of this service did
     nothing wrong. Every framework's ``install_error_handlers`` answers from
     here, so FastAPI and Flask cannot disagree on it. A business error raised by
@@ -417,7 +422,10 @@ def remote_error_answer(error: BaseException) -> Refusal | None:
             _log_dependency(error)      # what it said goes to the log
             if isinstance(error, RemoteValidationError) and error.status_code == 422:
                 status = 422     # the other service's own choice of status
-            from .serving import DEPENDENCY_FAILED, DEPENDENCY_HEADER
+            from .serving import DEPENDENCY_FAILED, DEPENDENCY_HEADER, retry_after_seconds
             headers = [(DEPENDENCY_HEADER, DEPENDENCY_FAILED)] if status >= 500 else []
+            wait = getattr(error, 'retry_after', None)
+            if wait is not None:
+                headers.append(('Retry-After', retry_after_seconds(wait)))
             return status, (detail(error) if callable(detail) else {'detail': detail}), headers
     return None

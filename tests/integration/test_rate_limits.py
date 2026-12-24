@@ -11,7 +11,7 @@ from django.test import override_settings
 from remote_framework import Field, Resource, client, service
 from remote_framework.backends.http import HttpBackend
 from remote_framework.conformance import Catalog, rows
-from remote_framework.exceptions import RemoteRateLimited
+from remote_framework.exceptions import RemoteRateLimited, RemoteUnavailable
 from remote_framework.handler import MemoryStore
 from remote_framework.resilience import NullCircuitBreaker
 from remote_framework.serving import signed
@@ -148,6 +148,20 @@ class TestOverGrpc:
         with pytest.raises(RemoteRateLimited) as caught:
             asyncio.run(awaited())
         assert 1700 < caught.value.retry_after <= 1800
+
+    def test_whoever_calls_a_service_over_its_limit_gets_a_503_with_the_wait(self, serve):
+        # buyer -> gateway -> orders, which takes no more from the gateway.
+        orders = serve(authenticate=signed(KEYS), limits='1/h')('gateway')
+        orders.create(note='the one it may')
+
+        def create(values):
+            orders.create(note='one too many')
+        front = serve(anonymous=True, hooks={'Order': {'create': create}})()
+
+        with pytest.raises(RemoteUnavailable) as caught:
+            front.create(note='x')
+        assert caught.value.status_code == 503
+        assert 3500 < caught.value.retry_after <= 3600
 
     def test_a_key_still_in_use_is_asked_again_as_over_http(self, serve):
         # Over gRPC the refusal did not say when, so the client gave up on a write

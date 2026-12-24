@@ -409,6 +409,7 @@ def _business_answer(text: Any, detail: str) -> tuple[int, bytes] | None:
 def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     code = error.code()
     trailing = dict(error.trailing_metadata() or ())
+    wait = ({RETRY_METADATA: trailing[RETRY_METADATA]} if RETRY_METADATA in trailing else {})
     if trailing.get('x-remote-dependency') == 'failed':
         # The service answered: a dependency of its own failed. An
         # answer, like the HTTP 503 with the same mark, not a broken channel.
@@ -416,7 +417,7 @@ def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
             code, STATUS_FOR_CODE.get(code, 502))
         return GrpcResponse(status,
                             json.dumps({'detail': error.details() or code.name}).encode(),
-                            {'X-Remote-Dependency': 'failed'}, url)
+                            {'X-Remote-Dependency': 'failed', **wait}, url)
     if code == grpc.StatusCode.UNAVAILABLE:
         raise TransportError(error)
     if code == grpc.StatusCode.DEADLINE_EXCEEDED:
@@ -429,9 +430,7 @@ def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     body = trailing.get(ERRORS_METADATA)
     if body is None:
         body = json.dumps({'detail': detail})
-    headers = dict(error.initial_metadata() or ())
-    if RETRY_METADATA in trailing:
-        headers[RETRY_METADATA] = trailing[RETRY_METADATA]
+    headers = {**dict(error.initial_metadata() or ()), **wait}
     return GrpcResponse(STATUS_FOR_CODE.get(code, 502), body.encode('utf-8'), headers, url)
 
 

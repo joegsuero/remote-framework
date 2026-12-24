@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="dec3d8687c3734eb984fd7aba7b587386e9b7fca9f48745499385f2acbf3f5a0">
+<meta name="docs-source-digest" content="5ae07e18b5ee1d7d4d02691cbdafd75cc03a559688957ca15d86adcf4a9877a3">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1577,7 +1577,7 @@ framework:</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>RemoteErrorMiddleware</code></td>
-<td style="text-align: left;">Answers another service&rsquo;s error that escapes your route by whose fault it is, as <code>install_error_handlers</code> does in FastAPI and Flask: its 400 or 422 by field, its 404 and 409 as they were, 503 or 504 with <code>X-Remote-Dependency: failed</code> when it is down or out of time, 502 otherwise. Django, and any ASGI or WSGI app</td>
+<td style="text-align: left;">Answers another service&rsquo;s error that escapes your route by whose fault it is, as <code>install_error_handlers</code> does in FastAPI and Flask: its 400 or 422 by field, its 404 and 409 as they were, 503 or 504 with <code>X-Remote-Dependency: failed</code> when it is down, out of time or over its rate limit, 502 otherwise. Django, and any ASGI or WSGI app</td>
 </tr>
 </tbody>
 </table></div>
@@ -2293,7 +2293,11 @@ gets <code>remote_framework.handler.DependencyFailed</code> or the error&rsquo;s
 </tr>
 <tr>
 <td style="text-align: left;">Down, cut by the breaker, or a 503 of its own</td>
-<td style="text-align: left;">503, with <code>Retry-After</code> when it gave one</td>
+<td style="text-align: left;">503, with <code>Retry-After</code> when it is known</td>
+</tr>
+<tr>
+<td style="text-align: left;">429: this service went over its <a href="#production-rate-limits">rate limit</a> there</td>
+<td style="text-align: left;">503, with its <code>Retry-After</code>. Not a 429, since the caller did not go over anything</td>
 </tr>
 <tr>
 <td style="text-align: left;">Out of time</td>
@@ -2853,7 +2857,7 @@ update with <code>model_dump(exclude_unset=True)</code>. Needs the <code>pydanti
 <td style="text-align: left;"></td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>RemoteServerError</code> (5xx), <code>RemoteUnavailable</code> (502/503/504)</td>
+<td style="text-align: left;"><code>RemoteServerError</code> (5xx), <code>RemoteUnavailable</code> (502/503/504): <code>.retry_after</code>, if the service said it</td>
 <td style="text-align: left;"></td>
 </tr>
 </tbody>
@@ -2904,8 +2908,9 @@ from <code>remote_framework.flask</code>); in Django views,
 <code>remote_framework.middleware.RemoteErrorMiddleware</code> in <code>MIDDLEWARE</code>; and in any
 other ASGI or WSGI app, <code>RemoteErrorMiddleware</code> from <code>remote_framework.asgi</code>
 or <code>remote_framework.wsgi</code>. All of them answer with the same statuses: the other service&rsquo;s
-400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
-or out of time, 502 for anything else. The answer is in your service&rsquo;s own
+400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down,
+out of time or limiting this one (with <code>Retry-After</code> when it is known), 502
+for anything else. The answer is in your service&rsquo;s own
 words and the other service&rsquo;s text goes to your log, as at a door
 (<a href="#serving-another-services-error">Serving</a>).</p>
 <h2 id="calling-deadlines">Deadlines</h2>
@@ -3869,7 +3874,9 @@ every door takes: <code>limits="100/s"</code>, or <code>limits=False</code> for 
 <p>What is over the limit is answered <code>429</code> with <code>Retry-After</code> (gRPC
 <code>RESOURCE_EXHAUSTED</code>), before its body is parsed or the store asked. The caller
 gets <a href="#calling-errors"><code>RemoteRateLimited</code></a>, with the seconds in
-<code>retry_after</code>. The client does not wait and retry by itself.</p>
+<code>retry_after</code>. The client does not wait and retry by itself. If that caller is
+serving a request of its own and lets the error escape, it answers <code>503</code> with the
+same <code>Retry-After</code>: <a href="#serving-another-services-error">its own caller did nothing wrong</a>.</p>
 <ul>
 <li><strong>Who is a caller:</strong> the identity the door verified, as for <code>callers=</code>: a
   signing key, a service token, the user of a bearer token or of DRF. Requests
@@ -4832,7 +4839,7 @@ directory. <code>OLD</code> and <code>NEW</code> are each an exported <code>.jso
 </tr>
 <tr>
 <td style="text-align: left;"><code>RemoteUnavailable</code></td>
-<td style="text-align: left;">502, 503, 504</td>
+<td style="text-align: left;">502, 503, 504, with <code>.retry_after</code> or <code>None</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>RemoteConnectionError</code></td>

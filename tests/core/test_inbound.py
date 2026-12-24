@@ -194,3 +194,16 @@ class TestAnsweringForAnotherService:
         # an outage a 502, the caller of this service's fault.
         from remote_framework.exceptions import RemoteUnavailable
         assert inbound.remote_error_answer(RemoteUnavailable('down', 503))[0] == 503
+
+    @pytest.mark.parametrize('wait, header', [(None, None), (0.2, '1'), (6.1, '7')])
+    @pytest.mark.parametrize('error', ['RemoteRateLimited', 'RemoteUnavailable', 'CircuitOpen'])
+    def test_a_wait_the_other_service_asked_for_is_passed_on(self, error, wait, header):
+        from remote_framework import exceptions, resilience
+        kind = getattr(exceptions, error, None) or getattr(resilience, error)
+
+        status, body, headers = inbound.remote_error_answer(kind('no', retry_after=wait))
+
+        assert status == 503
+        assert dict(headers).get('Retry-After') == header
+        assert dict(headers)['X-Remote-Dependency'] == 'failed'
+        assert 'depends on' in body['detail']

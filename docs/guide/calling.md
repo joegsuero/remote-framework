@@ -558,7 +558,7 @@ Failures are typed by what you can conclude from them:
 | `RemoteNotFound` (404) | |
 | `RemoteConflict` (409): also an [`if_unchanged=`](#two-that-write-at-once) that no longer holds | |
 | `RemoteRateLimited` (429): `.retry_after` | |
-| `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504) | |
+| `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504): `.retry_after`, if the service said it | |
 
 A `RemoteAPIError` proves the request arrived, but for one case: a key that no
 URL can hold (empty, `None`, `.` or `..`) is a `RemoteNotFound` and nothing is
@@ -612,8 +612,9 @@ from `remote_framework.flask`); in Django views,
 `remote_framework.middleware.RemoteErrorMiddleware` in `MIDDLEWARE`; and in any
 other ASGI or WSGI app, `RemoteErrorMiddleware` from `remote_framework.asgi`
 or `remote_framework.wsgi`. All of them answer with the same statuses: the other service's
-400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down
-or out of time, 502 for anything else. The answer is in your service's own
+400 and 422 by field, 404 and 409 as they were, 503 or 504 when it is down,
+out of time or limiting this one (with `Retry-After` when it is known), 502
+for anything else. The answer is in your service's own
 words and the other service's text goes to your log, as at a door
 ([Serving](serving.md#another-services-error)).
 

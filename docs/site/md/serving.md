@@ -166,7 +166,7 @@ framework:
 | `RemoteSignatureMiddleware` | Refuses a request that is not signed, is stale or was seen before (`401`), for the paths `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` names (default: every path). The key id that signed is the request's `current_caller()`. Refuses to start without `REMOTE_MODEL_SIGNING_KEYS` |
 | `RemoteContextMiddleware` | Adopts the correlation id (or makes one) and echoes it back, continues the caller's trace, and fills the [request context](calling.md#request-context) that the calls your route makes carry on |
 | `RemoteDeadlineMiddleware` | Runs the request under the tighter of the caller's `X-Request-Deadline-Ms` and `REMOTE_MODEL_DEADLINE`, so the calls your route makes get what is left |
-| `RemoteErrorMiddleware` | Answers another service's error that escapes your route by whose fault it is, as `install_error_handlers` does in FastAPI and Flask: its 400 or 422 by field, its 404 and 409 as they were, 503 or 504 with `X-Remote-Dependency: failed` when it is down or out of time, 502 otherwise. Django, and any ASGI or WSGI app |
+| `RemoteErrorMiddleware` | Answers another service's error that escapes your route by whose fault it is, as `install_error_handlers` does in FastAPI and Flask: its 400 or 422 by field, its 404 and 409 as they were, 503 or 504 with `X-Remote-Dependency: failed` when it is down, out of time or over its rate limit, 502 otherwise. Django, and any ASGI or WSGI app |
 
 | Framework | Import | Install |
 |:--|:--|:--|
@@ -790,7 +790,8 @@ gets `remote_framework.handler.DependencyFailed` or the error's own status:
 | 400, errors by field | 400, the same errors by field |
 | A [business error](#business-errors) this operation lists too | The same error |
 | 409 | 409, retry it |
-| Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it gave one |
+| Down, cut by the breaker, or a 503 of its own | 503, with `Retry-After` when it is known |
+| 429: this service went over its [rate limit](production.md#rate-limits) there | 503, with its `Retry-After`. Not a 429, since the caller did not go over anything |
 | Out of time | 504 |
 | Anything else (refused this service's credentials, a 404 the hook did not handle) | 502 |
 

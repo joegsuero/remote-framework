@@ -724,6 +724,7 @@ class TestAnotherServicesFailure:
         (lambda e: e.RemoteConnectionError('refused'), 503),
         (lambda e: e.UnresolvableHost('stopped'), 503),
         (lambda e: e.RemoteTimeout('slow'), 504),
+        (lambda e: e.RemoteRateLimited('too many', 429, retry_after=2), 503),
         (lambda e: e.RemoteAuthenticationError('bad key', 401), 502),
         (lambda e: e.RemoteNotFound('gone', 404), 502),
     ])
@@ -738,6 +739,23 @@ class TestAnotherServicesFailure:
         with pytest.raises(HandlerError) as caught:
             built.create({'nombre': 'Clavo', 'precio': '1'})
         assert caught.value.status == status
+
+    @pytest.mark.parametrize('error', [
+        lambda e, r: e.RemoteRateLimited('too many', 429, retry_after=7),
+        lambda e, r: e.RemoteUnavailable('busy', 503, retry_after=7),
+        lambda e, r: r.CircuitOpen('open', retry_after=7),
+    ])
+    def test_the_wait_it_asked_for_goes_to_the_caller(self, store, error):
+        from remote_framework import exceptions, resilience
+
+        def calls_out(values):
+            raise error(exceptions, resilience)
+
+        built = ResourceHandler(RESOURCE, store, hooks={'create': calls_out})
+        with pytest.raises(HandlerError) as caught:
+            built.create({'nombre': 'Clavo', 'precio': '1'})
+        assert (caught.value.status, caught.value.retry_after) == (503, 7)
+        assert caught.value.dependency
 
     def test_its_400_is_this_requests_400_with_the_fields(self, store):
         from remote_framework.exceptions import RemoteValidationError

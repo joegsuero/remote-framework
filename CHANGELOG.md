@@ -96,6 +96,10 @@ and is the single source of everything below.
 
 ### Fixed
 
+- A service over its rate limit in another one answered its own caller with a 502,
+  as if its credentials had been refused. It is a 503 with the `Retry-After` the
+  other service gave, from a hook, an action or a route of your own. A 503 and an
+  open circuit pass theirs on too, as the guide already said.
 - An action with a parameter called `name` could be declared and served, and the
   generated client could not call it: it was a `TypeError`.
 - A write that carries a name the contract does not have is refused, naming it:

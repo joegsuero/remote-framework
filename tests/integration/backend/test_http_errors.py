@@ -112,6 +112,27 @@ class TestRateLimiting:
         assert exc_info.value.retry_after == 42.0
 
     @responses.activate
+    def test_and_from_a_503(self):
+        responses.add(responses.GET, LIST_URL, json={}, status=503,
+                      headers={'Retry-After': '42'})
+
+        with pytest.raises(RemoteUnavailable) as exc_info:
+            build_backend().list(FakeProduct)
+
+        assert exc_info.value.retry_after == 42.0
+
+    @pytest.mark.parametrize('sent', ['inf', 'nan', '1e999'])
+    @responses.activate
+    def test_one_that_never_ends_is_ignored(self, sent):
+        responses.add(responses.GET, LIST_URL, json={}, status=429,
+                      headers={'Retry-After': sent})
+
+        with pytest.raises(RemoteRateLimited) as exc_info:
+            build_backend().list(FakeProduct)
+
+        assert exc_info.value.retry_after is None
+
+    @responses.activate
     def test_a_missing_header_leaves_retry_after_unset(self):
         responses.add(responses.GET, LIST_URL, json={}, status=429)
 
