@@ -1,4 +1,5 @@
 """The client a contract generates, against the contract's fake."""
+import asyncio
 import datetime
 import subprocess
 import sys
@@ -601,6 +602,32 @@ class TestTheBackendCarriesTheAction:
         remoto = client(Catalogo, backend=Grabadora())
         assert remoto.Producto.avisar(5) is None
         assert seen == [('Producto', 5, 'avisar', {})]
+
+
+class TestAParameterCalledName:
+    def test_an_action_may_have_one(self):
+        # It clashed with the client's own argument: a TypeError, with a valid contract.
+        @service(name='files', version='v1')
+        class Files:
+            class File(Resource, operations=['list', 'get']):
+                id: int = Field(pk=True)
+                title: str
+
+                @action()
+                def rename(self, name: str) -> 'Files.File': ...
+
+                @action(on='collection')
+                def reserve(self, name: str) -> None: ...
+
+        with fake(Files, seed={'File': [{'id': 1, 'title': 'a'}]}, actions={'File': {
+                'rename': lambda record, name: {'title': name},
+                'reserve': lambda name: None}}) as files:
+            remote = files.client()
+            assert remote.File.rename(1, name='b').title == 'b'
+            assert remote.File.rename(pk=1, name='c').title == 'c'
+            assert remote.File.get(1).rename(name='d').title == 'd'
+            assert remote.File.reserve(name='e') is None
+            assert asyncio.run(files.async_client().File.arename(1, name='f')).title == 'f'
 
 
 class TestSearch:
