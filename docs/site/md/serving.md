@@ -488,7 +488,8 @@ def place_order(values):
 A step the hook **undoes** when the write fails takes its key from
 `attempt_key(step)`: one key per run of the write, the same if that run
 repeats the step after a network error or runs an action again after a
-conflict, a new one on the next run. A key derived from the record
+conflict, a new one on the next run. An update whose hook undid its steps
+because another write landed first takes them again under new keys. A key derived from the record
 (`f"order-{id}-reserve"`) is a trap there. The write fails and the hook
 releases the reservation; the caller repeats the write under its
 `Idempotency-Key`, the reservation under the old key is answered with the
