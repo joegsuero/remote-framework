@@ -62,6 +62,8 @@ _INVALID_SPAN_ID = '0' * 16
 #: they exist, prefixed where they do not.
 DURATION_METRIC = 'http.client.request.duration'
 RETRY_METRIC = 'remote_framework.client.retries'
+#: Reads the contract lets a client keep, by ``outcome``: ``hit`` or ``miss``.
+CACHE_METRIC = 'remote_framework.client.cache'
 CIRCUIT_METRIC = 'remote_framework.circuit.state_changes'
 #: The serving side. The duration is OpenTelemetry's semantic name,
 #: in seconds, by method, route template and status: never the path, the

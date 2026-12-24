@@ -464,6 +464,7 @@ A `Resource` declares:
 | `max_page_size=` | `1000` | The most a client may ask for in one page |
 | `path=` | the name, lower-cased, with an `s` | Its segment of the URL |
 | `batch=` | `None` | The most records one request may create, update or delete together, up to 1000. See [Many at once](calling.md#many-at-once) |
+| `cache=` | `None` | For how many seconds a client may answer a read from what it read before. See [Reads that are good for a while](calling.md#reads-that-are-good-for-a-while) |
 
 A resource is served at `/<version>/<path>/`, so `Order` is at `/v1/orders/`
 and one record at `/v1/orders/{id}/`. The default path is a rule and not
@@ -1750,6 +1751,43 @@ record. Each has an awaited form: `abulk_create()`, `abulk_update()`,
 `aupdate()` and `adelete()`. `in_bulk()` needs the key to be
 `filterable=["in"]` in the contract.
 
+### Reads that are good for a while
+
+Categories change once a month, and a page asks for them on every request. A
+service says in its contract for how long an answer is as good as a new one:
+
+```python
+class Category(Resource, operations=["list", "get"], cache=60):      # seconds
+    ...
+```
+
+The client then answers a repeated `get()` or list from what it read, with no
+request, until that time has passed. The calls do not change:
+
+```python
+catalog.Category.get(3)                        # asks
+catalog.Category.get(3)                        # does not
+catalog.Category.objects.fresh().get(pk=3)     # asks, and keeps the new answer
+```
+
+- **Whose it is:** an answer goes only to a request that would have been the same
+  one, with the same user, tenant, context headers and credential. Two users never
+  share one, even when the record is the same for both.
+- **After a write:** any write or action through the same client drops all it
+  kept, so you read what you wrote. What others write you see when the time
+  passes.
+- **What always asks:** `fresh()`, `refresh()` on a record, `iterator()`, and
+  `.update()` and `.delete()` on a queryset, to find their records.
+- **While the service is down**, an answer that is still good is still given.
+  Errors are never kept.
+- **Room:** each client keeps up to `REMOTE_MODEL_READ_CACHE_SIZE` bytes (16 MiB)
+  in its process, and drops the least used first. `0` keeps nothing.
+
+Build the client once and keep it: each has its own answers. Give `cache=` to what
+is read much more than it changes, never to a stock or a balance. For a decision
+that depends on what you read, use [`if_unchanged`](#two-that-write-at-once): one
+based on an old answer is refused.
+
 ### Records of another service
 
 An order holds the key of its product, and the catalog has the product. Asked
@@ -1791,6 +1829,9 @@ for order in shop.Order.objects.with_related(lines__product=catalog.Product):
 - **What the other contract needs:** `list` among its operations, and a key
   with `filterable=["exact", "in"]`. Without them it is refused before any
   request, rather than sent one by one.
+
+A resource with [`cache=`](#reads-that-are-good-for-a-while) asks only for what it
+has not read.
 
 It works the same over HTTP and gRPC, and with `async for` when both clients are
 asynchronous. For rows of your own database, which have no contract, ask with
@@ -2463,6 +2504,7 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Making a read-only field writable | Making a writable field read-only, or newly required |
 | Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
 | Taking batches, or bigger ones (`batch=`) | Taking smaller ones, or none |
+| Any change of `cache=`, though a longer one means older reads | |
 | Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
 | Answering one more [business error](contracts.md#business-errors), or one less | Changing an error's status, or removing a value it carries |
 
@@ -3006,6 +3048,7 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 |:--|:--|
 | `http.client.request.duration` | Latency per service, method and status |
 | `remote_framework.client.retries` | Which service is flaky rather than down |
+| `remote_framework.client.cache` | Whether `cache=` pays: reads by `outcome`, `hit` or `miss` |
 | `remote_framework.circuit.state_changes` | When a breaker opened or closed |
 | `remote_framework.circuit.state` | Whether it is open right now |
 | `http.server.request.duration` | Latency and errors of what this service answers, per route template, method and status |
@@ -3393,6 +3436,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failed requests to one service before the circuit opens. |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30.0` | Seconds an open circuit waits before allowing one trial request. |
 | `REMOTE_SERVICES` | `None` | One section per service this process calls, keyed by the service's name -- the ``name`` of its contract. Each key is one of the settings above, lower-case and without the prefix (``signing_key``), plus ``url`` and ``profile``. See :func:`service_settings`. |
+| `REMOTE_MODEL_READ_CACHE_SIZE` | `16777216` | Bytes of answers each client keeps of the reads whose contract has ``cache=``. 0 keeps none, and every read is a request. |
 | `REMOTE_MODEL_TRANSPORT` | `None` | How the generated client reaches a service: 'http' or 'grpc'. None means "what the URL says": grpc:// and grpcs:// are gRPC. |
 | `REMOTE_MODEL_PROTOBUF_LOCK` | `None` | The protobuf lock of the contract, a path, when it is not the file committed next to the contract's module. |
 | `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the auth method, such as {"token": EnvSecret("API_TOKEN")}. |

@@ -85,6 +85,7 @@ CORE = {
     'remote_framework.pydantic',
     'remote_framework.query',
     'remote_framework.querystring',
+    'remote_framework.read_cache',
     'remote_framework.redis',
     'remote_framework.related',
     'remote_framework.remote_model',

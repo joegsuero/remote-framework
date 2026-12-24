@@ -207,6 +207,9 @@ class RemoteSettings:
     #: above, lower-case and without the prefix (``signing_key``), plus
     #: ``url`` and ``profile``. See :func:`service_settings`.
     REMOTE_SERVICES: dict | None = None
+    #: Bytes of answers each client keeps of the reads whose contract has
+    #: ``cache=``. 0 keeps none, and every read is a request.
+    REMOTE_MODEL_READ_CACHE_SIZE: int = 16777216
     #: How the generated client reaches a service: 'http' or 'grpc'. None
     #: means "what the URL says": grpc:// and grpcs:// are gRPC.
     REMOTE_MODEL_TRANSPORT: str | None = None
@@ -890,7 +893,7 @@ SERVICE_KEYS = frozenset({
     'tls_client_cert', 'tls_client_key', 'tls_verify', 'tls_ca_bundle',
     'spiffe_trust_domain', 'spiffe_allowed_ids',
     # Resilience and propagation.
-    'max_retries', 'retry_backoff', 'retry_backoff_max',
+    'max_retries', 'retry_backoff', 'retry_backoff_max', 'read_cache_size',
     'circuit_breaker', 'circuit_failure_threshold', 'circuit_reset_timeout',
     'propagate_deadline', 'propagate_trace', 'propagate_context',
 })

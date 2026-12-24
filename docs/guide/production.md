@@ -453,6 +453,7 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 |:--|:--|
 | `http.client.request.duration` | Latency per service, method and status |
 | `remote_framework.client.retries` | Which service is flaky rather than down |
+| `remote_framework.client.cache` | Whether `cache=` pays: reads by `outcome`, `hit` or `miss` |
 | `remote_framework.circuit.state_changes` | When a breaker opened or closed |
 | `remote_framework.circuit.state` | Whether it is open right now |
 | `http.server.request.duration` | Latency and errors of what this service answers, per route template, method and status |

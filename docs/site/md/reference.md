@@ -74,6 +74,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_CIRCUIT_FAILURE_THRESHOLD` | `5` | Consecutive failed requests to one service before the circuit opens. |
 | `REMOTE_MODEL_CIRCUIT_RESET_TIMEOUT` | `30.0` | Seconds an open circuit waits before allowing one trial request. |
 | `REMOTE_SERVICES` | `None` | One section per service this process calls, keyed by the service's name -- the ``name`` of its contract. Each key is one of the settings above, lower-case and without the prefix (``signing_key``), plus ``url`` and ``profile``. See :func:`service_settings`. |
+| `REMOTE_MODEL_READ_CACHE_SIZE` | `16777216` | Bytes of answers each client keeps of the reads whose contract has ``cache=``. 0 keeps none, and every read is a request. |
 | `REMOTE_MODEL_TRANSPORT` | `None` | How the generated client reaches a service: 'http' or 'grpc'. None means "what the URL says": grpc:// and grpcs:// are gRPC. |
 | `REMOTE_MODEL_PROTOBUF_LOCK` | `None` | The protobuf lock of the contract, a path, when it is not the file committed next to the contract's module. |
 | `REMOTE_MODEL_AUTH_CONFIG` | `{}` | Credentials for the auth method, such as {"token": EnvSecret("API_TOKEN")}. |

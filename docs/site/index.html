@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="5a5739e561ae440d181c1ed52374dbd0a8bd37d087b9028cf4a919c62f78d441">
+<meta name="docs-source-digest" content="d9de2b1d73a98690a8752e59a51877aff7663c8e348c9ca56322077be0479375">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -982,6 +982,11 @@ per host.</p>
 <td style="text-align: left;"><code>batch=</code></td>
 <td style="text-align: left;"><code>None</code></td>
 <td style="text-align: left;">The most records one request may create, update or delete together, up to 1000. See <a href="#calling-many-at-once">Many at once</a></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>cache=</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">For how many seconds a client may answer a read from what it read before. See <a href="#calling-reads-that-are-good-for-a-while">Reads that are good for a while</a></td>
 </tr>
 </tbody>
 </table></div>
@@ -2512,6 +2517,38 @@ between: for a change that depends on what you read, use
 record. Each has an awaited form: <code>abulk_create()</code>, <code>abulk_update()</code>,
 <code>aupdate()</code> and <code>adelete()</code>. <code>in_bulk()</code> needs the key to be
 <code>filterable=["in"]</code> in the contract.</p>
+<h3 id="calling-reads-that-are-good-for-a-while">Reads that are good for a while</h3>
+<p>Categories change once a month, and a page asks for them on every request. A
+service says in its contract for how long an answer is as good as a new one:</p>
+<div class="hl"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Category</span><span class="p">(</span><span class="n">Resource</span><span class="p">,</span> <span class="n">operations</span><span class="o">=</span><span class="p">[</span><span class="s2">"list"</span><span class="p">,</span> <span class="s2">"get"</span><span class="p">],</span> <span class="n">cache</span><span class="o">=</span><span class="mi">60</span><span class="p">):</span>      <span class="c1"># seconds</span>
+    <span class="o">...</span>
+</code></pre></div>
+
+<p>The client then answers a repeated <code>get()</code> or list from what it read, with no
+request, until that time has passed. The calls do not change:</p>
+<div class="hl"><pre><span></span><code><span class="n">catalog</span><span class="o">.</span><span class="n">Category</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="mi">3</span><span class="p">)</span>                        <span class="c1"># asks</span>
+<span class="n">catalog</span><span class="o">.</span><span class="n">Category</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="mi">3</span><span class="p">)</span>                        <span class="c1"># does not</span>
+<span class="n">catalog</span><span class="o">.</span><span class="n">Category</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">fresh</span><span class="p">()</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">pk</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>     <span class="c1"># asks, and keeps the new answer</span>
+</code></pre></div>
+
+<ul>
+<li><strong>Whose it is:</strong> an answer goes only to a request that would have been the same
+  one, with the same user, tenant, context headers and credential. Two users never
+  share one, even when the record is the same for both.</li>
+<li><strong>After a write:</strong> any write or action through the same client drops all it
+  kept, so you read what you wrote. What others write you see when the time
+  passes.</li>
+<li><strong>What always asks:</strong> <code>fresh()</code>, <code>refresh()</code> on a record, <code>iterator()</code>, and
+  <code>.update()</code> and <code>.delete()</code> on a queryset, to find their records.</li>
+<li><strong>While the service is down</strong>, an answer that is still good is still given.
+  Errors are never kept.</li>
+<li><strong>Room:</strong> each client keeps up to <code>REMOTE_MODEL_READ_CACHE_SIZE</code> bytes (16 MiB)
+  in its process, and drops the least used first. <code>0</code> keeps nothing.</li>
+</ul>
+<p>Build the client once and keep it: each has its own answers. Give <code>cache=</code> to what
+is read much more than it changes, never to a stock or a balance. For a decision
+that depends on what you read, use <a href="#calling-two-that-write-at-once"><code>if_unchanged</code></a>: one
+based on an old answer is refused.</p>
 <h3 id="calling-records-of-another-service">Records of another service</h3>
 <p>An order holds the key of its product, and the catalog has the product. Asked
 for one by one, a list of a hundred orders is a hundred requests more.
@@ -2548,6 +2585,8 @@ one record holds several keys, so <code>related</code> gives their records by ke
   with <code>filterable=["exact", "in"]</code>. Without them it is refused before any
   request, rather than sent one by one.</li>
 </ul>
+<p>A resource with <a href="#calling-reads-that-are-good-for-a-while"><code>cache=</code></a> asks only for what it
+has not read.</p>
 <p>It works the same over HTTP and gRPC, and with <code>async for</code> when both clients are
 asynchronous. For rows of your own database, which have no contract, ask with
 <code>in_bulk()</code>: <code>catalog.Product.objects.in_bulk({row.product for row in rows})</code>.</p>
@@ -3277,6 +3316,10 @@ means a new version (<code>v2</code>), served alongside <code>v1</code> until it
 <td style="text-align: left;">Taking smaller ones, or none</td>
 </tr>
 <tr>
+<td style="text-align: left;">Any change of <code>cache=</code>, though a longer one means older reads</td>
+<td style="text-align: left;"></td>
+</tr>
+<tr>
 <td style="text-align: left;">Adding a caller to <code>callers=</code>, or dropping <code>callers=</code></td>
 <td style="text-align: left;">Removing a caller, or restricting an operation that was open</td>
 </tr>
@@ -3867,6 +3910,10 @@ trace across services, even with no collector. To export spans and metrics:</p>
 <tr>
 <td style="text-align: left;"><code>remote_framework.client.retries</code></td>
 <td style="text-align: left;">Which service is flaky rather than down</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.client.cache</code></td>
+<td style="text-align: left;">Whether <code>cache=</code> pays: reads by <code>outcome</code>, <code>hit</code> or <code>miss</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.circuit.state_changes</code></td>
@@ -4586,6 +4633,11 @@ closest real one; it is never ignored. Each can also be set per service in
 <td style="text-align: left;"><code>REMOTE_SERVICES</code></td>
 <td style="text-align: left;"><code>None</code></td>
 <td style="text-align: left;">One section per service this process calls, keyed by the service&rsquo;s name &ndash; the <code>name</code> of its contract. Each key is one of the settings above, lower-case and without the prefix (<code>signing_key</code>), plus <code>url</code> and <code>profile</code>. See :func:<code>service_settings</code>.</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_READ_CACHE_SIZE</code></td>
+<td style="text-align: left;"><code>16777216</code></td>
+<td style="text-align: left;">Bytes of answers each client keeps of the reads whose contract has <code>cache=</code>. 0 keeps none, and every read is a request.</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_TRANSPORT</code></td>

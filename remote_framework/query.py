@@ -404,6 +404,10 @@ class RemoteQuerySet:
         return {**self._filters,
                 **{f'exclude__{key}': value for key, value in self._excludes.items()}}
 
+    def _asking(self) -> dict[str, Any]:
+        """What else a read is asked with; a subclass's."""
+        return {}
+
     def _refuse_async_only(self) -> None:
         if getattr(self._backend, 'async_only', False):
             # Said here, before a catch-all would report a programming error
@@ -425,7 +429,8 @@ class RemoteQuerySet:
                 filters=self._conditions(),
                 limit=self._limit,
                 offset=self._offset,
-                ordering=self._ordering
+                ordering=self._ordering,
+                **self._asking()
             )
 
             self._cached_raw = data.get('results', [])
@@ -526,7 +531,8 @@ class RemoteQuerySet:
                 f'{type(self._backend).__name__} is synchronous: iterate this '
                 f'queryset without async, or use AsyncHttpBackend')
         data = await alist(self.model, filters=self._conditions(), limit=self._limit,
-                           offset=self._offset, ordering=self._ordering)
+                           offset=self._offset, ordering=self._ordering,
+                           **self._asking())
         self._cached_raw = data.get('results', [])
         self._cached_count = data.get('count', len(self._cached_raw))
         return self._cached_raw

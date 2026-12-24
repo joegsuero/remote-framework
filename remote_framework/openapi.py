@@ -12,6 +12,8 @@ the server, the client and the fakes share.
 - A resource that takes batches (``x-remote-batch`` on its schema, the most
   records of one) has ``_batch_create/``, ``_batch_update/`` and
   ``_batch_delete/`` under that, for the operations it allows.
+- ``x-remote-cache`` on a resource's schema is for how many seconds what a client
+  read is good.
 - ``list`` is a GET on the collection and always answers a page:
   ``{count, next, previous, results}``. ``create`` is a POST there; ``get``,
   ``update`` (PUT and PATCH) and ``delete`` act on the item.
@@ -350,6 +352,9 @@ def _resource_schemas(resource: ResourceSpec) -> dict[str, Any]:
         schemas[resource.name]['x-remote-path'] = resource.path
     if resource.batch is not None:
         schemas[resource.name]['x-remote-batch'] = resource.batch
+    if resource.cache is not None:
+        # Not as Cache-Control: an HTTP cache would find it by its URL, whoever asked.
+        schemas[resource.name]['x-remote-cache'] = resource.cache
     for operation in batched(resource).values():
         schemas[f'{resource.name}.{operation.capitalize()}Batch'] = _batch_schema(
             resource, operation)
@@ -1204,6 +1209,7 @@ class _Reader:
                                     max_page_size=max_page_size,
                                     path=_declared_path(name, schema),
                                     batch=schema.get('x-remote-batch'),
+                                    cache=schema.get('x-remote-cache'),
                                     actions=self._read_actions(name, schemas),
                                     callers=self._callers(where, operations),
                                     errors=self._operation_errors(where, operations))

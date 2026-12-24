@@ -171,6 +171,10 @@ def _resource_changes(old: ResourceSpec, new: ResourceSpec) -> list[Change]:
             f'the old URL gets a 404'))
 
     changes += _batch_changes(name, old, new)
+    if old.cache != new.cache:
+        changes.append(Change(COMPATIBLE, name, (
+            'is asked on every read now' if new.cache is None else
+            f'may be up to {new.cache} s old when a client reads it now')))
     changes += _page_changes(name, old, new)
     changes += _action_changes(name, old, new)
     for op in new.operations:

@@ -353,6 +353,12 @@ def refuse_unwritable(resource: ResourceSpec, values: Mapping[str, Any]) -> None
 KEYS_PER_REQUEST = 100
 
 
+def _asking(model: Any, fresh: bool) -> dict[str, bool]:
+    """``fresh=True`` for a backend's read, only where there is something to skip: a
+    backend of your own need not know the word."""
+    return {'fresh': True} if fresh and model.resource.cache is not None else {}
+
+
 def _nth(key: str | None, index: int) -> str | None:
     """The key of the request that starts at record ``index`` of a call."""
     return None if key is None else f'{key}-{index}'
@@ -411,6 +417,7 @@ class ContractQuerySet(RemoteQuerySet):
     """A queryset that knows what the contract allows, and checks it first."""
 
     _searching: bool
+    _fresh = False
     _related: Mapping[str, Relation] = types.MappingProxyType({})
     #: What the relations of the records kept here gave, so that going over
     #: them twice asks once, as for the records themselves.
@@ -440,7 +447,18 @@ class ContractQuerySet(RemoteQuerySet):
         clone = super()._clone()
         clone._searching = getattr(self, '_searching', False)
         clone._related = self._related
+        clone._fresh = self._fresh
         return clone
+
+    def fresh(self) -> ContractQuerySet:
+        """The same records, asked of the service even where its contract has
+        ``cache=`` and this client read them a moment ago."""
+        clone = self._clone()
+        clone._fresh = True
+        return clone
+
+    def _asking(self) -> dict[str, Any]:
+        return _asking(self.model, self._fresh)
 
     # --- records of another resource ---
 
@@ -527,8 +545,9 @@ class ContractQuerySet(RemoteQuerySet):
             yield record
 
     def _alone(self) -> ContractQuerySet:
-        """The same records without what they refer to, for their keys."""
-        clone = self._clone()
+        """The same records without what they refer to, for their keys, and as they
+        are now: a write goes to what is there."""
+        clone = self.fresh()
         clone._related = {}
         clone._cached_raw = self._cached_raw
         return clone
@@ -757,7 +776,8 @@ class ContractQuerySet(RemoteQuerySet):
                 or 'get' not in resource.operations:
             return super().get(**kwargs)
         try:
-            record = self._backend.get(self.model, next(iter(kwargs.values())))
+            record = self._backend.get(self.model, next(iter(kwargs.values())),
+                                       **self._asking())
         except RemoteNotFound:
             raise getattr(self.model, 'DoesNotExist', ObjectDoesNotExist)(
                 f'{resource.name} matching query does not exist.') from None
@@ -834,6 +854,15 @@ class ResourceClient:
     async def aget(self, pk: Any) -> Any:
         self._require('get')
         return await self._backend.aget(self._model, pk)
+
+    def _again(self, pk: Any) -> Any:
+        """:meth:`get`, never from what was read before: what ``refresh()`` means."""
+        self._require('get')
+        return self._backend.get(self._model, pk, **_asking(self._model, True))
+
+    async def _aagain(self, pk: Any) -> Any:
+        self._require('get')
+        return await self._backend.aget(self._model, pk, **_asking(self._model, True))
 
     async def acreate(self, idempotency_key: str | None = None, **values: Any) -> Any:
         self._require('create')

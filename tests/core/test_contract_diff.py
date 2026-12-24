@@ -503,6 +503,18 @@ class TestBatches:
         assert found == kind and said in what
 
 
+class TestTheCache:
+    @pytest.mark.parametrize('before, after, said', [
+        (None, 60, 'may be up to 60 s old'), (60, 300, 'may be up to 300 s old'),
+        (60, None, 'is asked on every read')])
+    def test_it_is_said_and_breaks_nobody(self, before, after, said):
+        def good_for(cache):
+            return catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                         operations=['get'], cache=cache))
+        found, _, what = only_verdict(good_for(before), good_for(after))
+        assert found == COMPATIBLE and said in what
+
+
 class TestVersions:
     breaking_pair = (catalogo(producto(field('coste'))), catalogo(producto()))
 

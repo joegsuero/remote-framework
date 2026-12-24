@@ -66,6 +66,7 @@ from .http import (
     _batch_body,
     _batching,
     _errors_of,
+    _kept,
     _keyed,
     _on_condition,
     logger,
@@ -336,7 +337,8 @@ class AsyncHttpBackend(AsyncPages, HttpBackend):
 
     async def _aeach_page(self, model: type[Any], paging: rest.Paging,
                           filters: Mapping[str, Any] | None,
-                          ordering: Sequence[str] | None) -> AsyncIterator[Sequence[Any]]:
+                          ordering: Sequence[str] | None,
+                          **keep: Any) -> AsyncIterator[Sequence[Any]]:
         query = self._list_query(model, filters, ordering)
         if query is None:
             paging.total = 0
@@ -345,11 +347,11 @@ class AsyncHttpBackend(AsyncPages, HttpBackend):
         while not paging.done:
             yield self._read_page(paging, await self._call(
                 f'LIST {model.__name__}', 'GET', url,
-                params=rest.list_params(**paging.ask(), **query)))
+                params=rest.list_params(**paging.ask(), **query), **keep))
 
-    async def aget(self, model: type[Any], remote_id: Any) -> Any:
+    async def aget(self, model: type[Any], remote_id: Any, fresh: bool = False) -> Any:
         data = await self._call(f'GET {model.__name__} {remote_id}', 'GET',
-                                self._build_url(model, remote_id))
+                                self._build_url(model, remote_id), **_kept(model, fresh))
         return model(**data)
 
     async def acreate(self, model: type[Any], data: Mapping[str, Any],

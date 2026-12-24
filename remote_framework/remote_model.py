@@ -553,11 +553,11 @@ class RemoteModel(metaclass=RemoteModelMeta):
     def refresh(self) -> None:
         """Read the record again from the service, dropping any unsaved change."""
         key = self._key('refresh')
-        self._adopt(self._client().get(key))
+        self._adopt(self._client()._again(key))
 
     async def arefresh(self) -> None:
         key = self._key('refresh')
-        self._adopt(await self._client().aget(key))
+        self._adopt(await self._client()._aagain(key))
 
     def _act(self, name: str, params: Mapping[str, Any], idempotency_key: str | None) -> Any:
         spec, key = self._ready_to(name), self._key(name)
