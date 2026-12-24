@@ -1226,3 +1226,24 @@ class TestTheIdempotencyFingerprint:
     def test_it_is_a_secret_setting(self):
         from remote_framework.config import SECRET_SETTINGS
         assert 'REMOTE_MODEL_IDEMPOTENCY_SECRET' in SECRET_SETTINGS
+
+
+class TestTheRateLimits:
+    REDIS = 'remote_framework.redis.RedisRateLimitStore'
+
+    def test_counting_per_process_is_a_note(self):
+        assert find('limits.store-local', REMOTE_MODEL_RATE_LIMITS='100/s').level == doctor.NOTE
+        assert 'limits.store-local' not in codes()
+
+    def test_a_shared_store_says_nothing(self):
+        assert not {code for code in codes(
+            REMOTE_MODEL_RATE_LIMITS={'*': '5/m'}, REMOTE_MODEL_RATE_LIMIT_STORE=self.REDIS,
+            REMOTE_MODEL_REDIS_URL='rediss://cache/0') if code.startswith('limits.')}
+
+    def test_what_refuses_to_start_is_critical(self):
+        assert find('limits.unreadable', REMOTE_MODEL_RATE_LIMITS='fast'
+                    ).level == doctor.CRITICAL
+        assert find('limits.store-unimportable', REMOTE_MODEL_RATE_LIMITS='1/s',
+                    REMOTE_MODEL_RATE_LIMIT_STORE='nowhere.Store').level == doctor.CRITICAL
+        assert find('redis.no-url', REMOTE_MODEL_RATE_LIMITS='1/s',
+                    REMOTE_MODEL_RATE_LIMIT_STORE=self.REDIS).level == doctor.CRITICAL

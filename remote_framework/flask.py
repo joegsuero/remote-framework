@@ -279,8 +279,8 @@ def contract_blueprint(service: Any, stores: Mapping[str, Any],
                        actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
                        hooks: Mapping[str, Any] | None = None, idempotency: Any = True,
                        name: str | None = None,
-                       scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None
-                       ) -> ContractBlueprint:
+                       scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
+                       limits: Any = True) -> ContractBlueprint:
     """A ``Blueprint`` serving ``service`` over ``stores`` (resource name -> Store).
 
     Register it under any ``url_prefix``. Who the caller is, decided one of
@@ -301,6 +301,8 @@ def contract_blueprint(service: Any, stores: Mapping[str, Any],
 
     ``scopes`` maps a resource name to ``{field: function}``: whose records a
     request may see (:mod:`remote_framework.scopes`).
+    ``limits`` is how many requests each caller may make, as
+    ``REMOTE_MODEL_RATE_LIMITS`` says by default (:mod:`remote_framework.limits`).
     """
     spec = _spec(service)
     if not isinstance(spec, ServiceSpec):
@@ -320,7 +322,7 @@ def contract_blueprint(service: Any, stores: Mapping[str, Any],
     # runs, so without authenticate= the app itself is anonymous.
     app = ContractApp(spec, stores, authenticate=authenticate,
                       anonymous=authenticate is None, actions=actions, hooks=hooks,
-                      idempotency=idempotency, scopes=scopes)
+                      idempotency=idempotency, scopes=scopes, limits=limits)
     app.refuse_without_a_loop('contract_blueprint()')
     blueprint = Blueprint(name or f'remote_{spec.name}_{spec.version}'.replace('.', '_'),
                           __name__)

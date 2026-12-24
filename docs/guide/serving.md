@@ -26,6 +26,7 @@ Every door takes the same keyword arguments:
 | `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
 | `scopes=` | `{"ResourceName": {"field": fn}}`: whose records a request may see ([Each user their own records](#each-user-their-own-records)) |
 | `idempotency=` | `True` (the store `REMOTE_MODEL_IDEMPOTENCY_STORE` names, else one per process), `False`, or a store |
+| `limits=` | `True` (what `REMOTE_MODEL_RATE_LIMITS` says, by default nothing), `False`, or the limits: `"100/s"`, `{"*": "100/s", "reports": "300/m"}` ([Rate limits](production.md#rate-limits)) |
 
 A door checks what it can **when it is built**: a missing store, a missing
 action, a column that cannot hold what the contract says. Every problem is

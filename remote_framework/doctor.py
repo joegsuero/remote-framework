@@ -1171,14 +1171,46 @@ def idempotency_fingerprint_is_keyed(audit: Audit) -> Iterator[Finding]:
             'print(secrets.token_urlsafe(32))"')
 
 
+@check
+def rate_limits_can_be_kept(audit: Audit) -> Iterator[Finding]:
+    from .limits import read_limits
+    limits, path = (audit.value('REMOTE_MODEL_RATE_LIMITS'),
+                    audit.value('REMOTE_MODEL_RATE_LIMIT_STORE'))
+    if not limits:
+        return
+    try:
+        read_limits(limits)
+    except ConfigurationError as error:
+        yield Finding(
+            CRITICAL, 'limits.unreadable',
+            f'REMOTE_MODEL_RATE_LIMITS cannot be read: {error}',
+            'Every door refuses to start with it, rather than serve without limits.',
+            'Write each limit as a number of requests and a period: "100/s", "5000/h".')
+    if not path:
+        yield Finding(
+            NOTE, 'limits.store-local',
+            'Requests are limited by caller, and each process counts its own.',
+            'Behind several workers or replicas a caller gets its limit in each of them.',
+            "Set REMOTE_MODEL_RATE_LIMIT_STORE to "
+            "'remote_framework.redis.RedisRateLimitStore' with REMOTE_MODEL_REDIS_URL, or "
+            'divide the limit by the number of workers.')
+    elif isinstance(path, str) and (problem := _import_error(path)):
+        yield Finding(
+            CRITICAL, 'limits.store-unimportable',
+            f"REMOTE_MODEL_RATE_LIMIT_STORE '{path}' cannot be imported.",
+            problem + ' Every door with limits refuses to start.')
+
+
 #: The stores that need REMOTE_MODEL_REDIS_URL and the redis package.
 REDIS_STORES = ('remote_framework.redis.RedisNonceStore',
-                'remote_framework.redis.RedisIdempotencyStore')
+                'remote_framework.redis.RedisIdempotencyStore',
+                'remote_framework.redis.RedisRateLimitStore')
 
 
 def _redis_stores(audit: Audit) -> list[str]:
     return [name for name in ('REMOTE_MODEL_SIGNATURE_NONCE_STORE',
-                              'REMOTE_MODEL_IDEMPOTENCY_STORE')
+                              'REMOTE_MODEL_IDEMPOTENCY_STORE',
+                              'REMOTE_MODEL_RATE_LIMIT_STORE')
             if audit.value(name) in REDIS_STORES]
 
 

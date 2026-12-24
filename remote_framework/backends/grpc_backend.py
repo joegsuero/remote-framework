@@ -112,6 +112,7 @@ _now = time.monotonic
 
 ERRORS_METADATA = 'remote-errors'
 ERROR_METADATA = 'remote-error'
+RETRY_METADATA = 'retry-after'
 
 
 class GrpcResponse:
@@ -428,8 +429,10 @@ def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     body = trailing.get(ERRORS_METADATA)
     if body is None:
         body = json.dumps({'detail': detail})
-    return GrpcResponse(STATUS_FOR_CODE.get(code, 502), body.encode('utf-8'),
-                        dict(error.initial_metadata() or ()), url)
+    headers = dict(error.initial_metadata() or ())
+    if RETRY_METADATA in trailing:
+        headers[RETRY_METADATA] = trailing[RETRY_METADATA]
+    return GrpcResponse(STATUS_FOR_CODE.get(code, 502), body.encode('utf-8'), headers, url)
 
 
 class GrpcBackend(AsyncPages, HttpBackend):

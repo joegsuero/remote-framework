@@ -124,7 +124,7 @@ with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as serv
 
 | | |
 |:--|:--|
-| `failing(503)`, `failing(429, retry_after=5)` | The service, or a proxy before it, answers that: a `429` or a `5xx`. Any other status is an answer of the contract, and the fake gives it when the request earns it |
+| `failing(503)`, `failing(429, retry_after=5)` | The service, or a proxy before it, answers that: a `429` or a `5xx`. A fake has no rate limits of its own, so this is how to test being over one. Any other status is an answer of the contract, and the fake gives it when the request earns it |
 | `failing(RemoteTimeout)` | No answer in time. Also `RemoteConnectionError`, and `UnresolvableHost` for a service that is not there |
 | `slow(0.2)` | The answer takes that long, and the time really passes. A shorter timeout or `deadline()` ends the wait with a `RemoteTimeout` |
 | `on="Stock"`, `on="Stock.reserve"` | Only that resource, or that operation (`list`, `get`, `create`, `update`, `delete` or an action) |

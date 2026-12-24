@@ -68,8 +68,8 @@ CIRCUIT_METRIC = 'remote_framework.circuit.state_changes'
 #: caller or the user, each a time series per value.
 SERVER_DURATION_METRIC = 'http.server.request.duration'
 #: Requests refused before the contract ran, by ``reason``: ``signature`` (the
-#: signature middleware), ``authentication`` (a door's ``authenticate``) and
-#: ``caller`` (a caller the contract does not name).
+#: signature middleware), ``authentication`` (a door's ``authenticate``),
+#: ``caller`` (a caller the contract does not name) and ``rate`` (one over its limit).
 REFUSED_METRIC = 'remote_framework.server.refused'
 #: Keyed writes that did not run again, by ``outcome``: ``replayed`` (the
 #: stored answer), ``waited`` (for the first to finish), ``in_use`` (still

@@ -47,6 +47,10 @@ and is the single source of everything below.
   every order in the list with one request for each hundred of them, over HTTP or
   gRPC, and leaves each in `order.related["product"]`. A key inside a list of
   messages is `lines__product`. It takes what the contract declares with `ref=`.
+- **A limit for each caller.** `REMOTE_MODEL_RATE_LIMITS = "100/s"`, or
+  `{"*": "100/s", "reports": "300/m"}`, in every server: a caller over it gets a
+  429 with `Retry-After` and the others go on. Counted per process, or together in
+  Redis with `RedisRateLimitStore`. Off by default.
 - **Updates that do not erase another's.** `update(pk, stock=9,
   if_unchanged={"stock": 10})` and `record.save(if_unchanged=True)` write only if
   the record still holds what was read, and are a `RemoteConflict` if not, over
