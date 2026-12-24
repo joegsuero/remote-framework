@@ -86,13 +86,14 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     NotFound,
     ResourceHandler,
     Store,
+    Write,
     deprecation_headers,
     from_json,
     take_steps,
     to_wire,
 )
 from .idempotency import store_for
-from .openapi import collection_path
+from .openapi import batched, collection_path
 from .serving import only_updates, refusal_headers
 from .wire import UNCHANGED_HEADER
 
@@ -187,6 +188,11 @@ def serve(service: Any,
         # would otherwise take the action's name for a record's.
         # Any other method is the item's, with the action's name as its key,
         # as the ASGI and WSGI doors serve it: only POST runs the action.
+        for segment, operation in batched(resource).items():
+            patterns.append(path(
+                f'{route}{segment}/', viewset.as_view({**item, 'post': 'batch'}),
+                {'batch_of': operation, resource.pk.name: segment},
+                name=f'{name}-{operation}-batch'))
         for act in resource.actions:
             if act.on_collection:
                 patterns.append(path(
@@ -539,9 +545,10 @@ class DjangoStore(Store):
     runs_steps_with_the_write = True
 
     def _with_steps(self, write: Callable[[], Any],
-                    record_of: Callable[[Any], dict[str, Any] | None]) -> Any:
+                    record_of: Callable[[Any], dict[str, Any] | None],
+                    steps: builtins.list[Callable[[Any, Any], Any]] | None = None) -> Any:
         """``write()``, and in its transaction each step on ``record_of(result)``."""
-        steps = take_steps()
+        steps = take_steps() if steps is None else steps
         if not steps:
             return write()
         from django.db import connections, transaction
@@ -555,16 +562,48 @@ class DjangoStore(Store):
         return result
 
     def create(self, values: dict[str, Any]) -> dict[str, Any]:
+        return self._create(values)
+
+    def _create(self, values: dict[str, Any],
+                steps: builtins.list[Callable[[Any, Any], Any]] | None = None
+                ) -> dict[str, Any]:
         def write() -> dict[str, Any]:
             instance = self.model(**self._column_values(values))
             self._save(instance)
             return self._record(instance)
-        return cast('dict[str, Any]', self._with_steps(write, lambda record: record))
+        return cast('dict[str, Any]', self._with_steps(write, lambda record: record, steps))
 
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         return cast('dict[str, Any] | None', self._with_steps(
             lambda: self._update(pk, values, expected), lambda record: record))
+
+    def get_many(self, pks: builtins.list[Any]) -> builtins.list[dict[str, Any]]:
+        return [self._record(instance) for instance in
+                self.queryset.all().filter(**{f'{self.resource.pk.name}__in': pks})]
+
+    def write_many(self, writes: builtins.list[Write]) -> builtins.list[Any]:
+        from django.db import transaction
+        with transaction.atomic(using=self.queryset.db):
+            done = []
+            for write in writes:
+                with write.named():
+                    done.append(self._write(write))
+            return done
+
+    def _write(self, write: Write) -> Any:
+        if write.kind != 'delete':
+            refused = self.check(write.values, write.pk)
+            if refused:
+                raise InvalidInput(refused)
+        if write.kind == 'create':
+            return self._create(write.values, write.steps)
+        done = (self._delete(write.pk, write.steps) if write.kind == 'delete' else
+                self._with_steps(lambda: self._update(write.pk, write.values, write.expected),
+                                 lambda record: record, write.steps))
+        if not done and write.expected is not None:
+            raise Conflict(f'{self.resource.name} {write.pk} was deleted since it was read')
+        return done or None
 
     def _update(self, pk: Any, values: dict[str, Any],
                 expected: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -609,6 +648,10 @@ class DjangoStore(Store):
         return self.get(pk)
 
     def delete(self, pk: Any) -> bool:
+        return self._delete(pk)
+
+    def _delete(self, pk: Any,
+                steps: builtins.list[Callable[[Any, Any], Any]] | None = None) -> bool:
         before: list[dict[str, Any]] = []
 
         def write() -> bool:
@@ -619,7 +662,8 @@ class DjangoStore(Store):
             before.append(self._record(instance))
             instance.delete()
             return True
-        return bool(self._with_steps(write, lambda deleted: before[0] if deleted else None))
+        return bool(self._with_steps(write, lambda deleted: before[0] if deleted else None,
+                                     steps))
 
     # builtins.list: in this class `list` is the method.
     def check(self, values: dict[str, Any],
@@ -716,6 +760,10 @@ class _ContractViewSet(viewsets.ViewSet):
     def create(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.create(request.data, **_once(request)),
                         status=201)
+
+    def batch(self, request: Any, batch_of: str, **kwargs: Any) -> Any:
+        return Response(self.contract_handler.batch(batch_of, request.data, **_once(request)),
+                        status=201 if batch_of == 'create' else 200)
 
     def update(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.update(

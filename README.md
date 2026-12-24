@@ -128,7 +128,7 @@ against it.
 ## What it is not
 
 It is not a full ORM over the network: there are no joins between services, and a
-queryset `.update()` sends one request per record. It is not a generic REST client:
+queryset `.update()` reads its records and writes them by key. It is not a generic REST client:
 it integrates your Python services with each other, and third-party APIs are better
 served by their SDKs. It is not a service mesh or an event bus. The
 [Introduction](https://joegsuero.github.io/remote-framework/#introduction) says

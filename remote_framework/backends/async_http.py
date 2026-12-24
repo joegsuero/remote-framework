@@ -63,6 +63,8 @@ from .http import (
     AsyncPages,
     HttpBackend,
     _acting,
+    _batch_body,
+    _batching,
     _errors_of,
     _keyed,
     _on_condition,
@@ -385,6 +387,14 @@ class AsyncHttpBackend(AsyncPages, HttpBackend):
                                 json=json_serializer(params), headers=headers,
                                 errors=_errors_of(model, action))
 
+    async def abatch(self, model: type[Any], operation: str, items: Sequence[Any],
+                     idempotency_key: str | None = None) -> Any:
+        """:meth:`HttpBackend.batch`, awaited."""
+        return await self._call(_batching(model, operation), 'POST',
+                                self._batch_url(model, operation),
+                                json=json_serializer(_batch_body(operation, items)),
+                                errors=_errors_of(model, operation), **_keyed(idempotency_key))
+
     async def ahealth(self) -> Any:
         """:meth:`HttpBackend.health`, awaited."""
         return await self.arequest('GET', HEALTH_PATH.lstrip('/'))
@@ -415,6 +425,6 @@ def _async_only(name: str) -> Callable[..., NoReturn]:
 # backend went out through `requests`, blocking the loop, and a fake's async
 # client sent them to the network instead of to the fake.
 for _name in ('list', 'get', 'create', 'update', 'patch', 'delete', 'request', 'act',
-              'health'):
+              'health', 'batch'):
     setattr(AsyncHttpBackend, _name, _async_only(_name))
 del _name

@@ -36,6 +36,12 @@ and is the single source of everything below.
 - **Each user their own records.** `scopes={"Order": {"customer": lambda:
   current_context().user_id}}`, in every server: a record of somebody else is left
   out of a list and is a 404 anywhere else, and a create is the caller's own.
+- **Many records in one request.** `class Product(Resource, batch=500)` lets
+  `bulk_create()`, the new `bulk_update()`, and `.update()` and `.delete()` on a
+  queryset send up to 500 records together, over HTTP and gRPC. Each request is
+  written whole or not at all, in one transaction, and an error names its record.
+  A thousand creates over a local socket took 0.14 s instead of 4. Without
+  `batch=`, nothing changes. A store of your own needs `write_many()` to serve it.
 - **Updates that do not erase another's.** `update(pk, stock=9,
   if_unchanged={"stock": 10})` and `record.save(if_unchanged=True)` write only if
   the record still holds what was read, and are a `RemoteConflict` if not, over

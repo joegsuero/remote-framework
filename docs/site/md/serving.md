@@ -271,6 +271,12 @@ It is asked for its pages by offset until it says `pages_by_cursor = True`.
 Then, when `query.after` is not `None`, `list` answers the records past those
 values, one for each name in `query.ordering`, and `None` for the count.
 
+A resource with [`batch=`](calling.md#many-at-once) also needs
+`write_many(writes)`: every write or none, in one transaction. The stores above
+have it. A door refuses to start over one that does not, and `Store.write_many`
+says what yours has to do. `get_many(pks)` is worth writing too, or a batch reads
+its records one at a time.
+
 Lists and messages live in a JSON column (`sa.JSON`, `models.JSONField`).
 
 ### The table, from the contract
@@ -482,6 +488,12 @@ def place_order(values):
                                 idempotency_key=attempt_key(f"release-{product.sku}"))
         raise
 ```
+
+In a [batch](calling.md#many-at-once), each record goes through the hook, and
+every hook reaches its `yield` before anything is written. If one refuses its
+record, or the write fails, the hooks before it get the error at their `yield`
+and undo their steps, the last one first. What follows the `yield` runs once the
+whole batch is written.
 
 ### Keys for the steps a hook undoes
 

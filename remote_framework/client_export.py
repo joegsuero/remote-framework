@@ -248,6 +248,24 @@ class _Writer:
             body += [_def(name_, ['self', objs, 'batch_size: int | None = ...'], [_KEY],
                           f'list[{record}]', awaited=name_.startswith('a'))
                      for name_ in ('bulk_create', 'abulk_create')]
+        writable = [field for field in resource.fields if not field.read_only and not field.pk]
+        if 'update' in resource.operations and writable:
+            self.abc |= {'Iterable', 'Mapping'}
+            self.typing |= {'Any', 'Literal'}
+            objs = f'objs: Iterable[{self._path(getattr(self.service, resource.name))} | ' \
+                   f'Mapping[str, Any]]'
+            names = ', '.join(repr(field.name) for field in writable)
+            values = self._parameters(writable, _annotations(getattr(
+                self.service, resource.name)), optional=True)
+            body += [_def(name_, ['self'], values, 'int', awaited=name_.startswith('a'))
+                     for name_ in ('update', 'aupdate')]
+            body += [_def(name_, ['self', objs, f'fields: Iterable[Literal[{names}]]',
+                                  'batch_size: int | None = ...'], [], 'int',
+                          awaited=name_.startswith('a'))
+                     for name_ in ('bulk_update', 'abulk_update')]
+        if 'delete' in resource.operations:
+            body += [_def(name_, ['self'], [], 'int', awaited=name_.startswith('a'))
+                     for name_ in ('delete', 'adelete')]
         if 'in' in resource.pk.lookups:
             self.abc.add('Iterable')
             pk = self._type(resource.pk, None, True)

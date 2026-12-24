@@ -127,6 +127,14 @@ def _acting(model: type[Any], remote_id: Any, action: ActionSpec) -> str:
     return f'{model.__name__}.{action.name}' + ('' if action.on_collection else f' {remote_id}')
 
 
+def _batch_body(operation: str, items: Sequence[Any]) -> dict[str, Any]:
+    return {'keys' if operation == 'delete' else 'records': list(items)}
+
+
+def _batching(model: type[Any], operation: str) -> str:
+    return f'{operation.upper()} several {model.__name__}'
+
+
 class AsyncPages:
     """``alist`` and ``apages`` over a backend's own ``_aeach_page``."""
 
@@ -567,6 +575,23 @@ class HttpBackend(RequestPolicy, BaseBackend):
         except Exception as e:
             raise RemoteConnectionError(
                 f"Unexpected error during delete operation: {e}")
+
+    def batch(self, model: type[Any], operation: str, items: Sequence[Any],
+              idempotency_key: str | None = None) -> Any:
+        """Create, update or delete ``items`` in one request, all or none: the
+        answer as it came, ``{'records': [...]}`` or ``{'count': n}``.
+
+        ``items`` are the values of each record, with its key for an update,
+        or the keys to delete.
+        """
+        response = self._request_with_retry(
+            'POST', self._batch_url(model, operation),
+            json=json_serializer(_batch_body(operation, items)), **_keyed(idempotency_key))
+        return self._handle_response(response, _batching(model, operation),
+                                     _errors_of(model, operation))
+
+    def _batch_url(self, model: type[Any], operation: str) -> str:
+        return f'{self._build_url(model)}_batch_{operation}/'
 
     # --- URL & PARAMETER BUILDING ---
 

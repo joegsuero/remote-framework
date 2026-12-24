@@ -15,6 +15,7 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Loosening a bound, a longer `max_length` | Tightening what a written field accepts |
 | Making a read-only field writable | Making a writable field read-only, or newly required |
 | Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
+| Taking batches, or bigger ones (`batch=`) | Taking smaller ones, or none |
 | Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
 | Answering one more [business error](contracts.md#business-errors), or one less | Changing an error's status, or removing a value it carries |
 

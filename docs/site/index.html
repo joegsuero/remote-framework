@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="190ae81aa663667f5e59f425a2ed70cf01a75729134d95bd8f2607a759f095cd">
+<meta name="docs-source-digest" content="ba4c3082991c37d424cd5d1e967b47865e3ebafda6cff37da16f00cdd461e74b">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -524,8 +524,8 @@ depends on it.</p>
 <li><strong>Not a generic REST client.</strong> It speaks the REST binding its own servers
   serve. For a third-party API, use that API&rsquo;s SDK.</li>
 <li><strong>Not a full ORM over the network.</strong> No joins or aggregates across
-  services. <code>.update()</code> and <code>.delete()</code> on a queryset send one request per
-  record, in sequence.</li>
+  services. A queryset&rsquo;s <code>.update()</code> reads its records and writes them by key,
+  many to a request <a href="#calling-many-at-once">where the contract says so</a>.</li>
 <li><strong>Not event-driven.</strong> No queues and no broker. A write across services has
   hooks that undo their steps, an event can be written
   <a href="#serving-writes-that-go-with-the-record">with the record</a>, and
@@ -977,6 +977,11 @@ per host.</p>
 <td style="text-align: left;"><code>path=</code></td>
 <td style="text-align: left;">the name, lower-cased, with an <code>s</code></td>
 <td style="text-align: left;">Its segment of the URL</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>batch=</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">The most records one request may create, update or delete together, up to 1000. See <a href="#calling-many-at-once">Many at once</a></td>
 </tr>
 </tbody>
 </table></div>
@@ -1701,6 +1706,11 @@ writing one, and run <a href="#testing">the conformance suite</a> against it.</p
 <p>It is asked for its pages by offset until it says <code>pages_by_cursor = True</code>.
 Then, when <code>query.after</code> is not <code>None</code>, <code>list</code> answers the records past those
 values, one for each name in <code>query.ordering</code>, and <code>None</code> for the count.</p>
+<p>A resource with <a href="#calling-many-at-once"><code>batch=</code></a> also needs
+<code>write_many(writes)</code>: every write or none, in one transaction. The stores above
+have it. A door refuses to start over one that does not, and <code>Store.write_many</code>
+says what yours has to do. <code>get_many(pks)</code> is worth writing too, or a batch reads
+its records one at a time.</p>
 <p>Lists and messages live in a JSON column (<code>sa.JSON</code>, <code>models.JSONField</code>).</p>
 <h3 id="serving-the-table-from-the-contract">The table, from the contract</h3>
 <p><code>table_for</code> declares the SQLAlchemy table a store checks for, so the contract
@@ -1915,6 +1925,11 @@ runs after the write, and receives the exception if the write failed.</p>
         <span class="k">raise</span>
 </code></pre></div>
 
+<p>In a <a href="#calling-many-at-once">batch</a>, each record goes through the hook, and
+every hook reaches its <code>yield</code> before anything is written. If one refuses its
+record, or the write fails, the hooks before it get the error at their <code>yield</code>
+and undo their steps, the last one first. What follows the <code>yield</code> runs once the
+whole batch is written.</p>
 <h3 id="serving-keys-for-the-steps-a-hook-undoes">Keys for the steps a hook undoes</h3>
 <p>A step the hook <strong>undoes</strong> when the write fails takes its key from
 <code>attempt_key(step)</code>: one key per run of the write, the same if that run
@@ -2455,16 +2470,44 @@ list is counted once.</p>
 operation the contract does not declare raises <code>InvalidFilter</code> before any
 request; a value it rules out in a write, or a name it does not have, raises
 <code>RemoteValidationError</code> with <code>status_code=None</code>.</p>
-<p><code>bulk_create()</code> checks every record before it sends the first, and then sends
-one request per record, stopping at the first error. With
-<code>idempotency_key="import-42"</code> you can call it again with the same records, and
-only what was left is created. <code>in_bulk()</code> needs the key to be
-<code>filterable=["in"]</code> in the contract.</p>
 <p>A key can be any text, and one that comes from a user can go in as it is: the
 client encodes it, so it says which record and never where the request goes.
 The exception is a key with a <code>/</code> in it, which is only served over gRPC. An
 HTTP server decodes the path before it routes, so the record is a
 <code>RemoteNotFound</code>, even if it exists.</p>
+<h3 id="calling-many-at-once">Many at once</h3>
+<p><code>batch=500</code> on a resource lets one request write that many of its records:</p>
+<div class="hl"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Product</span><span class="p">(</span><span class="n">Resource</span><span class="p">,</span> <span class="n">operations</span><span class="o">=</span><span class="p">[</span><span class="s2">"list"</span><span class="p">,</span> <span class="s2">"get"</span><span class="p">,</span> <span class="s2">"create"</span><span class="p">,</span> <span class="s2">"update"</span><span class="p">,</span> <span class="s2">"delete"</span><span class="p">],</span> <span class="n">batch</span><span class="o">=</span><span class="mi">500</span><span class="p">):</span>
+    <span class="o">...</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="n">products</span> <span class="o">=</span> <span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="o">.</span><span class="n">objects</span>
+<span class="n">products</span><span class="o">.</span><span class="n">bulk_create</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">idempotency_key</span><span class="o">=</span><span class="s2">"import-42"</span><span class="p">)</span>      <span class="c1"># the records, in order</span>
+<span class="n">products</span><span class="o">.</span><span class="n">bulk_update</span><span class="p">(</span><span class="n">changed</span><span class="p">,</span> <span class="p">[</span><span class="s2">"price"</span><span class="p">,</span> <span class="s2">"stock"</span><span class="p">])</span>            <span class="c1"># how many were written</span>
+<span class="n">products</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">status</span><span class="o">=</span><span class="s2">"retired"</span><span class="p">)</span><span class="o">.</span><span class="n">update</span><span class="p">(</span><span class="n">stock</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>            <span class="c1"># how many</span>
+<span class="n">products</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">status</span><span class="o">=</span><span class="s2">"retired"</span><span class="p">)</span><span class="o">.</span><span class="n">delete</span><span class="p">()</span>                   <span class="c1"># how many</span>
+</code></pre></div>
+
+<p><code>rows</code> and <code>changed</code> are dicts or records. Every record is checked against the
+contract before the first is sent, and the list is cut into requests of at most
+<code>batch</code> records (or <code>batch_size=</code>) that fit in a body.</p>
+<p><strong>Each request is written whole or not at all.</strong> One record refused, by the
+contract, a hook, a unique column or a business error, and none of that request
+stands. The error names it, counting from 0 in its request:
+<code>{"record 3: price": [...]}</code>. The requests before it stay written.</p>
+<p>With an <code>idempotency_key</code>, call <code>bulk_create()</code> again after a failure with the
+same records and <code>batch_size</code>, and only what was left is created. Cut in other
+places, the repeat is refused instead of creating a record twice.</p>
+<p>An update or a delete counts the records it wrote. A key no record has, or one
+of a record <a href="#serving-each-user-their-own-records">the caller may not see</a>,
+is left out of the count and is no error. <code>.update()</code> and <code>.delete()</code> on a
+queryset read its records first and then write by key. They check nothing in
+between: for a change that depends on what you read, use
+<a href="#calling-two-that-write-at-once"><code>if_unchanged</code></a>.</p>
+<p>A resource without <code>batch=</code> takes the same calls and sends one request per
+record. Each has an awaited form: <code>abulk_create()</code>, <code>abulk_update()</code>,
+<code>aupdate()</code> and <code>adelete()</code>. <code>in_bulk()</code> needs the key to be
+<code>filterable=["in"]</code> in the contract.</p>
 <h3 id="calling-from-a-terminal">From a terminal</h3>
 <p>A service that checks signatures answers 401 to <code>curl</code>. <code>remote call</code> makes one
 call through the same client, signed with the keys of the configuration you name:</p>
@@ -2615,7 +2658,8 @@ module is imported: it could only contradict the contract.</p>
   key is an update. Create with <code>Stock.objects.create(...)</code> or
   <code>save(force_insert=True)</code>.</li>
 <li>Action methods are synchronous; the model has no <code>asave()</code>.</li>
-<li><code>.update()</code> and <code>.delete()</code> on a queryset send one request per record.</li>
+<li><code>.update()</code> and <code>.delete()</code> on a queryset send one request per record, unless the
+  contract declares <a href="#calling-many-at-once"><code>batch=</code></a>.</li>
 </ul>
 <p>A <strong>hand-written</strong> <code>RemoteModel</code> (fields declared by hand, plus
 <code>remote_endpoint</code> and <code>pk_field</code>) still works over HTTP, for services that
@@ -3077,7 +3121,7 @@ missing.</p>
 
 <p>For a store that leaves <code>pages_by_cursor</code> unset, set <code>pages_by_cursor = False</code>
 in the test class too: it cannot pass the test that deletes a record between
-two pages.</p>
+two pages. For one without <code>write_many</code>, set <code>writes_together = False</code>.</p>
 <p>An adapter builds its app around the exam&rsquo;s service, stores and actions, and
 says how it is called:</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">starlette.applications</span><span class="w"> </span><span class="kn">import</span> <span class="n">Starlette</span>
@@ -3184,6 +3228,10 @@ means a new version (<code>v2</code>), served alongside <code>v1</code> until it
 <tr>
 <td style="text-align: left;">Renaming a <code>Message</code> (the wire carries no name)</td>
 <td style="text-align: left;">Changing a type, letting a field become null, changing the key</td>
+</tr>
+<tr>
+<td style="text-align: left;">Taking batches, or bigger ones (<code>batch=</code>)</td>
+<td style="text-align: left;">Taking smaller ones, or none</td>
 </tr>
 <tr>
 <td style="text-align: left;">Adding a caller to <code>callers=</code>, or dropping <code>callers=</code></td>
@@ -3983,7 +4031,9 @@ surprise:</p>
   <code>REMOTE_MODEL_TRUST_ENV_PROXIES = True</code>.</li>
 <li>Over gRPC, a SPIFFE requirement on the peer is refused and certificate
   rotation needs a restart.</li>
-<li><code>.update()</code> and <code>.delete()</code> on a queryset send one request per record.</li>
+<li>Without <a href="#calling-many-at-once"><code>batch=</code></a> in the contract, <code>bulk_create()</code>, and
+  <code>.update()</code> and <code>.delete()</code> on a queryset, send one request per record. With it, a
+  batch is one transaction: a big one holds its rows locked for longer.</li>
 <li>Over HTTP, a record whose key has a <code>/</code> in it can be created and listed, but
   not read, updated or deleted by its key. gRPC serves it.</li>
 <li>The deadline, request context and trace do not cross a hand-made

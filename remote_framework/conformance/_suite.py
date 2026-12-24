@@ -21,11 +21,13 @@ import datetime
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any, ClassVar, Literal
 
 import pytest
 
+from ..contract import contract_of
 from ..exceptions import (
     InvalidFilter,
     RemoteAPIError,
@@ -33,7 +35,7 @@ from ..exceptions import (
     RemoteNotFound,
     RemoteValidationError,
 )
-from ..handler import Conflict, InvalidInput, MemoryStore, ResourceHandler, Store
+from ..handler import Conflict, InvalidInput, MemoryStore, ResourceHandler, Store, Write
 from ._catalog import (
     ACTIONS,
     PRODUCT,
@@ -131,6 +133,19 @@ class Conformance:
     #: leaves ``Store.pages_by_cursor`` unset: it is asked for its pages by
     #: offset, and a record deleted meanwhile does make another be skipped.
     pages_by_cursor: ClassVar[bool] = True
+
+    #: Whether what is under test writes many records together. ``False`` for a
+    #: store without ``Store.write_many``: a contract with ``batch=`` cannot be
+    #: served from it, and the catalog is served to it without.
+    writes_together: ClassVar[bool] = True
+
+    @property
+    def service(self) -> Any:
+        """The catalog as what is under test serves it."""
+        if self.writes_together:
+            return Catalog
+        spec = contract_of(Catalog)
+        return replace(spec, resources=[replace(PRODUCT, batch=None)])
 
     def disconnect(self, client: Any) -> None:
         """Releases what :meth:`connect` opened. Nothing, by default."""
@@ -254,6 +269,47 @@ class Conformance:
 
         assert first.as_dict() == again.as_dict()
         assert skus(remote.Product.objects.filter(sku__startswith='G')) == ['G-1']
+
+    # --- writing many ---------------------------------------------------------
+
+    def _many(self, remote: Any) -> Any:
+        if not self.writes_together:
+            pytest.skip(f'{type(self).__name__} writes one record at a time')
+        return remote.Product.objects
+
+    def test_it_creates_many_in_their_order(self, remote: Any) -> None:
+        # Six, and four to a request: two requests.
+        created = self._many(remote).bulk_create([
+            {'sku': f'H-{n}', 'name': 'Pin', 'price': Decimal(n), 'stock': None,
+             'created': datetime.datetime(2024, 5, 1, tzinfo=UTC), 'tags': [str(n)]}
+            for n in range(6)])
+
+        assert [(p.id, p.sku, p.price, p.tags) for p in created] == [
+            (6 + n, f'H-{n}', Decimal(n), [str(n)]) for n in range(6)]
+        assert remote.Product.objects.count() == 11
+
+    def test_it_creates_none_when_one_is_refused(self, remote: Any) -> None:
+        objects = self._many(remote)
+        good = {'sku': 'H-1', 'name': 'Pin', 'price': '1', 'created': '2024-05-01T00:00:00Z'}
+        with pytest.raises(RemoteValidationError) as caught:
+            # Past the client's own check, which would not send it.
+            objects._backend.batch(objects.model, 'create', [
+                good, {**good, 'stock': -1}])
+
+        assert list(caught.value.error_dict) == ['record 1: stock']
+        assert remote.Product.objects.count() == 5
+
+    def test_it_changes_and_deletes_many(self, remote: Any) -> None:
+        objects = self._many(remote)
+
+        assert objects.filter(active=True).update(stock=7, tags=['x']) == 3
+        assert [(p.stock, p.tags) for p in objects.order_by('id')] == [
+            (7, ['x']), (None, []), (7, ['x']), (7, ['x']), (100, ['steel'])]
+        assert objects.bulk_update([{'id': 1, 'name': 'One'}, {'id': 2, 'name': 'Two'},
+                                    {'id': 99, 'name': 'Nobody'}], ['name']) == 2
+        assert [p.name for p in objects.filter(id__in=[1, 2]).order_by('id')] == ['One', 'Two']
+        assert objects.filter(active=True).delete() == 3
+        assert skus(objects.order_by('id')) == ['A-2', 'C-1']
 
     # --- messages -------------------------------------------------------------
 
@@ -508,7 +564,7 @@ class AdapterConformance(Conformance):
     def _calls(self, rows: list[dict[str, Any]]) -> tuple[Callable[..., Any],
                                                           Callable[..., Any] | None]:
         stores = {'Product': self.make_store(PRODUCT, rows)}
-        return self.calls(self.make_app(Catalog, stores, ACTIONS))
+        return self.calls(self.make_app(self.service, stores, ACTIONS))
 
     @property
     def base_url(self) -> str:
@@ -528,7 +584,6 @@ class AdapterConformance(Conformance):
     def test_a_body_over_the_limit_is_413_and_nothing_is_written(self) -> None:
         import json
 
-        from ..contract import contract_of
         from ..openapi import collection_path
         from ..serving import max_body_size
         limit = max_body_size()
@@ -588,7 +643,7 @@ class StoreConformance(Conformance):
 
     def _call(self, rows: list[dict[str, Any]]) -> Callable[..., Any]:
         from ..serving import ContractApp, Headers, Request
-        app = ContractApp(Catalog, {'Product': self.make_store(PRODUCT, rows)},
+        app = ContractApp(self.service, {'Product': self.make_store(PRODUCT, rows)},
                           anonymous=True, actions=ACTIONS)
 
         def call(method: str, path: str, query: str, headers: dict[str, str],
@@ -631,6 +686,34 @@ class StoreConformance(Conformance):
     def test_a_conditional_write_to_an_unknown_key_is_none_and_not_a_conflict(
             self, store: Store) -> None:
         assert store.update(999, {'stock': 1}, expected={'stock': 3}) is None
+
+    # --- several writes, or none -----------------------------------------------
+
+    def test_many_writes_are_answered_in_their_order(self, store: Store) -> None:
+        self._writes_together()
+        answers = store.write_many([
+            Write(0, 'update', 5, {'stock': 1}), Write(1, 'delete', 2),
+            Write(2, 'update', 99, {'stock': 1}), Write(3, 'delete', 98),
+            Write(4, 'update', 4, {'stock': 2}, expected={'stock': 3})])
+
+        assert [answers[0]['stock'], *answers[1:4], answers[4]['stock']] == [
+            1, True, None, None, 2]
+        assert sorted(r['id'] for r in store.get_many([1, 2, 4, 99])) == [1, 4]
+
+    @pytest.mark.parametrize('last', [
+        Write(1, 'update', 5, {'stock': 0}, expected={'stock': 99}),
+        Write(1, 'update', 99, {'stock': 0}, expected={}),
+        Write(1, 'delete', 99, expected={})], ids=['changed', 'gone', 'deleted'])
+    def test_none_of_many_writes_stands_when_one_does_not_hold(
+            self, store: Store, last: Write) -> None:
+        self._writes_together()
+        with pytest.raises(Conflict, match='^record 1: '):
+            store.write_many([Write(0, 'update', 4, {'stock': 0}), last])
+        assert store.get(4)['stock'] == 3  # type: ignore[index]
+
+    def _writes_together(self) -> None:
+        if not self.writes_together:
+            pytest.skip(f'{type(self).__name__} writes one record at a time')
 
     def test_a_write_during_an_action_is_kept_and_the_action_decides_again(
             self, store: Store) -> None:
@@ -801,7 +884,7 @@ class AsyncStoreConformance(Conformance):
 
     def _ahandle(self, rows: list[dict[str, Any]]) -> Callable[..., Any]:
         from ..serving import ContractApp, Headers, Request
-        app = ContractApp(Catalog, {'Product': self._built(rows)}, anonymous=True,
+        app = ContractApp(self.service, {'Product': self._built(rows)}, anonymous=True,
                           actions=ACTIONS)
 
         async def call(method: str, path: str, query: str, headers: dict[str, str],
@@ -844,6 +927,19 @@ class AsyncStoreConformance(Conformance):
     def test_a_conditional_write_to_an_unknown_key_is_none_and_not_a_conflict(
             self, store: Any) -> None:
         assert self.run(store.update(999, {'stock': 1}, expected={'stock': 3})) is None
+
+    def test_many_writes_are_all_or_none(self, store: Any) -> None:
+        if not self.writes_together:
+            pytest.skip(f'{type(self).__name__} writes one record at a time')
+        first = Write(0, 'update', 4, {'stock': 0})
+        with pytest.raises(Conflict, match='^record 1: '):
+            self.run(store.write_many([first, Write(1, 'delete', 99, expected={})]))
+        assert self.run(store.get(4))['stock'] == 3
+
+        answers = self.run(store.write_many([first, Write(1, 'delete', 2),
+                                             Write(2, 'delete', 99)]))
+        assert [answers[0]['stock'], *answers[1:]] == [0, True, None]
+        assert [r['id'] for r in self.run(store.get_many([2, 4]))] == [4]
 
     def test_a_write_during_an_action_is_kept_and_the_action_decides_again(
             self, store: Any) -> None:

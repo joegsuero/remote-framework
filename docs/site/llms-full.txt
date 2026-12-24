@@ -77,8 +77,8 @@ depends on it.
 - **Not a generic REST client.** It speaks the REST binding its own servers
   serve. For a third-party API, use that API's SDK.
 - **Not a full ORM over the network.** No joins or aggregates across
-  services. `.update()` and `.delete()` on a queryset send one request per
-  record, in sequence.
+  services. A queryset's `.update()` reads its records and writes them by key,
+  many to a request [where the contract says so](calling.md#many-at-once).
 - **Not event-driven.** No queues and no broker. A write across services has
   hooks that undo their steps, an event can be written
   [with the record](serving.md#writes-that-go-with-the-record), and
@@ -463,6 +463,7 @@ A `Resource` declares:
 | `page_size=` | `100` | Records per `list` page |
 | `max_page_size=` | `1000` | The most a client may ask for in one page |
 | `path=` | the name, lower-cased, with an `s` | Its segment of the URL |
+| `batch=` | `None` | The most records one request may create, update or delete together, up to 1000. See [Many at once](calling.md#many-at-once) |
 
 A resource is served at `/<version>/<path>/`, so `Order` is at `/v1/orders/`
 and one record at `/v1/orders/{id}/`. The default path is a rule and not
@@ -997,6 +998,12 @@ It is asked for its pages by offset until it says `pages_by_cursor = True`.
 Then, when `query.after` is not `None`, `list` answers the records past those
 values, one for each name in `query.ordering`, and `None` for the count.
 
+A resource with [`batch=`](calling.md#many-at-once) also needs
+`write_many(writes)`: every write or none, in one transaction. The stores above
+have it. A door refuses to start over one that does not, and `Store.write_many`
+says what yours has to do. `get_many(pks)` is worth writing too, or a batch reads
+its records one at a time.
+
 Lists and messages live in a JSON column (`sa.JSON`, `models.JSONField`).
 
 ### The table, from the contract
@@ -1208,6 +1215,12 @@ def place_order(values):
                                 idempotency_key=attempt_key(f"release-{product.sku}"))
         raise
 ```
+
+In a [batch](calling.md#many-at-once), each record goes through the hook, and
+every hook reaches its `yield` before anything is written. If one refuses its
+record, or the write fails, the hooks before it get the error at their `yield`
+and undo their steps, the last one first. What follows the `yield` runs once the
+whole batch is written.
 
 ### Keys for the steps a hook undoes
 
@@ -1688,17 +1701,53 @@ operation the contract does not declare raises `InvalidFilter` before any
 request; a value it rules out in a write, or a name it does not have, raises
 `RemoteValidationError` with `status_code=None`.
 
-`bulk_create()` checks every record before it sends the first, and then sends
-one request per record, stopping at the first error. With
-`idempotency_key="import-42"` you can call it again with the same records, and
-only what was left is created. `in_bulk()` needs the key to be
-`filterable=["in"]` in the contract.
-
 A key can be any text, and one that comes from a user can go in as it is: the
 client encodes it, so it says which record and never where the request goes.
 The exception is a key with a `/` in it, which is only served over gRPC. An
 HTTP server decodes the path before it routes, so the record is a
 `RemoteNotFound`, even if it exists.
+
+### Many at once
+
+`batch=500` on a resource lets one request write that many of its records:
+
+```python
+class Product(Resource, operations=["list", "get", "create", "update", "delete"], batch=500):
+    ...
+```
+
+```python
+products = catalog.Product.objects
+products.bulk_create(rows, idempotency_key="import-42")      # the records, in order
+products.bulk_update(changed, ["price", "stock"])            # how many were written
+products.filter(status="retired").update(stock=0)            # how many
+products.filter(status="retired").delete()                   # how many
+```
+
+`rows` and `changed` are dicts or records. Every record is checked against the
+contract before the first is sent, and the list is cut into requests of at most
+`batch` records (or `batch_size=`) that fit in a body.
+
+**Each request is written whole or not at all.** One record refused, by the
+contract, a hook, a unique column or a business error, and none of that request
+stands. The error names it, counting from 0 in its request:
+`{"record 3: price": [...]}`. The requests before it stay written.
+
+With an `idempotency_key`, call `bulk_create()` again after a failure with the
+same records and `batch_size`, and only what was left is created. Cut in other
+places, the repeat is refused instead of creating a record twice.
+
+An update or a delete counts the records it wrote. A key no record has, or one
+of a record [the caller may not see](serving.md#each-user-their-own-records),
+is left out of the count and is no error. `.update()` and `.delete()` on a
+queryset read its records first and then write by key. They check nothing in
+between: for a change that depends on what you read, use
+[`if_unchanged`](#two-that-write-at-once).
+
+A resource without `batch=` takes the same calls and sends one request per
+record. Each has an awaited form: `abulk_create()`, `abulk_update()`,
+`aupdate()` and `adelete()`. `in_bulk()` needs the key to be
+`filterable=["in"]` in the contract.
 
 ### From a terminal
 
@@ -1881,7 +1930,8 @@ Know these before relying on it:
   key is an update. Create with `Stock.objects.create(...)` or
   `save(force_insert=True)`.
 - Action methods are synchronous; the model has no `asave()`.
-- `.update()` and `.delete()` on a queryset send one request per record.
+- `.update()` and `.delete()` on a queryset send one request per record, unless the
+  contract declares [`batch=`](#many-at-once).
 
 A **hand-written** `RemoteModel` (fields declared by hand, plus
 `remote_endpoint` and `pk_field`) still works over HTTP, for services that
@@ -2295,7 +2345,7 @@ class TestMongoStore(StoreConformance):
 
 For a store that leaves `pages_by_cursor` unset, set `pages_by_cursor = False`
 in the test class too: it cannot pass the test that deletes a record between
-two pages.
+two pages. For one without `write_many`, set `writes_together = False`.
 
 An adapter builds its app around the exam's service, stores and actions, and
 says how it is called:
@@ -2365,6 +2415,7 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Loosening a bound, a longer `max_length` | Tightening what a written field accepts |
 | Making a read-only field writable | Making a writable field read-only, or newly required |
 | Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
+| Taking batches, or bigger ones (`batch=`) | Taking smaller ones, or none |
 | Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
 | Answering one more [business error](contracts.md#business-errors), or one less | Changing an error's status, or removing a value it carries |
 
@@ -3025,7 +3076,9 @@ surprise:
   `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.
 - Over gRPC, a SPIFFE requirement on the peer is refused and certificate
   rotation needs a restart.
-- `.update()` and `.delete()` on a queryset send one request per record.
+- Without [`batch=`](calling.md#many-at-once) in the contract, `bulk_create()`, and
+  `.update()` and `.delete()` on a queryset, send one request per record. With it, a
+  batch is one transaction: a big one holds its rows locked for longer.
 - Over HTTP, a record whose key has a `/` in it can be created and listed, but
   not read, updated or deleted by its key. gRPC serves it.
 - The deadline, request context and trace do not cross a hand-made

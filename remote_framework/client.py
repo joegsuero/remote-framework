@@ -40,7 +40,7 @@ from __future__ import annotations
 import sys
 import types
 import warnings
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 from .binding.rest import comparable, parse_value
@@ -73,6 +73,8 @@ if TYPE_CHECKING:
     from .typed import TypedClient
 
     _C = TypeVar('_C', bound=TypedClient)
+
+_T = TypeVar('_T')
 
 
 def _from_wire(spec: FieldSpec, value: Any) -> Any:
@@ -344,6 +346,42 @@ def refuse_unwritable(resource: ResourceSpec, values: Mapping[str, Any]) -> None
 KEYS_PER_REQUEST = 100
 
 
+def _nth(key: str | None, index: int) -> str | None:
+    """The key of the request that starts at record ``index`` of a call."""
+    return None if key is None else f'{key}-{index}'
+
+
+def _numbered(key: str | None,
+              records: Iterable[_T]) -> Iterator[tuple[str | None, _T]]:
+    return ((_nth(key, index), record) for index, record in enumerate(records))
+
+
+def _without(values: Mapping[str, Any], name: str) -> dict[str, Any]:
+    return {key: value for key, value in values.items() if key != name}
+
+
+def _batches(items: list[Any], size: int) -> Iterator[tuple[int, list[Any]]]:
+    """``(index of its first, items)`` for each request: at most ``size`` of them,
+    and under the largest body a service reads, or it would answer 413.
+
+    The same items are always cut at the same places, which is what lets a
+    call with an ``idempotency_key`` be made again.
+    """
+    from .codec import dumps
+    from .serving import max_body_size
+    most = (max_body_size() or 1048576) - 64         # what goes around the items
+    start = held = 0
+    for index, item in enumerate(items):
+        # Over what travels, which escapes less: never under.
+        length = len(dumps(item).encode()) + 2
+        if index > start and (index - start >= size or held + length > most):
+            yield start, items[start:index]
+            start, held = index, 0
+        held += length
+    if items:
+        yield start, items[start:]
+
+
 def _written(resource: ResourceSpec, obj: Any) -> dict[str, Any]:
     """What creating ``obj`` sends: a dict of values, a record, or a model's."""
     if isinstance(obj, Mapping):
@@ -405,38 +443,176 @@ class ContractQuerySet(RemoteQuerySet):
         """The records the service creates from ``objs``, in their order.
 
         Each is a dict of values, a record of the resource, or a model not yet
-        saved. All are checked against the contract before any is sent, and
-        then sent one by one, since a service creates one record per request:
-        an error stops there, with those before it created. With an
-        ``idempotency_key`` the call can be made again whole, and only creates
-        what was left. ``batch_size`` is Django's, and changes nothing here.
+        saved. All are checked against the contract before any is sent.
+
+        A resource with ``batch=`` in its contract gets them that many to a
+        request (``batch_size`` if it is fewer), and each request creates all
+        of its records or none. Any other gets one request per record. Either
+        way an error stops there, with the requests before it done, and with
+        an ``idempotency_key`` the call can be made again whole, with the same
+        records and ``batch_size``, and only creates what was left.
         """
-        return [self._backend.create(self.model, values, **_keyed(key))
-                for values, key in self._to_create(objs, idempotency_key)]
+        records, size = self._to_create(objs), self._together(batch_size)
+        if size is None:
+            return [self._backend.create(self.model, values, **_keyed(key))
+                    for key, values in _numbered(idempotency_key, records)]
+        return [record for at, batch in _batches(records, size)
+                for record in self._created(self._backend.batch(
+                    self.model, 'create', batch, **_keyed(_nth(idempotency_key, at))))]
 
     async def abulk_create(self, objs: Iterable[Any], batch_size: int | None = None, *,
                            idempotency_key: str | None = None) -> list[Any]:
         """:meth:`bulk_create`, awaited."""
-        return [await self._backend.acreate(self.model, values, **_keyed(key))
-                for values, key in self._to_create(objs, idempotency_key)]
+        records, size = self._to_create(objs), self._together(batch_size)
+        if size is None:
+            return [await self._backend.acreate(self.model, values, **_keyed(key))
+                    for key, values in _numbered(idempotency_key, records)]
+        return [record for at, batch in _batches(records, size)
+                for record in self._created(await self._backend.abatch(
+                    self.model, 'create', batch, **_keyed(_nth(idempotency_key, at))))]
 
-    def _to_create(self, objs: Iterable[Any], key: str | None
-                   ) -> list[tuple[dict[str, Any], str | None]]:
+    def _created(self, answer: Mapping[str, Any]) -> list[Any]:
+        return [self.model(**record) for record in answer['records']]
+
+    def _together(self, batch_size: int | None) -> int | None:
+        """How many records go in one request, or ``None`` for one request each."""
+        if batch_size is not None and batch_size < 1:
+            raise ValueError(f'batch_size={batch_size}: at least one record at a time')
+        most = self.model.resource.batch
+        if most is None or not hasattr(self._backend, 'batch'):
+            return None
+        return most if batch_size is None else min(batch_size, most)
+
+    def _to_create(self, objs: Iterable[Any]) -> list[dict[str, Any]]:
+        require(self.model.resource, 'create')
+        records = [_written(self.model.resource, obj) for obj in objs]
+        self._refuse_any(records)
+        return records
+
+    def _refuse_any(self, records: Iterable[Mapping[str, Any]]) -> None:
+        """Refuse all of ``records`` for what the contract rules out in any."""
         resource = self.model.resource
-        require(resource, 'create')
-        writes: list[tuple[dict[str, Any], str | None]] = []
         errors: dict[str, list[str]] = {}
-        for index, obj in enumerate(objs):
-            values = _written(resource, obj)
+        for index, values in enumerate(records):
             _warn_deprecated(resource, values)
             try:
                 refuse_unwritable(resource, values)
             except RemoteValidationError as error:
                 errors.update({f'record {index}: {name}': messages
                                for name, messages in error.error_dict.items()})
-            writes.append((values, None if key is None else f'{key}-{index}'))
         _refuse(resource.name, errors)
-        return writes
+
+    # --- changing and deleting many ---
+
+    def update(self, **values: Any) -> int:
+        """Change the named fields of every record of the queryset; how many.
+
+        The records are read first and then written by their key, with
+        ``batch=`` in the contract many to a request and otherwise one: a
+        record that stops matching the filter in between is changed all the
+        same, and one deleted in between is not counted.
+        """
+        self._changing(values)
+        return self._write_by_key('update', values, None) if values else 0
+
+    async def aupdate(self, **values: Any) -> int:
+        """:meth:`update`, awaited."""
+        self._changing(values)
+        return await self._awrite_by_key('update', values, None) if values else 0
+
+    def delete(self) -> int:
+        """Delete every record of the queryset; how many. Sent as :meth:`update` is."""
+        require(self.model.resource, 'delete')
+        return self._write_by_key('delete', {}, None)
+
+    async def adelete(self) -> int:
+        """:meth:`delete`, awaited."""
+        require(self.model.resource, 'delete')
+        return await self._awrite_by_key('delete', {}, None)
+
+    def bulk_update(self, objs: Iterable[Any], fields: Iterable[str],
+                    batch_size: int | None = None) -> int:
+        """Write ``fields`` of each of ``objs``, which are records or dicts with
+        their key; how many were written.
+
+        Sent as :meth:`bulk_create` sends its records: with ``batch=`` in the
+        contract many to a request, all or none of each request.
+        """
+        return self._write_by_key('update', None, batch_size, self._to_update(objs, fields))
+
+    async def abulk_update(self, objs: Iterable[Any], fields: Iterable[str],
+                           batch_size: int | None = None) -> int:
+        """:meth:`bulk_update`, awaited."""
+        return await self._awrite_by_key('update', None, batch_size,
+                                         self._to_update(objs, fields))
+
+    def _changing(self, values: Mapping[str, Any]) -> None:
+        resource = self.model.resource
+        require(resource, 'update')
+        _warn_deprecated(resource, values)
+        refuse_unwritable(resource, values)
+
+    def _to_update(self, objs: Iterable[Any], fields: Iterable[str]) -> list[dict[str, Any]]:
+        resource = self.model.resource
+        require(resource, 'update')
+        key, names = resource.pk.name, list(dict.fromkeys(fields))
+        if not names or key in names:
+            raise ValueError(f'bulk_update() takes the names of the fields to write, and '
+                             f'{key} says which record: it cannot be one of them')
+        unknown = sorted(set(names) - {spec.name for spec in resource.fields})
+        if unknown:
+            raise InvalidFilter(f'{", ".join(unknown)}: not a field of {resource.name}')
+        records = [{name: obj[name] if isinstance(obj, Mapping) else getattr(obj, name)
+                    for name in (key, *names)} for obj in objs]
+        self._refuse_any(records)
+        return records
+
+    def _write_by_key(self, operation: str, values: Mapping[str, Any] | None,
+                      batch_size: int | None, items: list[Any] | None = None) -> int:
+        name, size = self.model.resource.pk.name, self._together(batch_size)
+        if items is None:
+            items = self._each([getattr(record, name) for record in self], operation, values)
+        if size is not None:
+            return sum(self._backend.batch(self.model, operation, batch)['count']
+                       for _, batch in _batches(items, size))
+        written = 0
+        for item in items:
+            try:
+                if operation == 'delete':
+                    self._backend.delete(self.model, item)
+                else:
+                    self._backend.patch(self.model, item[name], _without(item, name))
+            except RemoteNotFound:
+                continue        # deleted since it was read
+            written += 1
+        return written
+
+    async def _awrite_by_key(self, operation: str, values: Mapping[str, Any] | None,
+                             batch_size: int | None, items: list[Any] | None = None) -> int:
+        name, size = self.model.resource.pk.name, self._together(batch_size)
+        if items is None:
+            items = self._each([getattr(record, name) async for record in self], operation,
+                               values)
+        if size is not None:
+            return sum([(await self._backend.abatch(self.model, operation, batch))['count']
+                        for _, batch in _batches(items, size)])
+        written = 0
+        for item in items:
+            try:
+                if operation == 'delete':
+                    await self._backend.adelete(self.model, item)
+                else:
+                    await self._backend.apatch(self.model, item[name], _without(item, name))
+            except RemoteNotFound:
+                continue
+            written += 1
+        return written
+
+    def _each(self, keys: list[Any], operation: str,
+              values: Mapping[str, Any] | None) -> list[Any]:
+        if operation == 'delete':
+            return keys
+        return [{**(values or {}), self.model.resource.pk.name: key} for key in keys]
 
     def in_bulk(self, id_list: Iterable[Any] | None = None,
                 field_name: str | None = None) -> dict[Any, Any]:

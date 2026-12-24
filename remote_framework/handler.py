@@ -21,6 +21,7 @@ import builtins
 import contextlib
 import contextvars
 import copy
+import dataclasses
 import datetime
 import decimal
 import enum
@@ -35,7 +36,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from .binding.rest import Query, comparable, cursor_after, parse_value
@@ -427,6 +428,28 @@ class Store:
         raise NotImplementedError
 
     # builtins.list: in this class `list` is the method.
+    def get_many(self, pks: builtins.list[Any]) -> builtins.list[dict[str, Any]]:
+        """The records with those keys, in any order; a key no record has is left
+        out. One :meth:`get` each, unless a store has a better way."""
+        return [record for pk in pks for record in [self.get(pk)] if record is not None]
+
+    def write_many(self, writes: builtins.list[Write]
+                   ) -> builtins.list[Any]:  # pragma: no cover - protocol
+        """Every one of ``writes`` or none, in one transaction; what serves a
+        resource with ``batch=``.
+
+        The answer has one item per write, in their order: the record after a
+        create or an update, ``True`` for a delete. A key no record has is
+        ``None``, and no error, unless the write has ``expected``, which then
+        raises :class:`Conflict`, as it does when the record holds other
+        values. The store runs what :meth:`check` answers for each create and
+        update before it, inside the transaction, so that two records of one
+        batch with the same unique value are refused; and the ``steps`` of
+        each after it, as it runs those of :func:`take_steps`. An error of one
+        write is raised inside ``with write.named():``, which says of which.
+        """
+        raise NotImplementedError
+
     def check(self, values: dict[str, Any],
               pk: Any = None) -> dict[str, builtins.list[str]]:
         """What the store would refuse in ``values`` -- a duplicate key, a
@@ -437,6 +460,48 @@ class Store:
         ``None`` for a create.
         """
         return {}
+
+
+@dataclass
+class Write:
+    """One of the writes of :meth:`Store.write_many`."""
+
+    #: Its place among the records of the request, for the message of an error.
+    index: int
+    #: ``'create'``, ``'update'`` or ``'delete'``.
+    kind: str
+    pk: Any = None
+    values: dict[str, Any] = dataclasses.field(default_factory=dict)
+    #: The values the record has to hold still, as :meth:`Store.update` takes
+    #: them. An empty one only asks that the record exists.
+    expected: dict[str, Any] | None = None
+    #: What :func:`with_the_write` asked to run after this write.
+    steps: list[Callable[[Any, Any], Any]] = dataclasses.field(default_factory=list)
+
+    @contextlib.contextmanager
+    def named(self) -> Iterator[None]:
+        """Say in an error raised inside which record of the request it is about."""
+        with record_named(self.index):
+            yield
+
+
+@contextlib.contextmanager
+def record_named(index: int) -> Iterator[None]:
+    """Name the record ``index`` of a batch in the errors raised inside."""
+    try:
+        yield
+    except InvalidInput as error:
+        raise InvalidInput(named_errors(index, error.errors)) from error
+    except (HandlerError, DomainError) as error:
+        error.args = (f'record {index}: {error}', *error.args[1:])
+        if isinstance(error, DomainError):
+            error.message = error.args[0]
+        raise
+
+
+def named_errors(index: int, errors: Mapping[str, list[str]]) -> dict[str, list[str]]:
+    """Errors by field, as those of the record ``index`` of a batch."""
+    return {f'record {index}: {name}': messages for name, messages in errors.items()}
 
 
 class AsyncStore(Store):
@@ -470,6 +535,16 @@ class AsyncStore(Store):
 
     async def delete(self, pk: Any) -> bool:  # type: ignore[override]  # the async form
         raise NotImplementedError  # pragma: no cover - protocol
+
+    async def get_many(self, pks: builtins.list[Any]  # type: ignore[override]  # async form
+                       ) -> builtins.list[dict[str, Any]]:
+        """As :meth:`Store.get_many`, awaited."""
+        return [record for pk in pks for record in [await self.get(pk)] if record is not None]
+
+    async def write_many(self, writes: builtins.list[Write]  # type: ignore[override]  # async
+                         ) -> builtins.list[Any]:  # pragma: no cover - protocol
+        """As :meth:`Store.write_many`."""
+        raise NotImplementedError
 
     async def check(self, values: dict[str, Any],  # type: ignore[override]  # the async form
                     pk: Any = None) -> dict[str, builtins.list[str]]:
@@ -529,36 +604,57 @@ def _run_hook(hook: Callable[..., Any], args: tuple[Any, ...],
     Each may be ``async`` -- a coroutine function, or an async generator --
     when the request is served on an event loop.
     """
+    waiting, values = yield from _start_hook(hook, args)
+    try:
+        written = yield from write(values)
+    except GeneratorExit:
+        raise
+    except BaseException as error:
+        yield from _fail_hook(waiting, error)
+        raise
+    yield from _finish_hook(hook, waiting, written)
+    return written
+
+
+def _start_hook(hook: Callable[..., Any], args: tuple[Any, ...]) -> Operation[tuple[Any, Any]]:
+    """``(the generator waiting for the write or None, the values to write)``."""
     with _dependencies():
         produced = yield Call(hook, *args)
     if not (inspect.isgenerator(produced) or inspect.isasyncgen(produced)):
-        return (yield from write(produced if produced is not None else args[-1]))
+        return None, produced if produced is not None else args[-1]
     with _dependencies():
         going, values = yield Resume(produced, 'next')
         if not going:
             raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook ended without '
                             f'yielding the values to write')
-    try:
-        written = yield from write(values if values is not None else args[-1])
-    except GeneratorExit:
-        raise
-    except BaseException as error:
-        # What the hook does with the failure is undo work, and the failure
-        # is often the deadline running out: the undo gets a budget of its
-        # own, or it is refused before it is sent.
-        with _dependencies(), compensating():
-            try:
-                yield Resume(produced, 'throw', error)
-            except BaseException as raised:
-                if raised is not error:
-                    raise
-        raise
+    return produced, values if values is not None else args[-1]
+
+
+def _fail_hook(waiting: Any, error: BaseException) -> Operation[None]:
+    """Tell the hook that its write failed. Raises only what the hook raised instead."""
+    if waiting is None:
+        return
+    # What the hook does with the failure is undo work, and the failure
+    # is often the deadline running out: the undo gets a budget of its
+    # own, or it is refused before it is sent.
+    with _dependencies(), compensating():
+        try:
+            yield Resume(waiting, 'throw', error)
+        except BaseException as raised:
+            if raised is not error:
+                raise
+
+
+def _finish_hook(hook: Callable[..., Any], waiting: Any, written: Any) -> Operation[None]:
+    """Run what the hook has after its ``yield``, now that the write is done."""
+    if waiting is None:
+        return
     with _dependencies():
         # ``record = yield values``: the record as stored, with the key the
         # store gave it.
-        going, _ = yield Resume(produced, 'send', written)
+        going, _ = yield Resume(waiting, 'send', written)
         if not going:
-            return written
+            return
     raise TypeError(f'the {getattr(hook, "__name__", "hook")} hook yielded twice')
 
 
@@ -671,9 +767,9 @@ _STEPS: contextvars.ContextVar[_Steps | None] = contextvars.ContextVar(
 
 
 @contextlib.contextmanager
-def _write_steps() -> Iterator[_Steps]:
+def _write_steps(steps: _Steps | None = None) -> Iterator[_Steps]:
     """A fresh place for :func:`with_the_write`, for one run of a hook or action."""
-    steps = _Steps()
+    steps = steps or _Steps()
     token = _STEPS.set(steps)
     try:
         yield steps
@@ -829,6 +925,12 @@ def business_error(what: str, error: DomainError) -> HandlerError:
     return BusinessError(spec.status, error.message, spec.code, data)
 
 
+def _writes_together(store: Store) -> bool:
+    method = getattr(type(store), 'write_many', None)
+    return method is not None and method not in (Store.write_many, AsyncStore.write_many) \
+        and callable(getattr(store, 'get_many', None))
+
+
 def _updates_conditionally(store: Store) -> bool:
     try:
         parameters = inspect.signature(store.update).parameters
@@ -890,6 +992,12 @@ def _conflict_pause(attempt: int) -> float:
     """How long to wait after the ``attempt``-th conflict: random, growing."""
     first, longest = CONFLICT_PAUSE
     return random.uniform(0, min(longest, first * 2 ** attempt))
+
+
+def _parts(body: Any) -> list[Any]:
+    """A request's body, and the records in it when it is a batch."""
+    records = body.get('records') if isinstance(body, dict) else None
+    return [body, *(records if isinstance(records, list) else ())]
 
 
 def _write_only(fields: Iterable[FieldSpec]) -> tuple[str, ...]:
@@ -965,6 +1073,11 @@ class ResourceHandler:
                 f'the second write would erase the first (two reservations of the last '
                 f'unit both succeed). Implement update(pk, values, expected=None) as '
                 f'Store documents it')
+        if resource.batch is not None and not _writes_together(store):
+            raise ConfigurationError(
+                f'{resource.name}: the contract takes batches of {resource.batch}, and '
+                f'{type(store).__name__} has no write_many() to write them all or none. '
+                f'Implement it as Store documents it, or take batch= out of the contract')
         declared = {act.name for act in resource.actions}
         missing = sorted(declared - set(self.actions))
         unknown = sorted(set(self.actions) - declared)
@@ -1093,13 +1206,26 @@ class ResourceHandler:
         return await run_async(
             self._act_once(pk_text, name, body, idempotency_key, caller), run_sync)
 
+    def batch(self, operation: str, body: Any, idempotency_key: str | None = None,
+              caller: str | None = None) -> dict[str, Any]:
+        """Run ``operation`` on every record of ``body``, or on none
+        (:mod:`remote_framework.batch`)."""
+        return run_blocking(self._batch(operation, body, idempotency_key, caller))
+
+    async def abatch(self, operation: str, body: Any, idempotency_key: str | None = None,
+                     caller: str | None = None,
+                     run_sync: RunSync | None = None) -> dict[str, Any]:
+        """:meth:`batch` on the running event loop."""
+        return await run_async(self._batch(operation, body, idempotency_key, caller), run_sync)
+
     @property
     def asynchronous(self) -> builtins.list[str]:
         """What this handler would have to await: its async store methods,
         hooks, actions and idempotency store, by name. Empty when everything
         is plain, which is what a door without an event loop can serve."""
         found = [f'{type(self.store).__name__}.{name}'
-                 for name in ('list', 'get', 'create', 'update', 'delete', 'check')
+                 for name in ('list', 'get', 'create', 'update', 'delete', 'check',
+                              *(('get_many', 'write_many') if self.resource.batch else ()))
                  if is_async(getattr(self.store, name, None))]
         if is_async(getattr(self.store, 'unfilled', None)):
             found.append(f'{type(self.store).__name__}.unfilled')
@@ -1177,6 +1303,17 @@ class ResourceHandler:
         limits = yield from self._limits()
         values = yield from self._in(limits.own(body), creating=True, partial=False, pk=None,
                                      limits=limits)
+        self._owned(values, limits)
+        hook = self.hooks.get('create')
+        if hook is None:
+            return self._out((yield Call(self.store.create, values)))
+        with _write_steps():
+            return self._out((yield from _hooked(
+                hook, (dict(values),),
+                lambda written: self._stored(Call(self.store.create, written)))))
+
+    def _owned(self, values: dict[str, Any], limits: Limits) -> None:
+        """Set the fields of a new record that say whose it is and no client writes."""
         hook = self.hooks.get('create')
         for name in self.scope.rules:
             if not self.resource.field(name).read_only:
@@ -1189,23 +1326,22 @@ class ResourceHandler:
                 # client cannot write the field.
                 raise NotAllowed(f'This request does not say whose {self.resource.name} '
                                  f'it creates.')
-        if hook is None:
-            return self._out((yield Call(self.store.create, values)))
-        with _write_steps():
-            return self._out((yield from _hooked(
-                hook, (dict(values),),
-                lambda written: self._stored(Call(self.store.create, written)))))
+
+    def _batch(self, operation: str, body: Any, idempotency_key: str | None,
+               caller: str | None) -> Operation[dict[str, Any]]:
+        from . import batch
+        self._authorize(operation)
+        with self._business_errors(operation):
+            return (yield from self._once(
+                idempotency_key, caller, f'batch/{operation}', body,
+                lambda: batch.write(self, operation, body),
+                secret=_write_only(self.resource.fields)))
 
     def _stored(self, write: Call) -> Operation[Any]:
         """The store's write, with what :func:`with_the_write` asked of it."""
         steps = _STEPS.get()
-        if steps is not None and steps.pending \
-                and not getattr(self.store, 'runs_steps_with_the_write', False):
-            raise ConfigurationError(
-                f'{self.resource.name}: {type(self.store).__name__} cannot run a step '
-                f'inside its write, and with_the_write() asked for one: written apart, '
-                f'the record could be stored without it. Set runs_steps_with_the_write '
-                f'on the store and run take_steps() inside its transaction')
+        if steps is not None and steps.pending:
+            self._refuse_steps_apart()
         if steps is not None:
             steps.armed = True
         try:
@@ -1215,6 +1351,14 @@ class ResourceHandler:
                 steps.armed = False
                 steps.open = False
                 steps.pending = []
+
+    def _refuse_steps_apart(self) -> None:
+        if not getattr(self.store, 'runs_steps_with_the_write', False):
+            raise ConfigurationError(
+                f'{self.resource.name}: {type(self.store).__name__} cannot run a step '
+                f'inside its write, and with_the_write() asked for one: written apart, '
+                f'the record could be stored without it. Set runs_steps_with_the_write '
+                f'on the store and run take_steps() inside its transaction')
 
     def _update(self, pk_text: Any, body: Any, partial: bool,
                 if_unchanged: str | None = None) -> Operation[dict[str, Any]]:
@@ -1562,7 +1706,8 @@ class ResourceHandler:
         key = self._idempotency_secret()
         if key:
             return hmac.new(key, canonical, hashlib.sha256).hexdigest()
-        if isinstance(body, dict) and any(body.get(name) is not None for name in secret):
+        if any(isinstance(part, dict) and part.get(name) is not None
+               for part in _parts(body) for name in secret):
             return None
         return hashlib.sha256(canonical).hexdigest()
 
@@ -1615,19 +1760,16 @@ class ResourceHandler:
         from .config import SETTINGS
         return max(0.0, float(SETTINGS.get_value('REMOTE_MODEL_IDEMPOTENCY_WAIT', 10.0)))
 
-    def _cycle(self, pk: Any, what: str,  # type: ignore[return]  # itertools.count() never ends
+    def _cycle(self, pk: Any, what: str,
                decide: Callable[[_Record, _Write], Operation[_Record]],
                limits: Limits) -> Operation[_Record]:
         """Read, ``decide(record, write)``, and write only if nothing changed in
         between; on a conflict, all of it again. The written record."""
-        retries = self._conflict_retries()
-        patience = self._conflict_patience()
-        started = time.monotonic()
-        for attempt in itertools.count():
+        def run() -> Operation[_Record]:
             record = yield from self._visible(pk, limits)
             seen = self._seen(record)
 
-            def write(changes: _Record, seen: _Record = seen) -> Operation[_Record]:
+            def write(changes: _Record) -> Operation[_Record]:
                 try:
                     written = yield from self._stored(
                         Call(self.store.update, pk, changes, expected=seen))
@@ -1636,10 +1778,21 @@ class ResourceHandler:
                 if written is None:
                     raise NotFound(self._not_found())
                 return written
+            # Each run asks again what to write with it.
+            with _write_steps():
+                return (yield from decide(record, write))
+        return (yield from self._retried(str(pk), what, run))
+
+    def _retried(self, subject: str, what: str,  # type: ignore[return]  # count() never ends
+                 run: Callable[[], Operation[_T]]) -> Operation[_T]:
+        """``run()``, again after each race it loses, as many times and for as long
+        as the settings allow; then a :class:`Conflict`."""
+        retries = self._conflict_retries()
+        patience = self._conflict_patience()
+        started = time.monotonic()
+        for attempt in itertools.count():
             try:
-                # Each run asks again what to write with it.
-                with _write_steps():
-                    return (yield from decide(record, write))
+                return (yield from run())
             except _LostRace:
                 # A wait before the next run, random and growing: twenty
                 # requests on one row that all retry at once collide again,
@@ -1653,7 +1806,7 @@ class ResourceHandler:
                     count(CONFLICT_METRIC, {'resource': self.resource.name,
                                             'outcome': 'exhausted'})
                     raise Conflict(
-                        f'{self.resource.name} {pk}: the record kept changing while '
+                        f'{self.resource.name} {subject}: the record kept changing while '
                         f'{what} ran ({attempt + 1} attempts in {spent:.2f}s); nothing '
                         f'was written. Retry it.')
                 count(CONFLICT_METRIC, {'resource': self.resource.name, 'outcome': 'retried'})
@@ -1724,12 +1877,13 @@ class ResourceHandler:
         return f'No {self.resource.name} has that {self.resource.pk.name}.'
 
     def _in(self, body: Any, creating: bool, partial: bool,
-            pk: Any, limits: Limits) -> Operation[dict[str, Any]]:
+            pk: Any, limits: Limits, check: bool = True) -> Operation[dict[str, Any]]:
         """What a write stores, from its body, field by field.
 
         Read-only fields are ignored rather than refused: a client may send back
         the whole record it read, and the contract says whose value stands. A
-        name the contract does not declare is refused.
+        name the contract does not declare is refused. ``check=False`` leaves
+        the store's own check to the store: a batch's runs in its transaction.
         """
         if not isinstance(body, dict):
             raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
@@ -1771,7 +1925,7 @@ class ResourceHandler:
             errors.setdefault(name, []).extend(messages)
         # Only the values that passed: a store asked about a value of the
         # wrong type would raise instead of answering.
-        refused = yield Call(self.store.check, values, pk)
+        refused = (yield Call(self.store.check, values, pk)) if check else {}
         for name, messages in refused.items():
             errors.setdefault(name, []).extend(messages)
         if errors:
@@ -1970,6 +2124,11 @@ class MemoryStore(Store):
             return copy.deepcopy(record) if record is not None else None
 
     def create(self, values: dict[str, Any]) -> dict[str, Any]:
+        values = self._filled(values)
+        with self._lock:
+            return self._create(values, take_steps())
+
+    def _filled(self, values: dict[str, Any]) -> dict[str, Any]:
         values = dict(values)
         for name, make in self.generate.items():
             # What a hook computed wins, as a column default yields to a value.
@@ -1986,12 +2145,16 @@ class MemoryStore(Store):
                 f'the server has to fill it on every create, and nothing did. Pass '
                 f'generate={{{missing[0]!r}: callable}} to the store, or fill it in a '
                 f'create hook')
-        with self._lock:
-            inserted = self._insert(values)
-            # As a transaction would: a step that fails takes the record back.
-            self._run_steps(take_steps(), inserted, undo=lambda: self._remove(
-                inserted[self.resource.pk.name]))
-            return inserted
+        return values
+
+    def _create(self, values: dict[str, Any],
+                steps: builtins.list[Callable[[Any, Any], Any]]) -> dict[str, Any]:
+        """Under the lock, as the two below."""
+        inserted = self._insert(values)
+        # As a transaction would: a step that fails takes the record back.
+        self._run_steps(steps, inserted, undo=lambda: self._remove(
+            inserted[self.resource.pk.name]))
+        return inserted
 
     #: It runs :func:`with_the_write`'s steps, under its lock.
     runs_steps_with_the_write = True
@@ -2008,31 +2171,58 @@ class MemoryStore(Store):
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         with self._lock:
-            record = self._find(pk)
-            if record is None:
-                return None
-            steps = take_steps()
-            if expected and any(record.get(k) != v for k, v in expected.items()):
-                raise Conflict(f'{self.resource.name} {pk} changed since it was read')
-            before = copy.deepcopy(record)
-            record.update(copy.deepcopy(values))
+            return self._update(pk, values, expected, take_steps)
 
-            def restore() -> None:
-                record.clear()
-                record.update(before)
-            self._run_steps(steps, record, undo=restore)
-            return copy.deepcopy(record)
+    def _update(self, pk: Any, values: dict[str, Any], expected: dict[str, Any] | None,
+                asked: Callable[[], builtins.list[Callable[[Any, Any], Any]]]
+                ) -> dict[str, Any] | None:
+        record = self._find(pk)
+        if record is None:
+            return None
+        steps = asked()
+        if expected and any(record.get(k) != v for k, v in expected.items()):
+            raise Conflict(f'{self.resource.name} {pk} changed since it was read')
+        before = copy.deepcopy(record)
+        record.update(copy.deepcopy(values))
+
+        def restore() -> None:
+            record.clear()
+            record.update(before)
+        self._run_steps(steps, record, undo=restore)
+        return copy.deepcopy(record)
 
     def delete(self, pk: Any) -> bool:
         with self._lock:
-            steps = take_steps()
-            record = self._find(pk)
-            if record is None:
-                return False
-            index = self._records.index(record)
-            self._records.remove(record)
-            self._run_steps(steps, record, undo=lambda: self._records.insert(index, record))
-            return True
+            return self._delete(pk, take_steps())
+
+    def _delete(self, pk: Any, steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
+        record = self._find(pk)
+        if record is None:
+            return False
+        index = self._records.index(record)
+        self._records.remove(record)
+        self._run_steps(steps, record, undo=lambda: self._records.insert(index, record))
+        return True
+
+    def write_many(self, writes: builtins.list[Write]) -> builtins.list[Any]:
+        with self._lock:
+            # Shallow: a write replaces the values of a record, never what is in one.
+            before = [dict(record) for record in self._records]
+            try:
+                return [self._written(write) for write in writes]
+            except BaseException:
+                self._records[:] = before
+                raise
+
+    def _written(self, write: Write) -> Any:
+        with write.named():
+            if write.kind == 'create':
+                return self._create(self._filled(write.values), write.steps)
+            done = (self._delete(write.pk, write.steps) if write.kind == 'delete' else
+                    self._update(write.pk, write.values, write.expected, lambda: write.steps))
+            if not done and write.expected is not None:
+                raise Conflict(f'{self.resource.name} {write.pk} was deleted since it was read')
+            return done or None
 
     def records(self) -> builtins.list[dict[str, Any]]:
         """Every record, for a test to look at."""
@@ -2090,6 +2280,11 @@ class AsyncMemoryStore(AsyncStore):
         await asyncio.sleep(0)
         return self.memory.delete(pk)
 
+    async def write_many(self, writes: builtins.list[Write]  # type: ignore[override]  # async
+                         ) -> builtins.list[Any]:
+        await asyncio.sleep(0)
+        return self.memory.write_many(writes)
+
     def records(self) -> builtins.list[dict[str, Any]]:
         """Every record, for a test to look at."""
         return self.memory.records()
@@ -2097,5 +2292,5 @@ class AsyncMemoryStore(AsyncStore):
 
 __all__ = ['AsyncMemoryStore', 'AsyncStore', 'ContractViolation', 'HandlerError', 'InvalidInput', 'KeyInUse', 'KeyReused',
            'MemoryStore',
-           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'attempt_key',
+           'NotFound', 'Page', 'Query', 'ResourceHandler', 'Store', 'Write', 'attempt_key',
            'request_key', 'take_steps', 'to_wire', 'with_the_write']

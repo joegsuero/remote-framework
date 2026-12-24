@@ -106,6 +106,15 @@ class TestTheTypes:
         assert 'idempotency_key' not in update
         assert 'if_unchanged: Mapping[str, object] | None=...' in update
 
+    def test_a_queryset_writes_many_with_the_fields_a_write_takes(self, parts):
+        query = parts['PieceQuery']
+
+        assert query['update'].startswith('def update(self, *, name: str=...')
+        assert query['update'].endswith('-> int:\n    ...') and 'made' not in query['update']
+        assert "fields: Iterable[Literal['name'," in query['bulk_update']
+        assert query['adelete'] == 'async def adelete(self) -> int:\n    ...'
+        assert not {'update', 'bulk_update', 'delete'} & set(parts['LogQuery'])
+
     def test_filters_are_the_ones_the_contract_allows_with_their_types(self, parts):
         assert parts['PieceQuery']['filter'] == (
             'def filter(self, *, id__in: Collection[uuid.UUID]=..., name: str=..., '

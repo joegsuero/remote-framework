@@ -151,17 +151,53 @@ operation the contract does not declare raises `InvalidFilter` before any
 request; a value it rules out in a write, or a name it does not have, raises
 `RemoteValidationError` with `status_code=None`.
 
-`bulk_create()` checks every record before it sends the first, and then sends
-one request per record, stopping at the first error. With
-`idempotency_key="import-42"` you can call it again with the same records, and
-only what was left is created. `in_bulk()` needs the key to be
-`filterable=["in"]` in the contract.
-
 A key can be any text, and one that comes from a user can go in as it is: the
 client encodes it, so it says which record and never where the request goes.
 The exception is a key with a `/` in it, which is only served over gRPC. An
 HTTP server decodes the path before it routes, so the record is a
 `RemoteNotFound`, even if it exists.
+
+### Many at once
+
+`batch=500` on a resource lets one request write that many of its records:
+
+```python
+class Product(Resource, operations=["list", "get", "create", "update", "delete"], batch=500):
+    ...
+```
+
+```python
+products = catalog.Product.objects
+products.bulk_create(rows, idempotency_key="import-42")      # the records, in order
+products.bulk_update(changed, ["price", "stock"])            # how many were written
+products.filter(status="retired").update(stock=0)            # how many
+products.filter(status="retired").delete()                   # how many
+```
+
+`rows` and `changed` are dicts or records. Every record is checked against the
+contract before the first is sent, and the list is cut into requests of at most
+`batch` records (or `batch_size=`) that fit in a body.
+
+**Each request is written whole or not at all.** One record refused, by the
+contract, a hook, a unique column or a business error, and none of that request
+stands. The error names it, counting from 0 in its request:
+`{"record 3: price": [...]}`. The requests before it stay written.
+
+With an `idempotency_key`, call `bulk_create()` again after a failure with the
+same records and `batch_size`, and only what was left is created. Cut in other
+places, the repeat is refused instead of creating a record twice.
+
+An update or a delete counts the records it wrote. A key no record has, or one
+of a record [the caller may not see](serving.md#each-user-their-own-records),
+is left out of the count and is no error. `.update()` and `.delete()` on a
+queryset read its records first and then write by key. They check nothing in
+between: for a change that depends on what you read, use
+[`if_unchanged`](#two-that-write-at-once).
+
+A resource without `batch=` takes the same calls and sends one request per
+record. Each has an awaited form: `abulk_create()`, `abulk_update()`,
+`aupdate()` and `adelete()`. `in_bulk()` needs the key to be
+`filterable=["in"]` in the contract.
 
 ### From a terminal
 
@@ -344,7 +380,8 @@ Know these before relying on it:
   key is an update. Create with `Stock.objects.create(...)` or
   `save(force_insert=True)`.
 - Action methods are synchronous; the model has no `asave()`.
-- `.update()` and `.delete()` on a queryset send one request per record.
+- `.update()` and `.delete()` on a queryset send one request per record, unless the
+  contract declares [`batch=`](#many-at-once).
 
 A **hand-written** `RemoteModel` (fields declared by hand, plus
 `remote_endpoint` and `pk_field`) still works over HTTP, for services that

@@ -489,6 +489,20 @@ class TestPages:
         assert only_verdict(old, new)[0] == COMPATIBLE
 
 
+class TestBatches:
+    @pytest.mark.parametrize('before, after, kind, said', [
+        (None, 500, COMPATIBLE, 'takes up to 500 records'),
+        (100, 500, COMPATIBLE, 'takes up to 500 records'),
+        (500, 100, BREAKING, 'takes at most 100 records in one write instead of 500'),
+        (500, None, BREAKING, 'takes no batch now')])
+    def test_taking_fewer_breaks_and_more_does_not(self, before, after, kind, said):
+        def taking(batch):
+            return catalogo(ResourceSpec(name='Producto', fields=[field('id', pk=True)],
+                                         operations=['create'], batch=batch))
+        found, _, what = only_verdict(taking(before), taking(after))
+        assert found == kind and said in what
+
+
 class TestVersions:
     breaking_pair = (catalogo(producto(field('coste'))), catalogo(producto()))
 

@@ -329,17 +329,17 @@ class _Door:
             handler.delete(str(message.pk))
             return b.message('Empty')()
         if writes:
-            body = b.from_message(message.values, resource.fields, only=set(message.fields))
-            # A name in the mask that no field has: refused by the handler, by name.
-            body.update((name, None) for name in message.fields if name not in body)
+            body = self._written(resource, message)
             if operation == 'create':
                 return b.record(resource, handler.create(body, **_once(request)))
             return b.record(resource, handler.update(str(message.pk), body,
                                                      partial=message.partial,
                                                      if_unchanged=request.headers.get(
                                                          UNCHANGED_HEADER)))
-        # Every named operation returned above: what is left is an action.
-        _, name = cast('tuple[str, str]', operation)
+        # Every named operation returned above: what is left is a batch or an action.
+        family, name = cast('tuple[str, str]', operation)
+        if family == 'batch':
+            return self._batch(handler, name, message, request)
         action = resource.action(name)
         values = b.from_message(message, action.params)
         result = handler.act(None if action.on_collection else str(message.pk),
@@ -347,6 +347,37 @@ class _Door:
         if action.message is not None:
             return b.to_message(action.message.name, result)
         return b.message('Empty')() if result is None else b.record(resource, result)
+
+
+    def _written(self, resource: ResourceSpec, message: Any) -> dict[str, Any]:
+        """The values a write carries, by the names of its mask."""
+        body = self.binding.from_message(message.values, resource.fields,
+                                         only=set(message.fields))
+        # A name in the mask that no field has: refused by the handler, by name.
+        body.update((name, None) for name in message.fields if name not in body)
+        return body
+
+    def _batch(self, handler: ResourceHandler, operation: str, message: Any,
+               request: Request) -> Any:
+        resource, b = handler.resource, self.binding
+        if operation == 'delete':
+            key = resource.pk
+            body: dict[str, Any] = {'keys': [b.wire(key, value) for value in message.pks]}
+        else:
+            records = []
+            for item in message.records:
+                values = self._written(resource, item)
+                if operation == 'update':
+                    values[resource.pk.name] = b.wire(resource.pk, item.pk)
+                records.append(values)
+            body = {'records': records}
+        answer = handler.batch(operation, body, **_once(request))
+        if operation == 'create':
+            made = b.message(f'BatchCreate{resource.name}Response')()
+            made.records.extend(b.record(resource, record) for record in answer['records'])
+            return made
+        return b.message(f'Batch{operation.capitalize()}{resource.name}Response')(
+            count=answer['count'])
 
 
 def _text(value: Any) -> str:

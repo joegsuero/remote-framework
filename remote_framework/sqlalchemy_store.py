@@ -62,7 +62,16 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 from .contract import _TYPE_NAMES, ResourceSpec, contract_of
 from .effects import is_async
 from .exceptions import ConfigurationError
-from .handler import AsyncStore, Conflict, InvalidInput, Store, from_json, take_steps, to_wire
+from .handler import (
+    AsyncStore,
+    Conflict,
+    InvalidInput,
+    Store,
+    Write,
+    from_json,
+    take_steps,
+    to_wire,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -273,6 +282,21 @@ class _OnATable:
             asked.append((column.name, taken))
         return asked
 
+    def _of(self, pks: builtins.list[Any]) -> sa.Select[Any]:
+        return sa.select(self.table).where(self._pk.in_(pks))
+
+    def _in_order(self, writes: builtins.list[Write], done: builtins.list[Any],
+                  rows: Iterable[sa.Row[Any]]) -> builtins.list[Any]:
+        """The answer of ``write_many``: the record of each key written, as it is now."""
+        name = self.resource.pk.name
+        records = {record[name]: record for record in map(self._out, rows)}
+        return [records.get(pk) if write.kind != 'delete' and pk is not None else pk
+                for write, pk in zip(writes, done, strict=True)]
+
+    def _gone(self, write: Write) -> Conflict:
+        return Conflict(f'{self.resource.name} {write.pk} was deleted or changed since it '
+                        f'was read')
+
     def _changed(self, pk: Any) -> Conflict:
         return Conflict(f'{self.resource.name} {pk} changed since it was read')
 
@@ -352,48 +376,94 @@ class SQLAlchemyStore(_OnATable, Store):
 
     def create(self, values: dict[str, Any]) -> dict[str, Any]:
         with self.engine.begin() as connection:
-            steps = take_steps()
-            result = connection.execute(sa.insert(self.table).values(**self._in(values)))
-            pk = self._inserted(values, result)
-            if steps:
-                self._run_steps(steps, connection, self._read(connection, pk))
+            pk = self._insert(connection, values, take_steps())
         # The row was inserted just above.
         return cast('dict[str, Any]', self.get(pk))
+
+    def _insert(self, connection: sa.Connection, values: dict[str, Any],
+                steps: builtins.list[Callable[[Any, Any], Any]]) -> Any:
+        result = connection.execute(sa.insert(self.table).values(**self._in(values)))
+        pk = self._inserted(values, result)
+        if steps:
+            self._run_steps(steps, connection, self._read(connection, pk))
+        return pk
 
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """The write, and with ``expected`` only where the row still holds it."""
         with self.engine.begin() as connection:
-            steps = take_steps()
-            result = connection.execute(self._conditional(pk, values, expected))
-            if steps and result.rowcount:
-                self._run_steps(steps, connection, self._read(connection, pk))
-        if result.rowcount == 0:
+            written = self._set(connection, pk, values, expected, take_steps())
+        if not written:
             if expected and self.get(pk) is not None:
                 raise self._changed(pk)
             return None
         return self.get(pk)
 
+    def _set(self, connection: sa.Connection, pk: Any, values: dict[str, Any],
+             expected: dict[str, Any] | None,
+             steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
+        written = connection.execute(self._conditional(pk, values, expected)).rowcount > 0
+        if steps and written:
+            self._run_steps(steps, connection, self._read(connection, pk))
+        return written
+
     def delete(self, pk: Any) -> bool:
         with self.engine.begin() as connection:
-            steps = take_steps()
-            # As it was, for the steps: after the DELETE there is no row to read.
-            record = self._read(connection, pk) if steps else None
-            deleted = connection.execute(
-                sa.delete(self.table).where(self._pk == pk)).rowcount > 0
-            if steps and deleted:
-                self._run_steps(steps, connection, record)
-            return deleted
+            return self._remove(connection, pk, take_steps())
+
+    def _remove(self, connection: sa.Connection, pk: Any,
+                steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
+        # As it was, for the steps: after the DELETE there is no row to read.
+        record = self._read(connection, pk) if steps else None
+        deleted = connection.execute(
+            sa.delete(self.table).where(self._pk == pk)).rowcount > 0
+        if steps and deleted:
+            self._run_steps(steps, connection, record)
+        return deleted
+
+    # --- several records -----------------------------------------------------------
+
+    def get_many(self, pks: builtins.list[Any]) -> builtins.list[dict[str, Any]]:
+        with self.engine.connect() as connection:
+            return [self._out(row) for row in connection.execute(self._of(pks))]
+
+    def write_many(self, writes: builtins.list[Write]) -> builtins.list[Any]:
+        with self.engine.begin() as connection:
+            done = []
+            for write in writes:
+                with write.named():
+                    done.append(self._write(connection, write))
+            keys = [pk for pk, write in zip(done, writes, strict=True)
+                    if pk is not None and write.kind != 'delete']
+            return self._in_order(writes, done,
+                                  connection.execute(self._of(keys)).all() if keys else ())
+
+    def _write(self, connection: sa.Connection, write: Write) -> Any:
+        """The key written, ``True`` for a delete, or ``None`` when no row has it."""
+        if write.kind != 'delete':
+            taken = self._taken(connection, write.values, write.pk)
+            if taken:
+                raise InvalidInput(taken)
+        if write.kind == 'create':
+            return self._insert(connection, write.values, write.steps)
+        done = (self._remove(connection, write.pk, write.steps) if write.kind == 'delete' else
+                self._set(connection, write.pk, write.values, write.expected, write.steps))
+        if not done:
+            if write.expected is not None:
+                raise self._gone(write)
+            return None
+        return True if write.kind == 'delete' else write.pk
 
     def check(self, values: dict[str, Any],
               pk: Any = None) -> dict[str, builtins.list[str]]:
         """A key or a unique column already holding the value: a 400, asked first."""
-        errors: dict[str, builtins.list[str]] = {}
         with self.engine.connect() as connection:
-            for name, taken in self._uniques(values, pk):
-                if connection.execute(taken).first() is not None:
-                    errors[name] = self._unique_message(name)
-        return errors
+            return self._taken(connection, values, pk)
+
+    def _taken(self, connection: sa.Connection, values: Mapping[str, Any],
+               pk: Any) -> dict[str, builtins.list[str]]:
+        return {name: self._unique_message(name) for name, taken in self._uniques(values, pk)
+                if connection.execute(taken).first() is not None}
 
 
 class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
@@ -481,48 +551,98 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
     async def create(self, values: dict[str, Any]  # type: ignore[override]  # the async form
                      ) -> dict[str, Any]:
         async with self.engine.begin() as connection:
-            steps = take_steps()
-            result = await connection.execute(sa.insert(self.table).values(**self._in(values)))
-            pk = self._inserted(values, result)
-            if steps:
-                await self._run_steps(steps, connection, await self._read(connection, pk))
+            pk = await self._insert(connection, values, take_steps())
         # The row was inserted just above.
         return cast('dict[str, Any]', await self.get(pk))
+
+    async def _insert(self, connection: AsyncConnection, values: dict[str, Any],
+                      steps: builtins.list[Callable[[Any, Any], Any]]) -> Any:
+        result = await connection.execute(sa.insert(self.table).values(**self._in(values)))
+        pk = self._inserted(values, result)
+        if steps:
+            await self._run_steps(steps, connection, await self._read(connection, pk))
+        return pk
 
     async def update(self, pk: Any, values: dict[str, Any],  # type: ignore[override]  # async
                      expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """As :meth:`SQLAlchemyStore.update`: one conditional ``UPDATE``."""
         async with self.engine.begin() as connection:
-            steps = take_steps()
-            result = await connection.execute(self._conditional(pk, values, expected))
-            if steps and result.rowcount:
-                await self._run_steps(steps, connection, await self._read(connection, pk))
-        if result.rowcount == 0:
+            written = await self._set(connection, pk, values, expected, take_steps())
+        if not written:
             if expected and await self.get(pk) is not None:
                 raise self._changed(pk)
             return None
         return await self.get(pk)
 
+    async def _set(self, connection: AsyncConnection, pk: Any, values: dict[str, Any],
+                   expected: dict[str, Any] | None,
+                   steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
+        result = await connection.execute(self._conditional(pk, values, expected))
+        if steps and result.rowcount > 0:
+            await self._run_steps(steps, connection, await self._read(connection, pk))
+        return result.rowcount > 0
+
     async def delete(self, pk: Any) -> bool:  # type: ignore[override]  # the async form
         async with self.engine.begin() as connection:
-            steps = take_steps()
-            # As it was, for the steps: after the DELETE there is no row to read.
-            record = await self._read(connection, pk) if steps else None
-            deleted = (await connection.execute(
-                sa.delete(self.table).where(self._pk == pk))).rowcount > 0
-            if steps and deleted:
-                await self._run_steps(steps, connection, record)
-            return deleted
+            return await self._remove(connection, pk, take_steps())
+
+    async def _remove(self, connection: AsyncConnection, pk: Any,
+                      steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
+        # As it was, for the steps: after the DELETE there is no row to read.
+        record = await self._read(connection, pk) if steps else None
+        deleted = (await connection.execute(
+            sa.delete(self.table).where(self._pk == pk))).rowcount > 0
+        if steps and deleted:
+            await self._run_steps(steps, connection, record)
+        return deleted
+
+    # --- several records -----------------------------------------------------------
+
+    async def get_many(self, pks: builtins.list[Any]  # type: ignore[override]  # async form
+                       ) -> builtins.list[dict[str, Any]]:
+        async with self.engine.connect() as connection:
+            return [self._out(row) for row in await connection.execute(self._of(pks))]
+
+    async def write_many(self, writes: builtins.list[Write]  # type: ignore[override]  # async
+                         ) -> builtins.list[Any]:
+        async with self.engine.begin() as connection:
+            done = []
+            for write in writes:
+                with write.named():
+                    done.append(await self._write(connection, write))
+            keys = [pk for pk, write in zip(done, writes, strict=True)
+                    if pk is not None and write.kind != 'delete']
+            return self._in_order(
+                writes, done, (await connection.execute(self._of(keys))).all() if keys else ())
+
+    async def _write(self, connection: AsyncConnection, write: Write) -> Any:
+        """As :meth:`SQLAlchemyStore._write`."""
+        if write.kind != 'delete':
+            taken = await self._taken(connection, write.values, write.pk)
+            if taken:
+                raise InvalidInput(taken)
+        if write.kind == 'create':
+            return await self._insert(connection, write.values, write.steps)
+        done = (await self._remove(connection, write.pk, write.steps)
+                if write.kind == 'delete' else
+                await self._set(connection, write.pk, write.values, write.expected,
+                                write.steps))
+        if not done:
+            if write.expected is not None:
+                raise self._gone(write)
+            return None
+        return True if write.kind == 'delete' else write.pk
 
     async def check(self, values: dict[str, Any],  # type: ignore[override]  # the async form
                     pk: Any = None) -> dict[str, builtins.list[str]]:
         """As :meth:`SQLAlchemyStore.check`: a duplicate key or unique value, asked first."""
-        errors: dict[str, builtins.list[str]] = {}
         async with self.engine.connect() as connection:
-            for name, taken in self._uniques(values, pk):
-                if (await connection.execute(taken)).first() is not None:
-                    errors[name] = self._unique_message(name)
-        return errors
+            return await self._taken(connection, values, pk)
+
+    async def _taken(self, connection: AsyncConnection, values: Mapping[str, Any],
+                     pk: Any) -> dict[str, builtins.list[str]]:
+        return {name: self._unique_message(name) for name, taken in self._uniques(values, pk)
+                if (await connection.execute(taken)).first() is not None}
 
 
 def table_for(resource: Any, metadata: sa.MetaData, name: str | None = None, *,
