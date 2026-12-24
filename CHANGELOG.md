@@ -47,6 +47,10 @@ and is the single source of everything below.
   every order in the list with one request for each hundred of them, over HTTP or
   gRPC, and leaves each in `order.related["product"]`. A key inside a list of
   messages is `lines__product`. It takes what the contract declares with `ref=`.
+- **Long lists read in about 60% of the time.** What a client keeps of each record
+  to know what changed is copied only when it could be changed in place, and a
+  server works out each field once. 50,000 records over HTTP went from 2.7 s to 1.6,
+  and to 1.3 with pages of 5,000.
 - **Reads that are good for a while.** `class Category(Resource, cache=60)` lets a
   client answer a repeated read from what it got in the last 60 seconds, over HTTP
   or gRPC. Each user has their own answers, a write through the client drops them

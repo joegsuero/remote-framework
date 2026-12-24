@@ -669,12 +669,14 @@ class FieldSpec:
     def has_default(self) -> bool:
         return self.default is not NO_DEFAULT
 
-    @property
+    # Asked for every value of every record that is served or read, so each is
+    # worked out once: a spec never changes.
+    @functools.cached_property
     def message(self) -> MessageSpec | None:
         """The :class:`MessageSpec` the field holds, or ``None`` for a scalar."""
         return self.type if isinstance(self.type, MessageSpec) else None
 
-    @property
+    @functools.cached_property
     def stored_as_json(self) -> bool:
         """Whether a database keeps it in a JSON column, in its wire form:
         a list, or a message."""
@@ -691,7 +693,7 @@ class FieldSpec:
     def has_initial(self) -> bool:
         return self.initial is not NO_DEFAULT
 
-    @property
+    @functools.cached_property
     def constrained(self) -> bool:
         """Whether a value of the field can break a constraint besides its type."""
         return any(getattr(self, option) is not None for option in CONSTRAINTS)

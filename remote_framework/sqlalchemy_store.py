@@ -127,8 +127,9 @@ class _OnATable:
 
     def _out(self, row: sa.Row[Any]) -> dict[str, Any]:
         record: dict[str, Any] = {}
+        held = row._mapping
         for spec in self.resource.fields:
-            value = row._mapping[spec.name]
+            value = held[spec.name]
             if value is not None:
                 if spec.stored_as_json:
                     value = from_json(spec, value)
