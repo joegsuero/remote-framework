@@ -53,6 +53,7 @@ from .exceptions import (
     ObjectDoesNotExist,
     RemoteValidationError,
 )
+from .related import forget
 
 _M = TypeVar('_M', bound='RemoteModel')
 
@@ -614,7 +615,10 @@ class RemoteModel(metaclass=RemoteModelMeta):
         return {name: getattr(self, name) for name in changed}
 
     def _adopt(self, record: Any) -> None:
-        for spec in type(self).resource.fields:
+        resource = type(self).resource
+        forget(self, resource, [spec.name for spec in resource.fields
+                                if getattr(record, spec.name) != self._remote_read[spec.name]])
+        for spec in resource.fields:
             setattr(self, spec.name, getattr(record, spec.name))
         self._remember(saved=True)
 

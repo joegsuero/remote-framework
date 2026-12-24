@@ -199,6 +199,52 @@ record. Each has an awaited form: `abulk_create()`, `abulk_update()`,
 `aupdate()` and `adelete()`. `in_bulk()` needs the key to be
 `filterable=["in"]` in the contract.
 
+### Records of another service
+
+An order holds the key of its product, and the catalog has the product. Asked
+for one by one, a list of a hundred orders is a hundred requests more.
+`with_related()` collects the keys and asks for the products at once:
+
+```python
+shop, catalog = client(Shop), client(Catalog)
+
+for order in shop.Order.objects.filter(customer=7).with_related(product=catalog.Product):
+    order.product                       # 42: the key, as always
+    order.related["product"].name       # the product, or None if there is none
+```
+
+The name is a field with `ref=` in the contract, and the value is what it refers
+to, of this service or another: a resource of a client, a `RemoteModel`, or a
+queryset of either. A queryset may have filters, and relations of its own:
+
+```python
+catalog.Product.objects.with_related(category=catalog.Category)
+```
+
+A key inside a message is reached with `__`. When there is a list on the way,
+one record holds several keys, so `related` gives their records by key:
+
+```python
+for order in shop.Order.objects.with_related(lines__product=catalog.Product):
+    products = order.related["lines__product"]
+    for line in order.lines:
+        products[line.product].name     # .get(line.product) if it may be gone
+```
+
+- **How many requests:** one for every hundred different keys, and two fields
+  of the same resource share it. `iterator()` asks once per page.
+- **Who sees what:** each service answers for the caller and the user of the
+  call, as if you had asked it yourself. A record they may not see is missing.
+- **When the other service fails**, the query fails with its error. Leave
+  `with_related()` out to list without it.
+- **What the other contract needs:** `list` among its operations, and a key
+  with `filterable=["exact", "in"]`. Without them it is refused before any
+  request, rather than sent one by one.
+
+It works the same over HTTP and gRPC, and with `async for` when both clients are
+asynchronous. For rows of your own database, which have no contract, ask with
+`in_bulk()`: `catalog.Product.objects.in_bulk({row.product for row in rows})`.
+
 ### From a terminal
 
 A service that checks signatures answers 401 to `curl`. `remote call` makes one

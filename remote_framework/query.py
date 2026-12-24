@@ -171,7 +171,7 @@ class RemoteQuerySet:
         try:
             clone = self.limit(1)
             raw = clone._fetch_raw()
-            return self.model(**raw[0]) if raw else None
+            return clone._record(raw[0]) if raw else None
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
@@ -375,8 +375,7 @@ class RemoteQuerySet:
             for page in self._backend.pages(
                     self.model, filters=self._conditions(), limit=self._limit,
                     offset=self._offset, ordering=self._ordering, size=chunk_size):
-                for item in page:
-                    yield self._materialise(item)
+                yield from self._answered(page)
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
@@ -473,7 +472,7 @@ class RemoteQuerySet:
 
         if not raw:
             raise IndexError("Index out of range")
-        return self.model(**raw[0])
+        return self._record(raw[0])
 
     def _materialise(self, item: dict[str, Any]) -> Any:
         """One raw record as this queryset answers it: raw, values, values_list or model."""
@@ -488,11 +487,25 @@ class RemoteQuerySet:
             return tuple(item.get(f) for f in self._values_list_fields)
         return self.model(**item)
 
+    # What a queryset that loads more beside its records overrides.
+
+    def _record(self, item: dict[str, Any]) -> Any:
+        """One raw record as a model."""
+        return self.model(**item)
+
+    def _answered(self, items: list[dict[str, Any]]) -> Iterator[Any]:
+        """Raw records of one read, as this queryset answers them."""
+        return map(self._materialise, items)
+
+    async def _aanswered(self, items: list[dict[str, Any]]) -> AsyncIterator[Any]:
+        """:meth:`_answered`, awaited."""
+        for item in items:
+            yield self._materialise(item)
+
     def __iter__(self) -> Iterator[Any]:
         """Make QuerySet iterable. Supports values() and values_list() modes."""
         try:
-            for item in self._fetch_raw():
-                yield self._materialise(item)
+            yield from self._answered(self._fetch_raw())
         except REMOTE_EXCEPTIONS:
             raise
         except Exception as e:
@@ -519,8 +532,8 @@ class RemoteQuerySet:
         return self._cached_raw
 
     async def __aiter__(self) -> AsyncIterator[Any]:
-        for item in await self._afetch_raw():
-            yield self._materialise(item)
+        async for item in self._aanswered(await self._afetch_raw()):
+            yield item
 
     async def aiterator(self, chunk_size: int | None = None) -> AsyncIterator[Any]:
         """:meth:`iterator`, awaited: ``async for x in qs.aiterator()``."""
@@ -533,8 +546,8 @@ class RemoteQuerySet:
         async for page in apages(self.model, filters=self._conditions(), limit=self._limit,
                                  offset=self._offset, ordering=self._ordering,
                                  size=chunk_size):
-            for item in page:
-                yield self._materialise(item)
+            async for item in self._aanswered(page):
+                yield item
 
     async def acount(self) -> int:
         if self._cached_count is not None:
@@ -559,7 +572,7 @@ class RemoteQuerySet:
 
     async def afirst(self) -> Any:
         raw = await self.limit(1)._afetch_raw()
-        return self._materialise(raw[0]) if raw else None
+        return await anext(self._aanswered(raw)) if raw else None
 
     async def aexists(self) -> bool:
         return bool(await self.limit(1)._afetch_raw())

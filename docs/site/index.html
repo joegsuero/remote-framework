@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="ba4c3082991c37d424cd5d1e967b47865e3ebafda6cff37da16f00cdd461e74b">
+<meta name="docs-source-digest" content="0e83879f643f74648cabe0bd46c79ad8803e39aa0db5d1743d0be5761b3435c0">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1110,7 +1110,7 @@ change, and <code>remote contract diff</code> says so.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>ref="Customer"</code> / <code>ref="catalog.Product"</code></td>
-<td style="text-align: left;">Holds the key of another resource, of this service or another. It travels as the key, never as a nested record</td>
+<td style="text-align: left;">Holds the key of another resource, of this service or another. It travels as the key, never as a nested record; <a href="#calling-records-of-another-service"><code>with_related()</code></a> reads the records of a whole list at once</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>deprecated="use price_net"</code></td>
@@ -2508,6 +2508,45 @@ between: for a change that depends on what you read, use
 record. Each has an awaited form: <code>abulk_create()</code>, <code>abulk_update()</code>,
 <code>aupdate()</code> and <code>adelete()</code>. <code>in_bulk()</code> needs the key to be
 <code>filterable=["in"]</code> in the contract.</p>
+<h3 id="calling-records-of-another-service">Records of another service</h3>
+<p>An order holds the key of its product, and the catalog has the product. Asked
+for one by one, a list of a hundred orders is a hundred requests more.
+<code>with_related()</code> collects the keys and asks for the products at once:</p>
+<div class="hl"><pre><span></span><code><span class="n">shop</span><span class="p">,</span> <span class="n">catalog</span> <span class="o">=</span> <span class="n">client</span><span class="p">(</span><span class="n">Shop</span><span class="p">),</span> <span class="n">client</span><span class="p">(</span><span class="n">Catalog</span><span class="p">)</span>
+
+<span class="k">for</span> <span class="n">order</span> <span class="ow">in</span> <span class="n">shop</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">filter</span><span class="p">(</span><span class="n">customer</span><span class="o">=</span><span class="mi">7</span><span class="p">)</span><span class="o">.</span><span class="n">with_related</span><span class="p">(</span><span class="n">product</span><span class="o">=</span><span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="p">):</span>
+    <span class="n">order</span><span class="o">.</span><span class="n">product</span>                       <span class="c1"># 42: the key, as always</span>
+    <span class="n">order</span><span class="o">.</span><span class="n">related</span><span class="p">[</span><span class="s2">"product"</span><span class="p">]</span><span class="o">.</span><span class="n">name</span>       <span class="c1"># the product, or None if there is none</span>
+</code></pre></div>
+
+<p>The name is a field with <code>ref=</code> in the contract, and the value is what it refers
+to, of this service or another: a resource of a client, a <code>RemoteModel</code>, or a
+queryset of either. A queryset may have filters, and relations of its own:</p>
+<div class="hl"><pre><span></span><code><span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">with_related</span><span class="p">(</span><span class="n">category</span><span class="o">=</span><span class="n">catalog</span><span class="o">.</span><span class="n">Category</span><span class="p">)</span>
+</code></pre></div>
+
+<p>A key inside a message is reached with <code>__</code>. When there is a list on the way,
+one record holds several keys, so <code>related</code> gives their records by key:</p>
+<div class="hl"><pre><span></span><code><span class="k">for</span> <span class="n">order</span> <span class="ow">in</span> <span class="n">shop</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">with_related</span><span class="p">(</span><span class="n">lines__product</span><span class="o">=</span><span class="n">catalog</span><span class="o">.</span><span class="n">Product</span><span class="p">):</span>
+    <span class="n">products</span> <span class="o">=</span> <span class="n">order</span><span class="o">.</span><span class="n">related</span><span class="p">[</span><span class="s2">"lines__product"</span><span class="p">]</span>
+    <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">order</span><span class="o">.</span><span class="n">lines</span><span class="p">:</span>
+        <span class="n">products</span><span class="p">[</span><span class="n">line</span><span class="o">.</span><span class="n">product</span><span class="p">]</span><span class="o">.</span><span class="n">name</span>     <span class="c1"># .get(line.product) if it may be gone</span>
+</code></pre></div>
+
+<ul>
+<li><strong>How many requests:</strong> one for every hundred different keys, and two fields
+  of the same resource share it. <code>iterator()</code> asks once per page.</li>
+<li><strong>Who sees what:</strong> each service answers for the caller and the user of the
+  call, as if you had asked it yourself. A record they may not see is missing.</li>
+<li><strong>When the other service fails</strong>, the query fails with its error. Leave
+  <code>with_related()</code> out to list without it.</li>
+<li><strong>What the other contract needs:</strong> <code>list</code> among its operations, and a key
+  with <code>filterable=["exact", "in"]</code>. Without them it is refused before any
+  request, rather than sent one by one.</li>
+</ul>
+<p>It works the same over HTTP and gRPC, and with <code>async for</code> when both clients are
+asynchronous. For rows of your own database, which have no contract, ask with
+<code>in_bulk()</code>: <code>catalog.Product.objects.in_bulk({row.product for row in rows})</code>.</p>
 <h3 id="calling-from-a-terminal">From a terminal</h3>
 <p>A service that checks signatures answers 401 to <code>curl</code>. <code>remote call</code> makes one
 call through the same client, signed with the keys of the configuration you name:</p>

@@ -16,7 +16,7 @@ from tests.typecheck.typed_contract import Orders
 if TYPE_CHECKING:
     from typing_extensions import Self
 
-    from remote_framework.typed import Query, Record, TypedResource
+    from remote_framework.typed import Query, Record, RelatedSource, TypedResource
     from tests.typecheck.typed_contract import Address, Line, Quote
 
     class OrderRecord(Orders.Order, Record):
@@ -87,6 +87,8 @@ if TYPE_CHECKING:
         ) -> OrderRecord: ...
 
         def order_by(self, *fields: Literal['total', '-total']) -> Self: ...
+
+        def with_related(self, *, lines__product: RelatedSource = ...) -> Self: ...
 
         def bulk_create(
             self,

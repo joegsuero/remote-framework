@@ -40,7 +40,7 @@ from __future__ import annotations
 import sys
 import types
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
 
 from .binding.rest import comparable, parse_value
@@ -64,6 +64,7 @@ from .exceptions import (
 from .openapi import collection_path, filter_parameters
 from .query import RemoteQuerySet
 from .querystring import MatchesNothing, encode_filters
+from .related import Relation, attach, relations, service_name, wanted
 from .security import redact_structure
 
 if TYPE_CHECKING:
@@ -163,11 +164,17 @@ class _ResourceModel:
     def __init__(self, service: ServiceSpec, resource: ResourceSpec,
                  declaration: Callable[..., Any]) -> None:
         self.resource = resource
+        self.remote_contract = service
         self.declaration = declaration
         self.__name__ = resource.name
         self._endpoint = collection_path(service, resource).lstrip('/')
         self._meta = types.SimpleNamespace(object_name=resource.name,
                                            pk=types.SimpleNamespace(name=resource.pk.name))
+
+    @property
+    def record_class(self) -> Any:
+        """The class of the records: a model's ``_loaded`` is a method of it."""
+        return getattr(self.declaration, '__self__', self.declaration)
 
     def __call__(self, **wire: Any) -> Any:
         values = {spec.name: _from_wire(spec, wire.get(spec.name))
@@ -404,6 +411,10 @@ class ContractQuerySet(RemoteQuerySet):
     """A queryset that knows what the contract allows, and checks it first."""
 
     _searching: bool
+    _related: Mapping[str, Relation] = types.MappingProxyType({})
+    #: What the relations of the records kept here gave, so that going over
+    #: them twice asks once, as for the records themselves.
+    _found: Mapping[str, Mapping[Any, Any]] | None = None
 
     def search(self, *terms: object) -> ContractQuerySet:
         """Records where every word appears in some ``searchable`` field.
@@ -428,6 +439,98 @@ class ContractQuerySet(RemoteQuerySet):
     def _clone(self) -> ContractQuerySet:
         clone = super()._clone()
         clone._searching = getattr(self, '_searching', False)
+        clone._related = self._related
+        return clone
+
+    # --- records of another resource ---
+
+    def with_related(self, **resources: Any) -> ContractQuerySet:
+        """The same records, each with those it refers to, read all at once.
+
+        ::
+
+            orders = shop.Order.objects.with_related(product=catalog.Product)
+            for order in orders:
+                order.related['product'].name
+
+        Each name is a field with ``ref=`` in the contract, and its value the
+        resource it refers to, in whichever service: from its client, a
+        ``RemoteModel`` or a queryset of either, which may have filters and a
+        ``with_related()`` of its own. ``related`` holds ``None`` for a null
+        key and for a record that does not exist or the caller may not see.
+
+        A key inside a list is reached with ``__``, and gives the records by
+        key: ``with_related(lines__product=catalog.Product)`` and then
+        ``order.related['lines__product'][line.product]``.
+
+        That is one more request for every hundred different keys of a
+        resource, not one per record. If its service fails, so does the query.
+        """
+        clone = self._clone()
+        clone._related = {**self._related, **relations(
+            self.model.resource, service_name(self.model),
+            getattr(self.model, 'record_class', self.model), resources)}
+        return clone
+
+    def _gives_records(self) -> bool:
+        return (not self._raw_mode and self._values_fields is None
+                and self._values_list_fields is None)
+
+    def _record(self, item: dict[str, Any]) -> Any:
+        return self._beside([super()._record(item)])[0]
+
+    def _beside(self, records: list[Any], keep: bool = False) -> list[Any]:
+        """``records``, with what they refer to; ``keep`` for the ones kept here."""
+        if not self._related:
+            return records
+        found = self._found if keep else None
+        if found is None:
+            found = {}
+            for group, keys in wanted(self._related.values(), records):
+                there = group[0].target.in_bulk(keys)
+                found.update({relation.path: there for relation in group})
+            if keep:
+                self._found = found
+        attach(records, self._related.values(), found)
+        return records
+
+    async def _abeside(self, records: list[Any], keep: bool = False) -> list[Any]:
+        """:meth:`_beside`, awaited."""
+        if not self._related:
+            return records
+        found = self._found if keep else None
+        if found is None:
+            found = {}
+            for group, keys in wanted(self._related.values(), records):
+                there = await group[0].target.ain_bulk(keys)
+                found.update({relation.path: there for relation in group})
+            if keep:
+                self._found = found
+        attach(records, self._related.values(), found)
+        return records
+
+    def _models(self, items: list[dict[str, Any]]) -> list[Any]:
+        if not self._gives_records():
+            raise InvalidFilter('with_related() leaves what it loads in each record, and '
+                                'values(), values_list() and raw() give none')
+        return [self._materialise(item) for item in items]
+
+    def _answered(self, items: list[dict[str, Any]]) -> Iterator[Any]:
+        if not self._related:
+            return super()._answered(items)
+        return iter(self._beside(self._models(items), keep=items is self._cached_raw))
+
+    async def _aanswered(self, items: list[dict[str, Any]]) -> AsyncIterator[Any]:
+        records = (await self._abeside(self._models(items), keep=items is self._cached_raw)
+                   if self._related else map(self._materialise, items))
+        for record in records:
+            yield record
+
+    def _alone(self) -> ContractQuerySet:
+        """The same records without what they refer to, for their keys."""
+        clone = self._clone()
+        clone._related = {}
+        clone._cached_raw = self._cached_raw
         return clone
 
     def create(self, **values: Any) -> Any:
@@ -571,7 +674,8 @@ class ContractQuerySet(RemoteQuerySet):
                       batch_size: int | None, items: list[Any] | None = None) -> int:
         name, size = self.model.resource.pk.name, self._together(batch_size)
         if items is None:
-            items = self._each([getattr(record, name) for record in self], operation, values)
+            items = self._each([getattr(record, name) for record in self._alone()],
+                               operation, values)
         if size is not None:
             return sum(self._backend.batch(self.model, operation, batch)['count']
                        for _, batch in _batches(items, size))
@@ -591,8 +695,8 @@ class ContractQuerySet(RemoteQuerySet):
                              batch_size: int | None, items: list[Any] | None = None) -> int:
         name, size = self.model.resource.pk.name, self._together(batch_size)
         if items is None:
-            items = self._each([getattr(record, name) async for record in self], operation,
-                               values)
+            items = self._each([getattr(record, name) async for record in self._alone()],
+                               operation, values)
         if size is not None:
             return sum([(await self._backend.abatch(self.model, operation, batch))['count']
                         for _, batch in _batches(items, size)])
@@ -653,10 +757,11 @@ class ContractQuerySet(RemoteQuerySet):
                 or 'get' not in resource.operations:
             return super().get(**kwargs)
         try:
-            return self._backend.get(self.model, next(iter(kwargs.values())))
+            record = self._backend.get(self.model, next(iter(kwargs.values())))
         except RemoteNotFound:
             raise getattr(self.model, 'DoesNotExist', ObjectDoesNotExist)(
                 f'{resource.name} matching query does not exist.') from None
+        return self._beside([record])[0]
 
     def _fetch_raw(self) -> list[dict[str, Any]]:
         if self._cached_raw is None:
@@ -893,7 +998,8 @@ def _record_class(resource: ResourceSpec) -> type:
         return f'<{resource.name} {resource.pk.name}={getattr(self, resource.pk.name)!r}>'
 
     def __eq__(self: Any, other: object) -> bool:
-        return type(other) is type(self) and vars(other) == vars(self)
+        return type(other) is type(self) and all(
+            getattr(other, spec.name) == getattr(self, spec.name) for spec in resource.fields)
 
     return type(resource.name, (), {'__init__': __init__, '__repr__': __repr__,
                                     '__eq__': __eq__, '__hash__': None})
