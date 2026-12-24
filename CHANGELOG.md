@@ -73,6 +73,8 @@ and is the single source of everything below.
 
 ### Fixed
 
+- An action with a parameter called `name` could be declared and served, and the
+  generated client could not call it: it was a `TypeError`.
 - A write that carries a name the contract does not have is refused, naming it:
   a field, one inside a message, or an action's parameter. It was ignored, so a
   typo, or a client newer than the service, lost the value without an error. The

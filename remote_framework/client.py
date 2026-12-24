@@ -624,7 +624,8 @@ class ResourceClient:
     def _acted(self, spec: ActionSpec, result: Any) -> Any:
         return acted(self._model, spec, result)
 
-    def act(self, name: str, pk: Any, idempotency_key: str | None = None,
+    # Positional only: an action may have a parameter called `name`.
+    def act(self, name: str, /, pk: Any, idempotency_key: str | None = None,
             **params: Any) -> Any:
         """Run the action ``name`` on the record ``pk``: the record after it, or ``None``.
 
@@ -642,7 +643,7 @@ class ResourceClient:
         return self._acted(spec, self._backend.act(self._model, pk, spec, params,
                                                    **_keyed(idempotency_key)))
 
-    async def aact(self, name: str, pk: Any, idempotency_key: str | None = None,
+    async def aact(self, name: str, /, pk: Any, idempotency_key: str | None = None,
                    **params: Any) -> Any:
         """:meth:`act`, awaited: ``await catalog.Order.aact('cancel', 7)``."""
         spec = self._action(name, params, pk)
