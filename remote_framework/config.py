@@ -104,6 +104,15 @@ class RemoteSettings:
     #: The default is per-process, which behind several workers runs a retried
     #: write again; use ``remote_framework.redis.RedisIdempotencyStore`` there.
     REMOTE_MODEL_IDEMPOTENCY_STORE: str | None = None
+    #: How many requests each caller may make of a contract this process serves:
+    #: ``"100/s"`` for each one, or ``{"*": "100/s", "reports": "300/m"}`` with
+    #: limits of their own for some. Over it, the answer is a 429 with
+    #: ``Retry-After``. None limits nobody.
+    REMOTE_MODEL_RATE_LIMITS: dict | str | None = None
+    #: Dotted path to where the requests of each caller are counted. The default
+    #: is per-process, so behind four workers a caller gets up to four times its
+    #: limit; use ``remote_framework.redis.RedisRateLimitStore`` to count together.
+    REMOTE_MODEL_RATE_LIMIT_STORE: str | None = None
     #: Seconds a repeat of a write waits for the request still running under
     #: its ``Idempotency-Key``, never past its own deadline, before answering
     #: 409 with ``Retry-After``. 0 answers at once.

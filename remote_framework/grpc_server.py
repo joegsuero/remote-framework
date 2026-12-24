@@ -53,11 +53,12 @@ from .binding.rest import QueryRefused, parse_list
 from .config import SETTINGS
 from .context import CORRELATION_HEADER, calling_as
 from .deadlines import DEADLINE_HEADER
+from .effects import run_blocking
 from .exceptions import SecurityError
 from .handler import BusinessError, HandlerError, InvalidInput, NotFound, deprecation_headers
 from .observability import current_server_span
 from .openapi import filter_parameters
-from .serving import ContractApp, Headers, Request, _once, only_updates
+from .serving import ContractApp, Headers, Request, _once, only_updates, retry_after_seconds
 from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
@@ -124,14 +125,20 @@ def answered_rpc(code: grpc.StatusCode) -> None:
 #: the gRPC form of ``X-Remote-Dependency: failed``.
 DEPENDENCY_METADATA = 'x-remote-dependency'
 
+#: Trailing metadata on a refusal that goes away by waiting, in seconds: the
+#: gRPC form of ``Retry-After``.
+RETRY_METADATA = 'retry-after'
+
 
 class _Refused(Exception):
     def __init__(self, code: grpc.StatusCode, detail: str, errors: Any = None,
-                 dependency: bool = False, business: BusinessError | None = None) -> None:
+                 dependency: bool = False, business: BusinessError | None = None,
+                 retry_after: float | None = None) -> None:
         super().__init__(detail)
         self.code, self.detail, self.errors = code, detail, errors
         self.business = business
         self.dependency = dependency
+        self.retry_after = retry_after
 
 
 def grpc_handlers(service: Any, stores: Mapping[str, Any],
@@ -140,11 +147,12 @@ def grpc_handlers(service: Any, stores: Mapping[str, Any],
                   hooks: Mapping[str, Any] | None = None, lock: Any = None,
                   health: bool = True,
                   idempotency: Any = True,
-                  scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None
-                  ) -> tuple[grpc.GenericRpcHandler, ...]:
+                  scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
+                  limits: Any = True) -> tuple[grpc.GenericRpcHandler, ...]:
     """The ``GenericRpcHandler``s serving ``service``: its methods, and health."""
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
-                      actions=actions, hooks=hooks, idempotency=idempotency, scopes=scopes)
+                      actions=actions, hooks=hooks, idempotency=idempotency, scopes=scopes,
+                      limits=limits)
     # grpcio's server runs each call in a thread of its pool, with no loop.
     app.refuse_without_a_loop('grpc_server()')
     door = _Door(app, binding(service, lock))
@@ -220,6 +228,8 @@ class _Door:
                          'data': refused.business.data})))
                 if refused.dependency:
                     trailing.append((DEPENDENCY_METADATA, 'failed'))
+                if refused.retry_after is not None:
+                    trailing.append((RETRY_METADATA, retry_after_seconds(refused.retry_after)))
                 if trailing:
                     context.set_trailing_metadata(tuple(trailing))
                 context.abort(refused.code, refused.detail)
@@ -270,6 +280,8 @@ class _Door:
             context.send_initial_metadata(tuple(initial))
             try:
                 try:
+                    if self.app.limiter is not None:
+                        run_blocking(self.app.limiter.admit())
                     answer = self._run(handler, operation, message, request)
                     answered_rpc(grpc.StatusCode.OK)
                     return answer
@@ -285,7 +297,8 @@ class _Door:
                         code == grpc.StatusCode.INTERNAL else str(error)
                     if detail != str(error):
                         logger.error('%s: %s', path, error)
-                    raise _Refused(code, detail, dependency=error.dependency)
+                    raise _Refused(code, detail, dependency=error.dependency,
+                                   retry_after=error.retry_after)
                 except _Refused:
                     raise
                 except Exception:

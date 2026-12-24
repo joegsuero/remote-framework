@@ -753,6 +753,7 @@ Every door takes the same keyword arguments:
 | `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
 | `scopes=` | `{"ResourceName": {"field": fn}}`: whose records a request may see ([Each user their own records](#each-user-their-own-records)) |
 | `idempotency=` | `True` (the store `REMOTE_MODEL_IDEMPOTENCY_STORE` names, else one per process), `False`, or a store |
+| `limits=` | `True` (what `REMOTE_MODEL_RATE_LIMITS` says, by default nothing), `False`, or the limits: `"100/s"`, `{"*": "100/s", "reports": "300/m"}` ([Rate limits](production.md#rate-limits)) |
 
 A door checks what it can **when it is built**: a missing store, a missing
 action, a column that cannot hold what the contract says. Every problem is
@@ -2318,7 +2319,7 @@ with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as serv
 
 | | |
 |:--|:--|
-| `failing(503)`, `failing(429, retry_after=5)` | The service, or a proxy before it, answers that: a `429` or a `5xx`. Any other status is an answer of the contract, and the fake gives it when the request earns it |
+| `failing(503)`, `failing(429, retry_after=5)` | The service, or a proxy before it, answers that: a `429` or a `5xx`. A fake has no rate limits of its own, so this is how to test being over one. Any other status is an answer of the contract, and the fake gives it when the request earns it |
 | `failing(RemoteTimeout)` | No answer in time. Also `RemoteConnectionError`, and `UnresolvableHost` for a service that is not there |
 | `slow(0.2)` | The answer takes that long, and the time really passes. A shorter timeout or `deadline()` ends the wait with a `RemoteTimeout` |
 | `on="Stock"`, `on="Stock.reserve"` | Only that resource, or that operation (`list`, `get`, `create`, `update`, `delete` or an action) |
@@ -2579,6 +2580,8 @@ For **every service** that calls or serves a contract:
       accepted. ([Resilience](#resilience))
 - [ ] Liveness probes point at `/_health`, readiness probes at `/_ready` (HTTP), or `grpc.health.v1` (gRPC). ([Health](#health-checks))
 - [ ] `REMOTE_MODEL_MAX_BODY_SIZE` fits the largest request you accept (1 MiB by default). ([Request size](#request-size))
+- [ ] A caller that goes wild cannot take the service from the rest:
+      `REMOTE_MODEL_RATE_LIMITS`. ([Rate limits](#rate-limits))
 - [ ] Traces and metrics go somewhere: `REMOTE_MODEL_INSTRUMENTATION`. ([Observability](#observability))
 - [ ] CI runs the tests, `remote contract diff`, `remote contract lock
       --check` and `remote doctor --strict`. ([CI gates](#ci-gates))
@@ -2945,6 +2948,50 @@ one request could fill the process's memory. `None` reads any size. Django's
 own `DATA_UPLOAD_MAX_MEMORY_SIZE` (2.5 MB) still applies under `serve()`;
 gRPC has its own limit, 4 MB.
 
+## Rate limits
+
+One caller in a loop can take a service from all the others. A limit per caller
+keeps it to its share:
+
+```toml
+# remote.toml of the service that answers
+REMOTE_MODEL_RATE_LIMITS = "100/s"            # each caller
+```
+
+```toml
+[REMOTE_MODEL_RATE_LIMITS]                    # or some with their own
+"*" = "100/s"
+reports = "300/m"
+```
+
+A limit is a number of requests and a period: `s`, `m`, `h` or `d`. `100/s`
+takes a hundred at once and then one every 10 ms, so a short burst is served.
+Without `"*"`, only the callers named are limited. In code it is `limits=`, which
+every door takes: `limits="100/s"`, or `limits=False` for a door without them.
+
+What is over the limit is answered `429` with `Retry-After` (gRPC
+`RESOURCE_EXHAUSTED`), before its body is parsed or the store asked. The caller
+gets [`RemoteRateLimited`](calling.md#errors), with the seconds in
+`retry_after`. The client does not wait and retry by itself.
+
+- **Who is a caller:** the identity the door verified, as for `callers=`: a
+  signing key, a service token, the user of a bearer token or of DRF. Requests
+  that nobody identified share one limit. An address is never used, since behind
+  a proxy it is everybody's.
+- **What counts:** every request to the contract, whatever it answers. A
+  [batch](calling.md#many-at-once) is one. `/_health`, `/_ready`, your own routes
+  and requests refused with a 401 do not count. For those, use the limits of your
+  proxy.
+- **Several workers:** each process and door counts its own, so with four
+  workers a caller gets up to four times its limit. To count together:
+  `REMOTE_MODEL_RATE_LIMIT_STORE = "remote_framework.redis.RedisRateLimitStore"`,
+  with the same `REMOTE_MODEL_REDIS_URL` as the [shared stores](#shared-stores).
+- **If that Redis is down**, nobody is refused for it. Each process goes on with
+  its own count and says so in the log.
+
+A store of your own is a class with `take(key, count, period)`, plain or
+`async`: 0 lets the request in, and any other number is the seconds to wait.
+
 ## Observability
 
 Every outbound call carries a W3C `traceparent`, so one user action is one
@@ -2962,7 +3009,7 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 | `remote_framework.circuit.state_changes` | When a breaker opened or closed |
 | `remote_framework.circuit.state` | Whether it is open right now |
 | `http.server.request.duration` | Latency and errors of what this service answers, per route template, method and status |
-| `remote_framework.server.refused` | Requests refused before the contract ran, by `reason`: `signature`, `authentication`, `caller` |
+| `remote_framework.server.refused` | Requests refused before the contract ran, by `reason`: `signature`, `authentication`, `caller`, `rate` |
 | `remote_framework.server.idempotency` | Keyed writes that did not run again, by `outcome`: `replayed`, `waited`, `in_use`, `reused` |
 | `remote_framework.server.conflicts` | Actions that lost a race to a concurrent write, by `resource` and `outcome`: `retried`, `exhausted` |
 
@@ -3116,7 +3163,7 @@ Read these before going live; each is a choice or an open item, not a
 surprise:
 
 - Nonce and idempotency stores are per process until you name shared ones
-  ([above](#shared-stores)).
+  ([above](#shared-stores)), and so are [rate limits](#rate-limits).
 - Traffic through a proxy is not address-pinned: the proxy resolves the
   name. Under `internal` the environment's proxy is ignored unless
   `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.
@@ -3316,6 +3363,8 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES` | `None` | Path prefixes that require a signature. Default: every path. |
 | `REMOTE_MODEL_SIGNATURE_NONCE_STORE` | `None` | Dotted path to a nonce store class. The default is per-process, which behind several workers means a replay can land on a different one; use ``remote_framework.redis.RedisNonceStore`` there. Every door reads it. |
 | `REMOTE_MODEL_IDEMPOTENCY_STORE` | `None` | Dotted path to the store a door's ``idempotency=True`` keeps answers in. The default is per-process, which behind several workers runs a retried write again; use ``remote_framework.redis.RedisIdempotencyStore`` there. |
+| `REMOTE_MODEL_RATE_LIMITS` | `None` | How many requests each caller may make of a contract this process serves: ``"100/s"`` for each one, or ``{"*": "100/s", "reports": "300/m"}`` with limits of their own for some. Over it, the answer is a 429 with ``Retry-After``. None limits nobody. |
+| `REMOTE_MODEL_RATE_LIMIT_STORE` | `None` | Dotted path to where the requests of each caller are counted. The default is per-process, so behind four workers a caller gets up to four times its limit; use ``remote_framework.redis.RedisRateLimitStore`` to count together. |
 | `REMOTE_MODEL_IDEMPOTENCY_WAIT` | `10.0` | Seconds a repeat of a write waits for the request still running under its ``Idempotency-Key``, never past its own deadline, before answering 409 with ``Retry-After``. 0 answers at once. |
 | `REMOTE_MODEL_IDEMPOTENCY_SECRET` | `None` | Key of the fingerprint that ties an ``Idempotency-Key`` to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value. A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it. |
 | `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |

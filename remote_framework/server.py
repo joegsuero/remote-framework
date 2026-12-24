@@ -77,6 +77,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 from .binding.rest import HEALTH_PATH, READY_PATH, QueryRefused, parse_list
 from .context import reset_caller, set_caller
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
+from .effects import run_blocking
 from .exceptions import ConfigurationError
 from .handler import (  # noqa: F401 -- ContractViolation re-exported
     Conflict,
@@ -93,6 +94,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     to_wire,
 )
 from .idempotency import store_for
+from .limits import Limiter, limiter_for
 from .openapi import batched, collection_path
 from .serving import only_updates, refusal_headers
 from .wire import UNCHANGED_HEADER
@@ -127,6 +129,7 @@ def serve(service: Any,
           hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
           idempotency: Any = True,
           scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
+          limits: Any = True,
           **querysets: Any) -> list[Any]:
     """URL patterns serving ``service``, one queryset per resource.
 
@@ -140,6 +143,8 @@ def serve(service: Any,
     for none.
     ``scopes`` maps a resource name to ``{field: function}``: whose records a
     request may see (:mod:`remote_framework.scopes`).
+    ``limits`` is how many requests each caller may make, as
+    ``REMOTE_MODEL_RATE_LIMITS`` says by default (:mod:`remote_framework.limits`).
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not isinstance(spec, ServiceSpec):
@@ -148,7 +153,7 @@ def serve(service: Any,
             f'decorated with @service')
 
     problems = _configuration_problems(spec, querysets)
-    for taken in ('actions', 'hooks', 'idempotency', 'scopes'):
+    for taken in ('actions', 'hooks', 'idempotency', 'scopes', 'limits'):
         if taken in {resource.name for resource in spec.resources}:
             problems.append(f"a resource called {taken!r} cannot be passed to serve(), "
                             f"whose {taken}= argument has that name")
@@ -161,14 +166,18 @@ def serve(service: Any,
         raise ImproperlyConfigured(
             f'{spec.name} {spec.version} cannot be served:\n{listing}')
 
-    kept = store_for(idempotency)
+    kept, limiter = store_for(idempotency), limiter_for(spec.name, limits)
+    if limiter is not None and limiter.asynchronous:
+        raise ImproperlyConfigured(
+            f'{spec.name} {spec.version} cannot be served: the rate limit store is '
+            f'asynchronous, and Django serves it without an event loop. Make its take() plain')
     patterns: list[Any] = []
     for resource in spec.resources:
         try:
             viewset = _viewset(resource, querysets[resource.name],
                                (actions or {}).get(resource.name), spec,
                                hooks=(hooks or {}).get(resource.name), idempotency=kept,
-                               scope=(scopes or {}).get(resource.name))
+                               scope=(scopes or {}).get(resource.name), limiter=limiter)
         except ConfigurationError as error:
             raise ImproperlyConfigured(str(error))
         route = collection_path(spec, resource).lstrip('/')
@@ -247,7 +256,6 @@ def _ready_view(spec: ServiceSpec, querysets: Mapping[str, Any],
     from django.http import JsonResponse
     from django.views.decorators.http import require_safe
 
-    from .effects import run_blocking
     from .serving import ReadyChecks, readiness
 
     stores = {resource.name: DjangoStore(resource, querysets[resource.name])
@@ -705,6 +713,7 @@ class _ContractViewSet(viewsets.ViewSet):
     # Set on each subclass by _viewset(); None only on this base.
     contract_handler: ResourceHandler = cast(ResourceHandler, None)
     contract_service: ServiceSpec = cast(ServiceSpec, None)
+    contract_limiter: Limiter | None = None
     # JSON both ways: the binding is JSON, and a browsable HTML page or a
     # form-encoded body is not something a client of it sends or reads.
     renderer_classes = [JSONRenderer]
@@ -727,6 +736,8 @@ class _ContractViewSet(viewsets.ViewSet):
         # dispatch, so the caller is known by then and cleared by
         # finalize_response(), which dispatch() reaches on every path.
         self._caller_token: Token[str | None] = set_caller(_caller(request))
+        if self.contract_limiter is not None:
+            run_blocking(self.contract_limiter.admit())
         if request.method not in ('PUT', 'PATCH'):
             only_updates(request.headers)
 
@@ -825,7 +836,8 @@ def _viewset(resource: ResourceSpec, queryset: Any,
              service: ServiceSpec | None = None,
              hooks: Mapping[str, Callable[..., Any]] | None = None,
              idempotency: Any = None,
-             scope: Mapping[str, Callable[[], Any]] | None = None) -> type[_ContractViewSet]:
+             scope: Mapping[str, Callable[[], Any]] | None = None,
+             limiter: Limiter | None = None) -> type[_ContractViewSet]:
     handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions,
                               hooks=hooks, idempotency=idempotency, scope=scope)
     if handler.asynchronous:
@@ -836,4 +848,5 @@ def _viewset(resource: ResourceSpec, queryset: Any,
             f'view has no event loop to await them on. Serve the contract with '
             f'asgi_app() or contract_router(), or make them plain functions')
     return type(f'{resource.name}ContractViewSet', (_ContractViewSet,),
-                {'contract_handler': handler, 'contract_service': service})
+                {'contract_handler': handler, 'contract_service': service,
+                 'contract_limiter': limiter})

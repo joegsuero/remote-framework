@@ -27,6 +27,8 @@ For **every service** that calls or serves a contract:
       accepted. ([Resilience](#resilience))
 - [ ] Liveness probes point at `/_health`, readiness probes at `/_ready` (HTTP), or `grpc.health.v1` (gRPC). ([Health](#health-checks))
 - [ ] `REMOTE_MODEL_MAX_BODY_SIZE` fits the largest request you accept (1 MiB by default). ([Request size](#request-size))
+- [ ] A caller that goes wild cannot take the service from the rest:
+      `REMOTE_MODEL_RATE_LIMITS`. ([Rate limits](#rate-limits))
 - [ ] Traces and metrics go somewhere: `REMOTE_MODEL_INSTRUMENTATION`. ([Observability](#observability))
 - [ ] CI runs the tests, `remote contract diff`, `remote contract lock
       --check` and `remote doctor --strict`. ([CI gates](#ci-gates))
@@ -393,6 +395,50 @@ one request could fill the process's memory. `None` reads any size. Django's
 own `DATA_UPLOAD_MAX_MEMORY_SIZE` (2.5 MB) still applies under `serve()`;
 gRPC has its own limit, 4 MB.
 
+## Rate limits
+
+One caller in a loop can take a service from all the others. A limit per caller
+keeps it to its share:
+
+```toml
+# remote.toml of the service that answers
+REMOTE_MODEL_RATE_LIMITS = "100/s"            # each caller
+```
+
+```toml
+[REMOTE_MODEL_RATE_LIMITS]                    # or some with their own
+"*" = "100/s"
+reports = "300/m"
+```
+
+A limit is a number of requests and a period: `s`, `m`, `h` or `d`. `100/s`
+takes a hundred at once and then one every 10 ms, so a short burst is served.
+Without `"*"`, only the callers named are limited. In code it is `limits=`, which
+every door takes: `limits="100/s"`, or `limits=False` for a door without them.
+
+What is over the limit is answered `429` with `Retry-After` (gRPC
+`RESOURCE_EXHAUSTED`), before its body is parsed or the store asked. The caller
+gets [`RemoteRateLimited`](calling.md#errors), with the seconds in
+`retry_after`. The client does not wait and retry by itself.
+
+- **Who is a caller:** the identity the door verified, as for `callers=`: a
+  signing key, a service token, the user of a bearer token or of DRF. Requests
+  that nobody identified share one limit. An address is never used, since behind
+  a proxy it is everybody's.
+- **What counts:** every request to the contract, whatever it answers. A
+  [batch](calling.md#many-at-once) is one. `/_health`, `/_ready`, your own routes
+  and requests refused with a 401 do not count. For those, use the limits of your
+  proxy.
+- **Several workers:** each process and door counts its own, so with four
+  workers a caller gets up to four times its limit. To count together:
+  `REMOTE_MODEL_RATE_LIMIT_STORE = "remote_framework.redis.RedisRateLimitStore"`,
+  with the same `REMOTE_MODEL_REDIS_URL` as the [shared stores](#shared-stores).
+- **If that Redis is down**, nobody is refused for it. Each process goes on with
+  its own count and says so in the log.
+
+A store of your own is a class with `take(key, count, period)`, plain or
+`async`: 0 lets the request in, and any other number is the seconds to wait.
+
 ## Observability
 
 Every outbound call carries a W3C `traceparent`, so one user action is one
@@ -410,7 +456,7 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 | `remote_framework.circuit.state_changes` | When a breaker opened or closed |
 | `remote_framework.circuit.state` | Whether it is open right now |
 | `http.server.request.duration` | Latency and errors of what this service answers, per route template, method and status |
-| `remote_framework.server.refused` | Requests refused before the contract ran, by `reason`: `signature`, `authentication`, `caller` |
+| `remote_framework.server.refused` | Requests refused before the contract ran, by `reason`: `signature`, `authentication`, `caller`, `rate` |
 | `remote_framework.server.idempotency` | Keyed writes that did not run again, by `outcome`: `replayed`, `waited`, `in_use`, `reused` |
 | `remote_framework.server.conflicts` | Actions that lost a race to a concurrent write, by `resource` and `outcome`: `retried`, `exhausted` |
 
@@ -564,7 +610,7 @@ Read these before going live; each is a choice or an open item, not a
 surprise:
 
 - Nonce and idempotency stores are per process until you name shared ones
-  ([above](#shared-stores)).
+  ([above](#shared-stores)), and so are [rate limits](#rate-limits).
 - Traffic through a proxy is not address-pinned: the proxy resolves the
   name. Under `internal` the environment's proxy is ignored unless
   `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.
