@@ -245,6 +245,7 @@ def test_an_action_that_answers_nothing_is_a_204_over_drf(db, settings):
     from remote_framework.server import serve
     from tests.conformance.test_servers import Tabla
 
+    settings.USE_TZ = True      # before the rows: Django 4.2 has it off by default
     django_store(rows())
     seen = []
     spec = replace(contract_of(Catalog), resources=[replace(PRODUCT, actions=[
@@ -253,7 +254,7 @@ def test_an_action_that_answers_nothing_is_a_204_over_drf(db, settings):
     urls.urlpatterns = [path('', include(serve(
         spec, actions={'Product': {'ping': lambda record: seen.append(record['id'])}},
         Product=Tabla.objects.all())))]
-    settings.ROOT_URLCONF, settings.USE_TZ = urls, True
+    settings.ROOT_URLCONF = urls
 
     answer = Client().post('/v1/products/_batch_ping/', {'records': [{'id': 2}, {'id': 1}]},
                            content_type='application/json')
