@@ -1894,3 +1894,16 @@ class TestCallers:
                             operations=['list', 'get'], callers={'get': ['a']})
 
         assert spec.callers_for('get') == {'a'} and spec.callers_for('list') is None
+
+
+def test_a_field_made_from_another_is_judged_by_its_own_options():
+    # What a spec works out once is not carried over to a changed copy of it.
+    plain = FieldSpec(name='x', type=int)
+    assert not plain.constrained and not plain.stored_as_json and plain.message is None
+
+    assert dataclasses.replace(plain, ge=1).constrained
+    assert dataclasses.replace(plain, many=True).stored_as_json
+    line = MessageSpec(name='Line', fields=[plain])
+    assert dataclasses.replace(plain, type=line).message is line
+    assert plain == FieldSpec(name='x', type=int) and hash(plain) == hash(
+        FieldSpec(name='x', type=int))

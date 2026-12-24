@@ -605,6 +605,35 @@ How to read it:
 Run it where you deploy, against your own stores; the script prints the
 machine it ran on.
 
+### Large exports
+
+`iterator()` reads a list of any length a page at a time, and keeps none. Reading
+50,000 records of six fields over HTTP, with 5 ms of network between the two
+services, took on the same machine:
+
+| Pages of | Seconds |
+|:--|--:|
+| 1,000, the default maximum | 1.6 |
+| 5,000 | 1.3 |
+
+A page is one trip through the network, so the further apart the services are, the
+more a bigger page saves: with 50 ms between them, 4.1 s against 1.8. Let the
+contract allow it, and ask for it where you export:
+
+```python
+class Order(Resource, operations=["list", "get"], max_page_size=5000):
+    ...
+```
+
+```python
+for order in shop.Order.objects.order_by("id").iterator(chunk_size=5000):
+    ...
+```
+
+There is no streaming answer. A prototype took 1.0 s in the first case and 1.2 in
+the second, and it would hold a connection and a query open for the whole export,
+and start again from the beginning when it broke. A page is asked again by itself.
+
 ## Known limits
 
 Read these before going live; each is a choice or an open item, not a

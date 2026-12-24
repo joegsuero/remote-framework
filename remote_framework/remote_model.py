@@ -40,7 +40,10 @@ The Django adapter, for forms and the admin, is
 from __future__ import annotations
 
 import copy
+import datetime
+import decimal
 import threading
+import uuid
 import weakref
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
@@ -319,6 +322,16 @@ class RecordManager:
         return f'<RecordManager of {self.model.__name__}>'
 
 
+#: What cannot be changed in place, so that keeping it is keeping its value.
+_UNCHANGEABLE = frozenset({type(None), bool, int, float, str, decimal.Decimal,
+                           datetime.date, datetime.datetime, uuid.UUID})
+
+
+def _apart(value: Any) -> Any:
+    """``value`` as it is now, whatever is done to it later."""
+    return value if type(value) in _UNCHANGEABLE else copy.deepcopy(value)
+
+
 def _starting_value(spec: FieldSpec) -> Any:
     """What a field of a record built in code holds until it is given a value."""
     if spec.has_default:
@@ -405,7 +418,7 @@ class RemoteModel(metaclass=RemoteModelMeta):
         # Given to a record built in code: sent on create even when equal to
         # the starting value, since the caller said it.
         self._remote_given = frozenset(given)
-        self._remote_read = {spec.name: copy.deepcopy(getattr(self, spec.name))
+        self._remote_read = {spec.name: _apart(getattr(self, spec.name))
                              for spec in type(self).resource.fields}
 
     # --- what a record is ---------------------------------------------------

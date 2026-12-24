@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="d9de2b1d73a98690a8752e59a51877aff7663c8e348c9ca56322077be0479375">
+<meta name="docs-source-digest" content="dec3d8687c3734eb984fd7aba7b587386e9b7fca9f48745499385f2acbf3f5a0">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -4150,6 +4150,42 @@ signing. On a 2-CPU Linux VM, Python 3.13, client and servers in one process
 </ul>
 <p>Run it where you deploy, against your own stores; the script prints the
 machine it ran on.</p>
+<h3 id="production-large-exports">Large exports</h3>
+<p><code>iterator()</code> reads a list of any length a page at a time, and keeps none. Reading
+50,000 records of six fields over HTTP, with 5 ms of network between the two
+services, took on the same machine:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Pages of</th>
+<th style="text-align: right;">Seconds</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">1,000, the default maximum</td>
+<td style="text-align: right;">1.6</td>
+</tr>
+<tr>
+<td style="text-align: left;">5,000</td>
+<td style="text-align: right;">1.3</td>
+</tr>
+</tbody>
+</table></div>
+<p>A page is one trip through the network, so the further apart the services are, the
+more a bigger page saves: with 50 ms between them, 4.1 s against 1.8. Let the
+contract allow it, and ask for it where you export:</p>
+<div class="hl"><pre><span></span><code><span class="k">class</span><span class="w"> </span><span class="nc">Order</span><span class="p">(</span><span class="n">Resource</span><span class="p">,</span> <span class="n">operations</span><span class="o">=</span><span class="p">[</span><span class="s2">"list"</span><span class="p">,</span> <span class="s2">"get"</span><span class="p">],</span> <span class="n">max_page_size</span><span class="o">=</span><span class="mi">5000</span><span class="p">):</span>
+    <span class="o">...</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="k">for</span> <span class="n">order</span> <span class="ow">in</span> <span class="n">shop</span><span class="o">.</span><span class="n">Order</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">order_by</span><span class="p">(</span><span class="s2">"id"</span><span class="p">)</span><span class="o">.</span><span class="n">iterator</span><span class="p">(</span><span class="n">chunk_size</span><span class="o">=</span><span class="mi">5000</span><span class="p">):</span>
+    <span class="o">...</span>
+</code></pre></div>
+
+<p>There is no streaming answer. A prototype took 1.0 s in the first case and 1.2 in
+the second, and it would hold a connection and a query open for the whole export,
+and start again from the beginning when it broke. A page is asked again by itself.</p>
 <h2 id="production-known-limits">Known limits</h2>
 <p>Read these before going live; each is a choice or an open item, not a
 surprise:</p>

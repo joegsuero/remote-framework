@@ -4,10 +4,12 @@ import copy
 import datetime
 import pickle
 import typing
+import uuid
+from decimal import Decimal
 
 import pytest
 
-from remote_framework import Field, Message, Resource, action, service
+from remote_framework import Field, Message, Resource, action, remote_model, service
 from remote_framework.exceptions import (
     ConfigurationError,
     InvalidFilter,
@@ -224,6 +226,25 @@ class TestReading:
 
         assert existencia.cantidad == 7
         assert existencia.changed_fields == ()
+
+
+class TestWhatIsKeptToKnowWhatChanged:
+    """Copied only if it could be changed in place: it was most of reading a list."""
+
+    @pytest.mark.parametrize('value', [
+        None, True, 3, 1.5, 'x', Decimal('1.50'), datetime.date(2026, 5, 1),
+        datetime.datetime(2026, 5, 1, tzinfo=datetime.timezone.utc), uuid.uuid4()])
+    def test_what_cannot_change_is_kept_as_it_is(self, value, monkeypatch):
+        monkeypatch.setattr(remote_model, 'copy', None)
+        assert remote_model._apart(value) is value
+
+    @pytest.mark.parametrize('value', [['x'], [['x']], {'a': ['x']}])
+    def test_what_can_is_copied_whole(self, value):
+        kept = remote_model._apart(value)
+        assert kept == value and kept is not value
+        inner = next(iter(value.values() if isinstance(value, dict) else value))
+        if not isinstance(inner, str):
+            assert next(iter(kept.values() if isinstance(kept, dict) else kept)) is not inner
 
 
 class TestSaving:
