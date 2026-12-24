@@ -533,6 +533,22 @@ def _batch_problems(batch: Any, operations: Container[str]) -> list[str]:
     return []
 
 
+#: The longest ``cache=`` may say an answer is good for: a day.
+MAX_CACHE = 86400
+
+
+def _cache_problems(cache: Any, operations: Container[str]) -> list[str]:
+    if cache is None:
+        return []
+    if isinstance(cache, bool) or not isinstance(cache, int) or not 1 <= cache <= MAX_CACHE:
+        return [f"cache={cache!r}: for how many seconds what a client read is as good as "
+                f"asking again, from 1 to {MAX_CACHE}. To keep nothing, leave it out"]
+    if 'list' not in operations and 'get' not in operations:
+        return ["cache only applies to 'list' and 'get', and the resource allows neither. "
+                "Add one to its operations, or drop it"]
+    return []
+
+
 def _action_problems(actions: Iterable[ActionSpec], field_names: Iterable[str]) -> list[str]:
     names = [a.name for a in actions]
     problems = [f"action {n!r} is declared more than once"
@@ -1439,6 +1455,9 @@ class ResourceSpec:
     #: The most records one request may create, update or delete together, or
     #: ``None``: one request per record.
     batch: int | None = None
+    #: For how many seconds a client may answer a read from what it read before,
+    #: or ``None``: every read is asked.
+    cache: int | None = None
 
     def __post_init__(self) -> None:
         if self.path is None:
@@ -1455,6 +1474,7 @@ class ResourceSpec:
             problems += _path_problems(self.path)
         problems += _page_problems(self.page_size, self.max_page_size, operations)
         problems += _batch_problems(self.batch, operations)
+        problems += _cache_problems(self.cache, operations)
         callers, caller_problems = _callers(self.callers, operations)
         problems += caller_problems
         errors, error_problems = _operation_errors(self.errors, operations)
@@ -1920,6 +1940,7 @@ class Resource:
     ``errors={'create': [AccountBlocked]}``: see :class:`DomainError`.
     ``batch=500`` lets one request write up to that many records, all of them
     or none.
+    ``cache=60`` says that what a client read is good for that many seconds.
 
     A resource is a declaration, not a record, and it has no instances yet.
     """
@@ -1935,10 +1956,12 @@ class Resource:
                           max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
                           callers: Sequence[str] | Mapping[str, Sequence[str]] | None = None,
                           errors: Mapping[str, Sequence[type[DomainError]]] | None = None,
-                          path: str | None = None, batch: int | None = None) -> None:
+                          path: str | None = None, batch: int | None = None,
+                          cache: int | None = None) -> None:
         super().__init_subclass__()
         cls.__remote_contract__ = _resource_from_class(
-            cls, operations, page_size, max_page_size, callers, errors, path, batch)
+            cls, operations, page_size, max_page_size, callers, errors, path, batch,
+            cache)
 
     # An instance of a resource is a record of it: what the generated client
     # (remote_framework.client) answers, typed by the very annotations the
@@ -2470,7 +2493,8 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
                          page_size: int = DEFAULT_PAGE_SIZE,
                          max_page_size: int = DEFAULT_MAX_PAGE_SIZE,
                          callers: Any = None, errors: Any = None,
-                         path: str | None = None, batch: int | None = None) -> ResourceSpec:
+                         path: str | None = None, batch: int | None = None,
+                         cache: int | None = None) -> ResourceSpec:
     problems: list[str] = []
     if cls.__bases__ != (Resource,):
         bases = ', '.join(base.__qualname__ for base in cls.__bases__)
@@ -2522,6 +2546,7 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
         problems += _unwritten_default_problems(fields, canonical_operations)
         problems += _page_problems(page_size, max_page_size, canonical_operations)
         problems += _batch_problems(batch, canonical_operations)
+        problems += _cache_problems(cache, canonical_operations)
 
     if problems:
         raise ContractError(cls.__qualname__, problems)
@@ -2538,7 +2563,7 @@ def _resource_from_class(cls: type[Resource], operations: Sequence[str],
                             max_page_size=max_page_size, actions=actions,
                             callers=callers, errors=errors,
                             path=default_path(cls.__name__) if path is None else path,
-                            batch=batch)
+                            batch=batch, cache=cache)
     except ContractError as error:
         raise ContractError(cls.__qualname__, list(error.problems))
 

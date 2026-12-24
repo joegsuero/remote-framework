@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urljoin, urlparse
 
-from .context import context_headers
+from .context import context_headers, current_context
 from .deadlines import DeadlineExceeded, clamp_timeout, current_deadline, remaining_time
 from .exceptions import (
     ConfigurationError,
@@ -40,7 +40,15 @@ from .exceptions import (
     UnresolvableHost,
 )
 from .logging import redact
-from .observability import DURATION_METRIC, RETRY_METRIC, Span, get_instrumentation
+from .observability import (
+    CACHE_METRIC,
+    DURATION_METRIC,
+    RETRY_METRIC,
+    Span,
+    count,
+    get_instrumentation,
+)
+from .read_cache import Keep, ReadCache, request_key
 from .resilience import CircuitOpen, service_key
 from .wire import UNCHANGED_HEADER
 
@@ -228,6 +236,7 @@ class RequestPolicy:
     propagate_trace: bool
     propagate_deadline: bool
     deadline_header: str
+    read_cache: ReadCache | None = None
 
     if TYPE_CHECKING:
         def _setup_session_headers(self) -> None: ...
@@ -380,7 +389,53 @@ class RequestPolicy:
         base = min(self.retry_backoff * (2 ** attempt), self.retry_backoff_max)
         return random.uniform(0, base)
 
-    def _policy(self, method: str, url: str, **kwargs: Any) -> Generator[Effect, Any, Any]:
+    def _policy(self, method: str, url: str, keep: Keep | None = None,
+                **kwargs: Any) -> Generator[Effect, Any, Any]:
+        """The answer to a request: one kept from before, if ``keep`` says that this
+        read has one that is still good, or the one :meth:`_asked` gets."""
+        if self.read_cache is None:
+            return (yield from self._asked(method, url, **kwargs))
+        if method != 'GET':
+            # Whatever it changes, and even if it seems to fail: an answer lost
+            # on the way back may be of a write that was done.
+            try:
+                return (yield from self._asked(method, url, **kwargs))
+            finally:
+                self.read_cache.clear()
+        key = None if keep is None else self._read_key(method, url, kwargs)
+        if keep is None or key is None:
+            return (yield from self._asked(method, url, **kwargs))
+        kept = None if keep.fresh else self.read_cache.get(key)
+        count(CACHE_METRIC, {'server.address': service_key(url),
+                             'outcome': 'miss' if kept is None else 'hit'})
+        if kept is not None:
+            return kept
+        began = self.read_cache.begin()
+        response = yield from self._asked(method, url, **kwargs)
+        if response.status_code == 200:
+            self.read_cache.keep(key, response, keep.seconds, began)
+        return response
+
+    def _read_key(self, method: str, url: str, kwargs: Mapping[str, Any]) -> str | None:
+        """What tells this read from any other, whoever it is for included."""
+        session = getattr(self, 'session', None)
+        if getattr(session, 'auth', None) not in (None, getattr(self, 'signer', None)):
+            # A session that signs in by itself, when the request is prepared: who
+            # it does it as cannot be known here.
+            return None
+        asking = {**kwargs, 'headers': dict(kwargs.get('headers') or {})}
+        self.auth.authenticate_request(asking)
+        context = current_context()
+        headers = {str(name).lower(): str(value) for name, value in {
+            **dict(getattr(session, 'headers', None) or {}), **context.headers,
+            **asking['headers']}.items()}
+        # Not the correlation id, which is another in every request and changes no
+        # answer. The user and the tenant even where they are not sent on.
+        return request_key(method, url, asking, [
+            context.tenant, context.user_id, sorted(headers.items()),
+            sorted((c.domain, c.name, c.value) for c in getattr(session, 'cookies', None) or ())])
+
+    def _asked(self, method: str, url: str, **kwargs: Any) -> Generator[Effect, Any, Any]:
         """Send a request through the circuit breaker, retrying if allowed.
 
         A generator: it yields :class:`Send` and :class:`Sleep` and is driven

@@ -199,6 +199,43 @@ record. Each has an awaited form: `abulk_create()`, `abulk_update()`,
 `aupdate()` and `adelete()`. `in_bulk()` needs the key to be
 `filterable=["in"]` in the contract.
 
+### Reads that are good for a while
+
+Categories change once a month, and a page asks for them on every request. A
+service says in its contract for how long an answer is as good as a new one:
+
+```python
+class Category(Resource, operations=["list", "get"], cache=60):      # seconds
+    ...
+```
+
+The client then answers a repeated `get()` or list from what it read, with no
+request, until that time has passed. The calls do not change:
+
+```python
+catalog.Category.get(3)                        # asks
+catalog.Category.get(3)                        # does not
+catalog.Category.objects.fresh().get(pk=3)     # asks, and keeps the new answer
+```
+
+- **Whose it is:** an answer goes only to a request that would have been the same
+  one, with the same user, tenant, context headers and credential. Two users never
+  share one, even when the record is the same for both.
+- **After a write:** any write or action through the same client drops all it
+  kept, so you read what you wrote. What others write you see when the time
+  passes.
+- **What always asks:** `fresh()`, `refresh()` on a record, `iterator()`, and
+  `.update()` and `.delete()` on a queryset, to find their records.
+- **While the service is down**, an answer that is still good is still given.
+  Errors are never kept.
+- **Room:** each client keeps up to `REMOTE_MODEL_READ_CACHE_SIZE` bytes (16 MiB)
+  in its process, and drops the least used first. `0` keeps nothing.
+
+Build the client once and keep it: each has its own answers. Give `cache=` to what
+is read much more than it changes, never to a stock or a balance. For a decision
+that depends on what you read, use [`if_unchanged`](#two-that-write-at-once): one
+based on an old answer is refused.
+
 ### Records of another service
 
 An order holds the key of its product, and the catalog has the product. Asked
@@ -240,6 +277,9 @@ for order in shop.Order.objects.with_related(lines__product=catalog.Product):
 - **What the other contract needs:** `list` among its operations, and a key
   with `filterable=["exact", "in"]`. Without them it is refused before any
   request, rather than sent one by one.
+
+A resource with [`cache=`](#reads-that-are-good-for-a-while) asks only for what it
+has not read.
 
 It works the same over HTTP and gRPC, and with `async for` when both clients are
 asynchronous. For rows of your own database, which have no contract, ask with

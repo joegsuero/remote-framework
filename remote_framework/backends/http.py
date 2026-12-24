@@ -48,6 +48,7 @@ from ..pipeline import (  # noqa: F401 -- re-exported: imported from here before
     perform_blocking,
 )
 from ..querystring import MatchesNothing
+from ..read_cache import DEFAULT_SIZE, Keep, ReadCache
 from ..resilience import NullCircuitBreaker, get_shared_breaker
 from ..security import DEFAULT_PROFILE, URLValidator, get_profile, redact_structure
 from ..signing import RequestSigner
@@ -122,6 +123,12 @@ def _errors_of(model: type[Any], operation: str | ActionSpec) -> tuple[ErrorSpec
     return () if resource is None else resource.errors_for(operation)
 
 
+def _kept(model: type[Any], fresh: bool) -> dict[str, Any]:
+    """``keep=`` for a read of ``model``, if its contract says how long one is good."""
+    seconds = getattr(getattr(model, 'resource', None), 'cache', None)
+    return {} if seconds is None else {'keep': Keep(seconds, fresh)}
+
+
 def _acting(model: type[Any], remote_id: Any, action: ActionSpec) -> str:
     """How an action is named in the message of an error."""
     return f'{model.__name__}.{action.name}' + ('' if action.on_collection else f' {remote_id}')
@@ -140,15 +147,18 @@ class AsyncPages:
 
     def _aeach_page(self, model: type[Any], paging: rest.Paging,
                     filters: Mapping[str, Any] | None,
-                    ordering: Sequence[str] | None) -> AsyncIterator[Sequence[Any]]:
+                    ordering: Sequence[str] | None,
+                    **keep: Any) -> AsyncIterator[Sequence[Any]]:
         raise NotImplementedError  # pragma: no cover - each backend's
 
     async def alist(self, model: type[Any], filters: Mapping[str, Any] | None = None,
                     limit: int | None = None, offset: int | None = None,
-                    ordering: Sequence[str] | None = None) -> dict[str, Any]:
+                    ordering: Sequence[str] | None = None,
+                    fresh: bool = False) -> dict[str, Any]:
         """:meth:`HttpBackend.list`, following pages the same way."""
         paging = rest.Paging(limit, offset)
-        items = [item async for page in self._aeach_page(model, paging, filters, ordering)
+        items = [item async for page in self._aeach_page(model, paging, filters, ordering,
+                                                         **_kept(model, fresh))
                  for item in page]
         return {'results': items, 'count': paging.total}
 
@@ -211,6 +221,9 @@ class HttpBackend(RequestPolicy, BaseBackend):
         self.tls: TLSConfig = tls if tls is not None else self._build_tls_config()
         self.signer: RequestSigner | None = (
             signer if signer is not None else self._build_signer())
+        size = int(self._get_config_value('REMOTE_MODEL_READ_CACHE_SIZE',
+                                          default=DEFAULT_SIZE) or 0)
+        self.read_cache = ReadCache(size) if size > 0 else None
         # Only watch files that exist: with no client material there is
         # nothing to rotate, and the request path should not pay a stat for it.
         paths = self.tls.material_paths()
@@ -387,7 +400,8 @@ class HttpBackend(RequestPolicy, BaseBackend):
 
     def list(self, model: type[Any], filters: Mapping[str, Any] | None = None,
              limit: int | None = None, offset: int | None = None,
-             ordering: Sequence[str] | None = None) -> dict[str, Any]:
+             ordering: Sequence[str] | None = None,
+             fresh: bool = False) -> dict[str, Any]:
         """List resources, following the server's pages until the answer is whole.
 
         A server that pages (the generated one always does) answers at most a
@@ -402,9 +416,13 @@ class HttpBackend(RequestPolicy, BaseBackend):
         URL the server chose could point anywhere -- at an internal host the
         validator would only see after the fact -- and following it would
         hand a compromised service a way to make this one fetch for it.
+
+        A resource with ``cache=`` in its contract is answered from what was
+        read, page by page, unless ``fresh``.
         """
         paging = rest.Paging(limit, offset)
-        items = [item for page in self._each_page(model, paging, filters, ordering)
+        items = [item for page in self._each_page(model, paging, filters, ordering,
+                                                  **_kept(model, fresh))
                  for item in page]
         return {'results': items, 'count': paging.total}
 
@@ -412,12 +430,15 @@ class HttpBackend(RequestPolicy, BaseBackend):
               limit: int | None = None, offset: int | None = None,
               ordering: Sequence[str] | None = None,
               size: int | None = None) -> Iterator[Sequence[Any]]:
-        """The rows of :meth:`list`, a page at a time as each is asked for."""
+        """The rows of :meth:`list`, a page at a time as each is asked for.
+
+        Never kept: it is for a list too long to hold.
+        """
         return self._each_page(model, rest.Paging(limit, offset, size), filters, ordering)
 
     def _each_page(self, model: type[Any], paging: rest.Paging,
                    filters: Mapping[str, Any] | None,
-                   ordering: Sequence[str] | None) -> Iterator[Sequence[Any]]:
+                   ordering: Sequence[str] | None, **keep: Any) -> Iterator[Sequence[Any]]:
         try:
             query = self._list_query(model, filters, ordering)
             if query is None:
@@ -426,7 +447,7 @@ class HttpBackend(RequestPolicy, BaseBackend):
             url = self._build_url(model)
             while not paging.done:
                 response = self._request_with_retry(
-                    'GET', url, params=rest.list_params(**paging.ask(), **query))
+                    'GET', url, params=rest.list_params(**paging.ask(), **query), **keep)
                 page = self._read_page(paging, self._handle_response(
                     response, f"LIST {model.__name__}"))
                 yield page
@@ -489,11 +510,12 @@ class HttpBackend(RequestPolicy, BaseBackend):
         """The service's ``GET /_health`` answer, under the base URL."""
         return self.request('GET', HEALTH_PATH.lstrip('/'))
 
-    def get(self, model: type[Any], remote_id: Any) -> Any:
-        """Retrieve specific resource by ID."""
+    def get(self, model: type[Any], remote_id: Any, fresh: bool = False) -> Any:
+        """Retrieve specific resource by ID; what was read of it before, unless
+        ``fresh``, for as long as its contract's ``cache=`` says."""
         try:
             url = self._build_url(model, remote_id)
-            response = self._request_with_retry('GET', url)
+            response = self._request_with_retry('GET', url, **_kept(model, fresh))
             data = self._handle_response(
                 response, f"GET {model.__name__} {remote_id}")
             return model(**data)

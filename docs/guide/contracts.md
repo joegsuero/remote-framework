@@ -85,6 +85,7 @@ A `Resource` declares:
 | `max_page_size=` | `1000` | The most a client may ask for in one page |
 | `path=` | the name, lower-cased, with an `s` | Its segment of the URL |
 | `batch=` | `None` | The most records one request may create, update or delete together, up to 1000. See [Many at once](calling.md#many-at-once) |
+| `cache=` | `None` | For how many seconds a client may answer a read from what it read before. See [Reads that are good for a while](calling.md#reads-that-are-good-for-a-while) |
 
 A resource is served at `/<version>/<path>/`, so `Order` is at `/v1/orders/`
 and one record at `/v1/orders/{id}/`. The default path is a rule and not

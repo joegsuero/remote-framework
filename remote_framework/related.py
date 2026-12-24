@@ -11,7 +11,7 @@ the keys of all of them and asks for those records at once::
 What it takes is what the contract declares: a field with ``ref=``, and the
 resource that ``ref`` names. The records come through that resource's own
 client, so they are what its service lets this caller see. Nothing is kept
-beyond the queryset: the next one asks again.
+beyond the queryset: the next one asks again, unless their contract has ``cache=``.
 """
 
 from __future__ import annotations

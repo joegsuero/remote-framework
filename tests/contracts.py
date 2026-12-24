@@ -17,6 +17,7 @@ import uuid
 from remote_framework.contract import (
     LOOKUPS_BY_TYPE,
     MAX_BATCH,
+    MAX_CACHE,
     OPERATIONS,
     PK_TYPES,
     SCALAR_TYPES,
@@ -157,6 +158,8 @@ def random_service(rng):
             pages['page_size'] = rng.randint(1, pages['max_page_size'])
         if (writable or 'delete' in operations) and rng.random() < 0.3:
             pages['batch'] = rng.randint(2, MAX_BATCH)
+        if listable and rng.random() < 0.3:
+            pages['cache'] = rng.randint(1, MAX_CACHE)
         # Actions, now and then, with parameters of any type.
         actions = []
         for number in range(rng.choice([0, 0, 1, 2])):

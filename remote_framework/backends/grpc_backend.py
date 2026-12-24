@@ -75,7 +75,7 @@ from ..pipeline import (
 )
 from ..querystring import MatchesNothing, encode_filters, plain
 from .grpc_url import http_equivalent, is_grpc_url
-from .http import AsyncPages, HttpBackend, _on_condition
+from .http import AsyncPages, HttpBackend, _kept, _on_condition
 
 if TYPE_CHECKING:
     from ..contract import ActionSpec, FieldSpec, ResourceSpec, ServiceSpec
@@ -511,18 +511,19 @@ class GrpcBackend(AsyncPages, HttpBackend):
 
     def _call(self, resource: ResourceSpec, operation: str | tuple[str, str], message: Any,
               verb: str, idempotent: bool = False, key: str | None = None,
-              if_unchanged: str | None = None) -> Any:
+              if_unchanged: str | None = None, **keep: Any) -> Any:
         rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key,
                                          if_unchanged)
         try:
-            response = self._request_with_retry(verb, url, **kwargs)
+            response = self._request_with_retry(verb, url, **kwargs, **keep)
         except REMOTE_EXCEPTIONS:
             raise
         return self._answer(rpc, response, resource, operation)
 
     async def _acall(self, resource: ResourceSpec, operation: str | tuple[str, str],
                      message: Any, verb: str, idempotent: bool = False,
-                     key: str | None = None, if_unchanged: str | None = None) -> Any:
+                     key: str | None = None, if_unchanged: str | None = None,
+                     **keep: Any) -> Any:
         rpc, url, kwargs = self._prepare(resource, operation, message, verb, idempotent, key,
                                          if_unchanged)
 
@@ -531,7 +532,7 @@ class GrpcBackend(AsyncPages, HttpBackend):
                 await asyncio.sleep(effect.seconds)
                 return None
             return await self.async_transport.send(effect)
-        response = await drive_async(self._policy(verb, url, **kwargs), perform)
+        response = await drive_async(self._policy(verb, url, **kwargs, **keep), perform)
         return self._answer(rpc, response, resource, operation)
 
     # --- the requests ---
@@ -576,7 +577,7 @@ class GrpcBackend(AsyncPages, HttpBackend):
 
     def _each_page(self, model: type[Any], paging: rest.Paging,
                    filters: Mapping[str, Any] | None,
-                   ordering: Sequence[str] | None) -> Iterator[Sequence[Any]]:
+                   ordering: Sequence[str] | None, **keep: Any) -> Iterator[Sequence[Any]]:
         resource = model.resource
         try:
             base = self._list_request(resource, filters, ordering)
@@ -586,11 +587,12 @@ class GrpcBackend(AsyncPages, HttpBackend):
         while not paging.done:
             message = self._page_request(resource, paging, base)
             yield self._page_answer(resource, paging,
-                                    self._call(resource, 'list', message, 'GET'))
+                                    self._call(resource, 'list', message, 'GET', **keep))
 
     async def _aeach_page(self, model: type[Any], paging: rest.Paging,
                           filters: Mapping[str, Any] | None,
-                          ordering: Sequence[str] | None) -> AsyncIterator[Sequence[Any]]:
+                          ordering: Sequence[str] | None,
+                          **keep: Any) -> AsyncIterator[Sequence[Any]]:
         resource = model.resource
         try:
             base = self._list_request(resource, filters, ordering)
@@ -600,7 +602,8 @@ class GrpcBackend(AsyncPages, HttpBackend):
         while not paging.done:
             message = self._page_request(resource, paging, base)
             yield self._page_answer(resource, paging,
-                                    await self._acall(resource, 'list', message, 'GET'))
+                                    await self._acall(resource, 'list', message, 'GET',
+                                                      **keep))
 
     def count(self, model: type[Any], filters: Mapping[str, Any] | None = None) -> int:
         return self.list(model, filters=filters, limit=0)['count']
@@ -611,15 +614,17 @@ class GrpcBackend(AsyncPages, HttpBackend):
     def _record(self, model: type[Any], message: Any) -> Any:
         return model(**self.protobuf.record_values(model.resource, message))
 
-    def get(self, model: type[Any], remote_id: Any) -> Any:
+    def get(self, model: type[Any], remote_id: Any, fresh: bool = False) -> Any:
         r = model.resource
         message = self.protobuf.to_message(f'Get{r.name}Request', self._key(r, remote_id))
-        return self._record(model, self._call(r, 'get', message, 'GET'))
+        return self._record(model, self._call(r, 'get', message, 'GET',
+                                              **_kept(model, fresh)))
 
-    async def aget(self, model: type[Any], remote_id: Any) -> Any:
+    async def aget(self, model: type[Any], remote_id: Any, fresh: bool = False) -> Any:
         r = model.resource
         message = self.protobuf.to_message(f'Get{r.name}Request', self._key(r, remote_id))
-        return self._record(model, await self._acall(r, 'get', message, 'GET'))
+        return self._record(model, await self._acall(r, 'get', message, 'GET',
+                                                     **_kept(model, fresh)))
 
     def _write(self, resource: ResourceSpec, name: str, data: Mapping[str, Any],
                **extra: Any) -> Any:

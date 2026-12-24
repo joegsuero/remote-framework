@@ -47,6 +47,10 @@ and is the single source of everything below.
   every order in the list with one request for each hundred of them, over HTTP or
   gRPC, and leaves each in `order.related["product"]`. A key inside a list of
   messages is `lines__product`. It takes what the contract declares with `ref=`.
+- **Reads that are good for a while.** `class Category(Resource, cache=60)` lets a
+  client answer a repeated read from what it got in the last 60 seconds, over HTTP
+  or gRPC. Each user has their own answers, a write through the client drops them
+  all, and `objects.fresh()` asks anyway. Without `cache=`, every read is asked.
 - **A limit for each caller.** `REMOTE_MODEL_RATE_LIMITS = "100/s"`, or
   `{"*": "100/s", "reports": "300/m"}`, in every server: a caller over it gets a
   429 with `Retry-After` and the others go on. Counted per process, or together in
