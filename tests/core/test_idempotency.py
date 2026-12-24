@@ -5,6 +5,7 @@ retried reservation reserved twice. The handler is where the guarantee
 lives, so every door has it; these tests drive the handler and the stores
 directly, and ``tests/conformance`` drives the doors.
 """
+import dataclasses
 import threading
 import time
 from decimal import Decimal
@@ -469,6 +470,38 @@ class TestAttemptKey:
         served.act('TRN-1', 'reservar', {'cantidad': 1})
 
         assert len(seen) == 2 and seen[0] == seen[1]
+
+    @pytest.mark.parametrize('undoes', [True, False])
+    def test_an_update_that_undid_its_steps_takes_them_again_under_new_keys(self, undoes):
+        # The hook lost a race and released what it had reserved: under the same
+        # key the second reservation is answered with the first, released one.
+        # A hook that undoes nothing must be answered, not reserve twice.
+        seen = []
+
+        class Racing(MemoryStore):
+            lost = False
+
+            def update(self, pk, values, expected=None):
+                if expected and not self.lost:
+                    self.lost = True
+                    super().update(pk, {'reservada': 1})
+                return super().update(pk, values, expected)
+
+        def undoing(record, changes):
+            seen.append(attempt_key('paso'))
+            yield changes
+
+        def keeping(record, changes):
+            seen.append(attempt_key('paso'))
+            return changes
+        updatable = dataclasses.replace(RESOURCE, operations=['update'])
+        served = ResourceHandler(updatable, Racing(updatable, [
+            {'sku': 'TRN-1', 'cantidad': 10, 'reservada': 0}]),
+            actions={'reservar': lambda record, cantidad: None},
+            hooks={'update': undoing if undoes else keeping})
+
+        assert served.update('TRN-1', {'cantidad': 9}, partial=True)['cantidad'] == 9
+        assert len(seen) == 2 and (seen[0] != seen[1]) is undoes
 
     def test_two_steps_of_one_run_get_two_keys(self):
         keys = []

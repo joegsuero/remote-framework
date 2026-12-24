@@ -154,6 +154,10 @@ class _LostRace(Conflict):
     or a hook raises is its decision, and running it again would only repeat it.
     """
 
+    #: A hook ran and undid its steps, so the next run takes them again, under
+    #: other keys: the ones of this run are answered with what was undone.
+    undone = False
+
 
 class KeyInUse(HandlerError):
     """A 409: a request with this ``Idempotency-Key`` is still running.
@@ -499,7 +503,10 @@ def _hooked(hook: Callable[..., Any], args: tuple[Any, ...],
             written = yield from _run_hook(hook, args, tracked)
         except GeneratorExit:
             raise           # closed: nothing may be asked for any more
-        except BaseException:
+        except BaseException as error:
+            if isinstance(error, _LostRace):
+                error.undone = bool(recorded) or inspect.isgeneratorfunction(hook) \
+                    or inspect.isasyncgenfunction(hook)
             yield from saga._settle(recorded, undo=not committed)
             raise
         yield from saga._settle(recorded, undo=False)
@@ -566,13 +573,13 @@ _REQUEST: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 
 
 @contextlib.contextmanager
-def _attempt(request: str | None = None) -> Iterator[None]:
+def _attempt(request: str | None = None, attempt: str | None = None) -> Iterator[None]:
     """A fresh attempt id for one run of a write, for :func:`attempt_key`.
 
     ``request`` names the request for :func:`request_key`; an inner attempt
-    with none keeps the outer one's.
+    with none keeps the outer one's. ``attempt`` goes back to one that began.
     """
-    token = _ATTEMPT.set(uuid.uuid4().hex)
+    token = _ATTEMPT.set(attempt or uuid.uuid4().hex)
     request_token = _REQUEST.set(request) if request is not None else None
     try:
         yield
@@ -1237,10 +1244,19 @@ class ResourceHandler:
             return self._out(record)
         # With a hook, a read-decide-write like an action's: the hook decides
         # on the record it was shown, and the write holds only if it still is.
+        attempt = uuid.uuid4().hex
+
         def decide(record: _Record, write: _Write) -> Operation[_Record]:
+            nonlocal attempt
             self._still(pk, record, wanted)
-            return _hooked(hook, (dict(record), dict(values)), write)
-        with self._business_errors('update'), _attempt():
+            with _attempt(attempt=attempt):
+                try:
+                    return (yield from _hooked(hook, (dict(record), dict(values)), write))
+                except _LostRace as lost:
+                    if lost.undone:
+                        attempt = uuid.uuid4().hex
+                    raise
+        with self._business_errors('update'):
             return self._out((yield from self._cycle(pk, 'update', decide, limits)))
 
     def _wanted(self, header: str | None) -> dict[str, Any]:

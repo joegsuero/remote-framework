@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="412afd03607061d8f00c3a331148053b3d9cfb55389e8b00954e418fd9a0d65d">
+<meta name="docs-source-digest" content="190ae81aa663667f5e59f425a2ed70cf01a75729134d95bd8f2607a759f095cd">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1919,7 +1919,8 @@ runs after the write, and receives the exception if the write failed.</p>
 <p>A step the hook <strong>undoes</strong> when the write fails takes its key from
 <code>attempt_key(step)</code>: one key per run of the write, the same if that run
 repeats the step after a network error or runs an action again after a
-conflict, a new one on the next run. A key derived from the record
+conflict, a new one on the next run. An update whose hook undid its steps
+because another write landed first takes them again under new keys. A key derived from the record
 (<code>f"order-{id}-reserve"</code>) is a trap there. The write fails and the hook
 releases the reservation; the caller repeats the write under its
 <code>Idempotency-Key</code>, the reservation under the old key is answered with the
