@@ -37,6 +37,7 @@ The transport, the policy and the binding are the HTTP backend's. A fake
 
 from __future__ import annotations
 
+import functools
 import sys
 import types
 import warnings
@@ -295,8 +296,9 @@ def _warn_deprecated(resource: ResourceSpec, names: Iterable[str]) -> None:
 
 
 def checked_action(resource: ResourceSpec, name: str,
-                   params: Mapping[str, Any]) -> ActionSpec:
-    """The ``ActionSpec`` of ``name``, once ``params`` are what it takes.
+                   params: Mapping[str, Any] | None) -> ActionSpec:
+    """The ``ActionSpec`` of ``name``, once ``params`` are what it takes, or only
+    that it exists for ``None``.
 
     Unknown or missing parameters are :class:`InvalidFilter`, and a value the
     contract rules out is :class:`RemoteValidationError`, both before any
@@ -308,6 +310,8 @@ def checked_action(resource: ResourceSpec, name: str,
         raise InvalidFilter(
             f"{resource.name} has no action {name!r}; it has "
             f"{', '.join(a.name for a in resource.actions) or 'none'}")
+    if params is None:
+        return spec
     declared = {param.name for param in spec.params}
     unknown = sorted(set(params) - declared)
     missing = [p.name for p in spec.params if p.required and p.name not in params]
@@ -597,10 +601,12 @@ class ContractQuerySet(RemoteQuerySet):
         return [self.model(**record) for record in answer['records']]
 
     def _together(self, batch_size: int | None) -> int | None:
+        return self._many_at_once(self.model.resource.batch, batch_size)
+
+    def _many_at_once(self, most: int | None, batch_size: int | None) -> int | None:
         """How many records go in one request, or ``None`` for one request each."""
         if batch_size is not None and batch_size < 1:
             raise ValueError(f'batch_size={batch_size}: at least one record at a time')
-        most = self.model.resource.batch
         if most is None or not hasattr(self._backend, 'batch'):
             return None
         return most if batch_size is None else min(batch_size, most)
@@ -623,6 +629,91 @@ class ContractQuerySet(RemoteQuerySet):
                 errors.update({f'record {index}: {name}': messages
                                for name, messages in error.error_dict.items()})
         _refuse(resource.name, errors)
+
+    # --- an action on many ---
+
+    def bulk_act(self, name: str, items: Iterable[Mapping[str, Any]],
+                 batch_size: int | None = None, *,
+                 idempotency_key: str | None = None) -> list[Any] | None:
+        """Run the action ``name`` on many records: what it answers for each, in
+        their order, or ``None`` for an action that answers nothing.
+
+        Each of ``items`` is a dict with the key of the record and the
+        action's parameters::
+
+            stock.bulk_act('reserve', [{'sku': 'TRN-1', 'quantity': 2},
+                                       {'sku': 'BUL-8', 'quantity': 1}])
+
+        An action with ``batch=`` in its contract gets them that many to a
+        request, and each request runs it on all of its records or on none:
+        one that refuses, and a key no record has, leave the others as they
+        were. Any other action gets one request per record. Either way an
+        error stops there, with the requests before it done, and with an
+        ``idempotency_key`` the call can be made again whole, as
+        :meth:`bulk_create`'s can.
+        """
+        spec, asked = self._to_act(name, items)
+        size = self._many_at_once(spec.batch, batch_size)
+        if size is None:
+            answers = [acted(self.model, spec, self._backend.act(
+                self.model, pk, spec, params, **_keyed(key)))
+                for key, (pk, params) in _numbered(idempotency_key, self._apart(asked))]
+        else:
+            answers = [one for at, batch in _batches(asked, size)
+                       for one in self._all_acted(spec, self._backend.batch(
+                           self.model, name, batch, **_keyed(_nth(idempotency_key, at))))]
+        return None if spec.returns == 'nothing' else answers
+
+    async def abulk_act(self, name: str, items: Iterable[Mapping[str, Any]],
+                        batch_size: int | None = None, *,
+                        idempotency_key: str | None = None) -> list[Any] | None:
+        """:meth:`bulk_act`, awaited."""
+        spec, asked = self._to_act(name, items)
+        size = self._many_at_once(spec.batch, batch_size)
+        if size is None:
+            answers = [acted(self.model, spec, await self._backend.aact(
+                self.model, pk, spec, params, **_keyed(key)))
+                for key, (pk, params) in _numbered(idempotency_key, self._apart(asked))]
+        else:
+            answers = [one for at, batch in _batches(asked, size)
+                       for one in self._all_acted(spec, await self._backend.abatch(
+                           self.model, name, batch, **_keyed(_nth(idempotency_key, at))))]
+        return None if spec.returns == 'nothing' else answers
+
+    def _to_act(self, name: str, items: Iterable[Mapping[str, Any]],
+                ) -> tuple[ActionSpec, list[dict[str, Any]]]:
+        """The action, and ``items`` once they are what it takes."""
+        resource = self.model.resource
+        key, asked = resource.pk.name, [dict(item) for item in items]
+        spec = checked_action(resource, name, None)
+        if spec.on_collection:
+            raise TypeError(f'{resource.name}.{name}() runs on the collection and not on '
+                            f'records: call it once, with its parameters')
+        errors: dict[str, list[str]] = {}
+        for index, item in enumerate(asked):
+            if item.get(key) is None:
+                raise InvalidFilter(f'record {index}: {resource.name}.{name}() runs on one '
+                                    f'record each time, and its {key} says which')
+            try:
+                checked_action(resource, name, _without(item, key))
+            except InvalidFilter as error:
+                raise InvalidFilter(f'record {index}: {error}') from None
+            except RemoteValidationError as error:
+                errors.update({f'record {index}: {field}': messages
+                               for field, messages in error.error_dict.items()})
+        _refuse(f'{resource.name}.{name}()', errors)
+        return spec, asked
+
+    def _apart(self, asked: list[dict[str, Any]]) -> list[tuple[Any, dict[str, Any]]]:
+        """Each item as its key and the parameters."""
+        key = self.model.resource.pk.name
+        return [(item[key], _without(item, key)) for item in asked]
+
+    def _all_acted(self, spec: ActionSpec, answer: Any) -> list[Any]:
+        if not isinstance(answer, dict):
+            return []
+        return [acted(self.model, spec, one)
+                for one in answer['records' if spec.message is None else 'answers']]
 
     # --- changing and deleting many ---
 
@@ -960,6 +1051,20 @@ class ResourceClient:
         return self._acted(spec, await self._backend.aact(self._model, pk, spec, params,
                                                           **_keyed(idempotency_key)))
 
+    def bulk_act(self, name: str, items: Iterable[Mapping[str, Any]],
+                 batch_size: int | None = None, *,
+                 idempotency_key: str | None = None) -> list[Any] | None:
+        """Run the action ``name`` on many records (:meth:`ContractQuerySet.bulk_act`);
+        ``inventory.Stock.bulk_reserve(items)`` is the same for ``reserve``."""
+        return self.objects.bulk_act(name, items, batch_size, idempotency_key=idempotency_key)
+
+    async def abulk_act(self, name: str, items: Iterable[Mapping[str, Any]],
+                        batch_size: int | None = None, *,
+                        idempotency_key: str | None = None) -> list[Any] | None:
+        """:meth:`bulk_act`, awaited."""
+        return await self.objects.abulk_act(name, items, batch_size,
+                                            idempotency_key=idempotency_key)
+
     def __getattr__(self, name: str) -> Callable[..., Any]:
         # catalog.Order.cancel(7, reason='...') for each declared action,
         # and acancelar(...) awaited, the a- prefix of aget and acreate.
@@ -975,6 +1080,11 @@ class ResourceClient:
                 if actions[name[1:]].on_collection:
                     return lambda **params: self.aact(name[1:], None, **params)
                 return lambda pk, **params: self.aact(name[1:], pk, **params)
+            for prefix, many in (('bulk_', self.bulk_act), ('abulk_', self.abulk_act)):
+                acting = actions.get(name.removeprefix(prefix)) if name.startswith(prefix) \
+                    else None
+                if acting is not None and not acting.on_collection:
+                    return functools.partial(many, acting.name)
         raise AttributeError(name)
 
 

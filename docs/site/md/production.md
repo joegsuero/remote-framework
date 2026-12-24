@@ -650,7 +650,8 @@ surprise:
   rotation needs a restart.
 - Without [`batch=`](calling.md#many-at-once) in the contract, `bulk_create()`, and
   `.update()` and `.delete()` on a queryset, send one request per record. With it, a
-  batch is one transaction: a big one holds its rows locked for longer.
+  batch is one transaction: a big one holds its rows locked for longer. An action
+  has a [`batch=`](calling.md#an-action-on-many) of its own.
 - Over HTTP, a record whose key has a `/` in it can be created and listed, but
   not read, updated or deleted by its key. gRPC serves it.
 - The deadline, request context and trace do not cross a hand-made

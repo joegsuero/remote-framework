@@ -521,12 +521,19 @@ def _page_problems(page_size: Any, max_page_size: Any,
 MAX_BATCH = 1000
 
 
-def _batch_problems(batch: Any, operations: Container[str]) -> list[str]:
+def _batch_size_problems(batch: Any) -> list[str]:
     if batch is None:
         return []
     if isinstance(batch, bool) or not isinstance(batch, int) or not 2 <= batch <= MAX_BATCH:
         return [f"batch={batch!r}: how many records one request may write, from 2 to "
                 f"{MAX_BATCH}. A longer list is sent in several"]
+    return []
+
+
+def _batch_problems(batch: Any, operations: Container[str]) -> list[str]:
+    wrong = _batch_size_problems(batch)
+    if wrong or batch is None:
+        return wrong
     if not any(operation in operations for operation in BATCHED):
         return ["batch only applies to 'create', 'update' and 'delete', and the resource "
                 "allows none of them. Add one to its operations, or drop it"]
@@ -549,7 +556,8 @@ def _cache_problems(cache: Any, operations: Container[str]) -> list[str]:
     return []
 
 
-def _action_problems(actions: Iterable[ActionSpec], field_names: Iterable[str]) -> list[str]:
+def _action_problems(actions: Sequence[ActionSpec], field_names: Iterable[str],
+                     keys: Iterable[str]) -> list[str]:
     names = [a.name for a in actions]
     problems = [f"action {n!r} is declared more than once"
                 for n in sorted({n for n in names if names.count(n) > 1})]
@@ -558,6 +566,14 @@ def _action_problems(actions: Iterable[ActionSpec], field_names: Iterable[str]) 
     taken = set(OPERATIONS) | set(field_names) | {'objects'}
     problems += [f"action {n!r} shares its name with a field or an operation"
                  for n in names if n in taken]
+    for act in actions:
+        if act.batch is None:
+            continue
+        problems += [f"action {act.name!r} takes a batch, whose records carry their key as "
+                     f"{key!r}, and it has a parameter with that name. Rename the parameter"
+                     for key in keys if key in {p.name for p in act.params}]
+        problems += [f"action {n!r} is what the client calls {act.name!r} on many records by. "
+                     f"Rename it" for n in names if n == f'bulk_{act.name}']
     return problems
 
 
@@ -1312,6 +1328,9 @@ class ActionSpec:
     on: str = 'record'
     #: The business errors it may answer with (:class:`ErrorSpec`).
     errors: Sequence[ErrorSpec] = ()
+    #: The most records one request may run it on, all of them or none, or
+    #: ``None``: one request per record.
+    batch: int | None = None
 
     def __post_init__(self) -> None:
         params = tuple(self.params) if _is_collection(self.params) else None
@@ -1321,6 +1340,10 @@ class ActionSpec:
         elif self.on == 'collection' and self.returns == 'record':
             problems.append('an action on the collection has no record to answer '
                             'with: it returns a Message, or None')
+        problems += _batch_size_problems(self.batch)
+        if self.batch is not None and self.on == 'collection':
+            problems.append('batch= runs an action on many records at once, and this one '
+                            'runs on none')
         if self.callers is not None:
             caller_problems = _names_problems(self.name, self.callers)
             problems += caller_problems
@@ -1370,7 +1393,8 @@ ACTION_TARGETS = ('record', 'collection')
 
 def action(_function: object = None, *, idempotent: bool = False,
            callers: Sequence[str] | None = None, on: str = 'record',
-           errors: Sequence[type[DomainError]] = ()) -> Callable[[_F], _F]:
+           errors: Sequence[type[DomainError]] = (),
+           batch: int | None = None) -> Callable[[_F], _F]:
     """Mark a method of a resource as an action of the contract::
 
         class Order(Resource, operations=['list', 'get']):
@@ -1399,6 +1423,12 @@ def action(_function: object = None, *, idempotent: bool = False,
 
         @action(errors=[OutOfStock])
         def reserve(self, quantity: int) -> 'Product': ...
+
+    ``batch=50`` lets one request run it on up to that many records, on all of
+    them or on none. The implementation stays the one for a single record::
+
+        inventory.Stock.bulk_reserve([{'sku': 'TRN-1', 'quantity': 2},
+                                      {'sku': 'BUL-8', 'quantity': 1}])
     """
     if _function is not None:
         raise TypeError('@action takes its options as keywords: @action() or '
@@ -1421,7 +1451,8 @@ def action(_function: object = None, *, idempotent: bool = False,
                 f'RemoteModel(contract=...).')
         # A function attribute, read back by _actions_from_class.
         declared_only.__remote_action__ = {  # type: ignore[attr-defined]
-            'idempotent': idempotent, 'callers': callers, 'on': on, 'errors': errors}
+            'idempotent': idempotent, 'callers': callers, 'on': on, 'errors': errors,
+            'batch': batch}
         return cast(_F, declared_only)
     return mark
 
@@ -1492,7 +1523,7 @@ class ResourceSpec:
             problems += [f"field {name!r} is declared more than once"
                          for name in sorted({n for n in names
                                              if names.count(n) > 1})]
-            problems += _action_problems(actions, names)
+            problems += _action_problems(actions, names, [f.name for f in fields if f.pk])
 
         if problems:
             raise ContractError(f'resource {self.name!r}', problems)
@@ -1532,6 +1563,11 @@ class ResourceSpec:
             if candidate.name == name:
                 return candidate
         raise KeyError(f'{self.name} has no action {name!r}')
+
+    def batch_of(self, name: str) -> str | ActionSpec:
+        """What a batch called ``name`` runs on each record: the CRUD operation, by
+        its name, or the action."""
+        return name if name in BATCHED else self.action(name)
 
     def field(self, name: str) -> FieldSpec:
         for candidate in self.fields:
@@ -2646,7 +2682,8 @@ def _actions_from_class(cls: type[Resource]) -> tuple[tuple[ActionSpec, ...], li
                                       idempotent=marked['idempotent'],
                                       callers=marked.get('callers'),
                                       on=marked.get('on', 'record'),
-                                      errors=marked.get('errors', ())))
+                                      errors=marked.get('errors', ()),
+                                      batch=marked.get('batch')))
         except ContractError as error:
             problems += [f'{attr}: {p}' for p in error.problems]
     return tuple(actions), problems

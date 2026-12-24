@@ -42,6 +42,11 @@ and is the single source of everything below.
   written whole or not at all, in one transaction, and an error names its record.
   A thousand creates over a local socket took 0.14 s instead of 4. Without
   `batch=`, nothing changes. A store of your own needs `write_many()` to serve it.
+- **An action on many records in one request.** `@action(batch=50)` and
+  `inventory.Stock.bulk_reserve([{"sku": "TRN-1", "quantity": 2}, ...])` run it on all
+  of them or on none, over HTTP and gRPC, with the implementation it already has.
+  Reserving twenty products over a local socket took 6 ms instead of 78. Batches
+  write their rows in the order of the keys, so two that share rows do not deadlock.
 - **Records of another service, read at once.**
   `Order.objects.with_related(product=catalog.Product)` reads the products of
   every order in the list with one request for each hundred of them, over HTTP or

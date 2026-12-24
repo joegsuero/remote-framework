@@ -502,6 +502,16 @@ class TestBatches:
         found, _, what = only_verdict(taking(before), taking(after))
         assert found == kind and said in what
 
+    @pytest.mark.parametrize('before, after, kind', [
+        (None, 50, COMPATIBLE), (50, 20, BREAKING), (50, None, BREAKING)])
+    def test_those_of_an_action_too(self, before, after, kind):
+        def taking(batch):
+            return catalogo(ResourceSpec(
+                name='Producto', fields=[field('id', pk=True)], operations=['get'],
+                actions=[ActionSpec(name='vender', params=[field('n')], batch=batch)]))
+        found, where, _ = only_verdict(taking(before), taking(after))
+        assert (found, where) == (kind, 'Producto.vender()')
+
 
 class TestTheCache:
     @pytest.mark.parametrize('before, after, said', [

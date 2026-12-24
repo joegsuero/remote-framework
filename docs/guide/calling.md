@@ -199,6 +199,37 @@ record. Each has an awaited form: `abulk_create()`, `abulk_update()`,
 `aupdate()` and `adelete()`. `in_bulk()` needs the key to be
 `filterable=["in"]` in the contract.
 
+### An action on many
+
+`batch=` on an [action](#actions) does the same for it. An order of twenty lines
+reserves its stock in one request, and takes all of it or none:
+
+```python
+@action(batch=50, errors=[OutOfStock])
+def reserve(self, quantity: int) -> "Inventory.Stock": ...
+```
+
+```python
+inventory.Stock.bulk_reserve([          # what reserve() answers for each, in order
+    {"sku": "TRN-1", "quantity": 2},
+    {"sku": "BUL-8", "quantity": 1},
+])
+```
+
+Each item is a dict with the record's key and the action's parameters. The rules
+are those of any batch, with two of its own:
+
+- **A key no record has is a `RemoteNotFound`**, and nothing is written. The same
+  goes for a record the caller may not see.
+- **Each record goes once in a request.** Add up two lines of the same product
+  first: `reserve` decides on the record as it was read, and the second would not
+  see what the first took.
+
+`bulk_act("reserve", items)` is the same call with the action's name as a value,
+on the resource and on `objects`, and `abulk_reserve()` and `abulk_act()` are the
+awaited ones. An action that answers nothing answers `None`. Without `batch=`,
+each record is a request, and an error leaves the ones before it done.
+
 ### Reads that are good for a while
 
 Categories change once a month, and a page asks for them on every request. A

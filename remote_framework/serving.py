@@ -257,7 +257,7 @@ class ContractApp:
         #: Resource name -> its handler: what another door (gRPC) serves through.
         self.handlers: dict[str, ResourceHandler] = {}
         self._collections: dict[str, ResourceHandler] = {}
-        #: The path of each batch -> its handler and operation.
+        #: The path of each batch -> its handler and operation, or action.
         self._batches: dict[str, tuple[ResourceHandler, str]] = {}
         self._items: list[tuple[re.Pattern[str], ResourceHandler]] = []
         self._actions: list[tuple[re.Pattern[str], ResourceHandler]] = []
@@ -555,6 +555,8 @@ class ContractApp:
             answer = yield from handler._batch(operation, body, **_once(request))
         except HandlerError as error:
             return refusal(error)
+        if answer is None:
+            return Response(204)
         return Response(201 if operation == 'create' else 200, answer)
 
     def _call(self, request: Request, handler: ResourceHandler, key: str | None,

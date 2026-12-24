@@ -63,6 +63,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 
 from ..binding import rest
 from ..binding.protobuf import binding
+from ..contract import BATCHED, MessageSpec
 from ..exceptions import ConfigurationError, RemoteAPIError
 from ..openapi import filter_parameters
 from ..pipeline import (
@@ -75,7 +76,7 @@ from ..pipeline import (
 )
 from ..querystring import MatchesNothing, encode_filters, plain
 from .grpc_url import http_equivalent, is_grpc_url
-from .http import AsyncPages, HttpBackend, _kept, _on_condition
+from .http import AsyncPages, HttpBackend, _kept, _on_condition, _repeatable
 
 if TYPE_CHECKING:
     from ..contract import ActionSpec, FieldSpec, ResourceSpec, ServiceSpec
@@ -501,7 +502,7 @@ class GrpcBackend(AsyncPages, HttpBackend):
                 operation: str | tuple[str, str]) -> Any:
         if 400 <= response.status_code:
             raise self._api_error(response, rpc, resource.errors_for(
-                operation if isinstance(operation, str) else operation[1]
+                operation if isinstance(operation, str) else resource.batch_of(operation[1])
                 if operation[0] == 'batch' else resource.action(operation[1])))
         _, _, _, response_name = self.protobuf.methods[rpc]
         from .http import _warn_if_deprecated
@@ -686,6 +687,12 @@ class GrpcBackend(AsyncPages, HttpBackend):
 
     def _batch_message(self, resource: ResourceSpec, operation: str,
                        items: Sequence[Any]) -> Any:
+        if operation not in BATCHED:
+            act, key = resource.action(operation), resource.pk.name
+            request = self.protobuf.methods[
+                self.protobuf.rpc_for(resource, ('batch', operation))][2]
+            return self.protobuf.to_message(request, {'records': [
+                self._parameters(act, item, item[key]) for item in items]})
         name = f'{operation.capitalize()}{resource.name}'
         if operation == 'delete':
             return self.protobuf.to_message(f'Batch{name}Request',
@@ -703,7 +710,15 @@ class GrpcBackend(AsyncPages, HttpBackend):
         return message
 
     def _batch_answer(self, resource: ResourceSpec, operation: str, message: Any) -> Any:
-        if operation == 'create':
+        returns: Any = 'record' if operation == 'create' else 'count'
+        if operation not in BATCHED:
+            returns = resource.action(operation).returns
+        if returns == 'nothing':
+            return None
+        if isinstance(returns, MessageSpec):
+            return {'answers': [self.protobuf.from_message(one, returns.fields)
+                                for one in message.answers]}
+        if returns == 'record':
             return {'records': [self.protobuf.record_values(resource, record)
                                 for record in message.records]}
         return {'count': message.count}
@@ -713,23 +728,27 @@ class GrpcBackend(AsyncPages, HttpBackend):
         r = model.resource
         return self._batch_answer(r, operation, self._call(
             r, ('batch', operation), self._batch_message(r, operation, items), 'POST',
-            key=idempotency_key))
+            idempotent=_repeatable(r, operation), key=idempotency_key))
 
     async def abatch(self, model: type[Any], operation: str, items: Sequence[Any],
                      idempotency_key: str | None = None) -> Any:
         r = model.resource
         return self._batch_answer(r, operation, await self._acall(
             r, ('batch', operation), self._batch_message(r, operation, items), 'POST',
-            key=idempotency_key))
+            idempotent=_repeatable(r, operation), key=idempotency_key))
 
     def _action_message(self, model: type[Any], remote_id: Any, action: ActionSpec,
                         params: Mapping[str, Any]) -> Any:
-        from ..handler import to_wire
         r = model.resource
-        wire = {p.name: to_wire(p, params[p.name]) for p in action.params if p.name in params}
         return self.protobuf.to_message(
             f'{"".join(x[:1].upper() + x[1:] for x in action.name.split("_"))}'
-            f'{r.name}Request', wire if action.on_collection else dict(wire, pk=plain(remote_id)))
+            f'{r.name}Request', self._parameters(action, params, remote_id))
+
+    def _parameters(self, action: ActionSpec, params: Mapping[str, Any],
+                    remote_id: Any) -> dict[str, Any]:
+        from ..handler import to_wire
+        wire = {p.name: to_wire(p, params[p.name]) for p in action.params if p.name in params}
+        return wire if action.on_collection else dict(wire, pk=plain(remote_id))
 
     def _acted(self, model: type[Any], action: ActionSpec, message: Any) -> Any:
         if action.returns == 'nothing':

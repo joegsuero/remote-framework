@@ -52,6 +52,7 @@ from .binding.protobuf import binding
 from .binding.rest import QueryRefused, parse_list
 from .config import SETTINGS
 from .context import CORRELATION_HEADER, calling_as
+from .contract import BATCHED
 from .deadlines import DEADLINE_HEADER
 from .effects import run_blocking
 from .exceptions import SecurityError
@@ -63,7 +64,7 @@ from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
     from .binding.protobuf import ProtobufBinding
-    from .contract import ResourceSpec
+    from .contract import ActionSpec, ResourceSpec
     from .handler import ResourceHandler
 
     class GrpcServer(grpc.Server):
@@ -373,6 +374,8 @@ class _Door:
     def _batch(self, handler: ResourceHandler, operation: str, message: Any,
                request: Request) -> Any:
         resource, b = handler.resource, self.binding
+        if operation not in BATCHED:
+            return self._batch_of_action(handler, resource.action(operation), message, request)
         if operation == 'delete':
             key = resource.pk
             body: dict[str, Any] = {'keys': [b.wire(key, value) for value in message.pks]}
@@ -385,12 +388,30 @@ class _Door:
                 records.append(values)
             body = {'records': records}
         answer = handler.batch(operation, body, **_once(request))
+        assert answer is not None       # only an action answers nothing
         if operation == 'create':
             made = b.message(f'BatchCreate{resource.name}Response')()
             made.records.extend(b.record(resource, record) for record in answer['records'])
             return made
         return b.message(f'Batch{operation.capitalize()}{resource.name}Response')(
             count=answer['count'])
+
+    def _batch_of_action(self, handler: ResourceHandler, action: ActionSpec, message: Any,
+                         request: Request) -> Any:
+        resource, b = handler.resource, self.binding
+        key = resource.pk
+        answer = handler.batch(action.name, {'records': [
+            {**b.from_message(item, action.params), key.name: b.wire(key, item.pk)}
+            for item in message.records]}, **_once(request))
+        if answer is None:
+            return b.message('Empty')()
+        done = b.message(b.methods[b.rpc_for(resource, ('batch', action.name))][3])()
+        if action.message is None:
+            done.records.extend(b.record(resource, record) for record in answer['records'])
+        else:
+            done.answers.extend(b.to_message(action.message.name, one)
+                                for one in answer['answers'])
+        return done
 
 
 def _text(value: Any) -> str:

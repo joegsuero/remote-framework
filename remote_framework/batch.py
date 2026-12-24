@@ -10,24 +10,33 @@ record (``record 3: price``), counted from 0 as the caller sent them.
 A create answers the records. An update and a delete answer how many were
 written: a key no record has, or one of somebody else, is left out of that
 number and is no error, as in the ``UPDATE`` and the ``DELETE`` of a database.
+
+An action with ``batch=`` runs its one implementation on each record, and
+answers for each. There a key no record has is a 404 and nothing is written:
+whoever reserves five things has not reserved them with four.
 """
 
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import uuid
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .contract import ActionSpec
 from .effects import Call, Operation
 from .handler import (
     _REQUEST,
     Conflict,
     InvalidInput,
+    NotFound,
     Write,
     _attempt,
+    _decided,
+    _dependencies,
     _fail_hook,
     _finish_hook,
     _from_wire,
@@ -44,9 +53,12 @@ if TYPE_CHECKING:
     from .scopes import Limits
 
 
-def write(handler: ResourceHandler, operation: str, body: Any) -> Operation[dict[str, Any]]:
+def write(handler: ResourceHandler, operation: str | ActionSpec,
+          body: Any) -> Operation[dict[str, Any] | None]:
     """Run ``operation`` on every record of ``body``; what the doors answer."""
     items = _items(handler, operation, body)
+    if isinstance(operation, ActionSpec):
+        return (yield from _act(handler, operation, items))
     limits = yield from handler._limits()
     if operation == 'create':
         records = yield from _create(handler, items, limits)
@@ -56,9 +68,9 @@ def write(handler: ResourceHandler, operation: str, body: Any) -> Operation[dict
     return {'count': (yield from _delete(handler, items, limits))}
 
 
-def _items(handler: ResourceHandler, operation: str, body: Any) -> list[Any]:
+def _items(handler: ResourceHandler, operation: str | ActionSpec, body: Any) -> list[Any]:
     name = 'keys' if operation == 'delete' else 'records'
-    most = handler.resource.batch
+    most = operation.batch if isinstance(operation, ActionSpec) else handler.resource.batch
     if not isinstance(body, dict):
         raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
     errors = {other: ['not a part of this batch'] for other in body if other != name}
@@ -167,6 +179,59 @@ def _delete(handler: ResourceHandler, items: list[Any], limits: Limits) -> Opera
 
 def _deleted(index: int, pk: Any, expected: dict[str, Any] | None) -> Callable[[Any], Write]:
     return lambda _: Write(index, 'delete', pk, expected=expected)
+
+
+def _act(handler: ResourceHandler, spec: ActionSpec,
+         items: list[Any]) -> Operation[dict[str, Any] | None]:
+    key = handler.resource.pk.name
+    asked: dict[Any, tuple[int, dict[str, Any]]] = {}
+    errors: dict[str, list[str]] = {}
+    for index, item in enumerate(items):
+        try:
+            pk = _key(handler, item.get(key) if isinstance(item, dict) else None)
+            params = handler._params(spec, {name: value for name, value in item.items()
+                                            if name != key})
+            if pk in asked:
+                # Each decides on the record as it was read: the second would
+                # not know what the first did to it.
+                raise InvalidInput({key: [
+                    f'also the key of record {asked[pk][0]}: name each once']})
+            asked[pk] = index, params
+        except InvalidInput as error:
+            errors.update(named_errors(index, error.errors))
+    if errors:
+        raise InvalidInput(errors)
+    limits = yield from handler._limits()
+    names = _Names()
+
+    def run() -> Operation[tuple[dict[Any, dict[str, Any]], dict[Any, Any]]]:
+        records = dict((yield from _visible(handler, list(asked), limits)))
+        for pk, (index, _) in asked.items():
+            if pk not in records:
+                raise NotFound(f'record {index}: {handler._not_found()}')
+        writes: list[Write] = []
+        messages: dict[Any, Any] = {}
+        for pk, (index, params) in asked.items():
+            steps = _Steps()
+            with names.of(index, steps), _dependencies():
+                result = yield Call(handler.actions[spec.name], copy.deepcopy(records[pk]),
+                                    **params)
+                changes, messages[pk] = _decided(spec, result)
+            steps.open = False
+            if changes:
+                writes.append(Write(index, 'update', pk, values=changes,
+                                    expected=handler._seen(records[pk]), steps=steps.pending))
+        if writes:
+            written = yield from _stored(handler, writes)
+            records.update((write.pk, record)
+                           for write, record in zip(writes, written, strict=True))
+        return records, messages
+    records, messages = yield from handler._retried('a batch', spec.name, run)
+    if spec.message is not None:
+        return {'answers': [handler._answer(spec, messages[pk]) for pk in asked]}
+    if spec.returns == 'nothing':
+        return None
+    return {'records': [handler._out(records[pk]) for pk in asked]}
 
 
 def _key(handler: ResourceHandler, value: Any) -> Any:
@@ -291,11 +356,18 @@ def _together(handler: ResourceHandler, operation: str, runs: list[_Run],
 def _stored(handler: ResourceHandler, writes: list[Write]) -> Operation[list[Any]]:
     if any(write.steps for write in writes):
         handler._refuse_steps_apart()
+    # By key, whatever order they came in: each write holds its row until the
+    # last, so two batches that take the same rows in opposite orders would each
+    # wait for the other, which a database ends by failing one of them.
+    order = list(range(len(writes)))
+    if all(write.pk is not None for write in writes):
+        order.sort(key=lambda at: writes[at].pk)
     try:
-        answers: list[Any] = yield Call(handler.store.write_many, writes)
+        answers: list[Any] = yield Call(handler.store.write_many, [writes[at] for at in order])
     except Conflict as conflict:
         raise _LostRace(str(conflict)) from conflict
-    return answers
+    back = dict(zip(order, answers, strict=True))
+    return [back[at] for at in range(len(writes))]
 
 
 __all__ = ['write']

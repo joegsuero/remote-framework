@@ -773,8 +773,10 @@ class _ContractViewSet(viewsets.ViewSet):
                         status=201)
 
     def batch(self, request: Any, batch_of: str, **kwargs: Any) -> Any:
-        return Response(self.contract_handler.batch(batch_of, request.data, **_once(request)),
-                        status=201 if batch_of == 'create' else 200)
+        answer = self.contract_handler.batch(batch_of, request.data, **_once(request))
+        if answer is None:
+            return Response(status=204)
+        return Response(answer, status=201 if batch_of == 'create' else 200)
 
     def update(self, request: Any, **kwargs: Any) -> Any:
         return Response(self.contract_handler.update(

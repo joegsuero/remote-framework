@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="5ae07e18b5ee1d7d4d02691cbdafd75cc03a559688957ca15d86adcf4a9877a3">
+<meta name="docs-source-digest" content="67fc01131e5746f7d825e2f8aa61ddc85c7e7306a0f4cea918c9ba4cdfdc1e5e">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1159,6 +1159,9 @@ ellipsis body: the contract declares, the server implements.</p>
   (<code>-&gt; Quote</code>), or nothing (<code>-&gt; None</code>).</li>
 <li><code>@action(idempotent=True)</code> makes the client send an <code>Idempotency-Key</code>, so
   a retry after a timeout runs the action once.</li>
+<li><code>@action(batch=50)</code> lets one request run it on up to 50 records, on all of them
+  or on none, up to 1000
+  (<a href="#calling-an-action-on-many">Calling</a>). Its implementation does not change.</li>
 </ul>
 <p>An action is served at <code>POST /&lt;version&gt;/&lt;resource&gt;s/{pk}/&lt;action&gt;/</code>, and the
 client calls it as <code>orders.Order.cancel(7, reason="...")</code>
@@ -1715,7 +1718,7 @@ writing one, and run <a href="#testing">the conformance suite</a> against it.</p
 <p>It is asked for its pages by offset until it says <code>pages_by_cursor = True</code>.
 Then, when <code>query.after</code> is not <code>None</code>, <code>list</code> answers the records past those
 values, one for each name in <code>query.ordering</code>, and <code>None</code> for the count.</p>
-<p>A resource with <a href="#calling-many-at-once"><code>batch=</code></a> also needs
+<p>A resource with <a href="#calling-many-at-once"><code>batch=</code></a>, on itself or on an action, also needs
 <code>write_many(writes)</code>: every write or none, in one transaction. The stores above
 have it. A door refuses to start over one that does not, and <code>Store.write_many</code>
 says what yours has to do. <code>get_many(pks)</code> is worth writing too, or a batch reads
@@ -1880,6 +1883,11 @@ of each race no longer collide again at once.
 Like a database transaction&rsquo;s body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.</p>
+<p>One with <a href="#calling-an-action-on-many"><code>batch=</code></a> is the same function: it is
+called for each record of the request, and what they all return is written in one
+transaction. If one refuses its record, nothing is written, but what the others
+already did somewhere else, such as a call to another service, stays done. Leave
+<code>batch=</code> out of an action that does.</p>
 <h3 id="serving-business-errors">Business errors</h3>
 <p>Raise a <a href="#contracts-business-errors"><code>DomainError</code></a> the contract lists for
 the action, or, from a hook, for the write. Every door answers it the same,
@@ -2521,6 +2529,32 @@ between: for a change that depends on what you read, use
 record. Each has an awaited form: <code>abulk_create()</code>, <code>abulk_update()</code>,
 <code>aupdate()</code> and <code>adelete()</code>. <code>in_bulk()</code> needs the key to be
 <code>filterable=["in"]</code> in the contract.</p>
+<h3 id="calling-an-action-on-many">An action on many</h3>
+<p><code>batch=</code> on an <a href="#calling-actions">action</a> does the same for it. An order of twenty lines
+reserves its stock in one request, and takes all of it or none:</p>
+<div class="hl"><pre><span></span><code><span class="nd">@action</span><span class="p">(</span><span class="n">batch</span><span class="o">=</span><span class="mi">50</span><span class="p">,</span> <span class="n">errors</span><span class="o">=</span><span class="p">[</span><span class="n">OutOfStock</span><span class="p">])</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">reserve</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">quantity</span><span class="p">:</span> <span class="nb">int</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="s2">"Inventory.Stock"</span><span class="p">:</span> <span class="o">...</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="n">inventory</span><span class="o">.</span><span class="n">Stock</span><span class="o">.</span><span class="n">bulk_reserve</span><span class="p">([</span>          <span class="c1"># what reserve() answers for each, in order</span>
+    <span class="p">{</span><span class="s2">"sku"</span><span class="p">:</span> <span class="s2">"TRN-1"</span><span class="p">,</span> <span class="s2">"quantity"</span><span class="p">:</span> <span class="mi">2</span><span class="p">},</span>
+    <span class="p">{</span><span class="s2">"sku"</span><span class="p">:</span> <span class="s2">"BUL-8"</span><span class="p">,</span> <span class="s2">"quantity"</span><span class="p">:</span> <span class="mi">1</span><span class="p">},</span>
+<span class="p">])</span>
+</code></pre></div>
+
+<p>Each item is a dict with the record&rsquo;s key and the action&rsquo;s parameters. The rules
+are those of any batch, with two of its own:</p>
+<ul>
+<li><strong>A key no record has is a <code>RemoteNotFound</code></strong>, and nothing is written. The same
+  goes for a record the caller may not see.</li>
+<li><strong>Each record goes once in a request.</strong> Add up two lines of the same product
+  first: <code>reserve</code> decides on the record as it was read, and the second would not
+  see what the first took.</li>
+</ul>
+<p><code>bulk_act("reserve", items)</code> is the same call with the action&rsquo;s name as a value,
+on the resource and on <code>objects</code>, and <code>abulk_reserve()</code> and <code>abulk_act()</code> are the
+awaited ones. An action that answers nothing answers <code>None</code>. Without <code>batch=</code>,
+each record is a request, and an error leaves the ones before it done.</p>
 <h3 id="calling-reads-that-are-good-for-a-while">Reads that are good for a while</h3>
 <p>Categories change once a month, and a page asks for them on every request. A
 service says in its contract for how long an answer is as good as a new one:</p>
@@ -3317,7 +3351,7 @@ means a new version (<code>v2</code>), served alongside <code>v1</code> until it
 <td style="text-align: left;">Changing a type, letting a field become null, changing the key</td>
 </tr>
 <tr>
-<td style="text-align: left;">Taking batches, or bigger ones (<code>batch=</code>)</td>
+<td style="text-align: left;">Taking batches, or bigger ones (<code>batch=</code>, on a resource or an action)</td>
 <td style="text-align: left;">Taking smaller ones, or none</td>
 </tr>
 <tr>
@@ -4206,7 +4240,8 @@ surprise:</p>
   rotation needs a restart.</li>
 <li>Without <a href="#calling-many-at-once"><code>batch=</code></a> in the contract, <code>bulk_create()</code>, and
   <code>.update()</code> and <code>.delete()</code> on a queryset, send one request per record. With it, a
-  batch is one transaction: a big one holds its rows locked for longer.</li>
+  batch is one transaction: a big one holds its rows locked for longer. An action
+  has a <a href="#calling-an-action-on-many"><code>batch=</code></a> of its own.</li>
 <li>Over HTTP, a record whose key has a <code>/</code> in it can be created and listed, but
   not read, updated or deleted by its key. gRPC serves it.</li>
 <li>The deadline, request context and trace do not cross a hand-made

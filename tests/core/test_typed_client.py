@@ -55,7 +55,7 @@ class SpareParts:
         parts: list[Part] = Field(default=[])
         made: datetime.date = Field(read_only=True)
 
-        @action()
+        @action(batch=5)
         def split(self, into: Annotated[int, Field(ge=2)], names: list[str]) -> SpareParts.Piece: ...
 
         @action(on='collection')
@@ -148,6 +148,14 @@ class TestTheTypes:
         assert parts['PieceResource']['weigh'].startswith('def weigh(self, *, parts')
         assert parts['PieceRecord']['split'].startswith('def split(self, *, into')
         assert 'weigh' not in parts['PieceRecord']
+
+    def test_an_action_that_takes_a_batch_has_its_many(self, parts):
+        for name in ('bulk_split', 'abulk_split'):
+            many = parts['PieceResource'][name]
+            assert 'items: Iterable[Mapping[str, Any]]' in many
+            assert '-> list[PieceRecord]' in many
+        assert 'bulk_weigh' not in parts['PieceResource']
+        assert 'bulk_split' not in parts['PieceRecord']
 
     def test_a_record_the_client_leaves_plain_offers_no_save(self):
         text = to_client(Odd)

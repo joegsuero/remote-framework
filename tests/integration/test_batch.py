@@ -9,11 +9,23 @@ pytest.importorskip('grpc')
 
 from django.test import override_settings  # noqa: E402
 
-from remote_framework import DomainError, Field, Resource, client, service  # noqa: E402
+from remote_framework import (  # noqa: E402
+    DomainError,
+    Field,
+    Message,
+    Resource,
+    action,
+    client,
+    service,
+)
 from remote_framework.backends.grpc_backend import GrpcBackend  # noqa: E402
 from remote_framework.binding.protobuf import make_lock  # noqa: E402
 from remote_framework.conformance import PRODUCT, rows  # noqa: E402
-from remote_framework.exceptions import RemoteConflict, RemoteValidationError  # noqa: E402
+from remote_framework.exceptions import (  # noqa: E402
+    RemoteConflict,
+    RemoteNotFound,
+    RemoteValidationError,
+)
 from remote_framework.grpc_server import grpc_server  # noqa: E402
 from remote_framework.handler import (  # noqa: E402
     InvalidInput,
@@ -34,6 +46,11 @@ class SoldOut(DomainError, status=409):
     left: int
 
 
+class Price(Message):
+    total: Decimal
+    note: str | None
+
+
 @service(name='orders', version='v1')
 class Orders:
     class Order(Resource, operations=['list', 'get', 'create', 'update', 'delete'], batch=3,
@@ -42,6 +59,25 @@ class Orders:
         when: datetime.datetime | None = Field(default=None)
         units: int | None = Field(default=1, ge=1)
         tags: list[str] = Field(default=[])
+
+        @action(batch=3, errors=[SoldOut])
+        def take(self, units: int, tags: list[str] = []) -> 'Orders.Order': ...  # noqa: B006
+
+        @action(batch=3)
+        def price(self, times: int) -> Price: ...
+
+        @action(batch=3, idempotent=True)
+        def ping(self) -> None: ...
+
+
+def take(record, units, tags):
+    if units > record['units']:
+        raise SoldOut('too many', left=record['units'])
+    return {'units': record['units'] - units, 'tags': tags}
+
+
+ACTIONS = {'take': take, 'ping': lambda record: None,
+           'price': lambda record, times: Price(total=Decimal(times), note=None)}
 
 
 @pytest.fixture
@@ -52,7 +88,8 @@ def orders():
         return values
     lock = make_lock(Orders)
     server = grpc_server(Orders, {'Order': MemoryStore(Orders.Order)}, '127.0.0.1:0',
-                         anonymous=True, lock=lock, hooks={'Order': {'create': sold_out}})
+                         anonymous=True, lock=lock, hooks={'Order': {'create': sold_out}},
+                         actions={'Order': ACTIONS})
     backend = GrpcBackend(Orders, base_url=f'grpc://127.0.0.1:{server.port}', lock=lock,
                           auth_method='none', max_retries=0,
                           circuit_breaker=NullCircuitBreaker())
@@ -89,6 +126,22 @@ class TestOverGrpc:
         assert caught.value.error_dict == {
             'record 1: ref': ['a record with this key already exists']}
         assert orders.count() == 1
+
+    def test_an_action_runs_on_many(self, orders):
+        orders.bulk_create([{'ref': 'a', 'units': 5}, {'ref': 'b', 'units': 5}])
+        assert [(o.ref, o.units, o.tags) for o in orders.bulk_act('take', [
+            {'ref': 'b', 'units': 1, 'tags': ['x']}, {'ref': 'a', 'units': 0}])] == [
+                ('b', 4, ['x']), ('a', 5, [])]
+        assert [(p.total, p.note) for p in orders.bulk_act('price', [
+            {'ref': 'a', 'times': 3}, {'ref': 'b', 'times': 4}])] == [
+                (Decimal(3), None), (Decimal(4), None)]
+        assert orders.bulk_act('ping', [{'ref': 'a'}]) is None
+        with pytest.raises(SoldOut, match='^record 1: too many$') as caught:
+            orders.bulk_act('take', [{'ref': 'a', 'units': 1}, {'ref': 'b', 'units': 9}])
+        assert caught.value.left == 4
+        with pytest.raises(RemoteNotFound, match='record 1'):
+            orders.bulk_act('take', [{'ref': 'a', 'units': 1}, {'ref': 'zz', 'units': 1}])
+        assert [o.units for o in orders.all()] == [5, 4]
 
 
 STORES = {'django': django_store, 'sqlalchemy': sqlalchemy_store}
@@ -172,7 +225,37 @@ def test_a_race_lost_every_time_is_a_409(monkeypatch):
             raise Conflict('again')
     monkeypatch.setattr('remote_framework.handler._conflict_pause', lambda attempt: 0.0)
     with fake(Orders, seed={'Order': [{'ref': 'a', 'when': None, 'units': 1, 'tags': []}]},
-              hooks={'Order': {'update': lambda record, changes: changes}}) as served:
+              hooks={'Order': {'update': lambda record, changes: changes}},
+              actions={'Order': ACTIONS}) as served:
         served.Order.store.__class__ = Racing
         with pytest.raises(RemoteConflict, match='the record kept changing while'):
             served.client().Order.objects.bulk_update([{'ref': 'a', 'units': 2}], ['units'])
+
+
+def test_an_action_that_answers_nothing_is_a_204_over_drf(db, settings):
+    import types
+    from dataclasses import replace
+
+    from django.test import Client
+    from django.urls import include, path
+
+    from remote_framework import contract_of
+    from remote_framework.conformance import Catalog
+    from remote_framework.contract import ActionSpec
+    from remote_framework.server import serve
+    from tests.conformance.test_servers import Tabla
+
+    django_store(rows())
+    seen = []
+    spec = replace(contract_of(Catalog), resources=[replace(PRODUCT, actions=[
+        ActionSpec(name='ping', returns='nothing', batch=2)])])
+    urls = types.ModuleType('nothing_urls')
+    urls.urlpatterns = [path('', include(serve(
+        spec, actions={'Product': {'ping': lambda record: seen.append(record['id'])}},
+        Product=Tabla.objects.all())))]
+    settings.ROOT_URLCONF, settings.USE_TZ = urls, True
+
+    answer = Client().post('/v1/products/_batch_ping/', {'records': [{'id': 2}, {'id': 1}]},
+                           content_type='application/json')
+
+    assert (answer.status_code, answer.content, seen) == (204, b'', [2, 1])

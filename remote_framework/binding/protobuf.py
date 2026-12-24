@@ -55,7 +55,7 @@ import uuid
 from collections.abc import Container, Iterable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from ..contract import MessageSpec, ServiceSpec, _messages_of, contract_of
+from ..contract import BATCHED, MessageSpec, ServiceSpec, _messages_of, contract_of
 from ..exceptions import ConfigurationError, ContractError
 from ..openapi import batched, filter_parameters
 
@@ -76,7 +76,7 @@ if TYPE_CHECKING:
     #: A lock as given: the dict, or the path of its file.
     _Lock = Mapping[str, Any] | str | os.PathLike[str]
     #: What an operation is: its name, ``('act', name)`` for an action, or
-    #: ``('batch', name)`` for one of the first run on many records.
+    #: ``('batch', name)`` for either run on many records.
     _Operation = str | tuple[str, str]
     #: ``(rpc, resource, operation, request, response)``.
     _Method = tuple[str, ResourceSpec, _Operation, str, str]
@@ -137,8 +137,10 @@ def methods(spec: ServiceSpec) -> list[_Method]:
         if 'delete' in r.operations:
             found.append((f'Delete{n}', r, 'delete', f'Delete{n}Request', 'Empty'))
         for operation in batched(r).values():
-            rpc = f'Batch{operation.capitalize()}{n}'
-            found.append((rpc, r, ('batch', operation), f'{rpc}Request', f'{rpc}Response'))
+            rpc = f'Batch{_camel(operation)}{n}'
+            answered = operation in BATCHED or r.action(operation).returns != 'nothing'
+            found.append((rpc, r, ('batch', operation), f'{rpc}Request',
+                          f'{rpc}Response' if answered else 'Empty'))
         for act in r.actions:
             rpc = f'{_camel(act.name)}{n}'
             answer = (act.message.name if act.message is not None
@@ -205,11 +207,16 @@ def _layout(spec: ServiceSpec) -> dict[str, list[_LayoutField]]:
                                            ('fields', str, False, True),
                                            ('partial', bool, False, False)])
         for operation in batched(r).values():
-            name = f'{operation.capitalize()}{r.name}'
+            name = f'{_camel(operation)}{r.name}'
             add(f'Batch{name}Request', [('pks', kind(r.pk.type), False, True)]
                 if operation == 'delete' else [('records', f'{name}Request', False, True)])
-            add(f'Batch{name}Response', [('records', r.name, False, True)]
-                if operation == 'create' else [('count', int, False, False)])
+            returns = 'count' if operation in ('update', 'delete') else (
+                'record' if operation == 'create' else r.action(operation).returns)
+            if isinstance(returns, MessageSpec):
+                add(f'Batch{name}Response', [('answers', returns.name, False, True)])
+            elif returns != 'nothing':
+                add(f'Batch{name}Response', [('records', r.name, False, True)]
+                    if returns == 'record' else [('count', int, False, False)])
         for act in r.actions:
             add(f'{_camel(act.name)}{r.name}Request',
                 # An action on the collection names no record.

@@ -52,6 +52,7 @@ from .contract import (
 from .deadlines import compensating, remaining_time
 from .effects import Call, Operation, Resume, Wait, is_async, run_async, run_blocking
 from .exceptions import ConfigurationError
+from .openapi import batched
 from .scopes import Limits, Scope
 from .wire import UNCHANGED_HEADER, record_problems, value_problem
 
@@ -1009,6 +1010,22 @@ def _parts(body: Any) -> list[Any]:
     return [body, *(records if isinstance(records, list) else ())]
 
 
+def _decided(spec: ActionSpec, result: Any) -> tuple[dict[str, Any] | None, Any]:
+    """``(changes to store, message to answer)`` from what an action returned."""
+    changes, message = result, None
+    if spec.message is not None:
+        # It answers with a message; changes to the record, if any,
+        # come first: `return changes, Quote(...)`.
+        changes, message = (result if isinstance(result, tuple) and len(result) == 2
+                            else (None, result))
+    if changes and not isinstance(changes, dict):
+        raise TypeError(f'the {spec.name} action returned {type(changes).__name__}; '
+                        f'it returns the changes to store, as a dict, or None'
+                        + (f', and its {spec.message.name}: (changes, answer)'
+                           if spec.message is not None else ''))
+    return changes or None, message
+
+
 def _write_only(fields: Iterable[FieldSpec]) -> tuple[str, ...]:
     """The names of the fields no answer carries."""
     return tuple(field.name for field in fields if field.write_only)
@@ -1082,9 +1099,11 @@ class ResourceHandler:
                 f'the second write would erase the first (two reservations of the last '
                 f'unit both succeed). Implement update(pk, values, expected=None) as '
                 f'Store documents it')
-        if resource.batch is not None and not _writes_together(store):
+        self._batched = batched(resource)
+        if self._batched and not _writes_together(store):
             raise ConfigurationError(
-                f'{resource.name}: the contract takes batches of {resource.batch}, and '
+                f'{resource.name}: the contract takes batches ('
+                f'{", ".join(self._batched.values())}), and '
                 f'{type(store).__name__} has no write_many() to write them all or none. '
                 f'Implement it as Store documents it, or take batch= out of the contract')
         declared = {act.name for act in resource.actions}
@@ -1216,14 +1235,15 @@ class ResourceHandler:
             self._act_once(pk_text, name, body, idempotency_key, caller), run_sync)
 
     def batch(self, operation: str, body: Any, idempotency_key: str | None = None,
-              caller: str | None = None) -> dict[str, Any]:
-        """Run ``operation`` on every record of ``body``, or on none
-        (:mod:`remote_framework.batch`)."""
+              caller: str | None = None) -> dict[str, Any] | None:
+        """Run ``operation`` -- or the action of that name -- on every record of
+        ``body``, or on none (:mod:`remote_framework.batch`). ``None`` for an
+        action that answers nothing."""
         return run_blocking(self._batch(operation, body, idempotency_key, caller))
 
     async def abatch(self, operation: str, body: Any, idempotency_key: str | None = None,
                      caller: str | None = None,
-                     run_sync: RunSync | None = None) -> dict[str, Any]:
+                     run_sync: RunSync | None = None) -> dict[str, Any] | None:
         """:meth:`batch` on the running event loop."""
         return await run_async(self._batch(operation, body, idempotency_key, caller), run_sync)
 
@@ -1234,7 +1254,7 @@ class ResourceHandler:
         is plain, which is what a door without an event loop can serve."""
         found = [f'{type(self.store).__name__}.{name}'
                  for name in ('list', 'get', 'create', 'update', 'delete', 'check',
-                              *(('get_many', 'write_many') if self.resource.batch else ()))
+                              *(('get_many', 'write_many') if self._batched else ()))
                  if is_async(getattr(self.store, name, None))]
         if is_async(getattr(self.store, 'unfilled', None)):
             found.append(f'{type(self.store).__name__}.unfilled')
@@ -1337,14 +1357,15 @@ class ResourceHandler:
                                  f'it creates.')
 
     def _batch(self, operation: str, body: Any, idempotency_key: str | None,
-               caller: str | None) -> Operation[dict[str, Any]]:
+               caller: str | None) -> Operation[dict[str, Any] | None]:
         from . import batch
-        self._authorize(operation)
-        with self._business_errors(operation):
+        what = self.resource.batch_of(operation)
+        carried = self.resource.fields if isinstance(what, str) else what.params
+        self._authorize(what)
+        with self._business_errors(what):
             return (yield from self._once(
                 idempotency_key, caller, f'batch/{operation}', body,
-                lambda: batch.write(self, operation, body),
-                secret=_write_only(self.resource.fields)))
+                lambda: batch.write(self, what, body), secret=_write_only(carried)))
 
     def _stored(self, write: Call) -> Operation[Any]:
         """The store's write, with what :func:`with_the_write` asked of it."""
@@ -1577,20 +1598,9 @@ class ResourceHandler:
                 # and a message edited in place inside a shallow copy would be
                 # shown to the caller without ever being stored.
                 result = yield Call(self.actions[name], copy.deepcopy(record), **params)
-            changes = result
-            if spec.message is not None:
-                # It answers with a message; changes to the record, if any,
-                # come first: `return changes, Quote(...)`.
-                changes, answered['message'] = (
-                    result if isinstance(result, tuple) and len(result) == 2
-                    else (None, result))
+            changes, answered['message'] = _decided(spec, result)
             if not changes:
                 return record
-            if not isinstance(changes, dict):
-                raise TypeError(f'the {name} action returned {type(changes).__name__}; '
-                                f'it returns the changes to store, as a dict, or None'
-                                + (f', and its {spec.message.name}: (changes, answer)'
-                                   if spec.message is not None else ''))
             return (yield from write(changes))
         limits = yield from self._limits()
         record = yield from self._cycle(pk, name, decide, limits)

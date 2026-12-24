@@ -177,6 +177,9 @@ ellipsis body: the contract declares, the server implements.
   (`-> Quote`), or nothing (`-> None`).
 - `@action(idempotent=True)` makes the client send an `Idempotency-Key`, so
   a retry after a timeout runs the action once.
+- `@action(batch=50)` lets one request run it on up to 50 records, on all of them
+  or on none, up to 1000
+  ([Calling](calling.md#an-action-on-many)). Its implementation does not change.
 
 An action is served at `POST /<version>/<resource>s/{pk}/<action>/`, and the
 client calls it as `orders.Order.cancel(7, reason="...")`

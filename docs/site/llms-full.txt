@@ -556,6 +556,9 @@ ellipsis body: the contract declares, the server implements.
   (`-> Quote`), or nothing (`-> None`).
 - `@action(idempotent=True)` makes the client send an `Idempotency-Key`, so
   a retry after a timeout runs the action once.
+- `@action(batch=50)` lets one request run it on up to 50 records, on all of them
+  or on none, up to 1000
+  ([Calling](calling.md#an-action-on-many)). Its implementation does not change.
 
 An action is served at `POST /<version>/<resource>s/{pk}/<action>/`, and the
 client calls it as `orders.Order.cancel(7, reason="...")`
@@ -1000,7 +1003,7 @@ It is asked for its pages by offset until it says `pages_by_cursor = True`.
 Then, when `query.after` is not `None`, `list` answers the records past those
 values, one for each name in `query.ordering`, and `None` for the count.
 
-A resource with [`batch=`](calling.md#many-at-once) also needs
+A resource with [`batch=`](calling.md#many-at-once), on itself or on an action, also needs
 `write_many(writes)`: every write or none, in one transaction. The stores above
 have it. A door refuses to start over one that does not, and `Store.write_many`
 says what yours has to do. `get_many(pks)` is worth writing too, or a batch reads
@@ -1153,6 +1156,12 @@ of each race no longer collide again at once.
 Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
+
+One with [`batch=`](calling.md#an-action-on-many) is the same function: it is
+called for each record of the request, and what they all return is written in one
+transaction. If one refuses its record, nothing is written, but what the others
+already did somewhere else, such as a call to another service, stays done. Leave
+`batch=` out of an action that does.
 
 ### Business errors
 
@@ -1751,6 +1760,37 @@ A resource without `batch=` takes the same calls and sends one request per
 record. Each has an awaited form: `abulk_create()`, `abulk_update()`,
 `aupdate()` and `adelete()`. `in_bulk()` needs the key to be
 `filterable=["in"]` in the contract.
+
+### An action on many
+
+`batch=` on an [action](#actions) does the same for it. An order of twenty lines
+reserves its stock in one request, and takes all of it or none:
+
+```python
+@action(batch=50, errors=[OutOfStock])
+def reserve(self, quantity: int) -> "Inventory.Stock": ...
+```
+
+```python
+inventory.Stock.bulk_reserve([          # what reserve() answers for each, in order
+    {"sku": "TRN-1", "quantity": 2},
+    {"sku": "BUL-8", "quantity": 1},
+])
+```
+
+Each item is a dict with the record's key and the action's parameters. The rules
+are those of any batch, with two of its own:
+
+- **A key no record has is a `RemoteNotFound`**, and nothing is written. The same
+  goes for a record the caller may not see.
+- **Each record goes once in a request.** Add up two lines of the same product
+  first: `reserve` decides on the record as it was read, and the second would not
+  see what the first took.
+
+`bulk_act("reserve", items)` is the same call with the action's name as a value,
+on the resource and on `objects`, and `abulk_reserve()` and `abulk_act()` are the
+awaited ones. An action that answers nothing answers `None`. Without `batch=`,
+each record is a request, and an error leaves the ones before it done.
 
 ### Reads that are good for a while
 
@@ -2505,7 +2545,7 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Loosening a bound, a longer `max_length` | Tightening what a written field accepts |
 | Making a read-only field writable | Making a writable field read-only, or newly required |
 | Renaming a `Message` (the wire carries no name) | Changing a type, letting a field become null, changing the key |
-| Taking batches, or bigger ones (`batch=`) | Taking smaller ones, or none |
+| Taking batches, or bigger ones (`batch=`, on a resource or an action) | Taking smaller ones, or none |
 | Any change of `cache=`, though a longer one means older reads | |
 | Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
 | Answering one more [business error](contracts.md#business-errors), or one less | Changing an error's status, or removing a value it carries |
@@ -3247,7 +3287,8 @@ surprise:
   rotation needs a restart.
 - Without [`batch=`](calling.md#many-at-once) in the contract, `bulk_create()`, and
   `.update()` and `.delete()` on a queryset, send one request per record. With it, a
-  batch is one transaction: a big one holds its rows locked for longer.
+  batch is one transaction: a big one holds its rows locked for longer. An action
+  has a [`batch=`](calling.md#an-action-on-many) of its own.
 - Over HTTP, a record whose key has a `/` in it can be created and listed, but
   not read, updated or deleted by its key. gRPC serves it.
 - The deadline, request context and trace do not cross a hand-made

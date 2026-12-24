@@ -272,7 +272,7 @@ It is asked for its pages by offset until it says `pages_by_cursor = True`.
 Then, when `query.after` is not `None`, `list` answers the records past those
 values, one for each name in `query.ordering`, and `None` for the count.
 
-A resource with [`batch=`](calling.md#many-at-once) also needs
+A resource with [`batch=`](calling.md#many-at-once), on itself or on an action, also needs
 `write_many(writes)`: every write or none, in one transaction. The stores above
 have it. A door refuses to start over one that does not, and `Store.write_many`
 says what yours has to do. `get_many(pks)` is worth writing too, or a batch reads
@@ -425,6 +425,12 @@ of each race no longer collide again at once.
 Like a database transaction's body, an implementation may therefore run
 more than once: anything it does besides returning the changes must be safe
 to repeat.
+
+One with [`batch=`](calling.md#an-action-on-many) is the same function: it is
+called for each record of the request, and what they all return is written in one
+transaction. If one refuses its record, nothing is written, but what the others
+already did somewhere else, such as a call to another service, stays done. Leave
+`batch=` out of an action that does.
 
 ### Business errors
 

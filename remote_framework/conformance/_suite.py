@@ -145,7 +145,8 @@ class Conformance:
         if self.writes_together:
             return Catalog
         spec = contract_of(Catalog)
-        return replace(spec, resources=[replace(PRODUCT, batch=None)])
+        return replace(spec, resources=[replace(PRODUCT, batch=None, actions=[
+            replace(act, batch=None) for act in PRODUCT.actions])])
 
     def disconnect(self, client: Any) -> None:
         """Releases what :meth:`connect` opened. Nothing, by default."""
@@ -310,6 +311,22 @@ class Conformance:
         assert [p.name for p in objects.filter(id__in=[1, 2]).order_by('id')] == ['One', 'Two']
         assert objects.filter(active=True).delete() == 3
         assert skus(objects.order_by('id')) == ['A-2', 'C-1']
+
+    def test_it_runs_an_action_on_many(self, remote: Any) -> None:
+        self._many(remote)
+
+        # The records after it, in the order they were asked for.
+        assert [(p.id, p.stock) for p in remote.Product.bulk_sell(
+            [{'id': 5, 'units': 1}, {'id': 1, 'units': 2}])] == [(5, 99), (1, 8)]
+        with pytest.raises(OutOfStock, match='^record 1: only 3 left$') as caught:
+            remote.Product.bulk_sell([{'id': 5, 'units': 1}, {'id': 4, 'units': 9}])
+        assert caught.value.available == 3
+        with pytest.raises(RemoteNotFound):
+            remote.Product.bulk_sell([{'id': 5, 'units': 1}, {'id': 99, 'units': 1}])
+        assert remote.Product.get(5).stock == 99
+        # What one that answers a message says of each.
+        assert remote.Product.bulk_destination([{'id': 2}, {'id': 1}]) == [
+            remote.Product.destination(2), remote.Product.destination(1)]
 
     # --- messages -------------------------------------------------------------
 
