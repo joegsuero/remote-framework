@@ -250,6 +250,18 @@ class Conformance:
         assert after.stock == 8
         assert remote.Product.update(2, stock=1, if_unchanged={'stock': None}).stock == 1
 
+    def test_an_update_of_only_what_the_server_sets_answers_the_record_as_it_is(
+            self, remote: Any) -> None:
+        # A read-only field is ignored in a write, so an update can have nothing
+        # left to write: `UPDATE ... SET WHERE` is no SQL, and was a 500.
+        for asked in ({'id': 1}, {}):
+            assert remote.Product.update(1, **asked).name == 'Screw'
+            assert remote.Product.update(1, **asked, if_unchanged={'stock': 10}).stock == 10
+            with pytest.raises(RemoteConflict):
+                remote.Product.update(1, **asked, if_unchanged={'stock': 9})
+            with pytest.raises(RemoteNotFound):
+                remote.Product.update(99, **asked)
+
     def test_it_stores_a_list_and_fills_the_defaults(self, remote: Any) -> None:
         created = remote.Product.create(sku='E-1', name='Staple', price=Decimal('0.01'),
                                          stock=1, tags=['inox', 'caja'],
@@ -704,6 +716,13 @@ class StoreConformance(Conformance):
             self, store: Store) -> None:
         assert store.update(999, {'stock': 1}, expected={'stock': 3}) is None
 
+    def test_a_write_of_nothing_still_answers_whether_the_condition_holds(
+            self, store: Store) -> None:
+        assert store.update(4, {}, expected={'stock': 3})['stock'] == 3  # type: ignore[index]
+        with pytest.raises(Conflict):
+            store.update(4, {}, expected={'stock': 99})
+        assert store.update(999, {}) is None
+
     # --- several writes, or none -----------------------------------------------
 
     def test_many_writes_are_answered_in_their_order(self, store: Store) -> None:
@@ -944,6 +963,13 @@ class AsyncStoreConformance(Conformance):
     def test_a_conditional_write_to_an_unknown_key_is_none_and_not_a_conflict(
             self, store: Any) -> None:
         assert self.run(store.update(999, {'stock': 1}, expected={'stock': 3})) is None
+
+    def test_a_write_of_nothing_still_answers_whether_the_condition_holds(
+            self, store: Any) -> None:
+        assert self.run(store.update(4, {}, expected={'stock': 3}))['stock'] == 3
+        with pytest.raises(Conflict):
+            self.run(store.update(4, {}, expected={'stock': 99}))
+        assert self.run(store.update(999, {})) is None
 
     def test_many_writes_are_all_or_none(self, store: Any) -> None:
         if not self.writes_together:

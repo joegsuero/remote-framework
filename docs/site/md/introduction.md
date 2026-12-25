@@ -36,7 +36,7 @@ from remote_framework.client import client
 
 catalog = client(Catalog)                      # URL and keys from settings
 cheap = catalog.Product.objects.filter(price__lt=Decimal("10")).order_by("price")
-catalog.Product.objects.filter(stock__lt=5)    # InvalidFilter, before any request
+catalog.Product.objects.filter(stock__lt=5).count()    # InvalidFilter, and no request
 ```
 
 ## Framework-agnostic

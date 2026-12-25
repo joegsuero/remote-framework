@@ -1112,6 +1112,23 @@ def nonce_store_is_per_process(audit: Audit) -> Iterator[Finding]:
 
 
 @check
+def nonce_store_is_per_process_without_django(audit: Audit) -> Iterator[Finding]:
+    """A note, where Django's is a warning: a service of one process is right as it is,
+    and nothing outside Django says how many there are."""
+    if audit.django is not None or not audit.value('REMOTE_MODEL_SIGNING_KEYS') \
+            or audit.value('REMOTE_MODEL_SIGNATURE_NONCE_STORE'):
+        return
+    yield Finding(
+        NOTE, 'signing.nonce-store-local',
+        'Each process remembers the signed requests it saw, and no other.',
+        'Behind several workers or replicas, a request replayed to another process '
+        'has never been seen there, and is accepted.',
+        "With more than one, set REMOTE_MODEL_SIGNATURE_NONCE_STORE to "
+        "'remote_framework.redis.RedisNonceStore' with REMOTE_MODEL_REDIS_URL "
+        "(pip install 'remote-framework[redis]').")
+
+
+@check
 def nonce_store_imports(audit: Audit) -> Iterator[Finding]:
     path = audit.value('REMOTE_MODEL_SIGNATURE_NONCE_STORE')
     if not path or not isinstance(path, str):

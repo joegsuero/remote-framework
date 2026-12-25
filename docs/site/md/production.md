@@ -367,7 +367,9 @@ livenessProbe:
 ```
 
 Both answer without authentication and say which service and version
-answered. Kubernetes' built-in gRPC probe does not speak TLS: on a TLS gRPC
+answered. Behind `RemoteSignatureMiddleware` that takes
+`REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/v"]`, which leaves them
+out. Kubernetes' built-in gRPC probe does not speak TLS: on a TLS gRPC
 port, probe the HTTP door, or use an `exec` probe with `grpc_health_probe
 -tls`.
 
@@ -544,7 +546,8 @@ remote doctor --config remote.toml --env --strict --no-read-secrets      # FastA
 network call unless you pass `--online`. Without Django, `--config` and
 `--env` read what `configure()` would, in the same order; when the
 configuration is built in code, `--app orders.app` imports the module that
-calls `configure()`, and `--app orders.app:create_app` also calls the app
+calls `configure()`, `--app orders.app:app` is the same, and
+`--app orders.app:create_app` also calls the app
 factory -- a Flask factory's `app.config` included. The report's `settings`
 line names every source it read.
 

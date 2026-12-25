@@ -13,8 +13,9 @@ __version__ = '0.5.0'
 __all__ = [
     '__version__',
     'configure',
+    # Not RemoteManager, which is the Django adapter's: `import *` reads every
+    # name here, and failed wherever Django is not installed.
     'RemoteModel',
-    'RemoteManager',
     'RemoteQuerySet',
     'MockBackend',
     # The contract
@@ -143,7 +144,7 @@ _EXCEPTION_NAMES = frozenset(
         'ObjectDoesNotExist', 'MultipleObjectsReturned', 'SecurityError',
         'ConfigurationError', 'ContractError', 'InvalidFilter',
         'UnresolvableHost')
-) - {'RemoteModel', 'RemoteManager', 'RemoteQuerySet'}
+) - {'RemoteModel', 'RemoteQuerySet'}
 
 
 def __getattr__(name: str) -> Any:

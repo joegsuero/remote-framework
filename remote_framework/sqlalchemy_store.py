@@ -248,7 +248,7 @@ class _OnATable:
                 or cast(Any, result.inserted_primary_key)[0])
 
     def _conditional(self, pk: Any, values: Mapping[str, Any],
-                     expected: Mapping[str, Any] | None) -> sa.Update:
+                     expected: Mapping[str, Any] | None) -> sa.Update | sa.Select[Any]:
         """The write, and with ``expected`` only where the row still holds it.
 
         One ``UPDATE ... WHERE pk = ? AND col = ?``: atomic in every database,
@@ -256,6 +256,10 @@ class _OnATable:
         messages live in a JSON column, whose equality no portable SQL offers,
         so they are left out of the condition; the scalar fields around them
         are not.
+
+        With no ``values`` it only asks whether the row is there and holds
+        ``expected``. An update that named nothing but read-only fields has
+        none left, and ``UPDATE ... SET WHERE`` is no SQL.
         """
         condition = [self._pk == pk]
         if expected:
@@ -265,7 +269,14 @@ class _OnATable:
             # a null read back has to match (`= NULL` is never true).
             condition += [self.table.c[name] == value
                           for name, value in self._in(scalars).items()]
+        if not values:
+            return sa.select(self._pk).where(*condition)
         return sa.update(self.table).where(*condition).values(**self._in(values))
+
+    @staticmethod
+    def _held(values: Mapping[str, Any], result: sa.CursorResult[Any]) -> bool:
+        """Whether :meth:`_conditional` found its row: a SELECT has no portable rowcount."""
+        return result.rowcount > 0 if values else result.first() is not None
 
     def _uniques(self, values: Mapping[str, Any],
                  pk: Any) -> builtins.list[tuple[str, sa.Select[Any]]]:
@@ -403,7 +414,8 @@ class SQLAlchemyStore(_OnATable, Store):
     def _set(self, connection: sa.Connection, pk: Any, values: dict[str, Any],
              expected: dict[str, Any] | None,
              steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
-        written = connection.execute(self._conditional(pk, values, expected)).rowcount > 0
+        written = self._held(values, connection.execute(
+            self._conditional(pk, values, expected)))
         if steps and written:
             self._run_steps(steps, connection, self._read(connection, pk))
         return written
@@ -578,10 +590,11 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
     async def _set(self, connection: AsyncConnection, pk: Any, values: dict[str, Any],
                    expected: dict[str, Any] | None,
                    steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
-        result = await connection.execute(self._conditional(pk, values, expected))
-        if steps and result.rowcount > 0:
+        written = self._held(values, await connection.execute(
+            self._conditional(pk, values, expected)))
+        if steps and written:
             await self._run_steps(steps, connection, await self._read(connection, pk))
-        return result.rowcount > 0
+        return written
 
     async def delete(self, pk: Any) -> bool:  # type: ignore[override]  # the async form
         async with self.engine.begin() as connection:

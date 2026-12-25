@@ -58,7 +58,14 @@ class Inventory:
 
 ```bash
 pip install remote-framework                 # the core: contract, client, WSGI/ASGI doors
-pip install "remote-framework[fastapi]"      # or [grpc], [sqlalchemy], [redis], [django], [server] ...
+pip install "remote-framework[fastapi]"      # or [flask], [grpc], [sqlalchemy], [redis], [django], [server] ...
+```
+
+Until 0.5.0 is on PyPI those lines find nothing. Install it from GitHub, with any
+extra in the same place:
+
+```bash
+pip install "remote-framework[fastapi] @ git+https://github.com/joegsuero/remote-framework"
 ```
 
 Extras are listed in [Installation](https://joegsuero.github.io/remote-framework/#installation).
@@ -76,7 +83,8 @@ def reserve(record, quantity):
     return {"quantity": record["quantity"] - quantity}
 
 app = wsgi_app(Inventory, {"Stock": MemoryStore(Inventory.Stock)},
-               authenticate=signed(),                      # HMAC, keys from settings
+               # HMAC. In settings, REMOTE_MODEL_SIGNING_KEYS = {"orders": <its key>}
+               authenticate=signed(),
                actions={"Stock": {"reserve": reserve}})
 ```
 
@@ -102,7 +110,8 @@ with fake(Inventory, seed={"Stock": [{"sku": "TRN-1", "quantity": 5, "price": De
 ```
 
 The [Quickstart](https://joegsuero.github.io/remote-framework/#quickstart) is the
-same in full, over real HTTP with signed requests, in one file that runs.
+same in full, over real HTTP with signed requests, in one file that runs, and then
+as two services in two processes.
 
 ## Built for production
 

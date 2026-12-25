@@ -1,12 +1,14 @@
 # Quickstart
 
-Ten minutes, one file, no Django: declare a contract, serve it over real HTTP
+Ten minutes, one file, no web framework: declare a contract, serve it over real HTTP
 with signed requests, call it with the generated client, and test against a
 fake. Every block on this page runs as written, in order (CI runs them).
 
 ```bash
-pip install remote-framework
+pip install "remote-framework @ git+https://github.com/joegsuero/remote-framework"
 ```
+
+(From GitHub until 0.5.0 is on PyPI; see [Installation](installation.md).)
 
 ## 1. Declare the contract
 
@@ -175,6 +177,86 @@ with fake(Catalog, seed=seed, actions={"Product": {"retire": retire}}) as served
 
 server.shutdown()
 ```
+
+## 6. Now as two services
+
+Above, one file played both parts. Apart, they share the contract and one key,
+and nothing else. Four files, in one folder:
+
+- `catalog_contract.py`: the block of step 1, as it is. Both sides import it.
+- `catalog_app.py`: the service that answers. It lists who may call it, each by the
+  id of its key.
+
+```python
+# catalog_app.py
+from wsgiref.simple_server import make_server
+
+from catalog_contract import Catalog
+from remote_framework import configure
+from remote_framework.handler import MemoryStore
+from remote_framework.secret import EnvSecret
+from remote_framework.serving import signed
+from remote_framework.wsgi import wsgi_app
+
+configure(REMOTE_MODEL_SIGNING_KEYS={"shop": EnvSecret("SHOP_TO_CATALOG_KEY")})
+
+
+def retire(record, reason):
+    return {"status": "retired", "notes": reason}
+
+
+application = wsgi_app(Catalog, {"Product": MemoryStore(Catalog.Product)},
+                       authenticate=signed(),            # the keys configured above
+                       actions={"Product": {"retire": retire}})
+
+if __name__ == "__main__":
+    make_server("127.0.0.1", 8001, application).serve_forever()
+```
+
+- `remote.toml`: what the calling service knows of the other: where it is, and the key
+  and the id it signs with. (Python 3.10 reads it with the `toml` extra.)
+
+```toml
+# remote.toml
+REMOTE_MODEL_SECURITY_PROFILE = "dev"          # allows loopback; never in production
+
+[REMOTE_SERVICES.catalog]                      # the name= of the contract
+url = "http://127.0.0.1:8001"                  # without /v1: the contract has it
+signing_key = { env = "SHOP_TO_CATALOG_KEY" }
+signing_key_id = "shop"
+```
+
+- `shop.py`: the service that calls.
+
+```python
+# shop.py
+from decimal import Decimal
+
+from catalog_contract import Catalog
+from remote_framework import configure
+from remote_framework.client import client
+from remote_framework.config import FileSource
+
+configure(FileSource("remote.toml"))
+catalog = client(Catalog)                      # one for the process, kept
+
+widget = catalog.Product.create(name="Widget", price=Decimal("9.99"), stock=3)
+print(widget.id, catalog.Product.objects.filter(price__lt=Decimal("10")).count())
+```
+
+Give both terminals the same key, and start the catalog first:
+
+```bash
+export SHOP_TO_CATALOG_KEY=a-long-random-secret-for-shop-to-catalog
+python catalog_app.py                                    # one terminal
+python shop.py                                           # the other: prints 1 1
+remote call catalog_contract:Catalog Product list --config remote.toml    # the same, by hand
+```
+
+From here each side changes on its own. The catalog becomes a FastAPI, Flask or
+Django app with a database ([Serving](serving.md)), and `shop.py` does not notice.
+When the two live in two repositories, the contract is a small package that both
+install.
 
 ## Where next
 

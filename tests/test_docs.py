@@ -7,12 +7,15 @@ plain text compared byte for byte. Every ``python run`` block runs, in a
 fresh interpreter with no Django settings, as a reader would paste it.
 """
 import ast
+import contextlib
 import hashlib
 import importlib.util
 import os
 import re
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -141,6 +144,49 @@ class TestTheExamples:
         done = subprocess.run([sys.executable, str(script)], cwd=tmp_path, env=environment,
                               capture_output=True, text=True, timeout=120)
         assert done.returncode == 0, done.stderr[-3000:]
+
+    def test_the_two_services_of_the_quickstart_talk(self, tmp_path):
+        # The files of its last step, as a reader would save them: each block
+        # names its own in the first line, and the contract is step 1's.
+        page = text('quickstart')
+        (tmp_path / 'catalog_contract.py').write_text(build.run_blocks(page)[0],
+                                                      encoding='utf-8')
+        with socket.socket() as free:
+            free.bind(('127.0.0.1', 0))
+            port = str(free.getsockname()[1])
+        for source in re.findall(r'^```(?:python|toml)\n(# \w+\.\w+\n.*?)^```', page, re.S | re.M):
+            name = source.split('\n', 1)[0].removeprefix('# ')
+            (tmp_path / name).write_text(source.replace('8001', port), encoding='utf-8')
+        environment = {k: v for k, v in os.environ.items()
+                       if k != 'DJANGO_SETTINGS_MODULE' and not k.startswith('REMOTE_')}
+        environment['SHOP_TO_CATALOG_KEY'] = 'k' * 40
+        environment['NO_PROXY'] = '127.0.0.1'
+        catalog = subprocess.Popen([sys.executable, 'catalog_app.py'], cwd=tmp_path,
+                                   env=environment, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline and catalog.poll() is None:
+                with contextlib.suppress(OSError):
+                    socket.create_connection(('127.0.0.1', int(port)), 1).close()
+                    break
+                time.sleep(0.05)
+            shop = subprocess.run([sys.executable, 'shop.py'], cwd=tmp_path, env=environment,
+                                  capture_output=True, text=True, timeout=60)
+        finally:
+            catalog.kill()
+            catalog.wait()
+        assert shop.stdout.split() == ['1', '1'], shop.stderr[-3000:]
+
+    def test_the_django_example_leaves_the_probes_unsigned(self):
+        # `"/api/"` covered them, and Kubernetes restarted a healthy service.
+        prefixes = re.search(r'^REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = (\[.*?\])',
+                             text('serving'), re.M)
+        signed = tuple(ast.literal_eval(prefixes.group(1)))
+
+        assert '/api/v1/products/'.startswith(signed)
+        assert '/api/v12/products/'.startswith(signed)
+        assert not '/api/_health'.startswith(signed)
+        assert not '/api/_ready'.startswith(signed)
 
     def test_the_shared_store_settings_build_working_stores(self, monkeypatch):
         # The four settings the production page gives, exactly as written,

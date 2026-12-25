@@ -322,3 +322,22 @@ class TestTheBodyHasALimit:
         answer = TestClient(app_with(dependencies=[Depends(api_key)])).get('/api/_ready')
 
         assert (answer.status_code, answer.json()['status']) == (200, 'ready')
+
+
+class TestAFakeInPlaceOfAServiceARouteCalls:
+    """What the guide says to do in `Testing your own service`."""
+
+    def test_the_route_reaches_the_fake_by_overriding_its_dependency(self):
+        taller = remote_client(Taller)
+        catalogo = Depends(taller)
+        app = FastAPI()
+
+        @app.get('/pieza')
+        async def pieza(cliente=catalogo):
+            return (await cliente.Pieza.aget(1)).nombre
+
+        with fake(Taller, seed={'Pieza': [{'id': 1, 'nombre': 'eje',
+                                           'precio': Decimal('2.50')}]}) as served:
+            app.dependency_overrides[taller] = lambda: served.async_client()
+            assert TestClient(app).get('/pieza').json() == 'eje'
+        assert len(served.calls) == 1

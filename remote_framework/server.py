@@ -649,7 +649,10 @@ class DjangoStore(Store):
                 condition[f'{column}__isnull'] = True
             else:
                 condition[column] = value
-        if self.queryset.all().filter(**condition).update(**columns) == 0:
+        found = self.queryset.all().filter(**condition)
+        # With nothing to set, update() runs no query and answers 0, which
+        # would read as a conflict nobody caused.
+        if not (found.update(**columns) if columns else found.exists()):
             if self._one(pk) is None:
                 return None
             raise Conflict(f'{self.resource.name} {pk} changed since it was read')

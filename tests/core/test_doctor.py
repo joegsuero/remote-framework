@@ -590,6 +590,19 @@ class TestSigning:
 
         assert finding.level == doctor.WARNING
 
+    def test_without_django_the_in_process_nonce_store_is_a_note(self):
+        # A FastAPI or Flask service has no Django middleware for the warning
+        # to look for, and heard nothing of its workers not sharing nonces.
+        def level(**values):
+            found = doctor.run(settings=Settings(**values), django=None).findings
+            return [f.level for f in found if f.code == 'signing.nonce-store-local']
+        keys = {'orders': STRONG_KEY}
+
+        assert level(REMOTE_MODEL_SIGNING_KEYS=keys) == [doctor.NOTE]
+        assert level(REMOTE_MODEL_SIGNING_KEYS=keys,
+                     REMOTE_MODEL_SIGNATURE_NONCE_STORE=REDIS_NONCES) == []
+        assert level() == []
+
     def test_a_shared_store_clears_it(self):
         assert 'signing.nonce-store-local' not in codes(
             django(MIDDLEWARE=[SIGNATURE_MIDDLEWARE]),
