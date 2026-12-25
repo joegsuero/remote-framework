@@ -68,6 +68,7 @@ CORE = {
     'remote_framework.contract_diff',
     # Reads Django models or SQLAlchemy tables, and imports either when given one.
     'remote_framework.contract_draft',
+    'remote_framework.contract_map',
     'remote_framework.deadlines',
     'remote_framework.doctor',
     'remote_framework.effects',

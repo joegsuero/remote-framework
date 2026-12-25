@@ -32,6 +32,9 @@ and is the single source of everything below.
   cannot see which fields of an answer are read, so clients tell it in
   `X-Remote-Deprecated-Reads`; a caller that does not is reported as unknown, never
   as nobody.
+- **A map of the services.** `remote contract map contracts -o docs/services.md` writes
+  one Markdown page from the contracts: a diagram, what each caller may call and what
+  each service offers. `--check` fails in CI when it is out of date.
 - **Business errors** (`DomainError`): declared in the contract with a code, a
   status and typed values, raised by the service and caught by the caller as the
   same class, over HTTP and gRPC. Every `RemoteAPIError` has `.code`. In the

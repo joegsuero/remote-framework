@@ -324,6 +324,39 @@ would be open and nothing would say so. The export carries the list as
 `x-remote-callers` on each operation, and narrowing it is a breaking change
 ([Evolving contracts](evolving-contracts.md#the-rule)).
 
+### Every service on one page
+
+Each contract says it for its own service. To see a whole system, write its map:
+
+```bash
+remote contract map contracts -o docs/services.md           # the package that holds them
+remote contract map contracts -o docs/services.md --check   # in CI: exits 1 when it is old
+```
+
+A target is also a service class, a module or an exported `.json`, so the
+contracts of several repositories fit in one page. It is Markdown that GitHub
+and GitLab show as it is: a diagram, what each caller may call, and what each
+service offers, with the references between them and what is deprecated.
+
+```markdown
+## shipping v1
+
+| Resource | Operations | Who may call them |
+|:--|:--|:--|
+| `Label` | `list`, `get` | `backoffice`, `orders` |
+| `Shipment` | `list`, `get` | `backoffice`, `orders` |
+| `Shipment` | `create`, `cancel()` | `orders` |
+| `Shipment` | `reroute()` | `backoffice` |
+
+- `Label`: `id`
+- `Shipment`: `id`, `address`
+```
+
+It says who **may** call, not who does: a contract knows nothing of traffic.
+An operation with no `callers=` is under *any caller the service admits*. A
+caller called like one of the services is drawn as that service, so name
+each service's signing key after it.
+
 ## What the contract refuses
 
 ```python run

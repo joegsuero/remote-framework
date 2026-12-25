@@ -4,7 +4,7 @@
 ``export`` writes a contract's schema, ``contract draft`` writes a first contract
 from models, ``contract diff`` fails on a breaking change, ``contract lock`` keeps
 protobuf's field numbers, ``contract usage`` says who still uses what is
-deprecated and ``reconcile`` runs the undos nobody ran.
+deprecated, ``contract map`` writes a page with every service and ``reconcile`` runs the undos nobody ran.
 
 ``doctor`` audits the configuration a process would start with, so it has to
 build it first. A Django project names its settings module: ``--settings``,
@@ -28,6 +28,7 @@ import os
 import sys
 import textwrap
 from collections.abc import Callable, Sequence
+from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
 from . import doctor
@@ -244,6 +245,26 @@ def _build_parser() -> argparse.ArgumentParser:
         '--json', action='store_true', dest='as_json',
         help='machine-readable output')
     compare.set_defaults(handler=_contract_diff_command)
+    mapped = contract_commands.add_parser(
+        'map',
+        help='write a page with every service, what it offers and who may call it',
+        description=(
+            'Write one Markdown page from the contracts of a system: a diagram of '
+            'which service may call which, what each caller may call, and what each '
+            'service offers. GitHub and GitLab show it as it is. The same contracts '
+            'give the same text, so it can be committed and checked in CI.'))
+    mapped.add_argument(
+        'targets', metavar='TARGET', nargs='+',
+        help='a service class, such as contracts.catalog:Catalog, an exported .json, '
+             'a module, or a package, whose modules are all read')
+    mapped.add_argument(
+        '--check', action='store_true',
+        help='write nothing, and exit 1 if --output is not what would be '
+             'written: for CI')
+    mapped.add_argument(
+        '-o', '--output', metavar='FILE',
+        help='write to FILE instead of standard output')
+    mapped.set_defaults(handler=_contract_map_command)
     lock = contract_commands.add_parser(
         'lock',
         help="write or check the contract's protobuf field numbers",
@@ -462,7 +483,9 @@ def _export_command(args: argparse.Namespace) -> int:
     else:
         text = openapi.dumps(spec)
     if args.check:
-        return _check_export(args, text)
+        return _check_output(
+            args, text, f'{args.target} says',
+            f'remote export --{args.format} {args.target} -o {args.output}')
     if args.output:
         # Written as UTF-8 with \n line endings everywhere, so the file a
         # Windows machine commits is the file a Linux CI compares it with.
@@ -473,7 +496,7 @@ def _export_command(args: argparse.Namespace) -> int:
     return 0
 
 
-def _check_export(args: argparse.Namespace, text: str) -> int:
+def _check_output(args: argparse.Namespace, text: str, what: str, command: str) -> int:
     """Whether ``--output`` holds ``text``: 0, or 1 saying how to write it again."""
     if not args.output:
         print('--check compares with a file: name it with --output', file=sys.stderr)
@@ -487,8 +510,7 @@ def _check_export(args: argparse.Namespace, text: str) -> int:
     if same:
         _write(f'{args.output} is up to date')
         return 0
-    print(f'{args.output} is not what {args.target} says now. Write it again: remote export '
-          f'--{args.format} {args.target} -o {args.output}', file=sys.stderr)
+    print(f'{args.output} is not what {what} now. Write it again: {command}', file=sys.stderr)
     return 1
 
 
@@ -527,6 +549,36 @@ def _contract_draft_command(args: argparse.Namespace) -> int:
     for line in [*(f'no resource for {reason}' for reason in written.skipped),
                  *(f'left out {reason}' for reason in written.left_out)]:
         print(f'  {line}', file=sys.stderr)
+    return 0
+
+
+def _contract_map_command(args: argparse.Namespace) -> int:
+    from .contract_map import contracts_in, service_map
+    from .exceptions import ContractError
+
+    command = ' '.join(['remote contract map', *args.targets,
+                        *(['-o', args.output] if args.output else [])])
+    try:
+        services = []
+        for target in args.targets:
+            if ':' in target or target.endswith('.json') or os.path.isfile(target):
+                services.append(_contract_from(target))
+                continue
+            declared = contracts_in(_import_module(target))
+            if not declared:
+                raise LookupError(f'{target} declares no @service')
+            services += declared
+        text = service_map(services, command)
+    except (LookupError, ContractError) as problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if args.check:
+        return _check_output(args, text, 'the contracts say', command)
+    if args.output:
+        with open(args.output, 'w', encoding='utf-8', newline='\n') as out:
+            out.write(text)
+    else:
+        _write(text.rstrip('\n'))
     return 0
 
 
@@ -745,9 +797,24 @@ def _import_target(target: str) -> Any:
             f"{target!r} is not a target. Name the class as module:Class, "
             f"such as contracts.catalog:Catalog")
 
+    value: Any = _import_module(module_name)
+    for part in attribute.split('.'):
+        try:
+            value = getattr(value, part)
+        except AttributeError:
+            raise LookupError(
+                f'{module_name} has no {attribute}') from None
+    return value
+
+
+def _import_module(module_name: str) -> ModuleType:
+    """Import a module from the working directory, or ``LookupError``."""
+    if not all(part.isidentifier() for part in module_name.split('.')):
+        raise LookupError(f'{module_name!r} is not the name of a module, such as '
+                          f'contracts.catalog')
     _make_working_directory_importable()
     try:
-        module = importlib.import_module(module_name)
+        return importlib.import_module(module_name)
     except ModuleNotFoundError as error:
         # Only when it is the target itself that is missing. A module the
         # target imports being missing is a bug in the target, and its
@@ -760,15 +827,6 @@ def _import_target(target: str) -> Any:
             f"Cannot import {module_name!r} from {os.getcwd()}: {error}. "
             f"Run the command from the directory the module is importable "
             f"from") from None
-
-    value = module
-    for part in attribute.split('.'):
-        try:
-            value = getattr(value, part)
-        except AttributeError:
-            raise LookupError(
-                f'{module_name} has no {attribute}') from None
-    return value
 
 
 def _make_working_directory_importable() -> None:

@@ -601,6 +601,7 @@ pytest                                                       # your tests, with 
 remote contract diff contracts/catalog.v1.json contracts.catalog:Catalog
 remote contract lock --check contracts.catalog:Catalog       # if you serve gRPC
 remote export --client contracts.catalog:Catalog -o contracts/catalog_client.py --check   # if you commit the typed client
+remote contract map contracts -o docs/services.md --check    # if you commit the map of the services
 remote doctor --settings myproject.settings --strict --no-read-secrets   # a Django project
 remote doctor --config remote.toml --env --strict --no-read-secrets      # FastAPI, Flask, any other
 ```
