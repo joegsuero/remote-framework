@@ -605,8 +605,9 @@ class Fake:
                                authenticate=lambda request: self.caller,
                                actions=actions, hooks=hooks, idempotency=idempotency,
                                # The settings are this service's, and the fake is of
-                               # another: failing(429) is how it refuses a caller.
-                               scopes=scopes, limits=False)
+                               # another: failing(429) is how it refuses a caller, and
+                               # a test is not a caller to write down.
+                               scopes=scopes, limits=False, usage=False)
         self._attached: builtins.list[tuple[Any, Any]] = []
         self._faults: builtins.list[_Fault] = []
         # A client's gather() or its threads can reach one fault at once.

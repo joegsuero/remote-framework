@@ -62,6 +62,7 @@ from .limits import limiter_for
 from .observability import REFUSED_METRIC, answered, count
 from .openapi import batched, collection_path
 from .signing import request_target
+from .usage import READS_HEADER, usage_for
 from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
@@ -220,7 +221,7 @@ class ContractApp:
                  hooks: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
                  idempotency: Any = True,
                  scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
-                 limits: Any = True) -> None:
+                 limits: Any = True, usage: Any = True) -> None:
         spec = service if isinstance(service, ServiceSpec) else contract_of(service)
         if not isinstance(spec, ServiceSpec):
             raise ConfigurationError(f'{service!r} is a resource; serve the service')
@@ -253,6 +254,8 @@ class ContractApp:
         self.authenticate = authenticate
         #: How many requests each caller may make, or ``None``.
         self.limiter = limiter_for(spec.name, limits)
+        #: What notes who uses what this contract is retiring, or ``None``.
+        self.usage = usage_for(spec) if usage is True else usage or None
         self._ready_checks: list[tuple[str, Callable[[], Any]]] | None = None
         #: Resource name -> its handler: what another door (gRPC) serves through.
         self.handlers: dict[str, ResourceHandler] = {}
@@ -269,7 +272,8 @@ class ContractApp:
                                       actions=(actions or {}).get(resource.name),
                                       hooks=(hooks or {}).get(resource.name),
                                       idempotency=kept,
-                                      scope=(scopes or {}).get(resource.name))
+                                      scope=(scopes or {}).get(resource.name),
+                                      usage=self.usage)
             self.handlers[resource.name] = handler
             collection = collection_path(spec, resource)
             self._collections[collection] = handler
@@ -408,6 +412,8 @@ class ContractApp:
         # door authenticated, or what the framework in front of it did (a
         # FastAPI dependency) -- never a header.
         with self.ambient(request) as context, calling_as(request.identity):
+            if self.usage is not None:
+                self.usage.told(request.headers.get(READS_HEADER))
             try:
                 # Before the body is parsed or a store asked: what is over the
                 # limit has to cost less than what it is there to protect.
@@ -418,6 +424,8 @@ class ContractApp:
             else:
                 response = yield from self._route(request)
             answered(response.status)
+            if self.usage is not None:
+                yield from self.usage.flush()
         header = inbound.correlation_header()
         if header:
             # context_for() always sets one.

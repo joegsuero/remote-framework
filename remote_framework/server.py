@@ -97,11 +97,13 @@ from .idempotency import store_for
 from .limits import Limiter, limiter_for
 from .openapi import batched, collection_path
 from .serving import only_updates, refusal_headers
+from .usage import READS_HEADER, usage_for
 from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
     from .binding.rest import Query
     from .contract import FieldSpec, MessageSpec, ResourceSpec
+    from .usage import Usage
 
 logger = logging.getLogger('remote_framework.server')
 
@@ -167,6 +169,7 @@ def serve(service: Any,
             f'{spec.name} {spec.version} cannot be served:\n{listing}')
 
     kept, limiter = store_for(idempotency), limiter_for(spec.name, limits)
+    usage = usage_for(spec)
     if limiter is not None and limiter.asynchronous:
         raise ImproperlyConfigured(
             f'{spec.name} {spec.version} cannot be served: the rate limit store is '
@@ -177,7 +180,8 @@ def serve(service: Any,
             viewset = _viewset(resource, querysets[resource.name],
                                (actions or {}).get(resource.name), spec,
                                hooks=(hooks or {}).get(resource.name), idempotency=kept,
-                               scope=(scopes or {}).get(resource.name), limiter=limiter)
+                               scope=(scopes or {}).get(resource.name), limiter=limiter,
+                               usage=usage)
         except ConfigurationError as error:
             raise ImproperlyConfigured(str(error))
         route = collection_path(spec, resource).lstrip('/')
@@ -739,6 +743,8 @@ class _ContractViewSet(viewsets.ViewSet):
         # dispatch, so the caller is known by then and cleared by
         # finalize_response(), which dispatch() reaches on every path.
         self._caller_token: Token[str | None] = set_caller(_caller(request))
+        if self.contract_handler.usage is not None:
+            self.contract_handler.usage.told(request.headers.get(READS_HEADER))
         if self.contract_limiter is not None:
             run_blocking(self.contract_limiter.admit())
         if request.method not in ('PUT', 'PATCH'):
@@ -747,6 +753,8 @@ class _ContractViewSet(viewsets.ViewSet):
     def finalize_response(self, request: Any, response: Any, *args: Any, **kwargs: Any) -> Any:
         token = self.__dict__.pop('_caller_token', None)
         if token is not None:
+            if self.contract_handler.usage is not None:
+                run_blocking(self.contract_handler.usage.flush())
             reset_caller(token)
         response = super().finalize_response(request, response, *args, **kwargs)
         for name, value in deprecation_headers(self.contract_service):
@@ -842,9 +850,10 @@ def _viewset(resource: ResourceSpec, queryset: Any,
              hooks: Mapping[str, Callable[..., Any]] | None = None,
              idempotency: Any = None,
              scope: Mapping[str, Callable[[], Any]] | None = None,
-             limiter: Limiter | None = None) -> type[_ContractViewSet]:
+             limiter: Limiter | None = None,
+             usage: Usage | None = None) -> type[_ContractViewSet]:
     handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions,
-                              hooks=hooks, idempotency=idempotency, scope=scope)
+                              hooks=hooks, idempotency=idempotency, scope=scope, usage=usage)
     if handler.asynchronous:
         raise ConfigurationError(
             f'{resource.name} cannot be served by serve(): '

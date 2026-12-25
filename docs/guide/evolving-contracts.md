@@ -33,7 +33,9 @@ code.
 
 Removing a field that was never deprecated fails **even across a major
 version**: deprecate first (`Field(deprecated="use price_net")`), so clients
-of the old version are warned before it goes.
+of the old version are warned before it goes. `remote contract usage
+contracts.catalog:Catalog` says [which of them still use
+it](production.md#who-still-uses-what-is-deprecated).
 
 ## In CI
 
@@ -79,7 +81,9 @@ class CatalogV1:
 ```
 
 Every answer from `v1` then carries `Deprecation` and `Sunset` headers, and
-every client logs a warning once per host, so you can see who still calls it.
+every client logs a warning once per host. To see from the service who still
+calls it, use [`remote contract
+usage`](production.md#who-still-uses-what-is-deprecated).
 
 ## gRPC field numbers
 

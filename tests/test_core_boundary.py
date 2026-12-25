@@ -105,6 +105,7 @@ CORE = {
     'remote_framework.tokens',
     'remote_framework.typed',
     'remote_framework.transport',
+    'remote_framework.usage',
     'remote_framework.utils',
     'remote_framework.utils.serializers',
     'remote_framework.wire',

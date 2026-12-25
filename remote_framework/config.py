@@ -113,6 +113,11 @@ class RemoteSettings:
     #: is per-process, so behind four workers a caller gets up to four times its
     #: limit; use ``remote_framework.redis.RedisRateLimitStore`` to count together.
     REMOTE_MODEL_RATE_LIMIT_STORE: str | None = None
+    #: Dotted path to where a server keeps which callers still use what its
+    #: contract is retiring, for ``remote contract usage``. None says it once in
+    #: each process's log; ``remote_framework.redis.RedisUsageStore`` keeps one
+    #: table for all of them.
+    REMOTE_MODEL_USAGE_STORE: str | None = None
     #: Seconds a repeat of a write waits for the request still running under
     #: its ``Idempotency-Key``, never past its own deadline, before answering
     #: 409 with ``Retry-After``. 0 answers at once.

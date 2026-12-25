@@ -52,6 +52,7 @@ from .observability import (
 )
 from .read_cache import Keep, ReadCache, request_key
 from .resilience import CircuitOpen, service_key
+from .usage import READS_HEADER, reads_to_tell
 from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
@@ -248,6 +249,9 @@ class RequestPolicy:
     #: The service whose section of ``REMOTE_SERVICES`` said where this goes, when
     #: nobody else did: what a client gets that was handed no backend.
     from_settings_of: str | None = None
+    #: The service and version whose deprecated fields this tells the reads of
+    #: (:mod:`remote_framework.usage`), when its records carry any.
+    tells_reads_of: tuple[str, str] | None = None
 
     if TYPE_CHECKING:
         def _setup_session_headers(self) -> None: ...
@@ -282,6 +286,9 @@ class RequestPolicy:
         active = current_deadline()
         if active is not None and self.propagate_deadline:
             ambient[self.deadline_header] = str(active.remaining_ms())
+
+        if self.tells_reads_of is not None:
+            ambient[READS_HEADER] = reads_to_tell(self.tells_reads_of)
 
         if not ambient:
             return headers

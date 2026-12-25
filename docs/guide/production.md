@@ -252,6 +252,69 @@ and exits 1 when an undo failed, so an alert can watch it. `--dry-run` counts
 and runs nothing. A Redis that does not answer refuses the request before its
 first step, as the other shared stores do.
 
+## Who still uses what is deprecated
+
+A field marked `deprecated=`, or a whole version, can be removed when its last
+caller has moved. Clients log a warning, but in another team's log. The service
+can keep the other side of it:
+
+```python
+# every service that answers, and wherever the report runs
+REMOTE_MODEL_USAGE_STORE = "remote_framework.redis.RedisUsageStore"   # <prefix>:usage
+```
+
+```bash
+remote contract usage contracts.shop:Shop --config remote.toml --env --days 30
+```
+
+```text
+shop v1, the last 30 days
+
+  Order.gross  IN USE   use total
+      read     reports  2026-12-24
+      written  web      2026-12-11
+  Refund.note  NOBODY   use memo
+  Payment.fee  UNKNOWN  use cost
+      not known: legacy-billing got records and does not tell what it reads
+
+Not to be removed yet: Order.gross, Payment.fee.
+```
+
+It exits 1 until nobody uses any of it, so a script can wait for that.
+Callers are named as the door verified them ([Identity between
+services](#identity-between-services)), never from a header they wrote.
+
+**What the server sees by itself** is what it is sent: a call to a deprecated
+version, a write or an action's parameter that carries the field, a list
+filtered or ordered by it.
+
+**A read it cannot see**: every record carries every field, and which ones the
+caller looks at happens in the caller. So this library's clients say it. A
+record notes that its deprecated field was read, and the next request to that
+service carries `X-Remote-Deprecated-Reads: Order.gross`, or `none`. It names
+fields of the contract, never a value. That leaves three things to know:
+
+- **A caller that does not send it is `UNKNOWN`, not `NOBODY`**: one in
+  another language, or on a version of this library from before the header.
+  Any HTTP client can send it.
+- **A field inside a `Message`** is never better than `UNKNOWN`: nobody tells
+  what is read there. What is sent there is seen.
+- **The last read of a process that makes no other call** is not told. A job
+  that reads the field after its only request and exits shows as a caller that
+  reads nothing. `record.as_dict()`, which hands every value out, counts as
+  reading them all.
+
+`NOBODY` also needs the field to have been watched for as many days as you ask
+about: pick more days than your least frequent job waits between two runs.
+
+It costs a request almost nothing. Each use is written at most once a minute
+by each process, and a Redis that is down fails no request: what was noted is
+kept and written later. Without the setting, each process says each use once in
+its log (`remote_framework.usage`, at `INFO`). It is a table with the last time
+of each use and not a metric with a label per caller, which would be a time
+series each: it exists only while something is deprecated, and has a limit of
+rows.
+
 ## Resilience
 
 | Setting | Default | Production advice |
@@ -467,7 +530,8 @@ REMOTE_MODEL_INSTRUMENTATION = "remote_framework.otel.OpenTelemetryInstrumentati
 
 The server metrics are what a request-rate, error-rate and latency dashboard
 and its alerts read. None is labelled by path, caller or user: each would be
-a time series per value.
+a time series per value. Which callers still use something deprecated is [a
+table of its own](#who-still-uses-what-is-deprecated).
 
 Every door opens a **server span** for the request it serves (`SERVER`
 kind, a child of the caller's): the contract doors, the Django, ASGI and WSGI
@@ -565,7 +629,9 @@ warning, rather than reporting a missing base URL.
   first, then the clients that use it. Old clients ignore what they do not
   know.
 - **Breaking change**: a new version. Serve `v1` and `v2` side by side,
-  move the clients, watch the `Deprecation` warnings stop, then remove `v1`.
+  move the clients, wait until [`remote contract
+  usage`](#who-still-uses-what-is-deprecated) says that nobody calls `v1`,
+  then remove it. The same goes for a deprecated field.
 - **gRPC**: commit the lock in the same change as the contract; a server and
   a client with different locks refuse to start rather than misread data.
 

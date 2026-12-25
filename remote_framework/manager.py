@@ -77,10 +77,21 @@ def build_backend_for_model(model: Any,
                     f"contract= to use the service's transport, or give it "
                     f"an HTTP section of its own with remote_service")
             from .backends.grpc_backend import GrpcBackend
-            return GrpcBackend(contract, lock=config.get_value('REMOTE_MODEL_PROTOBUF_LOCK'),
-                               **kwargs)
+            return _telling(model, GrpcBackend(
+                contract, lock=config.get_value('REMOTE_MODEL_PROTOBUF_LOCK'), **kwargs))
         backend_name = config.get_value('REMOTE_MODEL_BACKEND')
-    return build_backend(backend_name, **kwargs)
+    return _telling(model, build_backend(backend_name, **kwargs))
+
+
+def _telling(model: Any, backend: Any) -> Any:
+    """``backend``, which tells the service what deprecated fields its records are
+    read for, if the model has a contract that says which those are."""
+    contract = getattr(model, 'remote_contract', None)
+    if contract is not None and getattr(backend, 'tells_reads_of', True) is None:
+        from .contract import contract_of
+        from .usage import tells_reads_of
+        backend.tells_reads_of = tells_reads_of(contract_of(contract))
+    return backend
 
 
 class RemoteManager(models.Manager):
