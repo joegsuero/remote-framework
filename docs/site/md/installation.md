@@ -4,6 +4,9 @@
 pip install remote-framework              # the core: contract, client, WSGI and ASGI doors, CLI
 ```
 
+Version 0.5.0 is not on PyPI yet, so that line finds nothing: until it is,
+[install it from GitHub](#before-050-is-on-pypi).
+
 The core depends only on `requests`, and on no web framework: a Flask app or
 any WSGI server, Starlette or any ASGI server, a worker or a script serves and
 calls contracts with it alone. A framework with idioms worth an adapter has an
@@ -14,6 +17,7 @@ with it.
 |:--|:--|:--|
 | *(none)* | any Python service | the contract, the client, a `RemoteModel` that saves itself, `wsgi_app`, `asgi_app`, `fake()`, `remote doctor` |
 | `fastapi` | a FastAPI service | `contract_router`, `remote_client`, `signed()` for `Depends` |
+| `flask` | a Flask service | `RemoteFramework`, `contract_blueprint`, `remote_client`, `signed()` for `before_request` |
 | `pydantic` | a service validating with Pydantic | `model_of()`: Pydantic models generated from the contract |
 | `django` | a Django project | the Django `RemoteModel` (`remote_framework.django`), its manager, the Django middlewares |
 | `server` | a Django service that serves a contract | `serve()` (DRF) |
@@ -34,10 +38,18 @@ pip install "remote-framework[fastapi,sqlalchemy,grpc]"
 
 ## Before 0.5.0 is on PyPI
 
-Install a commit from GitHub, pinned so that a deploy never picks up a newer
-one by surprise:
+Install it from GitHub, with the extras you need in brackets, or none:
 
 ```bash
+pip install "remote-framework @ git+https://github.com/joegsuero/remote-framework"
+pip install "remote-framework[fastapi,sqlalchemy] @ git+https://github.com/joegsuero/remote-framework"
+```
+
+For anything you deploy, pin a commit, so that a build never picks up a newer one
+by surprise:
+
+```bash
+git ls-remote https://github.com/joegsuero/remote-framework HEAD      # the latest commit
 pip install "remote-framework[django] @ git+https://github.com/joegsuero/remote-framework@<commit>"
 ```
 

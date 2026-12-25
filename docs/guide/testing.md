@@ -40,6 +40,11 @@ def reserve(record, quantity):
 SEED = {"Stock": [{"sku": "TRN-1", "quantity": 3, "reserved": 0}]}
 ```
 
+`reserve` here is the test's own. Its body lives in the inventory service, and a
+service that calls it has only the contract, so it writes the few lines its tests
+need. Every action the contract declares needs one. If you own both services, put
+the real ones where both can import them, beside the contract, and pass those.
+
 ## A test
 
 ```python run
@@ -74,7 +79,7 @@ test_a_reservation_takes_units_until_none_are_left()
 | `served.attach(Model)` / `served.detach()` | Point any other `RemoteModel` at it |
 | `served.calls` | Every request: `method`, `path`, `query`, `body`, `headers` |
 | `fake(..., caller="orders")`, `with served.calling_as("other"):` | Who the requests come from, for a contract with `callers=`: no caller is a `401`, one it does not name a `403`, as on the real service |
-| `fake(..., scopes=SCOPES)`, `with request_context(user_id="7"):` | The service's own [scopes](serving.md#each-user-their-own-records), and who the request is for |
+| `fake(..., scopes=SCOPES)`, `with request_context(user_id="7"):` | The service's own [scopes](serving.md#each-user-their-own-records), and who the request is for. With `caller="gateway"` too, the user is believed as in production: only with `REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["gateway"]` |
 
 ```python run
 with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as served:
@@ -152,25 +157,54 @@ then runs your business logic too.
 
 Test the service you write through its door, with your framework's own
 test client (FastAPI's `TestClient`, Django's test client), and its calls to
-other services through their fakes:
+other services through their fakes.
+
+**`with fake(...)` alone replaces only the `RemoteModel`s of that service.** A
+client your code made with `client(Catalog)` or `remote_client(Catalog)` goes on
+calling the address in the settings: if a real service answers there, the test
+passes, and what it wrote is written. Put the fake in its place too:
+
+| The code under test has | In the test |
+|:--|:--|
+| A `RemoteModel`, Django's or not | `with fake(Catalog):` is enough |
+| FastAPI: `Depends(catalog_client)`, where `catalog_client = remote_client(Catalog)` | `app.dependency_overrides[catalog_client] = lambda: catalog.async_client()` |
+| Flask: `remote_client(Catalog)` | `with remote.override(Catalog, catalog.backend(versioned=False)):`, where `remote` is the app's `RemoteFramework` |
+| `catalog = client(Catalog)` in a module | `monkeypatch.setattr(shop, "catalog", catalog.client())` |
+
+For a FastAPI route that reserves stock through `Depends(inventory_client)`:
 
 ```python
-def test_placing_an_order_reserves_the_stock(client):            # FastAPI TestClient
-    with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as inventory, \
-         fake(Catalog, seed=CATALOG_SEED):
-        response = client.post("/checkout", json={"sku": "TRN-1", "quantity": 1})
+from shop.app import app, inventory_client          # inventory_client = remote_client(Inventory)
+
+def test_a_checkout_reserves_the_stock():
+    with fake(Inventory, seed=SEED, actions={"Stock": {"reserve": reserve}}) as inventory:
+        app.dependency_overrides[inventory_client] = lambda: inventory.async_client()
+        try:
+            response = TestClient(app).post("/checkout", json={"sku": "TRN-1", "quantity": 1})
+        finally:
+            app.dependency_overrides.clear()
         assert response.status_code == 201
         assert inventory.client().Stock.get("TRN-1").reserved == 1
 ```
 
-The clients a framework hands your code take a fake's backend in place of
-the real one, without touching the code under test:
+Declare the dependency once, as `inventory_client`, and use that name in every
+route: `remote_client(Inventory)` written in each one is a new function each time,
+and an override finds only the one it names. `versioned=False` says that the client
+puts the version in the path itself, as every client made from a contract does.
 
-| Framework | Put the fake in place |
-|:--|:--|
-| FastAPI | `remote_client(Catalog, backend=catalog.async_backend(versioned=False))`, or FastAPI's `app.dependency_overrides` |
-| Flask | `with remote.override(Catalog, catalog.backend(versioned=False)):`, where `remote` is the app's `RemoteFramework` |
-| Django | `with fake(Catalog):` attaches to every `RemoteModel` of the service |
+The routes of a contract refuse a test client, which signs nothing, with a `401`.
+Sign the request as a caller would:
+
+```python
+from remote_framework.signing import RequestSigner
+
+signer = RequestSigner("the-key-the-test-configured", key_id="shop")
+path = "/api/v1/orders/"
+response = client.get(path, headers=signer.headers_for("GET", path, None))
+```
+
+To test the hooks and actions of your own contract without a door, give them to
+a fake of it: `fake(Orders, hooks=HOOKS, actions=ACTIONS, caller="shop")`.
 
 ## Certifying a store or an adapter
 

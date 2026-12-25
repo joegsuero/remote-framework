@@ -114,7 +114,8 @@ The `remote` command is installed with the package (also
 
 | Command | What it does | Exit codes |
 |:--|:--|:--|
-| `remote doctor [--settings MODULE \| --config FILE --env --app MODULE[:NAME]] [--strict] [--json] [--online] [--no-read-secrets]` | Audits the configuration and reports what is unsafe, missing, or quietly doing nothing | `1` on a critical finding (with `--strict`, on a warning too) |
+| `remote doctor [--settings MODULE \| --config FILE --env --app MODULE[:NAME]] [--strict] [--json] [--online] [--no-read-secrets]` | Audits the configuration and reports what is unsafe, missing, or quietly doing nothing. `--app` imports the module that configures the library; a function or app factory named after `:` is also called | `1` on a critical finding (with `--strict`, on a warning too) |
+| `remote call TARGET [RESOURCE OPERATION [KEY] [NAME=VALUE ...]] [--url URL] [--user ID] [--tenant ID] [--idempotency-key KEY] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Makes [one call](calling.md#from-a-terminal), signed, and prints its answer as JSON; with `TARGET` alone, asks whether the service is up | `1` when the service refused or was not reached, `2` when nothing was sent |
 | `remote export --openapi TARGET [-o FILE]` | Writes the contract as OpenAPI 3.1 JSON, byte-stable | |
 | `remote export --proto TARGET [-o FILE]` | Writes a `.proto` for gRPC clients in other languages; needs the lock | |
 | `remote export --client TARGET [-o FILE]` | Writes the contract's [typed client](calling.md#with-types-for-the-editor-and-mypy), for mypy, pyright and the editor | |
@@ -170,22 +171,27 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None, scopes=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
-| `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, scopes=None, **querysets)`, `DjangoStore` (`server` extra) |
-| `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `install_error_handlers` (`fastapi` extra) |
-| `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True, scopes=None)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (WSGI) |
-| `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (ASGI) |
+| `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, scopes=None, limits=True, **querysets)`, `DjangoStore` (`server` extra) |
+| `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `bearer`, `install_error_handlers`, `close_clients` (`fastapi` extra) |
+| `remote_framework.flask` | `RemoteFramework(app)`, `contract_blueprint`, `remote_client`, `signed`, `bearer`, `install_error_handlers` (`flask` extra) |
+| `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True, scopes=None, limits=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (WSGI) |
+| `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
-| `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver) |
+| `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver); `table_for(resource, metadata, name=None, unique=(), types=None, index=True)` |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
+| `remote_framework.bearer` | `bearer(issuer=..., audience=..., jwks_url=...)`, for [users' tokens](serving.md#users-tokens-at-the-edge) (`jwt` extra) |
+| `remote_framework.saga` | `undo_step`, `undo_later`, `aundo_later`, `reconcile`, `areconcile` |
 | `remote_framework.secret` | `EnvSecret`, `FileSecret`, `VaultSecret`, `AWSSecret` |
 | `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)`, `service_overrides_from_env(environ=None)` |
 | `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
-| `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `SharedStoreUnavailable` (`redis` extra) |
+| `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `RedisRateLimitStore(...)`, `RedisUndoJournal(...)`, `SharedStoreUnavailable` (`redis` extra) |
+| `remote_framework.logging` | `ContextFilter`, `RedactingFilter`, `JsonFormatter` |
+| `remote_framework.conformance` | `StoreConformance`, `AsyncStoreConformance`, `AdapterConformance` ([Testing](testing.md#certifying-a-store-or-an-adapter)) |
 | `remote_framework.concurrency` | `fan_out`, `capture(deadline=True)`, `restore` |
 | `remote_framework.scopes` | `ANY_VALUE`, what a function in `scopes=` answers for no limit |
 | `remote_framework.context` | `request_context`, `current_context`, `current_caller`, `calling_as` |
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
-| `remote_framework.middleware` | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` (Django) |
+| `remote_framework.middleware` | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (Django) |

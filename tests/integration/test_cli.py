@@ -384,6 +384,32 @@ class TestWithoutDjango:
         assert 'tls.verify-off' in result.stdout
         assert 'settings  remote.toml, configure()' in result.stdout
 
+    @pytest.mark.parametrize('call', ['self, environ, start_response',
+                                      'self, scope, receive, send'])
+    def test_an_app_already_built_is_audited_as_its_module_left_it(self, tmp_path, call):
+        # `svc:app` is what gunicorn and uvicorn take, so it is what people try.
+        (tmp_path / 'svc.py').write_text(textwrap.dedent(f"""
+            from remote_framework import configure
+            configure(REMOTE_MODEL_TLS_VERIFY=False)
+
+            class App:
+                def __call__({call}):
+                    raise AssertionError('called')
+
+            app = App()
+            """), encoding='utf-8')
+        result = self.run(tmp_path, '--app', 'svc:app')
+
+        assert result.returncode == 1, result.stderr
+        assert 'tls.verify-off' in result.stdout
+
+    def test_a_factory_missing_an_argument_is_a_usage_error(self, tmp_path):
+        (tmp_path / 'svc.py').write_text('def create_app(config): ...\n', encoding='utf-8')
+        result = self.run(tmp_path, '--app', 'svc:create_app')
+
+        assert result.returncode == 2
+        assert "'config'" in result.stderr
+
     def test_an_app_that_cannot_import_is_a_usage_error(self, tmp_path):
         (tmp_path / 'svc.py').write_text('raise RuntimeError("no database")\n',
                                          encoding='utf-8')

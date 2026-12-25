@@ -200,6 +200,19 @@ class TestTheCoreNeedsNoFramework:
             'function that needs it, or move the module under a framework '
             'subpackage.')
 
+    def test_everything_the_package_offers_by_star_needs_no_framework(self):
+        # `import *` reads each name of __all__: one that needs Django made the
+        # whole line fail in a FastAPI or Flask service.
+        import remote_framework
+        code = _PROBE.format(frameworks=FRAMEWORKS, modules=[]) + (
+            'from remote_framework import *\n'
+            'assert service and client and RemoteModel')
+        result = subprocess.run([sys.executable, '-c', code], cwd=ROOT,
+                                capture_output=True, text=True, timeout=120)
+
+        assert result.returncode == 0, result.stderr
+        assert remote_framework.RemoteManager       # still there by its name
+
     def test_the_debt_only_shrinks(self, imported):
         # A module that now imports cleanly has to move to CORE, or the next
         # change can break it again without anyone noticing.

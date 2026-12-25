@@ -147,8 +147,9 @@ record counts. The first page carries the total and the rest do not, so a long
 list is counted once.
 
 A filter, an ordering or an
-operation the contract does not declare raises `InvalidFilter` before any
-request; a value it rules out in a write, or a name it does not have, raises
+operation the contract does not declare raises `InvalidFilter` and sends nothing.
+For a filter that is when the query runs (`.count()`, `list(...)`, a `for`), not on
+the line that builds it. A value it rules out in a write, or a name it does not have, raises
 `RemoteValidationError` with `status_code=None`.
 
 A key can be any text, and one that comes from a user can go in as it is: the

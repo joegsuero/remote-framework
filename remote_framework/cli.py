@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import inspect
 import json
 import os
 import sys
@@ -665,7 +666,11 @@ def _configure_without_django(files: Sequence[str], from_env: bool,
 
 
 def _import_app(target: str) -> str | None:
-    """Import ``module[:name]`` and call ``name``, so its configure() runs."""
+    """Import ``module[:name]`` and call ``name``, so its configure() runs.
+
+    ``name`` may also be the app itself, as gunicorn and uvicorn take it:
+    whatever it was built with was configured by the import.
+    """
     _make_working_directory_importable()
     module_name, _, attribute = target.partition(':')
     try:
@@ -680,11 +685,31 @@ def _import_app(target: str) -> str | None:
         return (f"'{module_name}' has no function '{attribute}'. --app takes "
                 f'module:function, the function that configures the library or '
                 f'builds the app, called with no arguments.')
+    if _is_an_app(found):
+        return None
     try:
         found()
     except Exception as e:
         return f"{target}() failed: {type(e).__name__}: {e}"
     return None
+
+
+def _is_an_app(found: Callable[..., Any]) -> bool:
+    """Whether ``found`` is a WSGI or ASGI app already built, and not what builds one.
+
+    An app is called with a request, so an object that cannot be called with
+    nothing is one. A function that cannot is a factory missing an argument,
+    and calling it says which.
+    """
+    if inspect.isroutine(found) or inspect.isclass(found):
+        return False
+    try:
+        inspect.signature(found).bind()
+    except TypeError:
+        return True
+    except ValueError:      # no signature to read
+        pass
+    return False
 
 
 def _setup_django(settings_module: str | None = None) -> str | None:

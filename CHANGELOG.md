@@ -101,6 +101,22 @@ and is the single source of everything below.
 
 ### Fixed
 
+- An update with nothing left to write, because all it named was read-only, is
+  answered with the record as it is. Over SQLAlchemy it was a 500, and over Django,
+  with a condition or a scope, a 409. The conformance suite asks it of every store,
+  with two new tests.
+- `from remote_framework import *` failed where Django is not installed.
+  `RemoteManager`, the Django adapter's, is no longer in `__all__`; importing it by
+  name works as before.
+- `remote doctor --app orders.app:app`, the app itself as gunicorn and uvicorn take
+  it, was a `TypeError`. It audits what importing the module configured.
+- `remote doctor` says, as a note, that a FastAPI or Flask service that verifies
+  signatures remembers their nonces in each process alone. It said so only in Django.
+- The guide sent a test to the real service: `with fake(Inventory)` replaces the
+  `RemoteModel`s of a service, not the clients a FastAPI route or a Flask view uses.
+  [Testing](docs/guide/testing.md#testing-your-own-service) shows how to replace
+  those. Following the Django example, `/_health` and `/_ready` answered 401 to a
+  probe.
 - A service over its rate limit in another one answered its own caller with a 502,
   as if its credentials had been refused. It is a 503 with the `Retry-After` the
   other service gave, from a hook, an action or a route of your own. A 503 and an

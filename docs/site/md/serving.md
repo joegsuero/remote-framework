@@ -43,7 +43,7 @@ the same rules:
 | Call a service | `Depends(remote_client(Catalog))` | `remote_client(Catalog)` | `RemoteModel(contract=...)`, `client(Catalog)` | `client(Catalog)` |
 | Deadline, context and signature on your own routes | the `remote_framework.asgi` middlewares | `RemoteFramework(app)` | the `remote_framework.middleware` middlewares | the `asgi` or `wsgi` middlewares |
 | Another service's errors answered with the right status | `install_error_handlers(app)` | `RemoteFramework(app)` | `RemoteErrorMiddleware` | `RemoteErrorMiddleware` |
-| A fake in place of a service, in tests | `remote_client(..., backend=...)` | `remote.override(...)` | `with fake(Catalog):` | `fake(Catalog).backend()` |
+| A fake in place of a service, in tests | `remote_client(..., backend=...)` | `remote.override(...)` | `with fake(Catalog):` | `fake(Catalog).client()` |
 
 [Testing](testing.md#testing-your-own-service) shows the last row.
 
@@ -146,8 +146,14 @@ authenticated by `RemoteSignatureMiddleware`:
 # settings.py
 MIDDLEWARE = ["remote_framework.middleware.RemoteSignatureMiddleware", ...]
 REMOTE_MODEL_SIGNING_KEYS = {"shop": EnvSecret("SHOP_TO_CATALOG_KEY")}
-REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/"]   # default: every path
+REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/v"]   # default: every path
 ```
+
+`"/api/v"` is the start of every path of a contract mounted at `/api/`, whatever
+its version, and leaves out `/api/_health` and `/api/_ready`. With `"/api/"`, or
+without the setting, a probe that cannot sign gets a `401` from both, and
+Kubernetes takes the service for a dead one. A route of your own that has to
+be signed goes in the list too, since `"/api/v"` may not cover it.
 
 `serve()` refuses to start on a model it could not honour: a nullable column
 for a field the contract says is never null, a column shorter than the
@@ -573,7 +579,8 @@ def place_order(values):
   an `async def` step its `AsyncConnection` and awaits it, and a plain step a
   `Connection` on the same transaction, so the step above runs there
   unchanged. A plain step that returns a coroutine is refused, and the write
-  with it.
+  with it. `None` is also what a test with [`fake()`](testing.md) gives, so a step
+  that a test runs starts with `if connection is None: return`.
 - **The record** is the one written; for a delete, the one removed.
 - **Ask before the write:** in a hook, before it returns or yields the
   values; in an action, before it returns. Called after the write, it raises
@@ -822,6 +829,10 @@ Every HTTP door answers `GET <mount>/_health` without authentication (`200`
 and `{"status": "ok"}`), for a liveness probe, and `GET <mount>/_ready`, for a
 readiness probe: `200` when the service's stores answer, `503` naming the
 ones that do not ([Production](production.md#health-checks)). gRPC doors
-answer `grpc.health.v1.Health/Check`. A request body over
+answer `grpc.health.v1.Health/Check`. `RemoteSignatureMiddleware`, in any framework,
+runs before the door: give it prefixes that leave these two paths out, as
+[Django](#django) does.
+
+A request body over
 `REMOTE_MODEL_MAX_BODY_SIZE` (1 MiB) is answered `413` before it is read
 ([Production](production.md#request-size)).
