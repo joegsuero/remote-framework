@@ -98,6 +98,11 @@ and is the single source of everything below.
   without Django is configured the same way.
 - **`remote doctor`**, which audits a configuration and says what is unsafe
   before a request proves it.
+- **A test cannot call a real service by mistake.** While `with fake(Inventory)` is
+  open, a client of that service which was not given the fake raises
+  `RealServiceCalled` and sends nothing. It called the address in the settings, and a
+  service answering there kept what the test wrote. A client given an address of its
+  own still goes to it.
 
 ### Fixed
 
@@ -112,8 +117,9 @@ and is the single source of everything below.
   it, was a `TypeError`. It audits what importing the module configured.
 - `remote doctor` says, as a note, that a FastAPI or Flask service that verifies
   signatures remembers their nonces in each process alone. It said so only in Django.
-- The guide sent a test to the real service: `with fake(Inventory)` replaces the
-  `RemoteModel`s of a service, not the clients a FastAPI route or a Flask view uses.
+- The guide's example left a test calling the real service: `with fake(Inventory)`
+  replaces the `RemoteModel`s of a service, not the clients a FastAPI route or a
+  Flask view uses.
   [Testing](docs/guide/testing.md#testing-your-own-service) shows how to replace
   those. Following the Django example, `/_health` and `/_ready` answered 401 to a
   probe.

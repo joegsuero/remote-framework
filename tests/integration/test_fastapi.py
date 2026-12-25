@@ -1,4 +1,5 @@
 """The FastAPI adapter: a native router over the contract, and Depends for a client."""
+import asyncio
 from decimal import Decimal
 
 import pytest
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from openapi_spec_validator import validate  # noqa: E402
 
 from remote_framework import Field, Resource, contract_of, service  # noqa: E402
-from remote_framework.exceptions import ConfigurationError  # noqa: E402
+from remote_framework.exceptions import ConfigurationError, RealServiceCalled  # noqa: E402
 from remote_framework.fastapi import close_clients, contract_router, remote_client  # noqa: E402
 from remote_framework.handler import MemoryStore  # noqa: E402
 from remote_framework.openapi import to_openapi  # noqa: E402
@@ -341,3 +342,19 @@ class TestAFakeInPlaceOfAServiceARouteCalls:
             app.dependency_overrides[taller] = lambda: served.async_client()
             assert TestClient(app).get('/pieza').json() == 'eje'
         assert len(served.calls) == 1
+
+    def test_a_route_whose_dependency_nobody_overrode_calls_no_real_service(self, settings):
+        settings.REMOTE_MODEL_SECURITY_PROFILE = 'dev'
+        settings.REMOTE_SERVICES = {'taller': {'url': 'http://127.0.0.1:1', 'max_retries': 0}}
+        catalogo = Depends(remote_client(Taller))
+        app = FastAPI()
+
+        @app.get('/pieza')
+        async def pieza(cliente=catalogo):
+            return (await cliente.Pieza.aget(1)).nombre
+
+        try:
+            with fake(Taller), pytest.raises(RealServiceCalled, match='dependency_overrides'):
+                TestClient(app).get('/pieza')
+        finally:
+            asyncio.run(close_clients())

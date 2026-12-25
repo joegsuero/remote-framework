@@ -1191,7 +1191,11 @@ def backend_for(service: type | ServiceSpec, asynchronous: bool = False,
     service = _declaration_of(service)
     spec = (service if isinstance(service, ServiceSpec)
             else cast('ServiceSpec', contract_of(service)))
-    config = config if config is not None else service_settings(spec.name)
+    if config is None:
+        backend = backend_for(service, asynchronous, service_settings(spec.name))
+        # A test with a fake of the service open refuses it (pipeline.FAKED).
+        backend.from_settings_of = spec.name
+        return backend
     if transport_of(config) == 'grpc':
         from .backends.grpc_backend import GrpcBackend
         return GrpcBackend(service, config=config,

@@ -11,6 +11,7 @@ from .exceptions import (
     InvalidFilter,
     MultipleObjectsReturned,
     ObjectDoesNotExist,
+    RealServiceCalled,
     RemoteAPIError,
     RemoteConnectionError,
 )
@@ -18,9 +19,11 @@ from .resilience import CircuitOpen
 
 REPR_OUTPUT_SIZE = 20
 # InvalidFilter is here so that it is re-raised as it is: a mistake in the
-# query must not be reported as a connection failure.
+# query must not be reported as a connection failure. RealServiceCalled too: a
+# mistake of the test, which code ready for a service that is down would hide.
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, AuthError,
-                     CircuitOpen, DeadlineExceeded, InvalidFilter, AsyncOnly)
+                     CircuitOpen, DeadlineExceeded, InvalidFilter, AsyncOnly,
+                     RealServiceCalled)
 
 _QS = TypeVar('_QS', bound='RemoteQuerySet')
 

@@ -112,6 +112,16 @@ class SerializationError(BackendError):
     """Data serialization/deserialization error."""
 
 
+class RealServiceCalled(AssertionError):
+    """A test has a :func:`~remote_framework.testing.fake` of a service open, and a
+    client that does not use it was about to call the real one. Nothing was sent.
+
+    A mistake of the test and not a failure of the service, so it is not a
+    :class:`RemoteModelException`: code that has an answer for a service that is
+    down would take it for one, and the test would pass.
+    """
+
+
 class RemoteAPIError(RemoteModelException):
     """The remote API returned an error response.
 
