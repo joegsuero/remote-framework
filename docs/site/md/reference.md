@@ -124,6 +124,7 @@ The `remote` command is installed with the package (also
 | `remote contract draft TARGET... [--name NAME] [--version v1] [--operations LIST] [--settings MODULE] [-o FILE]` | Writes a [first contract](contracts.md#from-the-models-you-have) from Django models or SQLAlchemy tables, for a person to edit. `TARGET` is a module, or one model of it as `module:Name` | `2` when nothing could be drafted, or `FILE` exists |
 | `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
 | `remote contract usage TARGET [--days 30] [--settings MODULE \| --config FILE... --env \| --app MODULE] [--json]` | Says [which callers still use](production.md#who-still-uses-what-is-deprecated) each deprecated field, parameter or version | `1` while anything is in use or cannot be known not to be, `2` when the table cannot be read |
+| `remote contract map TARGET... [-o FILE] [--check]` | Writes [one page](contracts.md#every-service-on-one-page) with every service, what it offers and who may call it. `TARGET` is a class, a module, a package or an exported `.json` | `1` when `--check` finds the file out of date, `2` when a target declares no service |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers, next to the contract's module | `1` with `--check` when missing or behind, `2` when the class has no source file and no `-o` says where the lock goes |
 | `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
 
@@ -199,5 +200,6 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.contract_draft` | `draft(*models, name=None, version='v1', operations=('list', 'get'))`: what `remote contract draft` writes, with `.source`, `.service`, `.left_out` and `.skipped` |
 | `remote_framework.usage` | `report(Service, store=None, days=30)`: what `remote contract usage` prints, one `Use` for each deprecated thing with `.state`, `.uses` and `.doubts`; `MemoryUsageStore`, for one process |
+| `remote_framework.contract_map` | `service_map([contract_of(Service), ...])`: the page `remote contract map` writes, as text; `contracts_in(module)` |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
 | `remote_framework.middleware` | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (Django) |

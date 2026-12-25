@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="39f0613c09ffcb3b3148acb83904f7900edd52fe1a8935a2593ead9c84a2762f">
+<meta name="docs-source-digest" content="26855d4645c309d6149825885b4193c8eba60256a33b069fea97f53d465b22f4">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1392,6 +1392,33 @@ leaves an operation or an action out is refused, because what it leaves out
 would be open and nothing would say so. The export carries the list as
 <code>x-remote-callers</code> on each operation, and narrowing it is a breaking change
 (<a href="#evolving-contracts-the-rule">Evolving contracts</a>).</p>
+<h3 id="contracts-every-service-on-one-page">Every service on one page</h3>
+<p>Each contract says it for its own service. To see a whole system, write its map:</p>
+<div class="hl"><pre><span></span><code>remote<span class="w"> </span>contract<span class="w"> </span>map<span class="w"> </span>contracts<span class="w"> </span>-o<span class="w"> </span>docs/services.md<span class="w">           </span><span class="c1"># the package that holds them</span>
+remote<span class="w"> </span>contract<span class="w"> </span>map<span class="w"> </span>contracts<span class="w"> </span>-o<span class="w"> </span>docs/services.md<span class="w"> </span>--check<span class="w">   </span><span class="c1"># in CI: exits 1 when it is old</span>
+</code></pre></div>
+
+<p>A target is also a service class, a module or an exported <code>.json</code>, so the
+contracts of several repositories fit in one page. It is Markdown that GitHub
+and GitLab show as it is: a diagram, what each caller may call, and what each
+service offers, with the references between them and what is deprecated.</p>
+<div class="hl"><pre><span></span><code><span class="gu">## shipping v1</span>
+
+| Resource | Operations | Who may call them |
+|:--|:--|:--|
+| <span class="sb">`Label`</span> | <span class="sb">`list`</span>, <span class="sb">`get`</span> | <span class="sb">`backoffice`</span>, <span class="sb">`orders`</span> |
+| <span class="sb">`Shipment`</span> | <span class="sb">`list`</span>, <span class="sb">`get`</span> | <span class="sb">`backoffice`</span>, <span class="sb">`orders`</span> |
+| <span class="sb">`Shipment`</span> | <span class="sb">`create`</span>, <span class="sb">`cancel()`</span> | <span class="sb">`orders`</span> |
+| <span class="sb">`Shipment`</span> | <span class="sb">`reroute()`</span> | <span class="sb">`backoffice`</span> |
+
+<span class="k">-</span><span class="w"> </span><span class="sb">`Label`</span>: <span class="sb">`id`</span>
+<span class="k">-</span><span class="w"> </span><span class="sb">`Shipment`</span>: <span class="sb">`id`</span>, <span class="sb">`address`</span>
+</code></pre></div>
+
+<p>It says who <strong>may</strong> call, not who does: a contract knows nothing of traffic.
+An operation with no <code>callers=</code> is under <em>any caller the service admits</em>. A
+caller called like one of the services is drawn as that service, so name
+each service&rsquo;s signing key after it.</p>
 <h2 id="contracts-what-the-contract-refuses">What the contract refuses</h2>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">ContractError</span>
 
@@ -4351,6 +4378,7 @@ same dictionary to <code>logging.config.dictConfig</code>.</p>
 remote<span class="w"> </span>contract<span class="w"> </span>diff<span class="w"> </span>contracts/catalog.v1.json<span class="w"> </span>contracts.catalog:Catalog
 remote<span class="w"> </span>contract<span class="w"> </span>lock<span class="w"> </span>--check<span class="w"> </span>contracts.catalog:Catalog<span class="w">       </span><span class="c1"># if you serve gRPC</span>
 remote<span class="w"> </span><span class="nb">export</span><span class="w"> </span>--client<span class="w"> </span>contracts.catalog:Catalog<span class="w"> </span>-o<span class="w"> </span>contracts/catalog_client.py<span class="w"> </span>--check<span class="w">   </span><span class="c1"># if you commit the typed client</span>
+remote<span class="w"> </span>contract<span class="w"> </span>map<span class="w"> </span>contracts<span class="w"> </span>-o<span class="w"> </span>docs/services.md<span class="w"> </span>--check<span class="w">    </span><span class="c1"># if you commit the map of the services</span>
 remote<span class="w"> </span>doctor<span class="w"> </span>--settings<span class="w"> </span>myproject.settings<span class="w"> </span>--strict<span class="w"> </span>--no-read-secrets<span class="w">   </span><span class="c1"># a Django project</span>
 remote<span class="w"> </span>doctor<span class="w"> </span>--config<span class="w"> </span>remote.toml<span class="w"> </span>--env<span class="w"> </span>--strict<span class="w"> </span>--no-read-secrets<span class="w">      </span><span class="c1"># FastAPI, Flask, any other</span>
 </code></pre></div>
@@ -5132,6 +5160,11 @@ service with no section refuses to build instead of falling back to
 <td style="text-align: left;"><code>1</code> while anything is in use or cannot be known not to be, <code>2</code> when the table cannot be read</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>remote contract map TARGET... [-o FILE] [--check]</code></td>
+<td style="text-align: left;">Writes <a href="#contracts-every-service-on-one-page">one page</a> with every service, what it offers and who may call it. <code>TARGET</code> is a class, a module, a package or an exported <code>.json</code></td>
+<td style="text-align: left;"><code>1</code> when <code>--check</code> finds the file out of date, <code>2</code> when a target declares no service</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>remote contract lock TARGET [--check] [-o FILE]</code></td>
 <td style="text-align: left;">Writes or checks <code>&lt;name&gt;.&lt;version&gt;.lock.json</code>, the protobuf field numbers, next to the contract&rsquo;s module</td>
 <td style="text-align: left;"><code>1</code> with <code>--check</code> when missing or behind, <code>2</code> when the class has no source file and no <code>-o</code> says where the lock goes</td>
@@ -5371,6 +5404,10 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <td style="text-align: left;"><code>report(Service, store=None, days=30)</code>: what <code>remote contract usage</code> prints, one <code>Use</code> for each deprecated thing with <code>.state</code>, <code>.uses</code> and <code>.doubts</code>; <code>MemoryUsageStore</code>, for one process</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>remote_framework.contract_map</code></td>
+<td style="text-align: left;"><code>service_map([contract_of(Service), ...])</code>: the page <code>remote contract map</code> writes, as text; <code>contracts_in(module)</code></td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>remote_framework.doctor</code></td>
 <td style="text-align: left;"><code>run(settings=None, online=False, read_secrets=True)</code></td>
 </tr>
@@ -5570,6 +5607,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Remove a deprecated field or version</td>
 <td style="text-align: left;"><code>remote contract usage module:Class</code> must exit 0 first. <code>UNKNOWN</code> is not <code>NOBODY</code>: ask the caller it names</td>
 <td style="text-align: left;"><a href="#production-who-still-uses-what-is-deprecated">Production</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Know who calls a service before changing it</td>
+<td style="text-align: left;"><code>remote contract map contracts</code>: one page with every service, what it offers and who may call it</td>
+<td style="text-align: left;"><a href="#contracts-every-service-on-one-page">Contracts</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Look at a running service</td>
