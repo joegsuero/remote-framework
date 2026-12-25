@@ -37,6 +37,7 @@ from ..exceptions import (
 )
 from ..manager import RemoteManager
 from ..resilience import CircuitOpen
+from ..usage import watched_fields
 
 if TYPE_CHECKING:
     from ..contract import ResourceSpec
@@ -68,7 +69,15 @@ class RemoteModelBase(ModelBase):
                 contract: object = None, **kwargs: Any) -> RemoteModelBase:
         if contract is not None:
             attrs = _from_contract(name, attrs, contract)
-        return super().__new__(mcs, name, bases, attrs, **kwargs)
+        cls = super().__new__(mcs, name, bases, attrs, **kwargs)
+        if contract is not None:
+            from ..contract import contract_of
+            # In place of what Django put for each field, once it has: it keeps
+            # the value where Django does, and notes that the code read it.
+            for field, watched in watched_fields(contract_of(attrs['remote_contract']),
+                                                 attrs['resource']).items():
+                setattr(cls, field, watched)
+        return cls
 
 
 def _from_contract(name: str, attrs: dict[str, Any], contract: object) -> dict[str, Any]:
@@ -206,6 +215,13 @@ def _sent(resource: ResourceSpec, values: Mapping[str, Any]) -> dict[str, Any]:
 
 
 
+def _held(instance: Any, name: str) -> Any:
+    """A value as the instance keeps it: the library's own reading, which is not
+    the caller's code using a deprecated field."""
+    own = getattr(instance, '__dict__', {})
+    return own[name] if name in own else getattr(instance, name)
+
+
 class RemoteModel(models.Model, metaclass=RemoteModelBase):
     """Base class for remote models.
 
@@ -289,7 +305,7 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
             names = [spec.name for spec in self.resource.fields
                      if not spec.read_only and (creating or not spec.pk)
                      and (not update_fields or spec.name in update_fields)]
-            return _sent(self.resource, {name: getattr(self, name) for name in names})
+            return _sent(self.resource, {name: _held(self, name) for name in names})
         all_field_names = [
             f.name for f in self._meta.fields if not f.primary_key]
 
@@ -312,8 +328,8 @@ class RemoteModel(models.Model, metaclass=RemoteModelBase):
 
         for field in self._meta.fields:
             field_name = field.name
-            if hasattr(instance, field_name):
-                setattr(self, field_name, getattr(instance, field_name))
+            if field_name in getattr(instance, '__dict__', ()) or hasattr(instance, field_name):
+                setattr(self, field_name, _held(instance, field_name))
 
         if hasattr(instance, '_raw_data'):
             self._raw_data = instance._raw_data

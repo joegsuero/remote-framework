@@ -46,6 +46,7 @@ closest real one; it is never ignored. Each can also be set per service in
 | `REMOTE_MODEL_IDEMPOTENCY_STORE` | `None` | Dotted path to the store a door's ``idempotency=True`` keeps answers in. The default is per-process, which behind several workers runs a retried write again; use ``remote_framework.redis.RedisIdempotencyStore`` there. |
 | `REMOTE_MODEL_RATE_LIMITS` | `None` | How many requests each caller may make of a contract this process serves: ``"100/s"`` for each one, or ``{"*": "100/s", "reports": "300/m"}`` with limits of their own for some. Over it, the answer is a 429 with ``Retry-After``. None limits nobody. |
 | `REMOTE_MODEL_RATE_LIMIT_STORE` | `None` | Dotted path to where the requests of each caller are counted. The default is per-process, so behind four workers a caller gets up to four times its limit; use ``remote_framework.redis.RedisRateLimitStore`` to count together. |
+| `REMOTE_MODEL_USAGE_STORE` | `None` | Dotted path to where a server keeps which callers still use what its contract is retiring, for ``remote contract usage``. None says it once in each process's log; ``remote_framework.redis.RedisUsageStore`` keeps one table for all of them. |
 | `REMOTE_MODEL_IDEMPOTENCY_WAIT` | `10.0` | Seconds a repeat of a write waits for the request still running under its ``Idempotency-Key``, never past its own deadline, before answering 409 with ``Retry-After``. 0 answers at once. |
 | `REMOTE_MODEL_IDEMPOTENCY_SECRET` | `None` | Key of the fingerprint that ties an ``Idempotency-Key`` to its body: an HMAC with it, where without it the fingerprint is a plain SHA-256 of the body, which a dictionary attack against the store reverses for a short value. A body that carries a write-only field (a password) is not remembered at all without it. Every worker of the service shares one; a secret reference is the usual way to give it. |
 | `REMOTE_MODEL_COMPENSATION_GRACE` | `5.0` | Seconds the code that undoes a failed write gets, from the moment it starts, whatever was left of the request's deadline: a serving hook's code after its ``yield`` when the write fails, and any block under ``compensating()``. Bounded, so an undo against a dead service ends. |
@@ -122,6 +123,7 @@ The `remote` command is installed with the package (also
 | `remote export ... -o FILE --check` | Writes nothing: whether `FILE` is what any of the three would write | `1` when it is not, `2` without `-o` |
 | `remote contract draft TARGET... [--name NAME] [--version v1] [--operations LIST] [--settings MODULE] [-o FILE]` | Writes a [first contract](contracts.md#from-the-models-you-have) from Django models or SQLAlchemy tables, for a person to edit. `TARGET` is a module, or one model of it as `module:Name` | `2` when nothing could be drafted, or `FILE` exists |
 | `remote contract diff OLD NEW [--json]` | Sorts every difference into breaking or compatible | `1` on a breaking change within a version, `2` when they cannot be compared |
+| `remote contract usage TARGET [--days 30] [--settings MODULE \| --config FILE... --env \| --app MODULE] [--json]` | Says [which callers still use](production.md#who-still-uses-what-is-deprecated) each deprecated field, parameter or version | `1` while anything is in use or cannot be known not to be, `2` when the table cannot be read |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers, next to the contract's module | `1` with `--check` when missing or behind, `2` when the class has no source file and no `-o` says where the lock goes |
 | `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
 
@@ -188,7 +190,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.config` | `FileSource(path)`, `EnvironmentSource(environ=None)`, `MappingSource(mapping, label)`, `Source` (subclass it for a store of your own), `settings_from_env(environ=None)`, `service_overrides_from_env(environ=None)` |
 | `remote_framework.signing` | `RequestSigner`, `DjangoCacheNonceStore` |
 | `remote_framework.idempotency` | `MemoryIdempotencyStore`, `DjangoCacheIdempotencyStore` |
-| `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `RedisRateLimitStore(...)`, `RedisUndoJournal(...)`, `SharedStoreUnavailable` (`redis` extra) |
+| `remote_framework.redis` | `RedisNonceStore(url=None, client=None, prefix=...)`, `RedisIdempotencyStore(...)`, `RedisRateLimitStore(...)`, `RedisUsageStore(...)`, `RedisUndoJournal(...)`, `SharedStoreUnavailable` (`redis` extra) |
 | `remote_framework.logging` | `ContextFilter`, `RedactingFilter`, `JsonFormatter` |
 | `remote_framework.conformance` | `StoreConformance`, `AsyncStoreConformance`, `AdapterConformance` ([Testing](testing.md#certifying-a-store-or-an-adapter)) |
 | `remote_framework.concurrency` | `fan_out`, `capture(deadline=True)`, `restore` |
@@ -196,5 +198,6 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.context` | `request_context`, `current_context`, `current_caller`, `calling_as` |
 | `remote_framework.openapi` | `to_openapi`, `from_openapi` |
 | `remote_framework.contract_draft` | `draft(*models, name=None, version='v1', operations=('list', 'get'))`: what `remote contract draft` writes, with `.source`, `.service`, `.left_out` and `.skipped` |
+| `remote_framework.usage` | `report(Service, store=None, days=30)`: what `remote contract usage` prints, one `Use` for each deprecated thing with `.state`, `.uses` and `.doubts`; `MemoryUsageStore`, for one process |
 | `remote_framework.doctor` | `run(settings=None, online=False, read_secrets=True)` |
 | `remote_framework.middleware` | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (Django) |

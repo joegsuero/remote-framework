@@ -3,7 +3,8 @@
 ``doctor`` audits a configuration, ``call`` makes one call to a service,
 ``export`` writes a contract's schema, ``contract draft`` writes a first contract
 from models, ``contract diff`` fails on a breaking change, ``contract lock`` keeps
-protobuf's field numbers and ``reconcile`` runs the undos nobody ran.
+protobuf's field numbers, ``contract usage`` says who still uses what is
+deprecated and ``reconcile`` runs the undos nobody ran.
 
 ``doctor`` audits the configuration a process would start with, so it has to
 build it first. A Django project names its settings module: ``--settings``,
@@ -34,6 +35,7 @@ from . import doctor
 if TYPE_CHECKING:
     from .contract import ServiceSpec
     from .contract_diff import Diff
+    from .usage import Use
 
     Painter = Callable[[str, str | None], str]
 
@@ -262,6 +264,37 @@ def _build_parser() -> argparse.ArgumentParser:
     lock.add_argument('-o', '--output', metavar='FILE',
                       help='the lock file, if not next to the module')
     lock.set_defaults(handler=_contract_lock_command)
+
+    usage = contract_commands.add_parser(
+        'usage',
+        help='say which callers still use what the contract is retiring',
+        description=(
+            'For each deprecated field, parameter or version of the contract, which '
+            'callers used it, how, and when last, from the table that '
+            'REMOTE_MODEL_USAGE_STORE names. Exits 1 while anything is in use, or '
+            'cannot be known not to be, so a script can wait for it before removing '
+            'the field.'))
+    usage.add_argument(
+        'target', metavar='TARGET',
+        help='the service class, such as contracts.catalog:Catalog, or an exported .json')
+    usage.add_argument('--days', type=float, default=30, metavar='N',
+                       help='how far back counts as still using it (default: 30)')
+    usage.add_argument(
+        '--settings', metavar='MODULE',
+        help='Django settings module (default: $DJANGO_SETTINGS_MODULE)')
+    usage.add_argument(
+        '--config', metavar='FILE', action='append', default=[],
+        help='a TOML file of settings; repeat it to layer files, later ones win')
+    usage.add_argument(
+        '--env', action='store_true', dest='from_env',
+        help='read the settings present in the environment, after any --config')
+    usage.add_argument(
+        '--app', metavar='MODULE[:NAME]',
+        help='import the module whose startup calls configure(); with :NAME, '
+             'also call that function with no arguments')
+    usage.add_argument('--json', action='store_true', dest='as_json',
+                       help='machine-readable output')
+    usage.set_defaults(handler=_contract_usage_command)
 
     reconcile = subcommands.add_parser(
         'reconcile',
@@ -569,6 +602,59 @@ def _contract_lock_command(args: argparse.Namespace) -> int:
         out.write(text)
     _write(f'{spec.name} {spec.version}: wrote {where}')
     return 0
+
+
+def _contract_usage_command(args: argparse.Namespace) -> int:
+    from .exceptions import ConfigurationError, ContractError
+    from .handler import HandlerError
+    from .usage import NOBODY, report
+
+    error = _configured(args)
+    if error:
+        print(error, file=sys.stderr)
+        return 2
+    try:
+        spec = _contract_from(args.target)
+        found = report(spec, days=args.days)
+    except (LookupError, ContractError, ConfigurationError, HandlerError) as problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if args.as_json:
+        _write(json.dumps({'service': spec.name, 'version': spec.version, 'days': args.days,
+                           'deprecated': [use.as_dict() for use in found]}, indent=2))
+    else:
+        _write(render_usage(spec, found, args.days))
+    return 0 if all(use.state == NOBODY for use in found) else 1
+
+
+def render_usage(service: ServiceSpec, found: Sequence[Use], days: float) -> str:
+    """Who uses what is deprecated, as text for a terminal."""
+    import datetime
+
+    def day(when: float) -> str:
+        return datetime.datetime.fromtimestamp(when, datetime.timezone.utc).date().isoformat()
+
+    title = f'{service.name} {service.version}'
+    if not found:
+        return f'{title} retires nothing: no field, parameter or version is deprecated.'
+    lines = [f'{title}, the last {days:g} days', '']
+    wide = max(len(use.item.name) for use in found)
+    for use in found:
+        lines.append(f'  {use.item.name:<{wide}}  {use.state.upper():<9}'
+                     f'{use.item.reason}'.rstrip())
+        callers = max((len(caller or _NOBODY_NAMED) for _, caller, _ in use.uses), default=0)
+        lines += [f'      {how:<9}{caller or _NOBODY_NAMED:<{callers}}  {day(last)}'
+                  for how, caller, last in use.uses]
+        for doubt in use.doubts:
+            lines += _wrap(f'not known: {doubt}', first=' ' * 6, rest=' ' * 8)
+    lines.append('')
+    waiting = [use.item.name for use in found if use.state != 'nobody']
+    lines += _wrap('Nobody uses any of it.' if not waiting else
+                   f'Not to be removed yet: {", ".join(waiting)}.', first='', rest='')
+    return '\n'.join(lines)
+
+
+_NOBODY_NAMED = '(not identified)'
 
 
 def render_diff(result: Diff) -> str:

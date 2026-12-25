@@ -59,6 +59,7 @@ from .wire import UNCHANGED_HEADER, record_problems, value_problem
 if TYPE_CHECKING:
     from .binding.rest import Condition
     from .contract import ActionSpec, ErrorSpec, MessageSpec, ServiceSpec
+    from .usage import Usage
 
     #: A record as a store keeps it: contract field name -> Python value.
     _Record = dict[str, Any]
@@ -1065,9 +1066,12 @@ class ResourceHandler:
                  actions: Mapping[str, Callable[..., Any]] | None = None,
                  hooks: Mapping[str, Callable[..., Any]] | None = None,
                  idempotency: Any = None,
-                 scope: Mapping[str, Callable[[], Any]] | None = None) -> None:
+                 scope: Mapping[str, Callable[[], Any]] | None = None,
+                 usage: Usage | None = None) -> None:
         self.resource = resource
         self.store = store
+        #: Where it says who uses what the contract is retiring, or ``None``.
+        self.usage = usage
         #: Whose records a request may see (:mod:`remote_framework.scopes`).
         self.scope = Scope(resource, scope or {})
         #: Where answers to ``Idempotency-Key`` requests are kept, or ``None``
@@ -1127,8 +1131,12 @@ class ResourceHandler:
         (:func:`~remote_framework.context.current_caller`), never a header.
         """
         allowed = self.resource.callers_for(operation)
-        if allowed is None:
-            return
+        if allowed is not None:
+            self._refuse_others(operation, allowed)
+        if self.usage is not None:
+            self.usage.called(self.resource.name, operation)
+
+    def _refuse_others(self, operation: str | ActionSpec, allowed: frozenset[str]) -> None:
         what = f"{self.resource.name}.{getattr(operation, 'name', operation)}"
         caller = current_caller()
         if caller is None or caller not in allowed:
@@ -1273,6 +1281,8 @@ class ResourceHandler:
         self._authorize('list')
         if 'list' not in self.resource.operations:
             raise HandlerError(f"{self.resource.name} does not allow 'list'")
+        if self.usage is not None:
+            self.usage.listed(self.resource.name, query)
         limits = yield from self._limits()
         query = replace(query, conditions=(*query.conditions, *limits.conditions()))
         limit = (self.resource.page_size if query.limit is None
@@ -1408,6 +1418,8 @@ class ResourceHandler:
         values = yield from self._in(body, creating=False, partial=partial, pk=pk,
                                      limits=limits)
         wanted = self._wanted(if_unchanged)
+        if self.usage is not None:
+            self.usage.conditioned(self.resource.name, wanted)
         hook = self.hooks.get('update')
         if hook is None and wanted:
             return self._out((yield from self._update_unchanged(pk, values, wanted, limits)))
@@ -1855,6 +1867,8 @@ class ResourceHandler:
     def _params(self, spec: ActionSpec, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict):
             raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
+        if self.usage is not None:
+            self.usage.passed(self.resource.name, spec.name, body)
         errors = _undeclared(body, spec.params, f'a parameter of {spec.name}')
         values: dict[str, Any] = {}
         for param in spec.params:
@@ -1906,6 +1920,8 @@ class ResourceHandler:
         """
         if not isinstance(body, dict):
             raise InvalidInput({'non_field_errors': ['the body has to be a JSON object']})
+        if self.usage is not None:
+            self.usage.wrote(self.resource.name, body)
         errors = _undeclared(body, self.resource.fields, f'a field of {self.resource.name}')
         values: dict[str, Any] = {}
         for spec in self.resource.fields:

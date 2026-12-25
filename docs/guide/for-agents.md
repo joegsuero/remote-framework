@@ -65,6 +65,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
 | Test what happens when that service is down | `with served.failing(503):`, `with served.failing(RemoteTimeout, on="Stock.reserve", work_done=True):` | [Testing](testing.md#a-service-that-is-down) |
 | Change a contract safely | `remote contract diff old.json module:Class` in CI | [Evolving contracts](evolving-contracts.md) |
+| Remove a deprecated field or version | `remote contract usage module:Class` must exit 0 first. `UNKNOWN` is not `NOBODY`: ask the caller it names | [Production](production.md#who-still-uses-what-is-deprecated) |
 | Look at a running service | `remote call module:Service Resource get KEY --config remote.toml`; a write happens for real | [Calling](calling.md#from-a-terminal) |
 | Prepare a deploy | the checklist, then `remote doctor --strict` | [Production](production.md) |
 

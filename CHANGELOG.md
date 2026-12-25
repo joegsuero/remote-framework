@@ -26,6 +26,12 @@ and is the single source of everything below.
   person to edit. It is closed wherever opening it later breaks no client: read-only,
   nothing filterable, and columns named as secrets left out, each with its reason. It
   never writes over a file.
+- **Who still uses what is deprecated.** `remote contract usage` names, for each
+  deprecated field, parameter or version, the callers that used it, how and when
+  last, from a table every worker shares (`REMOTE_MODEL_USAGE_STORE`). A server
+  cannot see which fields of an answer are read, so clients tell it in
+  `X-Remote-Deprecated-Reads`; a caller that does not is reported as unknown, never
+  as nobody.
 - **Business errors** (`DomainError`): declared in the contract with a code, a
   status and typed values, raised by the service and caught by the caller as the
   same class, over HTTP and gRPC. Every `RemoteAPIError` has `.code`. In the

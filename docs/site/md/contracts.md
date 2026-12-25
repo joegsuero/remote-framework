@@ -133,7 +133,7 @@ A field is an annotation, with a `Field(...)` for anything beyond its type.
 | `write_only=True` | Taken on a write, never in an answer: a password a create takes and its hook hashes. Never filterable, searchable or orderable, and never kept in the clear by idempotency |
 | `initial=` | Where a read-only field starts on create |
 | `ref="Customer"` / `ref="catalog.Product"` | Holds the key of another resource, of this service or another. It travels as the key, never as a nested record; [`with_related()`](calling.md#records-of-another-service) reads the records of a whole list at once |
-| `deprecated="use price_net"` | The client warns once when it is used; `contract diff` refuses removing a field never deprecated |
+| `deprecated="use price_net"` | The client warns once when it is used; `contract diff` refuses removing a field never deprecated, and [`contract usage`](production.md#who-still-uses-what-is-deprecated) says who still uses it |
 
 A field is **required on create** unless it is `Optional`, has a `default`,
 or is `read_only`. A `write_only` field is missing from every answer, and a

@@ -60,6 +60,7 @@ from .handler import BusinessError, HandlerError, InvalidInput, NotFound, deprec
 from .observability import current_server_span
 from .openapi import filter_parameters
 from .serving import ContractApp, Headers, Request, _once, only_updates, retry_after_seconds
+from .usage import READS_HEADER
 from .wire import UNCHANGED_HEADER
 
 if TYPE_CHECKING:
@@ -279,6 +280,9 @@ class _Door:
             if header:
                 initial.append((header.lower(), ambient.correlation_id or uuid.uuid4().hex))
             context.send_initial_metadata(tuple(initial))
+            usage = self.app.usage
+            if usage is not None:
+                usage.told(request.headers.get(READS_HEADER))
             try:
                 try:
                     if self.app.limiter is not None:
@@ -314,6 +318,9 @@ class _Door:
                 # server's fault mark the span failed.
                 answered_rpc(error.code)
                 refused = error
+            finally:
+                if usage is not None:
+                    run_blocking(usage.flush())
         assert refused is not None
         raise refused
 

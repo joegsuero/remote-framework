@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="c36ee979c30909ddc99fb26b964a21506ef95fa5e01bc1620044d8c894be163e">
+<meta name="docs-source-digest" content="39f0613c09ffcb3b3148acb83904f7900edd52fe1a8935a2593ead9c84a2762f">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -429,7 +429,7 @@ pre,.scroll{overflow-x:auto}
   <aside class="side" aria-label="Contents">
     <label for="find" class="sr">Filter the contents</label>
     <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
-    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-6-now-as-two-services">6. Now as two services</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-business-errors">Business errors</a></li><li><a href="#contracts-type-checking">Type checking</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li><li><a href="#contracts-from-the-models-you-have">From the models you have</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-a-service-that-is-down">A service that is down</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-request-size">Request size</a></li><li><a href="#production-rate-limits">Rate limits</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
+    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-6-now-as-two-services">6. Now as two services</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-business-errors">Business errors</a></li><li><a href="#contracts-type-checking">Type checking</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li><li><a href="#contracts-from-the-models-you-have">From the models you have</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-a-service-that-is-down">A service that is down</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-who-still-uses-what-is-deprecated">Who still uses what is deprecated</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-request-size">Request size</a></li><li><a href="#production-rate-limits">Rate limits</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
   </aside>
   <main>
     <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
@@ -1211,7 +1211,7 @@ change, and <code>remote contract diff</code> says so.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>deprecated="use price_net"</code></td>
-<td style="text-align: left;">The client warns once when it is used; <code>contract diff</code> refuses removing a field never deprecated</td>
+<td style="text-align: left;">The client warns once when it is used; <code>contract diff</code> refuses removing a field never deprecated, and <a href="#production-who-still-uses-what-is-deprecated"><code>contract usage</code></a> says who still uses it</td>
 </tr>
 </tbody>
 </table></div>
@@ -3626,7 +3626,9 @@ error with its status, but its <code>except OutOfStock</code> stops matching. Ke
 code.</p>
 <p>Removing a field that was never deprecated fails <strong>even across a major
 version</strong>: deprecate first (<code>Field(deprecated="use price_net")</code>), so clients
-of the old version are warned before it goes.</p>
+of the old version are warned before it goes. <code>remote contract usage
+contracts.catalog:Catalog</code> says <a href="#production-who-still-uses-what-is-deprecated">which of them still use
+it</a>.</p>
 <h2 id="evolving-contracts-in-ci">In CI</h2>
 <p>Commit what the contract exported last time, and compare against it on every
 change:</p>
@@ -3662,7 +3664,9 @@ end of the old one:</p>
 </code></pre></div>
 
 <p>Every answer from <code>v1</code> then carries <code>Deprecation</code> and <code>Sunset</code> headers, and
-every client logs a warning once per host, so you can see who still calls it.</p>
+every client logs a warning once per host. To see from the service who still
+calls it, use <a href="#production-who-still-uses-what-is-deprecated"><code>remote contract
+usage</code></a>.</p>
 <h2 id="evolving-contracts-grpc-field-numbers">gRPC field numbers</h2>
 <p>A protobuf field is identified on the wire by its number, not its name. The
 lock file (<code>&lt;name&gt;.&lt;version&gt;.lock.json</code>, next to the contract&rsquo;s module) fixes
@@ -3976,6 +3980,60 @@ it). It prints how many were undone, not needed, failed and still waiting,
 and exits 1 when an undo failed, so an alert can watch it. <code>--dry-run</code> counts
 and runs nothing. A Redis that does not answer refuses the request before its
 first step, as the other shared stores do.</p>
+<h2 id="production-who-still-uses-what-is-deprecated">Who still uses what is deprecated</h2>
+<p>A field marked <code>deprecated=</code>, or a whole version, can be removed when its last
+caller has moved. Clients log a warning, but in another team&rsquo;s log. The service
+can keep the other side of it:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># every service that answers, and wherever the report runs</span>
+<span class="n">REMOTE_MODEL_USAGE_STORE</span> <span class="o">=</span> <span class="s2">"remote_framework.redis.RedisUsageStore"</span>   <span class="c1"># &lt;prefix&gt;:usage</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code>remote<span class="w"> </span>contract<span class="w"> </span>usage<span class="w"> </span>contracts.shop:Shop<span class="w"> </span>--config<span class="w"> </span>remote.toml<span class="w"> </span>--env<span class="w"> </span>--days<span class="w"> </span><span class="m">30</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code>shop v1, the last 30 days
+
+  Order.gross  IN USE   use total
+      read     reports  2026-12-24
+      written  web      2026-12-11
+  Refund.note  NOBODY   use memo
+  Payment.fee  UNKNOWN  use cost
+      not known: legacy-billing got records and does not tell what it reads
+
+Not to be removed yet: Order.gross, Payment.fee.
+</code></pre></div>
+
+<p>It exits 1 until nobody uses any of it, so a script can wait for that.
+Callers are named as the door verified them (<a href="#production-identity-between-services">Identity between
+services</a>), never from a header they wrote.</p>
+<p><strong>What the server sees by itself</strong> is what it is sent: a call to a deprecated
+version, a write or an action&rsquo;s parameter that carries the field, a list
+filtered or ordered by it.</p>
+<p><strong>A read it cannot see</strong>: every record carries every field, and which ones the
+caller looks at happens in the caller. So this library&rsquo;s clients say it. A
+record notes that its deprecated field was read, and the next request to that
+service carries <code>X-Remote-Deprecated-Reads: Order.gross</code>, or <code>none</code>. It names
+fields of the contract, never a value. That leaves three things to know:</p>
+<ul>
+<li><strong>A caller that does not send it is <code>UNKNOWN</code>, not <code>NOBODY</code></strong>: one in
+  another language, or on a version of this library from before the header.
+  Any HTTP client can send it.</li>
+<li><strong>A field inside a <code>Message</code></strong> is never better than <code>UNKNOWN</code>: nobody tells
+  what is read there. What is sent there is seen.</li>
+<li><strong>The last read of a process that makes no other call</strong> is not told. A job
+  that reads the field after its only request and exits shows as a caller that
+  reads nothing. <code>record.as_dict()</code>, which hands every value out, counts as
+  reading them all.</li>
+</ul>
+<p><code>NOBODY</code> also needs the field to have been watched for as many days as you ask
+about: pick more days than your least frequent job waits between two runs.</p>
+<p>It costs a request almost nothing. Each use is written at most once a minute
+by each process, and a Redis that is down fails no request: what was noted is
+kept and written later. Without the setting, each process says each use once in
+its log (<code>remote_framework.usage</code>, at <code>INFO</code>). It is a table with the last time
+of each use and not a metric with a label per caller, which would be a time
+series each: it exists only while something is deprecated, and has a limit of
+rows.</p>
 <h2 id="production-resilience">Resilience</h2>
 <div class="scroll"><table>
 <thead>
@@ -4233,7 +4291,8 @@ trace across services, even with no collector. To export spans and metrics:</p>
 </table></div>
 <p>The server metrics are what a request-rate, error-rate and latency dashboard
 and its alerts read. None is labelled by path, caller or user: each would be
-a time series per value.</p>
+a time series per value. Which callers still use something deprecated is <a href="#production-who-still-uses-what-is-deprecated">a
+table of its own</a>.</p>
 <p>Every door opens a <strong>server span</strong> for the request it serves (<code>SERVER</code>
 kind, a child of the caller&rsquo;s): the contract doors, the Django, ASGI and WSGI
 middlewares and gRPC. It is named after the route, never the id
@@ -4318,7 +4377,9 @@ warning, rather than reporting a missing base URL.</p>
   first, then the clients that use it. Old clients ignore what they do not
   know.</li>
 <li><strong>Breaking change</strong>: a new version. Serve <code>v1</code> and <code>v2</code> side by side,
-  move the clients, watch the <code>Deprecation</code> warnings stop, then remove <code>v1</code>.</li>
+  move the clients, wait until <a href="#production-who-still-uses-what-is-deprecated"><code>remote contract
+  usage</code></a> says that nobody calls <code>v1</code>,
+  then remove it. The same goes for a deprecated field.</li>
 <li><strong>gRPC</strong>: commit the lock in the same change as the contract; a server and
   a client with different locks refuse to start rather than misread data.</li>
 </ul>
@@ -4823,6 +4884,11 @@ closest real one; it is never ignored. Each can also be set per service in
 <td style="text-align: left;">Dotted path to where the requests of each caller are counted. The default is per-process, so behind four workers a caller gets up to four times its limit; use <code>remote_framework.redis.RedisRateLimitStore</code> to count together.</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>REMOTE_MODEL_USAGE_STORE</code></td>
+<td style="text-align: left;"><code>None</code></td>
+<td style="text-align: left;">Dotted path to where a server keeps which callers still use what its contract is retiring, for <code>remote contract usage</code>. None says it once in each process&rsquo;s log; <code>remote_framework.redis.RedisUsageStore</code> keeps one table for all of them.</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>REMOTE_MODEL_IDEMPOTENCY_WAIT</code></td>
 <td style="text-align: left;"><code>10.0</code></td>
 <td style="text-align: left;">Seconds a repeat of a write waits for the request still running under its <code>Idempotency-Key</code>, never past its own deadline, before answering 409 with <code>Retry-After</code>. 0 answers at once.</td>
@@ -5061,6 +5127,11 @@ service with no section refuses to build instead of falling back to
 <td style="text-align: left;"><code>1</code> on a breaking change within a version, <code>2</code> when they cannot be compared</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>remote contract usage TARGET [--days 30] [--settings MODULE \| --config FILE... --env \| --app MODULE] [--json]</code></td>
+<td style="text-align: left;">Says <a href="#production-who-still-uses-what-is-deprecated">which callers still use</a> each deprecated field, parameter or version</td>
+<td style="text-align: left;"><code>1</code> while anything is in use or cannot be known not to be, <code>2</code> when the table cannot be read</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>remote contract lock TARGET [--check] [-o FILE]</code></td>
 <td style="text-align: left;">Writes or checks <code>&lt;name&gt;.&lt;version&gt;.lock.json</code>, the protobuf field numbers, next to the contract&rsquo;s module</td>
 <td style="text-align: left;"><code>1</code> with <code>--check</code> when missing or behind, <code>2</code> when the class has no source file and no <code>-o</code> says where the lock goes</td>
@@ -5265,7 +5336,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.redis</code></td>
-<td style="text-align: left;"><code>RedisNonceStore(url=None, client=None, prefix=...)</code>, <code>RedisIdempotencyStore(...)</code>, <code>RedisRateLimitStore(...)</code>, <code>RedisUndoJournal(...)</code>, <code>SharedStoreUnavailable</code> (<code>redis</code> extra)</td>
+<td style="text-align: left;"><code>RedisNonceStore(url=None, client=None, prefix=...)</code>, <code>RedisIdempotencyStore(...)</code>, <code>RedisRateLimitStore(...)</code>, <code>RedisUsageStore(...)</code>, <code>RedisUndoJournal(...)</code>, <code>SharedStoreUnavailable</code> (<code>redis</code> extra)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.logging</code></td>
@@ -5294,6 +5365,10 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <tr>
 <td style="text-align: left;"><code>remote_framework.contract_draft</code></td>
 <td style="text-align: left;"><code>draft(*models, name=None, version='v1', operations=('list', 'get'))</code>: what <code>remote contract draft</code> writes, with <code>.source</code>, <code>.service</code>, <code>.left_out</code> and <code>.skipped</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.usage</code></td>
+<td style="text-align: left;"><code>report(Service, store=None, days=30)</code>: what <code>remote contract usage</code> prints, one <code>Use</code> for each deprecated thing with <code>.state</code>, <code>.uses</code> and <code>.doubts</code>; <code>MemoryUsageStore</code>, for one process</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.doctor</code></td>
@@ -5490,6 +5565,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Change a contract safely</td>
 <td style="text-align: left;"><code>remote contract diff old.json module:Class</code> in CI</td>
 <td style="text-align: left;"><a href="#evolving-contracts">Evolving contracts</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Remove a deprecated field or version</td>
+<td style="text-align: left;"><code>remote contract usage module:Class</code> must exit 0 first. <code>UNKNOWN</code> is not <code>NOBODY</code>: ask the caller it names</td>
+<td style="text-align: left;"><a href="#production-who-still-uses-what-is-deprecated">Production</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Look at a running service</td>

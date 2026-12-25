@@ -24,14 +24,16 @@ must not be able to make this process run code.
 
 A store that cannot reach Redis **fails closed**: the request is refused with
 :class:`SharedStoreUnavailable`, never served without replay protection or run
-twice. The exception is the rate limits, which go on per process: refusing
-everybody is what a limit is there to prevent. The URL, which usually carries a password, never appears in an error.
+twice. The exceptions are the rate limits, which go on per process, since refusing
+everybody is what a limit is there to prevent, and who uses what is deprecated,
+which waits. The URL, which usually carries a password, never appears in an error.
 """
 from __future__ import annotations
 
 import json
 import logging
 import time
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 from .exceptions import ConfigurationError
@@ -204,6 +206,39 @@ return '0'
                 logger.warning('Redis did not answer: this process limits its callers by '
                                'its own count for the next %d s', self.PAUSE)
         return self.alone.take(key, count, period)
+
+
+class RedisUsageStore:
+    """Who uses what the contracts are retiring, in one table for every process:
+    one Redis hash for each service and version, ``<REMOTE_MODEL_REDIS_PREFIX>:usage:<name>``.
+
+    Name it in ``REMOTE_MODEL_USAGE_STORE``, in the service and wherever
+    ``remote contract usage`` runs. A Redis that does not answer refuses
+    nothing: what was noted waits in the process (:mod:`remote_framework.usage`).
+    """
+
+    #: Seconds after the last note before a table goes: long after anybody would
+    #: ask, and not for ever once the service is gone.
+    KEPT = 400 * 86400
+
+    def __init__(self, url: str | None = None, client: redis.Redis | None = None,
+                 prefix: str | None = None) -> None:
+        self.prefix = prefix if prefix is not None else key_prefix('usage')
+        self.cache = RedisCache(client or redis_client(url))
+
+    def record(self, service: str, seen: Mapping[tuple[str, str, str], float],
+               since: Mapping[tuple[str, str, str], float]) -> None:
+        key = self.prefix + service
+        if seen:
+            self.cache._call('hset', key, mapping={
+                json.dumps(row): when for row, when in seen.items()})
+        for row, when in since.items():
+            self.cache._call('hsetnx', key, json.dumps(row), when)
+        self.cache._call('expire', key, self.KEPT)
+
+    def read(self, service: str) -> dict[tuple[str, str, str], float]:
+        raw = self.cache._call('hgetall', self.prefix + service) or {}
+        return {tuple(json.loads(row)): float(when) for row, when in raw.items()}
 
 
 class RedisUndoJournal:

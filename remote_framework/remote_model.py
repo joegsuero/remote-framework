@@ -57,6 +57,7 @@ from .exceptions import (
     RemoteValidationError,
 )
 from .related import forget
+from .usage import watched_fields
 
 _M = TypeVar('_M', bound='RemoteModel')
 
@@ -232,7 +233,8 @@ class RemoteModelMeta(type):
                 else:
                     attrs[spec.name] = _action_method(spec.name)
                     attrs['a' + spec.name] = _awaited_action_method(spec.name)
-            attrs.update(resource=resource, remote_contract=service)
+            attrs.update(resource=resource, remote_contract=service,
+                         **watched_fields(_service_spec(service), resource))
             if declaration is not None:
                 # After the given bases: their methods (RemoteModel's save,
                 # __init__ and __eq__ among them) win over the declaration's.
@@ -418,8 +420,15 @@ class RemoteModel(metaclass=RemoteModelMeta):
         # Given to a record built in code: sent on create even when equal to
         # the starting value, since the caller said it.
         self._remote_given = frozenset(given)
-        self._remote_read = {spec.name: _apart(getattr(self, spec.name))
-                             for spec in type(self).resource.fields}
+        self._remote_read = {name: _apart(value) for name, value in self._held().items()}
+
+    def _held(self) -> dict[str, Any]:
+        """The values as they are kept. For the model's own use: getting an
+        attribute is how the caller's code reads one, and a deprecated field
+        notes it (:mod:`remote_framework.usage`)."""
+        own = self.__dict__
+        return {spec.name: own[spec.name] if spec.name in own else getattr(self, spec.name)
+                for spec in type(self).resource.fields}
 
     # --- what a record is ---------------------------------------------------
 
@@ -441,9 +450,8 @@ class RemoteModel(metaclass=RemoteModelMeta):
         code, those it was given.
         """
         read = self._remote_read
-        return tuple(spec.name for spec in type(self).resource.fields
-                     if spec.name in self._remote_given
-                     or getattr(self, spec.name) != read[spec.name])
+        return tuple(name for name, value in self._held().items()
+                     if name in self._remote_given or value != read[name])
 
     def __eq__(self, other: object) -> bool:
         # By resource and values, whichever class holds them: a record from
@@ -458,7 +466,8 @@ class RemoteModel(metaclass=RemoteModelMeta):
             return NotImplemented
         if theirs != type(self).resource:
             return False
-        return other.as_dict() == self.as_dict()
+        return (other._held() if isinstance(other, RemoteModel)
+                else other.as_dict()) == self._held()
 
     __hash__ = None  # type: ignore[assignment]  # mutable, like a model instance
 
@@ -489,7 +498,7 @@ class RemoteModel(metaclass=RemoteModelMeta):
         if declaration is None:
             raise TypeError(f'a {cls.__name__} record of a contract read from OpenAPI has no '
                             f'class to be unpickled as; send record.as_dict()')
-        return (_record_of, (declaration, self.as_dict()))
+        return (_record_of, (declaration, self._held()))
 
     # --- writing ------------------------------------------------------------
 
@@ -625,14 +634,17 @@ class RemoteModel(metaclass=RemoteModelMeta):
                 f"cannot change {'it' if len(frozen) == 1 else 'them'}. Undo the "
                 f"assignment, or refresh() to read the service's value",
                 response_data={name: ['read-only'] for name in frozen})
-        return {name: getattr(self, name) for name in changed}
+        held = self._held()
+        return {name: held[name] for name in changed}
 
     def _adopt(self, record: Any) -> None:
         resource = type(self).resource
-        forget(self, resource, [spec.name for spec in resource.fields
-                                if getattr(record, spec.name) != self._remote_read[spec.name]])
-        for spec in resource.fields:
-            setattr(self, spec.name, getattr(record, spec.name))
+        held = record._held() if isinstance(record, RemoteModel) else {
+            spec.name: getattr(record, spec.name) for spec in resource.fields}
+        forget(self, resource, [name for name, value in held.items()
+                                if value != self._remote_read[name]])
+        for name, value in held.items():
+            setattr(self, name, value)
         self._remember(saved=True)
 
     def _forget(self) -> None:

@@ -67,6 +67,7 @@ from .query import RemoteQuerySet
 from .querystring import MatchesNothing, encode_filters
 from .related import Relation, attach, relations, service_name, wanted
 from .security import redact_structure
+from .usage import tells_reads_of
 
 if TYPE_CHECKING:
     from .backends.http import HttpBackend
@@ -1100,6 +1101,9 @@ class ServiceClient:
             in spec.resources}
         self.spec = spec
         self.backend = backend
+        if getattr(backend, 'tells_reads_of', True) is None:
+            # One of the caller's own, which does not know what it is for.
+            backend.tells_reads_of = tells_reads_of(spec)
         self._resources: dict[str, ResourceClient] = {}
         from .remote_model import bound_model
         for resource in spec.resources:
@@ -1196,6 +1200,12 @@ def backend_for(service: type | ServiceSpec, asynchronous: bool = False,
         # A test with a fake of the service open refuses it (pipeline.FAKED).
         backend.from_settings_of = spec.name
         return backend
+    backend = _transport_for(service, asynchronous, config)
+    backend.tells_reads_of = tells_reads_of(spec)
+    return backend
+
+
+def _transport_for(service: Any, asynchronous: bool, config: ServiceSettings) -> HttpBackend:
     if transport_of(config) == 'grpc':
         from .backends.grpc_backend import GrpcBackend
         return GrpcBackend(service, config=config,
