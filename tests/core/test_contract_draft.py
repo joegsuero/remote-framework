@@ -138,10 +138,11 @@ class TestWhatItWritesIsServedAsItIs:
             handler = ResourceHandler(resource, DjangoStore(resource, Producto.objects.all()))
             made = handler.create({'sku': 'A-1', 'nombre': 'Saw', 'precio': '9.50',
                                    'alta': '2026-12-25T10:00:00Z', 'categoria': tools.pk})
+            read = handler.get(made['id'])
 
         assert made['id'] and made['categoria'] == tools.pk
         assert made['activo'] is True and made['estado'] == 'abierto' and made['ratio'] == 0.0
-        assert handler.get(made['id'])['precio'] == '9.5000000000'
+        assert read['precio'] == '9.5000000000'
 
     def test_sqlalchemy(self):
         class Base(DeclarativeBase):
