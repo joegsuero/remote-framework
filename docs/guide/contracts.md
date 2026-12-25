@@ -3,7 +3,8 @@
 A contract is a class decorated with `@service`, holding one `Resource`
 subclass per resource. It is validated when the module is imported: a
 contract that contradicts itself raises `ContractError` naming every problem,
-so a mistake never reaches a request.
+so a mistake never reaches a request. If the service has its tables already,
+[start from its models](#from-the-models-you-have).
 
 ```python run
 import datetime
@@ -346,3 +347,100 @@ Broken.Item is not a valid contract:
 ```
 
 Each line names the field, what is wrong and what it can be instead.
+
+## From the models you have
+
+A service that has its tables already does not have to declare them again.
+`remote contract draft` reads Django models or SQLAlchemy tables and writes a
+first contract from them. From this `shop/models.py`,
+
+```python
+import datetime
+from decimal import Decimal
+from typing import Optional
+
+from sqlalchemy import JSON, ForeignKey, Numeric, String, func
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Category(Base):
+    __tablename__ = "categories"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+
+
+class Product(Base):
+    __tablename__ = "products"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
+    category: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    stock: Mapped[Optional[int]]
+    options: Mapped[dict] = mapped_column(JSON)
+    supplier_token: Mapped[str] = mapped_column(String(64))
+    added: Mapped[datetime.datetime] = mapped_column(server_default=func.now())
+```
+
+this command
+
+```bash
+remote contract draft shop.models --name catalog -o contracts/catalog.py
+```
+
+writes this contract, under a docstring that says what is left to decide and
+how to serve it:
+
+```python
+@service(name="catalog", version="v1")
+class Catalog:
+
+    class Category(Resource, path="categories"):
+        id: int = Field(pk=True)
+        name: str = Field(max_length=60)
+
+    class Product(Resource):
+        id: int = Field(pk=True)
+        name: str = Field(max_length=120)
+        price: Decimal
+        category: int = Field(ref="Category")
+        stock: Optional[int]
+        # options is left out: a JSON column holds anything, and a contract says what:
+        # declare it as a Message, or as a list such as list[str]
+        # supplier_token is left out: its name says it is a secret. If a client has to
+        # send it, declare it Field(write_only=True), which no answer ever carries
+        # The column has no time zone: what it holds is read as UTC
+        # Set by its server_default
+        added: datetime.datetime = Field(read_only=True)
+```
+
+It is a draft for a person to edit, and the command refuses to write over a
+file that exists: from then on the contract is the source.
+
+**It is closed wherever opening it later breaks no client.** A table says what
+is stored, not what another service may see. So a resource only reads, nothing
+can be filtered, searched or ordered by, a value the model computes is
+read-only, and a column named as a secret is left out. Add what a caller needs, when one needs it. Two things go the other way,
+so decide them before the first client: a field is hard to take back, so delete
+the ones nobody asked for; and without [`callers=`](#who-may-call) every
+service the door admits may read, and naming them later is a breaking change.
+
+**It can be served as it is.** Each field is checked against its column as the
+server checks it at startup, and one that would be refused is left out with
+the reason.
+
+| | |
+|:--|:--|
+| `shop.models` | Every model the module declares |
+| `shop.models:Product` | One model. Name several to have them in one service, and a foreign key between two of them is a `ref=` |
+| `shop.db:metadata`, `shop.db:products` | A SQLAlchemy `MetaData`, or one `Table` |
+| `--settings shop.settings` | The Django settings, unless `DJANGO_SETTINGS_MODULE` names them |
+| `--operations list,get,create,update` | What every resource allows. Defaults are written, and `create` is left out of a resource that could not honour it |
+
+What it cannot know, it does not guess. A Django validator is not turned into a
+bound, because rows older than the validator would stop being readable. Tables
+whose key is several columns are skipped, since a resource has one. The name of
+a column is all it reads to call it a secret: go through the list yourself.

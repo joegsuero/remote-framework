@@ -21,6 +21,11 @@ actions, references, enumerations, value constraints, pagination, deprecation
 and which callers may use what. It is validated in memory, where it is written,
 and is the single source of everything below.
 
+- **A first contract from the models you have.** `remote contract draft shop.models`
+  reads Django models or SQLAlchemy tables and writes the contract as Python, for a
+  person to edit. It is closed wherever opening it later breaks no client: read-only,
+  nothing filterable, and columns named as secrets left out, each with its reason. It
+  never writes over a file.
 - **Business errors** (`DomainError`): declared in the contract with a code, a
   status and typed values, raised by the service and caught by the caller as the
   same class, over HTTP and gRPC. Every `RemoteAPIError` has `.code`. In the

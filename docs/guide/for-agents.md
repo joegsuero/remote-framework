@@ -37,6 +37,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Task | Do this | Page |
 |:--|:--|:--|
 | Describe a service | `@service(name=, version=)` class with `Resource` subclasses | [Contracts](contracts.md) |
+| A contract for a service that has its tables already | `remote contract draft shop.models -o contracts/shop.py`, then edit it: delete what no caller needs, add `callers=`, open filters and writes one by one. Never run it over a contract that exists | [Contracts](contracts.md#from-the-models-you-have) |
 | A field with rules | `Field(ge=, le=, max_length=, pattern=, filterable=[...])` | [Contracts](contracts.md#fields) |
 | A nested structure | `class Line(Message)`, used as `list[Line]` or `Optional[Line]` | [Contracts](contracts.md#messages) |
 | A business verb | `@action()` method with `...` body; implementation in the door | [Contracts](contracts.md#actions), [Serving](serving.md#actions) |

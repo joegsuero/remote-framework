@@ -45,6 +45,9 @@ class Inventory:
         def reserve(self, quantity: int) -> "Inventory.Stock": ...
 ```
 
+Have the tables already? `remote contract draft shop.models` writes a first contract from
+Django models or SQLAlchemy tables, closed until you open it.
+
 | From the contract | |
 |:--|:--|
 | **Servers, in any framework** | `contract_router` (FastAPI), `wsgi_app` (Flask or any WSGI server), `asgi_app` (any ASGI app), `serve()` (Django), `grpc_server`. One framework-free handler behind all of them, so each answers every request the same way |
