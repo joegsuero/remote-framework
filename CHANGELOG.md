@@ -35,6 +35,10 @@ and is the single source of everything below.
 - **A map of the services.** `remote contract map contracts -o docs/services.md` writes
   one Markdown page from the contracts: a diagram, what each caller may call and what
   each service offers. `--check` fails in CI when it is out of date.
+- **Events to your queue.** `outbox.add("order-placed", ...)` in a hook stores an event
+  with its record, in a SQLAlchemy table or a Django model of yours, and `remote relay`
+  takes it to the queue through a function you give: at least once, by several processes
+  at a time, and kept while the queue is down.
 - **Business errors** (`DomainError`): declared in the contract with a code, a
   status and typed values, raised by the service and caught by the caller as the
   same class, over HTTP and gRPC. Every `RemoteAPIError` has `.code`. In the

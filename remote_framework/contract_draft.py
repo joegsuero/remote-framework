@@ -59,6 +59,7 @@ from .contract import (
     default_path,
 )
 from .exceptions import ContractError
+from .outbox import OUTBOX
 from .security import _is_sensitive_key
 
 #: How many choices are written out as a ``Literal``. A list of countries
@@ -142,6 +143,14 @@ class Draft:
     left_out: list[str] = field(default_factory=list)
     #: ``Model: reason``, for each model that could not be a resource at all.
     skipped: list[str] = field(default_factory=list)
+
+
+def _is_outbox(source: Any) -> bool:
+    if isinstance(source, type):
+        # A Django model: its module is imported if anything inherits from it.
+        django = sys.modules.get('remote_framework.django.outbox')
+        return django is not None and issubclass(source, django.OutboxEvent)
+    return bool(getattr(source, 'info', {}).get(OUTBOX))
 
 
 def draft(*targets: Any, name: str | None = None, version: str = 'v1',
@@ -564,6 +573,8 @@ class _Writer:
                      self.left_out, self.skipped)
 
     def _key(self, model: Model) -> tuple[Column | None, str]:
+        if _is_outbox(model.source):
+            return None, 'it is an outbox, whose events go to a queue and to no caller'
         problems = _resource_name_problems(model.name)
         if problems:
             return None, problems[0]

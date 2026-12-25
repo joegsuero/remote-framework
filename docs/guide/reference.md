@@ -127,6 +127,7 @@ The `remote` command is installed with the package (also
 | `remote contract map TARGET... [-o FILE] [--check]` | Writes [one page](contracts.md#every-service-on-one-page) with every service, what it offers and who may call it. `TARGET` is a class, a module, a package or an exported `.json` | `1` when `--check` finds the file out of date, `2` when a target declares no service |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers, next to the contract's module | `1` with `--check` when missing or behind, `2` when the class has no source file and no `-o` says where the lock goes |
 | `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
+| `remote relay MODULE:OUTBOX [--once] [--every 1] [--batch 100] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Sends the events of an [outbox](serving.md#events-to-your-queue) to the queue, until SIGTERM | with `--once`, `1` when an event could not be sent |
 
 `TARGET` is the `@service` class as `module:Class`, imported from the working
 directory. `OLD` and `NEW` are each an exported `.json` or a `module:Class`.
@@ -183,6 +184,8 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
+| `remote_framework.outbox` | `outbox_table(metadata, name='outbox_events')`, `SQLAlchemyOutbox(table, engine, send)`, and on either outbox `add(type, data)`, `write(event, connection)`, `relay(batch=100)`, `run(stop, every=1.0)`, `waiting()`, `in_memory`; `Event` with `to_json()` and `from_json()` |
+| `remote_framework.django.outbox` | `OutboxEvent`, the abstract model, and `DjangoOutbox(Model, send)` |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver); `table_for(resource, metadata, name=None, unique=(), types=None, index=True)` |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.bearer` | `bearer(issuer=..., audience=..., jwks_url=...)`, for [users' tokens](serving.md#users-tokens-at-the-edge) (`jwt` extra) |

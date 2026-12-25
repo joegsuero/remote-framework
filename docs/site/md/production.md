@@ -252,6 +252,15 @@ and exits 1 when an undo failed, so an alert can watch it. `--dry-run` counts
 and runs nothing. A Redis that does not answer refuses the request before its
 first step, as the other shared stores do.
 
+## Events waiting to leave
+
+A service that [sends events to a queue](serving.md#events-to-your-queue) runs one
+more process, `remote relay orders.events:outbox`. Give it the same settings as
+the service and two replicas if a restart must not delay them. It ends at
+SIGTERM after the event it is sending. Two things to watch: its errors
+(`remote_framework.outbox`), one for each try that failed, and how many rows the
+table has, `outbox.waiting()`, which stays near zero when all is well.
+
 ## Who still uses what is deprecated
 
 A field marked `deprecated=`, or a whole version, can be removed when its last

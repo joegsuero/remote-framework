@@ -4,7 +4,8 @@
 ``export`` writes a contract's schema, ``contract draft`` writes a first contract
 from models, ``contract diff`` fails on a breaking change, ``contract lock`` keeps
 protobuf's field numbers, ``contract usage`` says who still uses what is
-deprecated, ``contract map`` writes a page with every service and ``reconcile`` runs the undos nobody ran.
+deprecated, ``contract map`` writes a page with every service, ``reconcile`` runs
+the undos nobody ran and ``relay`` sends the events of an outbox.
 
 ``doctor`` audits the configuration a process would start with, so it has to
 build it first. A Django project names its settings module: ``--settings``,
@@ -352,6 +353,40 @@ def _build_parser() -> argparse.ArgumentParser:
         '--json', action='store_true', dest='as_json',
         help='machine-readable output')
     reconcile.set_defaults(handler=_reconcile_command)
+
+    relay = subcommands.add_parser(
+        'relay',
+        help='send the events of an outbox to your queue',
+        description=(
+            'Send the events a service wrote with its records to the queue its '
+            'outbox sends to, the oldest first, and keep doing it until told to '
+            'stop (SIGTERM, Ctrl-C). An event is deleted once it is sent, so one '
+            'can be sent twice and none is lost. Several may run at once.'))
+    relay.add_argument(
+        'target', metavar='TARGET',
+        help='the outbox, as module:name, such as orders.events:outbox')
+    relay.add_argument(
+        '--once', action='store_true',
+        help='send what is waiting and end, for a schedule; exits 1 when an event '
+             'could not be sent')
+    relay.add_argument('--every', type=float, default=1.0, metavar='SECONDS',
+                       help='how often to look when nothing was waiting (default: 1)')
+    relay.add_argument('--batch', type=int, default=100, metavar='N',
+                       help='how many events a transaction takes (default: 100)')
+    relay.add_argument(
+        '--settings', metavar='MODULE',
+        help='Django settings module (default: $DJANGO_SETTINGS_MODULE)')
+    relay.add_argument(
+        '--config', metavar='FILE', action='append', default=[],
+        help='a TOML file of settings; repeat it to layer files, later ones win')
+    relay.add_argument(
+        '--env', action='store_true', dest='from_env',
+        help='read the settings present in the environment, after any --config')
+    relay.add_argument(
+        '--app', metavar='MODULE[:NAME]',
+        help='import the module whose startup calls configure(); with :NAME, '
+             'also call that function with no arguments')
+    relay.set_defaults(handler=_relay_command)
 
     return parser
 
@@ -748,6 +783,53 @@ def render_diff(result: Diff) -> str:
 
 def _count(number: int, noun: str) -> str:
     return f'{number} {noun}' + ('' if number == 1 else 's')
+
+
+def _relay_command(args: argparse.Namespace) -> int:
+    import logging
+
+    from .outbox import Outbox, Passed
+
+    error = _configured(args)
+    if error is None and (args.batch < 1 or not args.every > 0):
+        error = '--batch and --every are greater than zero'
+    if error:
+        print(error, file=sys.stderr)
+        return 2
+    try:
+        outbox = _import_target(args.target)
+    except LookupError as problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if not isinstance(outbox, Outbox):
+        print(f'{args.target} is not an outbox: name the SQLAlchemyOutbox or the '
+              f'DjangoOutbox of the service', file=sys.stderr)
+        return 2
+    if args.once:
+        done = Passed()
+        while True:
+            passed = outbox.relay(args.batch)
+            done = Passed(done.sent + passed.sent, passed.failed)
+            if passed.sent < args.batch:
+                break
+        _write(f'sent: {done.sent}, failed: {done.failed}, waiting: {outbox.waiting()}')
+        return 1 if done.failed else 0
+
+    import signal
+    import threading
+    if not logging.getLogger().handlers:
+        # The application configures its own; with none, what is sent would show nowhere.
+        logging.basicConfig(level=logging.INFO)
+    stop = threading.Event()
+    before = {which: signal.signal(which, lambda *_: stop.set())
+              for which in (signal.SIGTERM, signal.SIGINT)}
+    logging.getLogger('remote_framework.outbox').info('sending the events of %s', args.target)
+    try:
+        outbox.run(stop, every=args.every, batch=args.batch)
+    finally:
+        for which, handler in before.items():
+            signal.signal(which, handler)
+    return 0
 
 
 def _contract_from(target: str) -> ServiceSpec:
