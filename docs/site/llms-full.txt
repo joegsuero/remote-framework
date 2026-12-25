@@ -79,11 +79,12 @@ depends on it.
 - **Not a full ORM over the network.** No joins or aggregates across
   services. A queryset's `.update()` reads its records and writes them by key,
   many to a request [where the contract says so](calling.md#many-at-once).
-- **Not event-driven.** No queues and no broker. A write across services has
-  hooks that undo their steps, an event can be written
-  [with the record](serving.md#writes-that-go-with-the-record), and
-  [undos outlive the process](serving.md#undos-that-outlive-the-process).
-  Delivering events is your broker's job.
+- **Not event-driven.** No queues, no broker and no subscribers. A write across
+  services has hooks that undo their steps, and
+  [undos outlive the process](serving.md#undos-that-outlive-the-process). An
+  event can be written with its record and
+  [handed to your queue](serving.md#events-to-your-queue); from there on,
+  delivering it is your broker's job.
 - **Not a service mesh.** It does mTLS because a client must hold its own
   key, not to replace your mesh's traffic policy.
 
@@ -1550,6 +1551,99 @@ def place_order(values):
   `remote_framework.handler.take_steps()` inside its transaction. A store that
   does not is refused the write, with a `ConfigurationError`, rather than
   write the record without its event.
+
+### Events to your queue
+
+An event written with the record still has to reach the queue. The outbox has
+the two halves: a table in the service's own database, and a relay that takes
+what is in it to a queue of yours.
+
+```python run
+import sqlalchemy as sa
+
+from remote_framework.outbox import SQLAlchemyOutbox, outbox_table
+
+engine = sa.create_engine("sqlite://", poolclass=sa.StaticPool)
+metadata = sa.MetaData()
+queue = []                                   # yours: Redis, RabbitMQ, SQS, Celery...
+
+def publish(event):
+    queue.append(event.to_json())            # redis.lpush("shop:events", event.to_json())
+
+outbox = SQLAlchemyOutbox(outbox_table(metadata), engine, send=publish)
+
+def place_order(values):                     # a hook of create
+    outbox.add("order-placed", lambda order: {"order": order["id"]})
+    return values
+```
+
+`add()` is `with_the_write()` with a table made for it: the event is stored
+with the record, or neither is. Its data is a dictionary, or a function of the
+record that gives one. The user, the tenant, the correlation id and the trace of
+the request go with it.
+
+Then run the relay beside the service, as one more process:
+
+```bash
+remote relay orders.events:outbox --config remote.toml --env      # until SIGTERM
+remote relay orders.events:outbox --once                          # from cron; exits 1 if one failed
+```
+
+In Django, the table is a model of yours, with its migrations:
+
+```python
+# orders/models.py
+from remote_framework.django.outbox import OutboxEvent
+
+class OrderEvent(OutboxEvent):
+    pass
+
+# orders/events.py
+from remote_framework.django.outbox import DjangoOutbox
+
+outbox = DjangoOutbox(OrderEvent, send=publish)
+# remote relay orders.events:outbox --settings orders.settings
+```
+
+What it guarantees, and what it does not:
+
+- **`send` returns when the queue has the event, not before.** The row is
+  deleted then. A client that sends in the background has to be waited for:
+  `producer.send(...).get()` in Kafka, not `producer.send(...)`.
+  Give that client a timeout: the rows of a batch stay locked while they are
+  sent.
+- **At least once.** A relay that dies after sending and before committing
+  sends again what it had sent of its batch. `event.id` is the same both
+  times, so whoever receives it drops the one it has seen.
+- **Nothing is given up.** If the queue is down the events wait in the table.
+  One that cannot be sent is put off, for up to an hour, and the rest go on; each
+  try is logged as an error. Deleting it is your decision.
+- **No promise of order.** They leave the oldest first, but one that failed
+  arrives later, and two relays take turns. Whoever receives an event asks
+  the service for the record as it is now.
+- **Several relays** share the rows with `FOR UPDATE SKIP LOCKED`
+  (PostgreSQL, MySQL 8, MariaDB 10.6). On SQLite, run one.
+
+On the other side of the queue, the worker restores the request's context, so
+its calls keep the user, the correlation id and the trace:
+
+```python
+from remote_framework.concurrency import restore
+from remote_framework.outbox import Event
+
+def receive(raw):
+    event = Event.from_json(raw)
+    if not seen(event.id):                   # yours: a key in Redis, a unique column
+        with restore(event.context):
+            notify(event.type, event.data)
+```
+
+Restore it only from a queue that nobody but your services writes to, because
+the user it names is believed. In a test with `fake()`, the events are in
+`outbox.in_memory`, and none is sent.
+
+**It is not a queue.** Who subscribes, retries there and dead letters are your
+broker's.
 
 ### Undos that outlive the process
 
@@ -3173,6 +3267,15 @@ and exits 1 when an undo failed, so an alert can watch it. `--dry-run` counts
 and runs nothing. A Redis that does not answer refuses the request before its
 first step, as the other shared stores do.
 
+## Events waiting to leave
+
+A service that [sends events to a queue](serving.md#events-to-your-queue) runs one
+more process, `remote relay orders.events:outbox`. Give it the same settings as
+the service and two replicas if a restart must not delay them. It ends at
+SIGTERM after the event it is sending. Two things to watch: its errors
+(`remote_framework.outbox`), one for each try that failed, and how many rows the
+table has, `outbox.waiting()`, which stays near zero when all is well.
+
 ## Who still uses what is deprecated
 
 A field marked `deprecated=`, or a whole version, can be removed when its last
@@ -3917,6 +4020,7 @@ The `remote` command is installed with the package (also
 | `remote contract map TARGET... [-o FILE] [--check]` | Writes [one page](contracts.md#every-service-on-one-page) with every service, what it offers and who may call it. `TARGET` is a class, a module, a package or an exported `.json` | `1` when `--check` finds the file out of date, `2` when a target declares no service |
 | `remote contract lock TARGET [--check] [-o FILE]` | Writes or checks `<name>.<version>.lock.json`, the protobuf field numbers, next to the contract's module | `1` with `--check` when missing or behind, `2` when the class has no source file and no `-o` says where the lock goes |
 | `remote reconcile --import MODULE [--older-than SECONDS] [--dry-run] [--json] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Runs the undos failed writes left recorded with `undo_later`, each only when its `still_needed` says so | `1` when an undo failed |
+| `remote relay MODULE:OUTBOX [--once] [--every 1] [--batch 100] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]` | Sends the events of an [outbox](serving.md#events-to-your-queue) to the queue, until SIGTERM | with `--once`, `1` when an event could not be sent |
 
 `TARGET` is the `@service` class as `module:Class`, imported from the working
 directory. `OLD` and `NEW` are each an exported `.json` or a `module:Class`.
@@ -3973,6 +4077,8 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
+| `remote_framework.outbox` | `outbox_table(metadata, name='outbox_events')`, `SQLAlchemyOutbox(table, engine, send)`, and on either outbox `add(type, data)`, `write(event, connection)`, `relay(batch=100)`, `run(stop, every=1.0)`, `waiting()`, `in_memory`; `Event` with `to_json()` and `from_json()` |
+| `remote_framework.django.outbox` | `OutboxEvent`, the abstract model, and `DjangoOutbox(Model, send)` |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver); `table_for(resource, metadata, name=None, unique=(), types=None, index=True)` |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.bearer` | `bearer(issuer=..., audience=..., jwks_url=...)`, for [users' tokens](serving.md#users-tokens-at-the-edge) (`jwt` extra) |
@@ -4050,7 +4156,8 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Store in SQL | `SQLAlchemyStore(Service.Resource, table, engine)` | [Serving](serving.md#stores) |
 | Store in SQL, awaited | `AsyncSQLAlchemyStore(Service.Resource, table, async_engine)` | [Serving](serving.md#async) |
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
-| An event written with the record (outbox) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
+| An event sent when a record is written (outbox) | `outbox.add(type, data)` in the hook or action and `remote relay module:outbox` as a process. Never publish to the queue from the hook: the write may still fail. The receiver drops an `event.id` it has seen | [Serving](serving.md#events-to-your-queue) |
+| Anything else written with the record (a ledger line) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
 | Calls a type checker can check | `remote export --client module:Service -o service_client.py`, commit it, `client(ServiceClient)`. Export it again after changing the contract; never edit it | [Calling](calling.md#with-types-for-the-editor-and-mypy) |
 | Call from async code | `client(Service, asynchronous=True)`, `await ...aget()`, `async for` | [Calling](calling.md#async) |

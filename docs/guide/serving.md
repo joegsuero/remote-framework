@@ -593,6 +593,99 @@ def place_order(values):
   does not is refused the write, with a `ConfigurationError`, rather than
   write the record without its event.
 
+### Events to your queue
+
+An event written with the record still has to reach the queue. The outbox has
+the two halves: a table in the service's own database, and a relay that takes
+what is in it to a queue of yours.
+
+```python run
+import sqlalchemy as sa
+
+from remote_framework.outbox import SQLAlchemyOutbox, outbox_table
+
+engine = sa.create_engine("sqlite://", poolclass=sa.StaticPool)
+metadata = sa.MetaData()
+queue = []                                   # yours: Redis, RabbitMQ, SQS, Celery...
+
+def publish(event):
+    queue.append(event.to_json())            # redis.lpush("shop:events", event.to_json())
+
+outbox = SQLAlchemyOutbox(outbox_table(metadata), engine, send=publish)
+
+def place_order(values):                     # a hook of create
+    outbox.add("order-placed", lambda order: {"order": order["id"]})
+    return values
+```
+
+`add()` is `with_the_write()` with a table made for it: the event is stored
+with the record, or neither is. Its data is a dictionary, or a function of the
+record that gives one. The user, the tenant, the correlation id and the trace of
+the request go with it.
+
+Then run the relay beside the service, as one more process:
+
+```bash
+remote relay orders.events:outbox --config remote.toml --env      # until SIGTERM
+remote relay orders.events:outbox --once                          # from cron; exits 1 if one failed
+```
+
+In Django, the table is a model of yours, with its migrations:
+
+```python
+# orders/models.py
+from remote_framework.django.outbox import OutboxEvent
+
+class OrderEvent(OutboxEvent):
+    pass
+
+# orders/events.py
+from remote_framework.django.outbox import DjangoOutbox
+
+outbox = DjangoOutbox(OrderEvent, send=publish)
+# remote relay orders.events:outbox --settings orders.settings
+```
+
+What it guarantees, and what it does not:
+
+- **`send` returns when the queue has the event, not before.** The row is
+  deleted then. A client that sends in the background has to be waited for:
+  `producer.send(...).get()` in Kafka, not `producer.send(...)`.
+  Give that client a timeout: the rows of a batch stay locked while they are
+  sent.
+- **At least once.** A relay that dies after sending and before committing
+  sends again what it had sent of its batch. `event.id` is the same both
+  times, so whoever receives it drops the one it has seen.
+- **Nothing is given up.** If the queue is down the events wait in the table.
+  One that cannot be sent is put off, for up to an hour, and the rest go on; each
+  try is logged as an error. Deleting it is your decision.
+- **No promise of order.** They leave the oldest first, but one that failed
+  arrives later, and two relays take turns. Whoever receives an event asks
+  the service for the record as it is now.
+- **Several relays** share the rows with `FOR UPDATE SKIP LOCKED`
+  (PostgreSQL, MySQL 8, MariaDB 10.6). On SQLite, run one.
+
+On the other side of the queue, the worker restores the request's context, so
+its calls keep the user, the correlation id and the trace:
+
+```python
+from remote_framework.concurrency import restore
+from remote_framework.outbox import Event
+
+def receive(raw):
+    event = Event.from_json(raw)
+    if not seen(event.id):                   # yours: a key in Redis, a unique column
+        with restore(event.context):
+            notify(event.type, event.data)
+```
+
+Restore it only from a queue that nobody but your services writes to, because
+the user it names is believed. In a test with `fake()`, the events are in
+`outbox.in_memory`, and none is sent.
+
+**It is not a queue.** Who subscribes, retries there and dead letters are your
+broker's.
+
 ### Undos that outlive the process
 
 An undo written after the `yield` lives in the process running it: if the

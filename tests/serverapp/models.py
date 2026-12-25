@@ -6,6 +6,8 @@ table directly.
 """
 from django.db import models
 
+from remote_framework.django.outbox import OutboxEvent
+
 
 class Categoria(models.Model):
     nombre = models.CharField(max_length=50)
@@ -57,5 +59,10 @@ class Product(models.Model):
     tags = models.JSONField(default=list)
     address = models.JSONField(null=True, blank=True)
 
+    class Meta:
+        app_label = 'serverapp'
+
+
+class Evento(OutboxEvent):
     class Meta:
         app_label = 'serverapp'

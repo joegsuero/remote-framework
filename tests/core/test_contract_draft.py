@@ -428,6 +428,16 @@ class TestTheCommand:
         assert out.startswith('"""The contract of tienda v1.')
         assert 'remote contract draft tests.serverapp.models' in out
         assert 'tienda v1: 3 resources' in err and 'left out Producto.etiquetas: ' in err
+        assert 'no resource for Evento: it is an outbox' in err and 'class Evento' not in out
+
+    def test_an_outbox_of_sqlalchemy_is_no_resource_either(self):
+        from remote_framework.outbox import outbox_table
+        metadata = sa.MetaData()
+        sa.Table('notes', metadata, sa.Column('id', sa.Integer, primary_key=True))
+        outbox_table(metadata)
+        written = draft(metadata, name='notes')
+        assert [resource.name for resource in written.service.resources] == ['Note']
+        assert 'it is an outbox' in written.skipped[0]
 
     def test_a_file_that_is_there_is_never_written_over(self, tmp_path, capsys):
         target = tmp_path / 'catalog.py'

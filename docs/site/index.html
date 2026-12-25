@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="26855d4645c309d6149825885b4193c8eba60256a33b069fea97f53d465b22f4">
+<meta name="docs-source-digest" content="7f0005f13d25c320a90586426da0be162d6f40b6aa583481379e2bb73c56f253">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -429,7 +429,7 @@ pre,.scroll{overflow-x:auto}
   <aside class="side" aria-label="Contents">
     <label for="find" class="sr">Filter the contents</label>
     <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
-    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-6-now-as-two-services">6. Now as two services</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-business-errors">Business errors</a></li><li><a href="#contracts-type-checking">Type checking</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li><li><a href="#contracts-from-the-models-you-have">From the models you have</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-a-service-that-is-down">A service that is down</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-who-still-uses-what-is-deprecated">Who still uses what is deprecated</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-request-size">Request size</a></li><li><a href="#production-rate-limits">Rate limits</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
+    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-6-now-as-two-services">6. Now as two services</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-business-errors">Business errors</a></li><li><a href="#contracts-type-checking">Type checking</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li><li><a href="#contracts-from-the-models-you-have">From the models you have</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-a-service-that-is-down">A service that is down</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-events-waiting-to-leave">Events waiting to leave</a></li><li><a href="#production-who-still-uses-what-is-deprecated">Who still uses what is deprecated</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-request-size">Request size</a></li><li><a href="#production-rate-limits">Rate limits</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
   </aside>
   <main>
     <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
@@ -526,11 +526,12 @@ depends on it.</p>
 <li><strong>Not a full ORM over the network.</strong> No joins or aggregates across
   services. A queryset&rsquo;s <code>.update()</code> reads its records and writes them by key,
   many to a request <a href="#calling-many-at-once">where the contract says so</a>.</li>
-<li><strong>Not event-driven.</strong> No queues and no broker. A write across services has
-  hooks that undo their steps, an event can be written
-  <a href="#serving-writes-that-go-with-the-record">with the record</a>, and
-  <a href="#serving-undos-that-outlive-the-process">undos outlive the process</a>.
-  Delivering events is your broker&rsquo;s job.</li>
+<li><strong>Not event-driven.</strong> No queues, no broker and no subscribers. A write across
+  services has hooks that undo their steps, and
+  <a href="#serving-undos-that-outlive-the-process">undos outlive the process</a>. An
+  event can be written with its record and
+  <a href="#serving-events-to-your-queue">handed to your queue</a>; from there on,
+  delivering it is your broker&rsquo;s job.</li>
 <li><strong>Not a service mesh.</strong> It does mTLS because a client must hold its own
   key, not to replace your mesh&rsquo;s traffic policy.</li>
 </ul>
@@ -2254,6 +2255,87 @@ write and before it commits; if the step raises, neither is written.</p>
   does not is refused the write, with a <code>ConfigurationError</code>, rather than
   write the record without its event.</li>
 </ul>
+<h3 id="serving-events-to-your-queue">Events to your queue</h3>
+<p>An event written with the record still has to reach the queue. The outbox has
+the two halves: a table in the service&rsquo;s own database, and a relay that takes
+what is in it to a queue of yours.</p>
+<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">sqlalchemy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">sa</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.outbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">SQLAlchemyOutbox</span><span class="p">,</span> <span class="n">outbox_table</span>
+
+<span class="n">engine</span> <span class="o">=</span> <span class="n">sa</span><span class="o">.</span><span class="n">create_engine</span><span class="p">(</span><span class="s2">"sqlite://"</span><span class="p">,</span> <span class="n">poolclass</span><span class="o">=</span><span class="n">sa</span><span class="o">.</span><span class="n">StaticPool</span><span class="p">)</span>
+<span class="n">metadata</span> <span class="o">=</span> <span class="n">sa</span><span class="o">.</span><span class="n">MetaData</span><span class="p">()</span>
+<span class="n">queue</span> <span class="o">=</span> <span class="p">[]</span>                                   <span class="c1"># yours: Redis, RabbitMQ, SQS, Celery...</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">publish</span><span class="p">(</span><span class="n">event</span><span class="p">):</span>
+    <span class="n">queue</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">to_json</span><span class="p">())</span>            <span class="c1"># redis.lpush("shop:events", event.to_json())</span>
+
+<span class="n">outbox</span> <span class="o">=</span> <span class="n">SQLAlchemyOutbox</span><span class="p">(</span><span class="n">outbox_table</span><span class="p">(</span><span class="n">metadata</span><span class="p">),</span> <span class="n">engine</span><span class="p">,</span> <span class="n">send</span><span class="o">=</span><span class="n">publish</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">place_order</span><span class="p">(</span><span class="n">values</span><span class="p">):</span>                     <span class="c1"># a hook of create</span>
+    <span class="n">outbox</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="s2">"order-placed"</span><span class="p">,</span> <span class="k">lambda</span> <span class="n">order</span><span class="p">:</span> <span class="p">{</span><span class="s2">"order"</span><span class="p">:</span> <span class="n">order</span><span class="p">[</span><span class="s2">"id"</span><span class="p">]})</span>
+    <span class="k">return</span> <span class="n">values</span>
+</code></pre></div>
+
+<p><code>add()</code> is <code>with_the_write()</code> with a table made for it: the event is stored
+with the record, or neither is. Its data is a dictionary, or a function of the
+record that gives one. The user, the tenant, the correlation id and the trace of
+the request go with it.</p>
+<p>Then run the relay beside the service, as one more process:</p>
+<div class="hl"><pre><span></span><code>remote<span class="w"> </span>relay<span class="w"> </span>orders.events:outbox<span class="w"> </span>--config<span class="w"> </span>remote.toml<span class="w"> </span>--env<span class="w">      </span><span class="c1"># until SIGTERM</span>
+remote<span class="w"> </span>relay<span class="w"> </span>orders.events:outbox<span class="w"> </span>--once<span class="w">                          </span><span class="c1"># from cron; exits 1 if one failed</span>
+</code></pre></div>
+
+<p>In Django, the table is a model of yours, with its migrations:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># orders/models.py</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.django.outbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">OutboxEvent</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">OrderEvent</span><span class="p">(</span><span class="n">OutboxEvent</span><span class="p">):</span>
+    <span class="k">pass</span>
+
+<span class="c1"># orders/events.py</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.django.outbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">DjangoOutbox</span>
+
+<span class="n">outbox</span> <span class="o">=</span> <span class="n">DjangoOutbox</span><span class="p">(</span><span class="n">OrderEvent</span><span class="p">,</span> <span class="n">send</span><span class="o">=</span><span class="n">publish</span><span class="p">)</span>
+<span class="c1"># remote relay orders.events:outbox --settings orders.settings</span>
+</code></pre></div>
+
+<p>What it guarantees, and what it does not:</p>
+<ul>
+<li><strong><code>send</code> returns when the queue has the event, not before.</strong> The row is
+  deleted then. A client that sends in the background has to be waited for:
+  <code>producer.send(...).get()</code> in Kafka, not <code>producer.send(...)</code>.
+  Give that client a timeout: the rows of a batch stay locked while they are
+  sent.</li>
+<li><strong>At least once.</strong> A relay that dies after sending and before committing
+  sends again what it had sent of its batch. <code>event.id</code> is the same both
+  times, so whoever receives it drops the one it has seen.</li>
+<li><strong>Nothing is given up.</strong> If the queue is down the events wait in the table.
+  One that cannot be sent is put off, for up to an hour, and the rest go on; each
+  try is logged as an error. Deleting it is your decision.</li>
+<li><strong>No promise of order.</strong> They leave the oldest first, but one that failed
+  arrives later, and two relays take turns. Whoever receives an event asks
+  the service for the record as it is now.</li>
+<li><strong>Several relays</strong> share the rows with <code>FOR UPDATE SKIP LOCKED</code>
+  (PostgreSQL, MySQL 8, MariaDB 10.6). On SQLite, run one.</li>
+</ul>
+<p>On the other side of the queue, the worker restores the request&rsquo;s context, so
+its calls keep the user, the correlation id and the trace:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.concurrency</span><span class="w"> </span><span class="kn">import</span> <span class="n">restore</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.outbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">Event</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">receive</span><span class="p">(</span><span class="n">raw</span><span class="p">):</span>
+    <span class="n">event</span> <span class="o">=</span> <span class="n">Event</span><span class="o">.</span><span class="n">from_json</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">seen</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">id</span><span class="p">):</span>                   <span class="c1"># yours: a key in Redis, a unique column</span>
+        <span class="k">with</span> <span class="n">restore</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">context</span><span class="p">):</span>
+            <span class="n">notify</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">type</span><span class="p">,</span> <span class="n">event</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+</code></pre></div>
+
+<p>Restore it only from a queue that nobody but your services writes to, because
+the user it names is believed. In a test with <code>fake()</code>, the events are in
+<code>outbox.in_memory</code>, and none is sent.</p>
+<p><strong>It is not a queue.</strong> Who subscribes, retries there and dead letters are your
+broker&rsquo;s.</p>
 <h3 id="serving-undos-that-outlive-the-process">Undos that outlive the process</h3>
 <p>An undo written after the <code>yield</code> lives in the process running it: if the
 process dies between two steps, or the undo fails because the other service
@@ -4007,6 +4089,13 @@ it). It prints how many were undone, not needed, failed and still waiting,
 and exits 1 when an undo failed, so an alert can watch it. <code>--dry-run</code> counts
 and runs nothing. A Redis that does not answer refuses the request before its
 first step, as the other shared stores do.</p>
+<h2 id="production-events-waiting-to-leave">Events waiting to leave</h2>
+<p>A service that <a href="#serving-events-to-your-queue">sends events to a queue</a> runs one
+more process, <code>remote relay orders.events:outbox</code>. Give it the same settings as
+the service and two replicas if a restart must not delay them. It ends at
+SIGTERM after the event it is sending. Two things to watch: its errors
+(<code>remote_framework.outbox</code>), one for each try that failed, and how many rows the
+table has, <code>outbox.waiting()</code>, which stays near zero when all is well.</p>
 <h2 id="production-who-still-uses-what-is-deprecated">Who still uses what is deprecated</h2>
 <p>A field marked <code>deprecated=</code>, or a whole version, can be removed when its last
 caller has moved. Clients log a warning, but in another team&rsquo;s log. The service
@@ -5174,6 +5263,11 @@ service with no section refuses to build instead of falling back to
 <td style="text-align: left;">Runs the undos failed writes left recorded with <code>undo_later</code>, each only when its <code>still_needed</code> says so</td>
 <td style="text-align: left;"><code>1</code> when an undo failed</td>
 </tr>
+<tr>
+<td style="text-align: left;"><code>remote relay MODULE:OUTBOX [--once] [--every 1] [--batch 100] [--settings MODULE \| --config FILE --env --app MODULE[:NAME]]</code></td>
+<td style="text-align: left;">Sends the events of an <a href="#serving-events-to-your-queue">outbox</a> to the queue, until SIGTERM</td>
+<td style="text-align: left;">with <code>--once</code>, <code>1</code> when an event could not be sent</td>
+</tr>
 </tbody>
 </table></div>
 <p><code>TARGET</code> is the <code>@service</code> class as <code>module:Class</code>, imported from the working
@@ -5334,6 +5428,14 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <tr>
 <td style="text-align: left;"><code>remote_framework.handler</code></td>
 <td style="text-align: left;"><code>MemoryStore</code>, <code>Store</code>, <code>InvalidInput</code>, <code>ResourceHandler</code>, <code>take_steps</code> (for a store that runs <code>with_the_write</code>&rsquo;s steps)</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.outbox</code></td>
+<td style="text-align: left;"><code>outbox_table(metadata, name='outbox_events')</code>, <code>SQLAlchemyOutbox(table, engine, send)</code>, and on either outbox <code>add(type, data)</code>, <code>write(event, connection)</code>, <code>relay(batch=100)</code>, <code>run(stop, every=1.0)</code>, <code>waiting()</code>, <code>in_memory</code>; <code>Event</code> with <code>to_json()</code> and <code>from_json()</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.django.outbox</code></td>
+<td style="text-align: left;"><code>OutboxEvent</code>, the abstract model, and <code>DjangoOutbox(Model, send)</code></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.sqlalchemy_store</code></td>
@@ -5534,7 +5636,12 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;"><a href="#serving-hooks">Serving</a></td>
 </tr>
 <tr>
-<td style="text-align: left;">An event written with the record (outbox)</td>
+<td style="text-align: left;">An event sent when a record is written (outbox)</td>
+<td style="text-align: left;"><code>outbox.add(type, data)</code> in the hook or action and <code>remote relay module:outbox</code> as a process. Never publish to the queue from the hook: the write may still fail. The receiver drops an <code>event.id</code> it has seen</td>
+<td style="text-align: left;"><a href="#serving-events-to-your-queue">Serving</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">Anything else written with the record (a ledger line)</td>
 <td style="text-align: left;"><code>with_the_write(step)</code> in the hook or action</td>
 <td style="text-align: left;"><a href="#serving-writes-that-go-with-the-record">Serving</a></td>
 </tr>
