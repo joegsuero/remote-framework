@@ -34,6 +34,7 @@ from .deadlines import DeadlineExceeded, clamp_timeout, current_deadline, remain
 from .exceptions import (
     ConfigurationError,
     InvalidFilter,
+    RealServiceCalled,
     RemoteAPIError,
     RemoteConnectionError,
     RemoteTimeout,
@@ -61,7 +62,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger('remote_framework.http')
 
 REMOTE_EXCEPTIONS = (RemoteConnectionError, RemoteAPIError, SecurityError,
-                     CircuitOpen, DeadlineExceeded, InvalidFilter)
+                     CircuitOpen, DeadlineExceeded, InvalidFilter, RealServiceCalled)
 
 #: Failures that retrying cannot fix, and that must reach the caller intact.
 NON_RETRYABLE_EXCEPTIONS = (SecurityError, ConfigurationError, CircuitOpen,
@@ -214,6 +215,12 @@ def perform_blocking(send: Callable[[Send], Any]) -> Callable[[Effect], Any]:
     return perform
 
 
+#: How many fakes of each service are open, by the service's name. Written by
+#: :class:`remote_framework.testing.Fake`; empty in a process that runs no test.
+#: Of the process and not of the context: a test client serves in a thread of its own.
+FAKED: dict[str, int] = {}
+
+
 class RequestPolicy:
     """The policy, as a mixin over the backend that holds its configuration.
 
@@ -238,6 +245,9 @@ class RequestPolicy:
     propagate_deadline: bool
     deadline_header: str
     read_cache: ReadCache | None = None
+    #: The service whose section of ``REMOTE_SERVICES`` said where this goes, when
+    #: nobody else did: what a client gets that was handed no backend.
+    from_settings_of: str | None = None
 
     if TYPE_CHECKING:
         def _setup_session_headers(self) -> None: ...
@@ -396,6 +406,9 @@ class RequestPolicy:
                 **kwargs: Any) -> Generator[Effect, Any, Any]:
         """The answer to a request: one kept from before, if ``keep`` says that this
         read has one that is still good, or the one :meth:`_asked` gets."""
+        if FAKED:
+            # Before the kept answers: one of the real service is no better.
+            self._refuse_beside_a_fake(method, url)
         if self.read_cache is None:
             return (yield from self._asked(method, url, **kwargs))
         if method != 'GET':
@@ -418,6 +431,22 @@ class RequestPolicy:
         if response.status_code == 200:
             self.read_cache.keep(key, response, keep.seconds, began)
         return response
+
+    def _refuse_beside_a_fake(self, method: str, url: str) -> None:
+        """:class:`RealServiceCalled` when a fake of this backend's service is open.
+
+        One given its own address, a fake's included, goes where it was told.
+        """
+        service = self.from_settings_of
+        if service is None or service not in FAKED:
+            return
+        raise RealServiceCalled(
+            f'{method} {redact(url)} was about to leave for the real {service!r}, while a '
+            f'fake of it is open. Nothing was sent. `with fake(...) as {service}:` replaces '
+            f'the RemoteModels of the service, and this client is not one. Put the fake in '
+            f'its place too: app.dependency_overrides[...] in FastAPI, remote.override(...) '
+            f'in Flask, or the fake\'s own client() or async_client() wherever the code '
+            f'keeps its client. The guide shows each under "Testing your own service".')
 
     def _read_key(self, method: str, url: str, kwargs: Mapping[str, Any]) -> str | None:
         """What tells this read from any other, whoever it is for included."""

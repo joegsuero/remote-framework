@@ -81,6 +81,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | `<service> cannot be served: no authenticate= and no anonymous=True` | A door built without `authenticate=` | `authenticate=signed()`; `anonymous=True` only behind something that authenticates |
 | `<Resource>: no implementation for the action '<name>'` | An action declared and not implemented | `actions={"Resource": {"name": fn}}` on the door and the fake |
 | `generate={'<field>' ...` | A read-only, never-null field nobody fills | `generate={"Resource": {"field": fn}}`, or a create hook |
+| `... was about to leave for the real '<service>', while a fake of it is open` | `RealServiceCalled`: a test opened `fake(Service)`, and the code under test has a client nobody replaced | Put the fake in its place, as [Testing](testing.md#testing-your-own-service) shows for each framework; do not catch it |
 | `The seed is not what the service would store:` | A seed record misses or breaks a field | Add the field; a seed is a stored record, nothing fills it in |
 | `The 'internal' profile requires an identity ...` | No signing key, token or client certificate | Give the section a `signing_key` and `signing_key_id` |
 | `<service> <version> has no protobuf lock` | gRPC without the committed lock | `remote contract lock module:Class` and commit the file |

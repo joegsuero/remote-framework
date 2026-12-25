@@ -40,6 +40,7 @@ from .exceptions import (
     RemoteTimeout,
     UnresolvableHost,
 )
+from .pipeline import FAKED
 
 if TYPE_CHECKING:
     from .backends.async_http import AsyncHttpBackend
@@ -558,6 +559,9 @@ class FakeResource:
         return self.store.records()
 
 
+_FAKED_LOCK = threading.Lock()
+
+
 class Fake:
     """A contract served from memory. Use :func:`fake`."""
 
@@ -798,9 +802,15 @@ class Fake:
 
     def __enter__(self) -> Fake:
         self.attach(*_models_of(self.spec.name))
+        with _FAKED_LOCK:
+            FAKED[self.spec.name] = FAKED.get(self.spec.name, 0) + 1
         return self
 
     def __exit__(self, *exc: object) -> None:
+        with _FAKED_LOCK:
+            FAKED[self.spec.name] -= 1
+            if not FAKED[self.spec.name]:
+                del FAKED[self.spec.name]
         self.detach()
 
 
@@ -834,7 +844,9 @@ def fake(service: type | ServiceSpec,
     Used as a context manager, it attaches to every ``RemoteModel`` of the
     service: those declared with ``contract=`` one of its resources, and the
     Django ones declaring ``remote_service`` equal to its name.
-    :meth:`Fake.attach` points any other model at it. ``seed`` maps a resource name to its records;
+    :meth:`Fake.attach` points any other model at it. A client of the service that
+    was not given the fake raises :class:`~remote_framework.exceptions.RealServiceCalled`
+    while it is open, instead of calling the address in the settings. ``seed`` maps a resource name to its records;
     ``generate`` maps a resource name to ``{field: callable}`` for read-only
     fields the server fills in (a creation date). ``actions`` maps a resource
     name to ``{action: implementation}``, as a server takes them. Repeats of

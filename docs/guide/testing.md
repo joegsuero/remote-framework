@@ -74,7 +74,7 @@ test_a_reservation_takes_units_until_none_are_left()
 | | |
 |:--|:--|
 | `fake(Service, seed=..., actions=..., hooks=..., generate=...)` | Build it. `seed` maps resource names to lists of records |
-| `with fake(...) as served:` | Serve it for the block, and point every `RemoteModel` whose service is this one at it |
+| `with fake(...) as served:` | Serve it for the block, and point every `RemoteModel` whose service is this one at it. A client of the service that was not given the fake raises [`RealServiceCalled`](#testing-your-own-service) |
 | `served.client()`, `served.async_client()` | A generated client wired to it |
 | `served.attach(Model)` / `served.detach()` | Point any other `RemoteModel` at it |
 | `served.calls` | Every request: `method`, `path`, `query`, `body`, `headers` |
@@ -160,9 +160,10 @@ test client (FastAPI's `TestClient`, Django's test client), and its calls to
 other services through their fakes.
 
 **`with fake(...)` alone replaces only the `RemoteModel`s of that service.** A
-client your code made with `client(Catalog)` or `remote_client(Catalog)` goes on
-calling the address in the settings: if a real service answers there, the test
-passes, and what it wrote is written. Put the fake in its place too:
+client your code made with `client(Catalog)` or `remote_client(Catalog)` is still
+set to call the address in the settings. While the fake is open it raises
+`RealServiceCalled` instead, and nothing is sent, so a test cannot reach a real
+service of that name by mistake. Put the fake in its place too:
 
 | The code under test has | In the test |
 |:--|:--|
@@ -205,6 +206,12 @@ response = client.get(path, headers=signer.headers_for("GET", path, None))
 
 To test the hooks and actions of your own contract without a door, give them to
 a fake of it: `fake(Orders, hooks=HOOKS, actions=ACTIONS, caller="shop")`.
+
+`RealServiceCalled` is an `AssertionError`, and not one of the library's errors for
+a service that fails, so an `except RemoteModelException` in your code does not take
+it for a service that is down. To compare a fake with a real service on purpose, give
+the client its address: `client(Catalog, backend=HttpBackend(base_url="http://..."))`,
+with `HttpBackend` from `remote_framework.backends.http`, goes where it is told.
 
 ## Certifying a store or an adapter
 

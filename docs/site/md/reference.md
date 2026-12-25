@@ -151,6 +151,7 @@ In `remote_framework.exceptions`, re-exported from `remote_framework`, except wh
 | `UnresolvableHost` | The service's name did not resolve: nothing was sent. A `RemoteConnectionError`, retried for any method and counted by the breaker |
 | `CircuitOpen` (`remote_framework.resilience`) | The service's breaker is open: nothing was sent |
 | `DeadlineExceeded` (`remote_framework.deadlines`, re-exported) | The deadline was spent: nothing was sent |
+| `RealServiceCalled` (`remote_framework.exceptions`) | A test has a [`fake()`](testing.md#testing-your-own-service) of the service open and a client that does not use it was about to call the real one. Nothing was sent. An `AssertionError`, not a `RemoteModelException` |
 | `ObjectDoesNotExist`, `MultipleObjectsReturned` | `.get()` found none or several |
 
 `RemoteAPIError` is the base of every "the service answered" error, with

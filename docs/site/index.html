@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="7a5093bd177e15b53456d97380e6f98801a3acb29f2dbe0688058425404953f0">
+<meta name="docs-source-digest" content="3813e8d4ed2b1d32548235424a190ff8dcf9585b25853973bc2b82c0f2217ddc">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -3176,7 +3176,7 @@ the real ones where both can import them, beside the contract, and pass those.</
 </tr>
 <tr>
 <td style="text-align: left;"><code>with fake(...) as served:</code></td>
-<td style="text-align: left;">Serve it for the block, and point every <code>RemoteModel</code> whose service is this one at it</td>
+<td style="text-align: left;">Serve it for the block, and point every <code>RemoteModel</code> whose service is this one at it. A client of the service that was not given the fake raises <a href="#testing-testing-your-own-service"><code>RealServiceCalled</code></a></td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>served.client()</code>, <code>served.async_client()</code></td>
@@ -3293,9 +3293,10 @@ then runs your business logic too.</p>
 test client (FastAPI&rsquo;s <code>TestClient</code>, Django&rsquo;s test client), and its calls to
 other services through their fakes.</p>
 <p><strong><code>with fake(...)</code> alone replaces only the <code>RemoteModel</code>s of that service.</strong> A
-client your code made with <code>client(Catalog)</code> or <code>remote_client(Catalog)</code> goes on
-calling the address in the settings: if a real service answers there, the test
-passes, and what it wrote is written. Put the fake in its place too:</p>
+client your code made with <code>client(Catalog)</code> or <code>remote_client(Catalog)</code> is still
+set to call the address in the settings. While the fake is open it raises
+<code>RealServiceCalled</code> instead, and nothing is sent, so a test cannot reach a real
+service of that name by mistake. Put the fake in its place too:</p>
 <div class="scroll"><table>
 <thead>
 <tr>
@@ -3351,6 +3352,11 @@ Sign the request as a caller would:</p>
 
 <p>To test the hooks and actions of your own contract without a door, give them to
 a fake of it: <code>fake(Orders, hooks=HOOKS, actions=ACTIONS, caller="shop")</code>.</p>
+<p><code>RealServiceCalled</code> is an <code>AssertionError</code>, and not one of the library&rsquo;s errors for
+a service that fails, so an <code>except RemoteModelException</code> in your code does not take
+it for a service that is down. To compare a fake with a real service on purpose, give
+the client its address: <code>client(Catalog, backend=HttpBackend(base_url="http://..."))</code>,
+with <code>HttpBackend</code> from <code>remote_framework.backends.http</code>, goes where it is told.</p>
 <h2 id="testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</h2>
 <p>Every store, door and fake the library ships answers the generated client the
 same way, and <code>remote_framework.conformance</code> is the exam that checks it. A
@@ -5035,6 +5041,10 @@ directory. <code>OLD</code> and <code>NEW</code> are each an exported <code>.jso
 <td style="text-align: left;">The deadline was spent: nothing was sent</td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>RealServiceCalled</code> (<code>remote_framework.exceptions</code>)</td>
+<td style="text-align: left;">A test has a <a href="#testing-testing-your-own-service"><code>fake()</code></a> of the service open and a client that does not use it was about to call the real one. Nothing was sent. An <code>AssertionError</code>, not a <code>RemoteModelException</code></td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>ObjectDoesNotExist</code>, <code>MultipleObjectsReturned</code></td>
 <td style="text-align: left;"><code>.get()</code> found none or several</td>
 </tr>
@@ -5427,6 +5437,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;"><code>generate={'&lt;field&gt;' ...</code></td>
 <td style="text-align: left;">A read-only, never-null field nobody fills</td>
 <td style="text-align: left;"><code>generate={"Resource": {"field": fn}}</code>, or a create hook</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>... was about to leave for the real '&lt;service&gt;', while a fake of it is open</code></td>
+<td style="text-align: left;"><code>RealServiceCalled</code>: a test opened <code>fake(Service)</code>, and the code under test has a client nobody replaced</td>
+<td style="text-align: left;">Put the fake in its place, as <a href="#testing-testing-your-own-service">Testing</a> shows for each framework; do not catch it</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>The seed is not what the service would store:</code></td>
