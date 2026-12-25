@@ -1,9 +1,9 @@
 """``remote`` -- the command line side of the library.
 
 ``doctor`` audits a configuration, ``call`` makes one call to a service,
-``export`` writes a contract's schema, ``contract diff`` fails on a breaking
-change, ``contract lock`` keeps protobuf's field numbers and ``reconcile`` runs
-the undos nobody ran.
+``export`` writes a contract's schema, ``contract draft`` writes a first contract
+from models, ``contract diff`` fails on a breaking change, ``contract lock`` keeps
+protobuf's field numbers and ``reconcile`` runs the undos nobody ran.
 
 ``doctor`` audits the configuration a process would start with, so it has to
 build it first. A Django project names its settings module: ``--settings``,
@@ -197,6 +197,31 @@ def _build_parser() -> argparse.ArgumentParser:
         description='Work with contracts declared with @service.')
     contract.set_defaults(handler=lambda args: _usage(contract))
     contract_commands = contract.add_subparsers(dest='contract_command')
+    drafted = contract_commands.add_parser(
+        'draft',
+        help='write a first contract from Django models or SQLAlchemy tables',
+        description=(
+            'Write a first contract from the models a service already has, for a '
+            'person to edit. It is closed wherever opening it later breaks no '
+            'client: resources only read, nothing can be filtered by, and a column '
+            'whose name says it is a secret is left out, with the reason in a '
+            'comment. What it writes can be served from those models as it is.'))
+    drafted.add_argument(
+        'targets', metavar='TARGET', nargs='+',
+        help='a module of models, such as shop.models, or one of them, as '
+             'shop.models:Product. A Table and a MetaData are named the same way')
+    drafted.add_argument('--name', help="the service's name (default: the module's)")
+    drafted.add_argument('--version', default='v1', help='its version (default: v1)')
+    drafted.add_argument(
+        '--operations', metavar='LIST', default='list,get',
+        help='what every resource allows, separated by commas (default: list,get)')
+    drafted.add_argument(
+        '--settings', metavar='MODULE',
+        help='Django settings module (default: $DJANGO_SETTINGS_MODULE)')
+    drafted.add_argument(
+        '-o', '--output', metavar='FILE',
+        help='write to FILE, which must not exist, instead of standard output')
+    drafted.set_defaults(handler=_contract_draft_command)
     compare = contract_commands.add_parser(
         'diff',
         help='compare two versions of a contract, failing on a breaking change',
@@ -432,6 +457,44 @@ def _check_export(args: argparse.Namespace, text: str) -> int:
     print(f'{args.output} is not what {args.target} says now. Write it again: remote export '
           f'--{args.format} {args.target} -o {args.output}', file=sys.stderr)
     return 1
+
+
+def _contract_draft_command(args: argparse.Namespace) -> int:
+    from .contract_draft import draft
+    from .exceptions import ContractError
+
+    if args.output and os.path.exists(args.output):
+        # Whatever is there was read and edited by somebody: that is what a draft is for.
+        print(f'{args.output} exists, and a draft is written once. Delete it first, or '
+              f'write this one somewhere else and compare', file=sys.stderr)
+        return 2
+    error = _setup_django(args.settings)
+    if error:
+        print(error, file=sys.stderr)
+        return 2
+    _make_working_directory_importable()
+    command = ' '.join(['remote contract draft', *args.targets])
+    try:
+        written = draft(*args.targets, name=args.name, version=args.version,
+                        operations=[o.strip() for o in args.operations.split(',') if o.strip()],
+                        command=command)
+    except (LookupError, ContractError) as problem:
+        print(problem, file=sys.stderr)
+        return 2
+    if args.output:
+        with open(args.output, 'w', encoding='utf-8', newline='\n') as out:
+            out.write(written.source)
+    else:
+        _write(written.source.rstrip('\n'))
+    # On standard error, so that a draft sent to a file by the shell is only the draft.
+    fields = sum(len(resource.fields) for resource in written.service.resources)
+    print(f'{written.service.name} {written.service.version}: '
+          f'{_count(len(written.service.resources), "resource")}, {_count(fields, "field")}'
+          + (f', written to {args.output}' if args.output else ''), file=sys.stderr)
+    for line in [*(f'no resource for {reason}' for reason in written.skipped),
+                 *(f'left out {reason}' for reason in written.left_out)]:
+        print(f'  {line}', file=sys.stderr)
+    return 0
 
 
 def _contract_diff_command(args: argparse.Namespace) -> int:

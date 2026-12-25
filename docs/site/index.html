@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="3813e8d4ed2b1d32548235424a190ff8dcf9585b25853973bc2b82c0f2217ddc">
+<meta name="docs-source-digest" content="c36ee979c30909ddc99fb26b964a21506ef95fa5e01bc1620044d8c894be163e">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -429,7 +429,7 @@ pre,.scroll{overflow-x:auto}
   <aside class="side" aria-label="Contents">
     <label for="find" class="sr">Filter the contents</label>
     <input id="find" type="search" placeholder="Filter sections" autocomplete="off">
-    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-6-now-as-two-services">6. Now as two services</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-business-errors">Business errors</a></li><li><a href="#contracts-type-checking">Type checking</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-a-service-that-is-down">A service that is down</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-request-size">Request size</a></li><li><a href="#production-rate-limits">Rate limits</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
+    <ul id="toc"><li class="page"><a href="#introduction">Introduction</a><ul><li><a href="#introduction-framework-agnostic">Framework-agnostic</a></li><li><a href="#introduction-when-to-use-it">When to use it</a></li><li><a href="#introduction-what-it-is-not">What it is not</a></li><li><a href="#introduction-status">Status</a></li><li><a href="#introduction-how-these-docs-are-organised">How these docs are organised</a></li></ul></li><li class="page"><a href="#installation">Installation</a><ul><li><a href="#installation-before-050-is-on-pypi">Before 0.5.0 is on PyPI</a></li><li><a href="#installation-requirements">Requirements</a></li><li><a href="#installation-type-checking">Type checking</a></li><li><a href="#installation-check-the-install">Check the install</a></li></ul></li><li class="page"><a href="#quickstart">Quickstart</a><ul><li><a href="#quickstart-1-declare-the-contract">1. Declare the contract</a></li><li><a href="#quickstart-2-serve-it">2. Serve it</a></li><li><a href="#quickstart-3-call-it">3. Call it</a></li><li><a href="#quickstart-4-see-what-the-contract-refuses">4. See what the contract refuses</a></li><li><a href="#quickstart-5-test-without-http-mocks">5. Test without HTTP mocks</a></li><li><a href="#quickstart-6-now-as-two-services">6. Now as two services</a></li><li><a href="#quickstart-where-next">Where next</a></li></ul></li><li class="page"><a href="#contracts">Contracts</a><ul><li><a href="#contracts-services-and-resources">Services and resources</a></li><li><a href="#contracts-fields">Fields</a></li><li><a href="#contracts-messages">Messages</a></li><li><a href="#contracts-actions">Actions</a></li><li><a href="#contracts-business-errors">Business errors</a></li><li><a href="#contracts-type-checking">Type checking</a></li><li><a href="#contracts-who-may-call">Who may call</a></li><li><a href="#contracts-what-the-contract-refuses">What the contract refuses</a></li><li><a href="#contracts-from-the-models-you-have">From the models you have</a></li></ul></li><li class="page"><a href="#serving">Serving</a><ul><li><a href="#serving-fastapi">FastAPI</a></li><li><a href="#serving-flask">Flask</a></li><li><a href="#serving-any-wsgi-server">Any WSGI server</a></li><li><a href="#serving-django">Django</a></li><li><a href="#serving-your-own-routes-the-middlewares">Your own routes: the middlewares</a></li><li><a href="#serving-grpc">gRPC</a></li><li><a href="#serving-stores">Stores</a></li><li><a href="#serving-async">Async</a></li><li><a href="#serving-actions">Actions</a></li><li><a href="#serving-hooks">Hooks</a></li><li><a href="#serving-authentication">Authentication</a></li><li><a href="#serving-idempotency">Idempotency</a></li><li><a href="#serving-health">Health</a></li></ul></li><li class="page"><a href="#calling">Calling a service</a><ul><li><a href="#calling-configure-where-the-service-is">Configure where the service is</a></li><li><a href="#calling-the-generated-client">The generated client</a></li><li><a href="#calling-a-django-model-from-the-contract">A Django model from the contract</a></li><li><a href="#calling-a-record-that-saves-itself-without-django">A record that saves itself, without Django</a></li><li><a href="#calling-errors">Errors</a></li><li><a href="#calling-deadlines">Deadlines</a></li><li><a href="#calling-several-calls-at-once-and-task-queues">Several calls at once, and task queues</a></li><li><a href="#calling-request-context">Request context</a></li></ul></li><li class="page"><a href="#testing">Testing</a><ul><li><a href="#testing-a-test">A test</a></li><li><a href="#testing-what-a-fake-gives-you">What a fake gives you</a></li><li><a href="#testing-a-service-that-is-down">A service that is down</a></li><li><a href="#testing-read-only-fields-need-a-source">Read-only fields need a source</a></li><li><a href="#testing-testing-your-own-service">Testing your own service</a></li><li><a href="#testing-certifying-a-store-or-an-adapter">Certifying a store or an adapter</a></li><li><a href="#testing-no-mock_remote_model">No mock_remote_model</a></li></ul></li><li class="page"><a href="#evolving-contracts">Evolving contracts</a><ul><li><a href="#evolving-contracts-the-rule">The rule</a></li><li><a href="#evolving-contracts-in-ci">In CI</a></li><li><a href="#evolving-contracts-a-new-major-version">A new major version</a></li><li><a href="#evolving-contracts-grpc-field-numbers">gRPC field numbers</a></li><li><a href="#evolving-contracts-other-languages-and-contracts-you-receive">Other languages, and contracts you receive</a></li></ul></li><li class="page"><a href="#production">Production</a><ul><li><a href="#production-checklist">Checklist</a></li><li><a href="#production-choose-a-profile">Choose a profile</a></li><li><a href="#production-identity-between-services">Identity between services</a></li><li><a href="#production-secrets">Secrets</a></li><li><a href="#production-shared-stores">Shared stores</a></li><li><a href="#production-undos-left-behind">Undos left behind</a></li><li><a href="#production-resilience">Resilience</a></li><li><a href="#production-running-the-processes">Running the processes</a></li><li><a href="#production-health-checks">Health checks</a></li><li><a href="#production-request-size">Request size</a></li><li><a href="#production-rate-limits">Rate limits</a></li><li><a href="#production-observability">Observability</a></li><li><a href="#production-ci-gates">CI gates</a></li><li><a href="#production-deploying-a-contract-change">Deploying a contract change</a></li><li><a href="#production-performance">Performance</a></li><li><a href="#production-known-limits">Known limits</a></li></ul></li><li class="page"><a href="#releasing">Releasing 0.5.0</a><ul><li><a href="#releasing-where-it-stands">Where it stands</a></li><li><a href="#releasing-decisions-before-the-tag">Decisions before the tag</a></li><li><a href="#releasing-one-time-setup">One-time setup</a></li><li><a href="#releasing-cutting-the-release">Cutting the release</a></li><li><a href="#releasing-after-the-release">After the release</a></li><li><a href="#releasing-what-050-promises-and-what-it-does-not">What 0.5.0 promises, and what it does not</a></li><li><a href="#releasing-versions-and-deprecations">Versions and deprecations</a></li></ul></li><li class="page"><a href="#reference">Reference</a><ul><li><a href="#reference-settings">Settings</a></li><li><a href="#reference-command-line">Command line</a></li><li><a href="#reference-exceptions">Exceptions</a></li><li><a href="#reference-public-api">Public API</a></li></ul></li><li class="page"><a href="#for-agents">For AI agents</a><ul><li><a href="#for-agents-ground-rules">Ground rules</a></li><li><a href="#for-agents-which-pattern-for-which-task">Which pattern for which task</a></li><li><a href="#for-agents-when-you-see-this-error-do-this">When you see this error, do this</a></li><li><a href="#for-agents-checking-your-work">Checking your work</a></li></ul></li></ul>
   </aside>
   <main>
     <nav class="pages scroll" id="pages" aria-label="Pages"></nav>
@@ -734,7 +734,9 @@ fake. Every block on this page runs as written, in order (CI runs them).</p>
 <p>(From GitHub until 0.5.0 is on PyPI; see <a href="#installation">Installation</a>.)</p>
 <h2 id="quickstart-1-declare-the-contract">1. Declare the contract</h2>
 <p>The contract is the only thing the two services share. Put it in a module
-both can import (a small package, or a file copied by your build).</p>
+both can import (a small package, or a file copied by your build). If the service
+has its tables already, a command
+<a href="#contracts-from-the-models-you-have">writes a first one from them</a>.</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">decimal</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decimal</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Literal</span><span class="p">,</span> <span class="n">Optional</span>
 
@@ -968,7 +970,8 @@ install.</p>
 <p>A contract is a class decorated with <code>@service</code>, holding one <code>Resource</code>
 subclass per resource. It is validated when the module is imported: a
 contract that contradicts itself raises <code>ContractError</code> naming every problem,
-so a mistake never reaches a request.</p>
+so a mistake never reaches a request. If the service has its tables already,
+<a href="#contracts-from-the-models-you-have">start from its models</a>.</p>
 <div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">datetime</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">enum</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">decimal</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decimal</span>
@@ -1408,7 +1411,115 @@ would be open and nothing would say so. The export carries the list as
   - secret: 'gt' does not apply to str, which admits exact, in, contains, icontains, startswith, endswith
 </code></pre></div>
 
-<p>Each line names the field, what is wrong and what it can be instead.</p></section><section class="doc" data-page="serving"><a class="raw" href="md/serving.md">Markdown</a><h1 id="serving">Serving</h1>
+<p>Each line names the field, what is wrong and what it can be instead.</p>
+<h2 id="contracts-from-the-models-you-have">From the models you have</h2>
+<p>A service that has its tables already does not have to declare them again.
+<code>remote contract draft</code> reads Django models or SQLAlchemy tables and writes a
+first contract from them. From this <code>shop/models.py</code>,</p>
+<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">datetime</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">decimal</span><span class="w"> </span><span class="kn">import</span> <span class="n">Decimal</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Optional</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">sqlalchemy</span><span class="w"> </span><span class="kn">import</span> <span class="n">JSON</span><span class="p">,</span> <span class="n">ForeignKey</span><span class="p">,</span> <span class="n">Numeric</span><span class="p">,</span> <span class="n">String</span><span class="p">,</span> <span class="n">func</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">sqlalchemy.orm</span><span class="w"> </span><span class="kn">import</span> <span class="n">DeclarativeBase</span><span class="p">,</span> <span class="n">Mapped</span><span class="p">,</span> <span class="n">mapped_column</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Base</span><span class="p">(</span><span class="n">DeclarativeBase</span><span class="p">):</span>
+    <span class="k">pass</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Category</span><span class="p">(</span><span class="n">Base</span><span class="p">):</span>
+    <span class="n">__tablename__</span> <span class="o">=</span> <span class="s2">"categories"</span>
+    <span class="nb">id</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">primary_key</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">name</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">String</span><span class="p">(</span><span class="mi">60</span><span class="p">))</span>
+
+
+<span class="k">class</span><span class="w"> </span><span class="nc">Product</span><span class="p">(</span><span class="n">Base</span><span class="p">):</span>
+    <span class="n">__tablename__</span> <span class="o">=</span> <span class="s2">"products"</span>
+    <span class="nb">id</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">primary_key</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">name</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">String</span><span class="p">(</span><span class="mi">120</span><span class="p">))</span>
+    <span class="n">price</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="n">Decimal</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">Numeric</span><span class="p">(</span><span class="mi">10</span><span class="p">,</span> <span class="mi">2</span><span class="p">))</span>
+    <span class="n">category</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">ForeignKey</span><span class="p">(</span><span class="s2">"categories.id"</span><span class="p">))</span>
+    <span class="n">stock</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]]</span>
+    <span class="n">options</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="nb">dict</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">JSON</span><span class="p">)</span>
+    <span class="n">supplier_token</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">String</span><span class="p">(</span><span class="mi">64</span><span class="p">))</span>
+    <span class="n">added</span><span class="p">:</span> <span class="n">Mapped</span><span class="p">[</span><span class="n">datetime</span><span class="o">.</span><span class="n">datetime</span><span class="p">]</span> <span class="o">=</span> <span class="n">mapped_column</span><span class="p">(</span><span class="n">server_default</span><span class="o">=</span><span class="n">func</span><span class="o">.</span><span class="n">now</span><span class="p">())</span>
+</code></pre></div>
+
+<p>this command</p>
+<div class="hl"><pre><span></span><code>remote<span class="w"> </span>contract<span class="w"> </span>draft<span class="w"> </span>shop.models<span class="w"> </span>--name<span class="w"> </span>catalog<span class="w"> </span>-o<span class="w"> </span>contracts/catalog.py
+</code></pre></div>
+
+<p>writes this contract, under a docstring that says what is left to decide and
+how to serve it:</p>
+<div class="hl"><pre><span></span><code><span class="nd">@service</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"catalog"</span><span class="p">,</span> <span class="n">version</span><span class="o">=</span><span class="s2">"v1"</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Catalog</span><span class="p">:</span>
+
+    <span class="k">class</span><span class="w"> </span><span class="nc">Category</span><span class="p">(</span><span class="n">Resource</span><span class="p">,</span> <span class="n">path</span><span class="o">=</span><span class="s2">"categories"</span><span class="p">):</span>
+        <span class="nb">id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">pk</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">max_length</span><span class="o">=</span><span class="mi">60</span><span class="p">)</span>
+
+    <span class="k">class</span><span class="w"> </span><span class="nc">Product</span><span class="p">(</span><span class="n">Resource</span><span class="p">):</span>
+        <span class="nb">id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">pk</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">name</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">max_length</span><span class="o">=</span><span class="mi">120</span><span class="p">)</span>
+        <span class="n">price</span><span class="p">:</span> <span class="n">Decimal</span>
+        <span class="n">category</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ref</span><span class="o">=</span><span class="s2">"Category"</span><span class="p">)</span>
+        <span class="n">stock</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">int</span><span class="p">]</span>
+        <span class="c1"># options is left out: a JSON column holds anything, and a contract says what:</span>
+        <span class="c1"># declare it as a Message, or as a list such as list[str]</span>
+        <span class="c1"># supplier_token is left out: its name says it is a secret. If a client has to</span>
+        <span class="c1"># send it, declare it Field(write_only=True), which no answer ever carries</span>
+        <span class="c1"># The column has no time zone: what it holds is read as UTC</span>
+        <span class="c1"># Set by its server_default</span>
+        <span class="n">added</span><span class="p">:</span> <span class="n">datetime</span><span class="o">.</span><span class="n">datetime</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">read_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</code></pre></div>
+
+<p>It is a draft for a person to edit, and the command refuses to write over a
+file that exists: from then on the contract is the source.</p>
+<p><strong>It is closed wherever opening it later breaks no client.</strong> A table says what
+is stored, not what another service may see. So a resource only reads, nothing
+can be filtered, searched or ordered by, a value the model computes is
+read-only, and a column named as a secret is left out. Add what a caller needs, when one needs it. Two things go the other way,
+so decide them before the first client: a field is hard to take back, so delete
+the ones nobody asked for; and without <a href="#contracts-who-may-call"><code>callers=</code></a> every
+service the door admits may read, and naming them later is a breaking change.</p>
+<p><strong>It can be served as it is.</strong> Each field is checked against its column as the
+server checks it at startup, and one that would be refused is left out with
+the reason.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;"></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><code>shop.models</code></td>
+<td style="text-align: left;">Every model the module declares</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>shop.models:Product</code></td>
+<td style="text-align: left;">One model. Name several to have them in one service, and a foreign key between two of them is a <code>ref=</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>shop.db:metadata</code>, <code>shop.db:products</code></td>
+<td style="text-align: left;">A SQLAlchemy <code>MetaData</code>, or one <code>Table</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>--settings shop.settings</code></td>
+<td style="text-align: left;">The Django settings, unless <code>DJANGO_SETTINGS_MODULE</code> names them</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>--operations list,get,create,update</code></td>
+<td style="text-align: left;">What every resource allows. Defaults are written, and <code>create</code> is left out of a resource that could not honour it</td>
+</tr>
+</tbody>
+</table></div>
+<p>What it cannot know, it does not guess. A Django validator is not turned into a
+bound, because rows older than the validator would stop being readable. Tables
+whose key is several columns are skipped, since a resource has one. The name of
+a column is all it reads to call it a secret: go through the list yourself.</p></section><section class="doc" data-page="serving"><a class="raw" href="md/serving.md">Markdown</a><h1 id="serving">Serving</h1>
 <p>A <strong>door</strong> serves a contract: it reads requests, checks them against the
 contract, calls the store, and checks every answer before it leaves. Every
 door runs the same framework-free handler, so FastAPI, Flask, Django, any ASGI
@@ -4940,6 +5051,11 @@ service with no section refuses to build instead of falling back to
 <td style="text-align: left;"><code>1</code> when it is not, <code>2</code> without <code>-o</code></td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>remote contract draft TARGET... [--name NAME] [--version v1] [--operations LIST] [--settings MODULE] [-o FILE]</code></td>
+<td style="text-align: left;">Writes a <a href="#contracts-from-the-models-you-have">first contract</a> from Django models or SQLAlchemy tables, for a person to edit. <code>TARGET</code> is a module, or one model of it as <code>module:Name</code></td>
+<td style="text-align: left;"><code>2</code> when nothing could be drafted, or <code>FILE</code> exists</td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>remote contract diff OLD NEW [--json]</code></td>
 <td style="text-align: left;">Sorts every difference into breaking or compatible</td>
 <td style="text-align: left;"><code>1</code> on a breaking change within a version, <code>2</code> when they cannot be compared</td>
@@ -5176,6 +5292,10 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <td style="text-align: left;"><code>to_openapi</code>, <code>from_openapi</code></td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>remote_framework.contract_draft</code></td>
+<td style="text-align: left;"><code>draft(*models, name=None, version='v1', operations=('list', 'get'))</code>: what <code>remote contract draft</code> writes, with <code>.source</code>, <code>.service</code>, <code>.left_out</code> and <code>.skipped</code></td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>remote_framework.doctor</code></td>
 <td style="text-align: left;"><code>run(settings=None, online=False, read_secrets=True)</code></td>
 </tr>
@@ -5230,6 +5350,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Describe a service</td>
 <td style="text-align: left;"><code>@service(name=, version=)</code> class with <code>Resource</code> subclasses</td>
 <td style="text-align: left;"><a href="#contracts">Contracts</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">A contract for a service that has its tables already</td>
+<td style="text-align: left;"><code>remote contract draft shop.models -o contracts/shop.py</code>, then edit it: delete what no caller needs, add <code>callers=</code>, open filters and writes one by one. Never run it over a contract that exists</td>
+<td style="text-align: left;"><a href="#contracts-from-the-models-you-have">Contracts</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">A field with rules</td>

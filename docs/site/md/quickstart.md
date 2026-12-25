@@ -13,7 +13,9 @@ pip install "remote-framework @ git+https://github.com/joegsuero/remote-framewor
 ## 1. Declare the contract
 
 The contract is the only thing the two services share. Put it in a module
-both can import (a small package, or a file copied by your build).
+both can import (a small package, or a file copied by your build). If the service
+has its tables already, a command
+[writes a first one from them](contracts.md#from-the-models-you-have).
 
 ```python run
 from decimal import Decimal
