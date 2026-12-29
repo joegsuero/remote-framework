@@ -124,6 +124,19 @@ and is the single source of everything below.
 
 ### Fixed
 
+- **One tenant could read the records of another.** The Django guide served
+  `Product.objects.all()`, a queryset built once. If `objects` filters by the tenant of
+  the request, every request got the filter of the first one. The guide and `remote
+  contract draft` now pass the manager, `Product.objects`, which is asked on each
+  request, and `serve()` warns of a queryset that may hold such a condition.
+- What a Django model or its table refuses is a 400 by field, and was a 500: a
+  `ValidationError` of `save()`, a constraint of `Meta.constraints`, a `ForeignKey` to
+  a key no record has, and a decimal with more digits than its column holds. SQLite
+  stored that last one, and no list of the resource could be read after it.
+- `remote contract draft` wrote a path in the language of `LANGUAGE_CODE`: `/empresas/`
+  or `/companies/` from the same model.
+- `outbox.add()` outside a hook or an action says to use `write()`, and the guide shows
+  how: the event of a view or a command of your own.
 - An update with nothing left to write, because all it named was read-only, is
   answered with the record as it is. Over SQLAlchemy it was a 500, and over Django,
   with a condition or a scope, a 409. The conformance suite asks it of every store,

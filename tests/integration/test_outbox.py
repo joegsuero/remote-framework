@@ -340,7 +340,7 @@ class TestWithTheWrite:
 
     def test_outside_a_write_and_without_a_type_it_is_refused(self, orders):
         outbox, *_ = orders
-        with pytest.raises(RuntimeError, match='Call it from one'):
+        with pytest.raises(RuntimeError, match=r'outbox\.write\(Event\.now'):
             outbox.add('order-placed', {})
         with pytest.raises(ValueError, match='1 to 100 characters'):
             outbox.add('x' * 101, {})

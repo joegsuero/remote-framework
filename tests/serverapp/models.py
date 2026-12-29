@@ -4,6 +4,9 @@ Managed, unlike the remote models in ``tests/models.py``: the server reads
 and writes a real table. No migrations, so the test database creates the
 table directly.
 """
+from contextvars import ContextVar
+
+from django.core.exceptions import ValidationError
 from django.db import models
 
 from remote_framework.django.outbox import OutboxEvent
@@ -61,6 +64,42 @@ class Product(models.Model):
 
     class Meta:
         app_label = 'serverapp'
+
+
+#: Whose request is being served, as a project with tenants keeps it.
+current_owner: ContextVar[str] = ContextVar('current_owner', default='')
+
+
+class OwnerManager(models.Manager):
+    """The rows of whoever is asking, decided each time a queryset is made."""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(owner=current_owner.get())
+
+
+class Part(models.Model):
+    """A model with rules of its own, as one that existed before the contract has."""
+    owner = models.CharField(max_length=20, default='')
+    code = models.CharField(max_length=20)
+    quantity = models.DecimalField(max_digits=6, decimal_places=2, default=0)
+    category = models.ForeignKey(Categoria, null=True, on_delete=models.CASCADE)
+
+    objects = OwnerManager()
+    everyone = models.Manager()
+
+    class Meta:
+        app_label = 'serverapp'
+        constraints = [models.UniqueConstraint(fields=['owner', 'code'], name='one_code_each')]
+
+    def save(self, *args, **kwargs):
+        self.owner = current_owner.get()
+        if self.quantity < 0:
+            raise ValidationError({'quantity': 'not enough parts'})
+        if self.code == 'closed':
+            raise ValidationError('the store is closed')
+        if self.code == 'hidden':
+            raise ValidationError({'owner': 'has no store'})
+        super().save(*args, **kwargs)
 
 
 class Evento(OutboxEvent):

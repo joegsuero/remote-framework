@@ -5,7 +5,7 @@
     from remote_framework.server import serve
 
     urlpatterns = [
-        path('api/', include(serve(Catalog, Product=Product.objects.all()))),
+        path('api/', include(serve(Catalog, Product=Product.objects))),
     ]
 
 Each resource is served where the binding puts it (``v1/products/`` and
@@ -58,8 +58,9 @@ try:
     from django.conf import settings
     from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
     from django.core.exceptions import ValidationError as DjangoValidationError
-    from django.db import connections
-    from django.db.models import Q
+    from django.core.validators import DecimalValidator
+    from django.db import IntegrityError, connections, router, transaction
+    from django.db.models import Manager, Q, QuerySet
     from django.urls import path
     from django.utils.timezone import now as django_now
     from rest_framework import viewsets
@@ -133,10 +134,13 @@ def serve(service: Any,
           scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
           limits: Any = True,
           **querysets: Any) -> list[Any]:
-    """URL patterns serving ``service``, one queryset per resource.
+    """URL patterns serving ``service``, one manager or queryset per resource.
 
     ``service`` is a class decorated with ``@service``, or its ``ServiceSpec``.
     Mount the patterns under the prefix the clients' ``base_url`` ends in.
+    Pass the manager, ``Product=Product.objects``: it is asked again on each
+    request. A queryset is built once, here, so what its manager read to build
+    it -- the tenant of the request, say -- is what every request gets.
     ``actions`` maps a resource name to ``{action: implementation}``,
     ``hooks`` to ``{'create' | 'update' | 'delete': function}``.
     ``idempotency`` is where answers to ``Idempotency-Key`` writes are kept:
@@ -159,6 +163,7 @@ def serve(service: Any,
         if taken in {resource.name for resource in spec.resources}:
             problems.append(f"a resource called {taken!r} cannot be passed to serve(), "
                             f"whose {taken}= argument has that name")
+    _warn_of_frozen_scopes(spec, querysets)
     names = [resource.name for resource in spec.resources]
     problems += [f'{what} for {name}: no resource of {spec.name} {spec.version} has that '
                  f'name' for what, given in (('hooks', hooks), ('scopes', scopes))
@@ -284,6 +289,32 @@ def _ready_view(spec: ServiceSpec, querysets: Mapping[str, Any],
 # --- CHECKS AT STARTUP ---------------------------------------------------------
 
 
+def _warn_of_frozen_scopes(spec: ServiceSpec, querysets: Mapping[str, Any]) -> None:
+    """Say which querysets may hold the conditions of one request for all of them.
+
+    A manager that filters by the current tenant does it when the queryset is
+    made. ``serve(Item=Item.objects.all())`` makes it once: during the first
+    request if that is what loads the URLs, and then every tenant reads the
+    rows of the first. Whether a manager looks at the request cannot be known
+    from here, so this is a warning and not a refusal.
+    """
+    for resource in spec.resources:
+        queryset = querysets.get(resource.name)
+        if not isinstance(queryset, QuerySet) or not queryset.query.where:
+            continue
+        for manager in queryset.model._meta.managers:
+            if type(manager).get_queryset is not Manager.get_queryset:
+                logger.warning(
+                    '%s of %s %s is served from a queryset built once, when serve() was '
+                    'called, and %s.%s adds conditions of its own to every queryset. If they '
+                    'depend on the request, such as its tenant, every request gets those of '
+                    'that moment, and one tenant reads the records of another. Pass the '
+                    'manager, which is asked on each request: %s=%s.%s',
+                    resource.name, spec.name, spec.version, queryset.model.__name__,
+                    manager.name, resource.name, queryset.model.__name__, manager.name)
+                break
+
+
 def _configuration_problems(spec: ServiceSpec, querysets: Mapping[str, Any]) -> list[str]:
     problems: list[str] = []
     names = [resource.name for resource in spec.resources]
@@ -297,7 +328,7 @@ def _configuration_problems(spec: ServiceSpec, querysets: Mapping[str, Any]) -> 
         if queryset is None:
             problems.append(
                 f'{resource.name}: no queryset. Pass '
-                f'{resource.name}=<Model>.objects.all() to serve()')
+                f'{resource.name}=<Model>.objects to serve()')
             continue
         model = getattr(queryset, 'model', None)
         if model is None or not callable(getattr(queryset, 'all', None)):
@@ -445,8 +476,33 @@ def _write_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> lis
 # --- STORAGE: A DJANGO QUERYSET -------------------------------------------------
 
 
+def _too_wide(column: Any, value: decimal.Decimal) -> builtins.list[str]:
+    """Why a ``DecimalField`` cannot hold ``value``, or nothing.
+
+    Asked because the database does not say so the same way everywhere:
+    PostgreSQL refuses a value with too many digits and rounds one with too
+    many decimals, and SQLite stores the first, after which no query that
+    reads the row works.
+    """
+    sign, digits, exponent = value.as_tuple()
+    if not isinstance(exponent, int):       # NaN, infinity: the contract's to refuse
+        return []
+    # 1.500 fits where 1.5 does: a client may send back what it read elsewhere.
+    while exponent < 0 and digits and digits[-1] == 0:
+        digits, exponent = digits[:-1], exponent + 1
+    try:
+        DecimalValidator(column.max_digits, column.decimal_places)(
+            decimal.Decimal((sign, digits, exponent)))
+    except DjangoValidationError as error:
+        return [str(message) for message in error.messages]
+    return []
+
+
 class DjangoStore(Store):
-    """A :class:`~remote_framework.handler.Store` over a Django queryset.
+    """A :class:`~remote_framework.handler.Store` over a Django queryset or manager.
+
+    A manager is asked for its queryset on every use, so one that filters by
+    the request's tenant does it for each request.
 
     Each condition is applied as its own ``filter()`` or ``exclude()``, which
     is what chained calls mean in the ORM: ``exclude(a=1).exclude(b=2)`` leaves
@@ -563,7 +619,6 @@ class DjangoStore(Store):
         steps = take_steps() if steps is None else steps
         if not steps:
             return write()
-        from django.db import connections, transaction
         db = self.queryset.db
         with transaction.atomic(using=db):
             result = write()
@@ -581,7 +636,7 @@ class DjangoStore(Store):
                 ) -> dict[str, Any]:
         def write() -> dict[str, Any]:
             instance = self.model(**self._column_values(values))
-            self._save(instance)
+            self._written(lambda: instance, lambda: self._save(instance))
             return self._record(instance)
         return cast('dict[str, Any]', self._with_steps(write, lambda record: record, steps))
 
@@ -595,7 +650,6 @@ class DjangoStore(Store):
                 self.queryset.all().filter(**{f'{self.resource.pk.name}__in': pks})]
 
     def write_many(self, writes: builtins.list[Write]) -> builtins.list[Any]:
-        from django.db import transaction
         with transaction.atomic(using=self.queryset.db):
             done = []
             for write in writes:
@@ -626,7 +680,7 @@ class DjangoStore(Store):
             return None
         for name, value in self._column_values(values).items():
             setattr(instance, name, value)
-        self._save(instance)
+        self._written(lambda: instance, lambda: self._save(instance))
         return self._record(instance)
 
     def _update_if_unchanged(self, pk: Any, values: dict[str, Any],
@@ -654,9 +708,17 @@ class DjangoStore(Store):
             else:
                 condition[column] = value
         found = self.queryset.all().filter(**condition)
+
+        def as_written() -> Any:
+            instance = self._one(pk)
+            for column, value in columns.items() if instance is not None else ():
+                setattr(instance, column, value)
+            return instance
+
         # With nothing to set, update() runs no query and answers 0, which
         # would read as a conflict nobody caused.
-        if not (found.update(**columns) if columns else found.exists()):
+        if not (self._written(as_written, lambda: found.update(**columns)) if columns
+                else found.exists()):
             if self._one(pk) is None:
                 return None
             raise Conflict(f'{self.resource.name} {pk} changed since it was read')
@@ -694,9 +756,78 @@ class DjangoStore(Store):
         try:
             instance.validate_unique(exclude=unchecked)
         except DjangoValidationError as error:
-            return {name: [str(m) for m in messages]
-                    for name, messages in error.message_dict.items()}
-        return {}
+            return self._refusals(error)
+        return self._not_held(values)
+
+    def _not_held(self, values: Mapping[str, Any]) -> dict[str, builtins.list[str]]:
+        """What the columns could not hold of what a client sent, by field.
+
+        Only what a client may write: a value the service sets is not the
+        client's to correct, and a 400 would blame it.
+        """
+        refused: dict[str, builtins.list[str]] = {}
+        for spec in self.resource.fields:
+            value = values.get(spec.name)
+            if value is None or spec.read_only or spec.stored_as_json:
+                continue
+            column = self.model._meta.get_field(spec.name)
+            if column.is_relation:
+                # _base_manager, as the database's own check: every row, also
+                # those a default manager hides.
+                target = column.related_model
+                if not target._base_manager.using(self.queryset.db).filter(
+                        **{column.target_field.name: value}).exists():
+                    refused[spec.name] = [f'no {spec.ref} has the key {value}']
+            elif spec.type is decimal.Decimal:
+                too_wide = _too_wide(column, value)
+                if too_wide:
+                    refused[spec.name] = too_wide
+        return refused
+
+    def _refusals(self, error: DjangoValidationError) -> dict[str, builtins.list[str]]:
+        """A model's own refusal, by contract field.
+
+        What it says of a column that is not in the contract, or of the record
+        as a whole, goes under ``non_field_errors``: the caller knows no other
+        name for it.
+        """
+        by_name = (error.message_dict if hasattr(error, 'error_dict')
+                   else {'': error.messages})
+        known = {spec.name for spec in self.resource.fields}
+        refused: dict[str, builtins.list[str]] = {}
+        for name, messages in by_name.items():
+            refused.setdefault(name if name in known else 'non_field_errors', []).extend(
+                str(message) for message in messages)
+        return refused
+
+    def _written(self, instance_of: Callable[[], Any], write: Callable[[], Any]) -> Any:
+        """``write()``, with what the model or the database refuses as a 400.
+
+        A ``ValidationError`` is the model's ``save()`` saying no. An
+        ``IntegrityError`` may be a value already taken: ``Meta.constraints``
+        are not asked before, because what they compare can be filled by
+        ``save()`` itself (the tenant of the request), and two requests at
+        once can both pass a question asked before. So the instance that was being
+        written, ``instance_of()``, is asked afterwards which rule it breaks. If it
+        knows of none, the error is not the client's and goes on as it was.
+        """
+        try:
+            # Its own transaction, or a savepoint of the one that is open:
+            # PostgreSQL answers nothing more in one where a statement failed.
+            with transaction.atomic(using=router.db_for_write(self.model)):
+                return write()
+        except DjangoValidationError as error:
+            raise InvalidInput(self._refusals(error)) from error
+        except IntegrityError as error:
+            instance = instance_of()
+            if instance is None:
+                raise
+            try:
+                instance.validate_unique()
+                instance.validate_constraints()
+            except DjangoValidationError as refusal:
+                raise InvalidInput(self._refusals(refusal)) from error
+            raise
 
     def _save(self, instance: Any) -> None:
         instance.save()

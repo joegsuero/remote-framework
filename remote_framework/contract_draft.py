@@ -348,13 +348,26 @@ def _django_model(model: Any) -> Model:
                                                'record at a time: make a resource of the table '
                                                'between the two')
                 for relation in model._meta.many_to_many]
-    plural = model._meta.original_attrs.get('verbose_name_plural')
+    plural = _untranslated(model._meta.original_attrs.get('verbose_name_plural'))
     return Model(
         name=model.__name__, source=model._meta.concrete_model, columns=columns,
-        path=_path(model.__name__, str(plural) if plural else None),
+        path=_path(model.__name__, plural),
         judge=lambda resource, spec: (server._field_problems(resource, spec, model)
                                       or server._write_problems(resource, spec, model)),
-        store=lambda service: f'{model.__name__}={model.__name__}.objects.all()')
+        store=lambda service: f'{model.__name__}={model.__name__}.{model._default_manager.name}')
+
+
+def _untranslated(text: Any) -> str | None:
+    """As the model has it, and not in the language of whoever runs the command.
+
+    The plural becomes a path, and a path that depends on ``LANGUAGE_CODE`` is
+    ``/companies/`` on one machine and ``/empresas/`` on the next.
+    """
+    from django.utils.translation import override
+    if not text:
+        return None
+    with override(None):
+        return str(text)
 
 
 def _django_column(model: Any, column: Any, contract_types: dict[str, type]) -> Column:

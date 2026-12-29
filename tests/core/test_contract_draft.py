@@ -21,6 +21,7 @@ import pytest
 import sqlalchemy as sa
 from django.db import models
 from django.test.utils import isolate_apps, override_settings
+from django.utils import translation
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from remote_framework.binding.rest import Query
@@ -132,8 +133,7 @@ class TestWhatItWritesIsServedAsItIs:
         with override_settings(USE_TZ=True):
             written = draft(Categoria, Producto, name='tienda', operations=ALL)
             tools = Categoria.objects.create(nombre='tools')
-            assert serve(written.service, Categoria=Categoria.objects.all(),
-                         Producto=Producto.objects.all())
+            assert serve(written.service, Categoria=Categoria.objects, Producto=Producto.objects)
             resource = written.service.resource('Producto')
             handler = ResourceHandler(resource, DjangoStore(resource, Producto.objects.all()))
             made = handler.create({'sku': 'A-1', 'nombre': 'Saw', 'precio': '9.50',
@@ -370,6 +370,20 @@ class TestWhereItIsServed:
 
 
 class TestTheTargets:
+    def test_it_does_not_change_with_the_language(self, one_model):
+        from django.utils.translation import gettext_lazy
+        with isolate_apps('tests.serverapp'), override_settings(USE_I18N=True,
+                                                                LANGUAGE_CODE='es'):
+            meta = type('Meta', (), {'app_label': 'serverapp',
+                                     # Django's own words, so that a translation exists.
+                                     'verbose_name_plural': gettext_lazy('users')})
+            person = type('Person', (models.Model,), {'__module__': __name__, 'Meta': meta})
+            with translation.override('es'):
+                assert str(meta.verbose_name_plural) == 'usuarios'
+                written = draft(person, name='things')
+
+        assert written.service.resource('Person').path == 'users'
+
     def test_what_is_no_model_is_refused(self):
         for target, reason in [(object, 'is not a Django model'),
                                ('tests.contracts', 'declares no Django model'),
@@ -427,7 +441,7 @@ class TestTheCommand:
 
         assert out.startswith('"""The contract of tienda v1.')
         assert 'remote contract draft tests.serverapp.models' in out
-        assert 'tienda v1: 3 resources' in err and 'left out Producto.etiquetas: ' in err
+        assert 'tienda v1: 4 resources' in err and 'left out Producto.etiquetas: ' in err
         assert 'no resource for Evento: it is an outbox' in err and 'class Evento' not in out
 
     def test_an_outbox_of_sqlalchemy_is_no_resource_either(self):

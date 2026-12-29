@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="7f0005f13d25c320a90586426da0be162d6f40b6aa583481379e2bb73c56f253">
+<meta name="docs-source-digest" content="0e158c41c0d3ae49b344f2ebffa5db16e1d72badd6ff66769b68d4634b26c7e7">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1584,7 +1584,7 @@ uses; nothing about the contract or its callers changes with it.</p>
 <td style="text-align: left;"><code>remote_framework.asgi</code> (core)</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>serve(service, **querysets)</code></td>
+<td style="text-align: left;"><code>serve(service, **managers)</code></td>
 <td style="text-align: left;">Django (with DRF)</td>
 <td style="text-align: left;"><code>remote_framework.server</code> (<code>server</code> extra)</td>
 </tr>
@@ -1606,7 +1606,7 @@ uses; nothing about the contract or its callers changes with it.</p>
 <tbody>
 <tr>
 <td style="text-align: left;"><code>stores</code></td>
-<td style="text-align: left;"><code>{"ResourceName": store}</code>, one per resource (Django: querysets as keywords)</td>
+<td style="text-align: left;"><code>{"ResourceName": store}</code>, one per resource (Django: managers as keywords)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>authenticate=</code></td>
@@ -1763,7 +1763,7 @@ ASGI application:
 <span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.server</span><span class="w"> </span><span class="kn">import</span> <span class="n">serve</span>
 
 <span class="n">urlpatterns</span> <span class="o">=</span> <span class="p">[</span>
-    <span class="n">path</span><span class="p">(</span><span class="s2">"api/"</span><span class="p">,</span> <span class="n">include</span><span class="p">(</span><span class="n">serve</span><span class="p">(</span><span class="n">Catalog</span><span class="p">,</span> <span class="n">Product</span><span class="o">=</span><span class="n">Product</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">all</span><span class="p">(),</span>
+    <span class="n">path</span><span class="p">(</span><span class="s2">"api/"</span><span class="p">,</span> <span class="n">include</span><span class="p">(</span><span class="n">serve</span><span class="p">(</span><span class="n">Catalog</span><span class="p">,</span> <span class="n">Product</span><span class="o">=</span><span class="n">Product</span><span class="o">.</span><span class="n">objects</span><span class="p">,</span>
                                <span class="n">actions</span><span class="o">=</span><span class="p">{</span><span class="s2">"Product"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"retire"</span><span class="p">:</span> <span class="n">retire</span><span class="p">}}))),</span>
 <span class="p">]</span>
 </code></pre></div>
@@ -1782,6 +1782,49 @@ its version, and leaves out <code>/api/_health</code> and <code>/api/_ready</cod
 without the setting, a probe that cannot sign gets a <code>401</code> from both, and
 Kubernetes takes the service for a dead one. A route of your own that has to
 be signed goes in the list too, since <code>"/api/v"</code> may not cover it.</p>
+<p><strong>Pass the manager, <code>Product.objects</code>, and not <code>Product.objects.all()</code>.</strong> A
+manager is asked for its records on each request. A queryset is built once, when
+the URLs are loaded, and what its manager looked at to build it stays in it: if
+<code>objects</code> filters by the tenant of the request, every tenant reads the records of
+the first one. <code>serve()</code> logs a warning when a queryset may hold such a
+condition. The queryset of a manager that looks at nothing, such as
+<code>Product.objects.filter(active=True)</code>, is fine.</p>
+<p>A manager finds the tenant where your middleware leaves it, and a request from another
+service carries no user to look it up by. Its caller sends the tenant it was serving,
+and under <code>RemoteContextMiddleware</code> it is <code>current_context().tenant</code>, if this service
+believes that caller: <code>REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["shop"]</code>. Set yours from
+there.</p>
+<p><strong>What the model refuses is a <code>400</code></strong>, so the rules you had keep working:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Refused by</th>
+<th style="text-align: left;">The caller gets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">A <code>ValidationError</code> raised in the model&rsquo;s <code>save()</code></td>
+<td style="text-align: left;">Its messages, by field</td>
+</tr>
+<tr>
+<td style="text-align: left;">A unique column, or a <code>UniqueConstraint</code> or <code>CheckConstraint</code> of <code>Meta.constraints</code></td>
+<td style="text-align: left;">Django&rsquo;s own message for it</td>
+</tr>
+<tr>
+<td style="text-align: left;">A <code>ForeignKey</code> to a key that no record has</td>
+<td style="text-align: left;">The field, and the key</td>
+</tr>
+<tr>
+<td style="text-align: left;">A decimal with more digits than the column&rsquo;s <code>max_digits</code> or <code>decimal_places</code></td>
+<td style="text-align: left;">The field, and how many fit</td>
+</tr>
+</tbody>
+</table></div>
+<p>A message about the whole record, or about a column that is not in the contract,
+goes under <code>non_field_errors</code>. Django does not run a model&rsquo;s validators or its
+<code>clean()</code> when it saves, and neither does the door: put in the contract the
+bounds a client has to respect.</p>
 <p><code>serve()</code> refuses to start on a model it could not honour: a nullable column
 for a field the contract says is never null, a column shorter than the
 contract&rsquo;s <code>max_length</code>, a field with no column. Every problem is one line of
@@ -1923,7 +1966,7 @@ field to Python value.</p>
 <td style="text-align: left;">The same table over an <code>AsyncEngine</code>, awaited on the loop (see <a href="#serving-async">Async</a>)</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>DjangoStore(Catalog.Product, queryset)</code></td>
+<td style="text-align: left;"><code>DjangoStore(Catalog.Product, Product.objects)</code></td>
 <td style="text-align: left;">A Django model; <code>serve()</code> builds it for you</td>
 </tr>
 <tr>
@@ -2300,6 +2343,19 @@ remote<span class="w"> </span>relay<span class="w"> </span>orders.events:outbox<
 <span class="c1"># remote relay orders.events:outbox --settings orders.settings</span>
 </code></pre></div>
 
+<p><code>add()</code> belongs to a hook or an action. An event of a write of your own &ndash; a
+view, a command, the service layer you had before any contract &ndash; is written with
+<code>write()</code>, inside the transaction of that write:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">django.db</span><span class="w"> </span><span class="kn">import</span> <span class="n">transaction</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.outbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">Event</span>
+
+<span class="k">with</span> <span class="n">transaction</span><span class="o">.</span><span class="n">atomic</span><span class="p">():</span>
+    <span class="n">order</span><span class="o">.</span><span class="n">save</span><span class="p">()</span>
+    <span class="n">outbox</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">Event</span><span class="o">.</span><span class="n">now</span><span class="p">(</span><span class="s2">"order-placed"</span><span class="p">,</span> <span class="p">{</span><span class="s2">"order"</span><span class="p">:</span> <span class="n">order</span><span class="o">.</span><span class="n">pk</span><span class="p">}))</span>
+</code></pre></div>
+
+<p><code>SQLAlchemyOutbox</code> takes the connection of the transaction too:
+<code>outbox.write(event, connection)</code>. The relay sends both kinds alike.</p>
 <p>What it guarantees, and what it does not:</p>
 <ul>
 <li><strong><code>send</code> returns when the queue has the event, not before.</strong> The row is
@@ -5607,7 +5663,7 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 </tr>
 <tr>
 <td style="text-align: left;">Serve from Django</td>
-<td style="text-align: left;"><code>include(serve(Service, Resource=queryset))</code> + <code>RemoteSignatureMiddleware</code></td>
+<td style="text-align: left;"><code>include(serve(Service, Resource=Model.objects))</code>, with the manager and not a queryset of it, and <code>RemoteSignatureMiddleware</code></td>
 <td style="text-align: left;"><a href="#serving-django">Serving</a></td>
 </tr>
 <tr>
