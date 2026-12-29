@@ -8,5 +8,5 @@ from shop_contracts import Catalog
 from remote_framework.server import serve
 
 urlpatterns = [
-    path('api/', include(serve(Catalog, Product=Product.objects.all(), actions=ACTIONS))),
+    path('api/', include(serve(Catalog, Product=Product.objects, actions=ACTIONS))),
 ]

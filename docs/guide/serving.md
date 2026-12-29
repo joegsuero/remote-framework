@@ -13,14 +13,14 @@ uses; nothing about the contract or its callers changes with it.
 | `contract_blueprint(service, stores, ...)` | Flask | `remote_framework.flask` (`flask` extra) |
 | `wsgi_app(service, stores, ...)` | Any WSGI app or server | `remote_framework.wsgi` (core) |
 | `asgi_app(service, stores, ...)` | Starlette, or any ASGI app or server | `remote_framework.asgi` (core) |
-| `serve(service, **querysets)` | Django (with DRF) | `remote_framework.server` (`server` extra) |
+| `serve(service, **managers)` | Django (with DRF) | `remote_framework.server` (`server` extra) |
 | `grpc_server(service, stores, address, ...)` | gRPC, beside any of them | `remote_framework.grpc_server` (`grpc` extra) |
 
 Every door takes the same keyword arguments:
 
 | Argument | Meaning |
 |:--|:--|
-| `stores` | `{"ResourceName": store}`, one per resource (Django: querysets as keywords) |
+| `stores` | `{"ResourceName": store}`, one per resource (Django: managers as keywords) |
 | `authenticate=` | How callers prove who they are, e.g. `signed()`. Required, unless `anonymous=True` |
 | `actions=` | `{"ResourceName": {"action_name": implementation}}`. Every declared action needs one, or the door refuses to start |
 | `hooks=` | `{"ResourceName": {"create": fn, "update": fn, "delete": fn}}` |
@@ -133,7 +133,7 @@ from django.urls import include, path
 from remote_framework.server import serve
 
 urlpatterns = [
-    path("api/", include(serve(Catalog, Product=Product.objects.all(),
+    path("api/", include(serve(Catalog, Product=Product.objects,
                                actions={"Product": {"retire": retire}}))),
 ]
 ```
@@ -154,6 +154,34 @@ its version, and leaves out `/api/_health` and `/api/_ready`. With `"/api/"`, or
 without the setting, a probe that cannot sign gets a `401` from both, and
 Kubernetes takes the service for a dead one. A route of your own that has to
 be signed goes in the list too, since `"/api/v"` may not cover it.
+
+**Pass the manager, `Product.objects`, and not `Product.objects.all()`.** A
+manager is asked for its records on each request. A queryset is built once, when
+the URLs are loaded, and what its manager looked at to build it stays in it: if
+`objects` filters by the tenant of the request, every tenant reads the records of
+the first one. `serve()` logs a warning when a queryset may hold such a
+condition. The queryset of a manager that looks at nothing, such as
+`Product.objects.filter(active=True)`, is fine.
+
+A manager finds the tenant where your middleware leaves it, and a request from another
+service carries no user to look it up by. Its caller sends the tenant it was serving,
+and under `RemoteContextMiddleware` it is `current_context().tenant`, if this service
+believes that caller: `REMOTE_MODEL_TRUST_IDENTITY_HEADERS = ["shop"]`. Set yours from
+there.
+
+**What the model refuses is a `400`**, so the rules you had keep working:
+
+| Refused by | The caller gets |
+|:--|:--|
+| A `ValidationError` raised in the model's `save()` | Its messages, by field |
+| A unique column, or a `UniqueConstraint` or `CheckConstraint` of `Meta.constraints` | Django's own message for it |
+| A `ForeignKey` to a key that no record has | The field, and the key |
+| A decimal with more digits than the column's `max_digits` or `decimal_places` | The field, and how many fit |
+
+A message about the whole record, or about a column that is not in the contract,
+goes under `non_field_errors`. Django does not run a model's validators or its
+`clean()` when it saves, and neither does the door: put in the contract the
+bounds a client has to respect.
 
 `serve()` refuses to start on a model it could not honour: a nullable column
 for a field the contract says is never null, a column shorter than the
@@ -252,7 +280,7 @@ field to Python value.
 | `MemoryStore(Catalog.Product)` | Tests, prototypes |
 | `SQLAlchemyStore(Catalog.Product, table, engine)` | A SQLAlchemy Core table (`sqlalchemy` extra). Checked against the contract when built |
 | `AsyncSQLAlchemyStore(Catalog.Product, table, async_engine)` | The same table over an `AsyncEngine`, awaited on the loop (see [Async](#async)) |
-| `DjangoStore(Catalog.Product, queryset)` | A Django model; `serve()` builds it for you |
+| `DjangoStore(Catalog.Product, Product.objects)` | A Django model; `serve()` builds it for you |
 | your own `Store` subclass | Anything else |
 
 Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
@@ -645,6 +673,22 @@ from remote_framework.django.outbox import DjangoOutbox
 outbox = DjangoOutbox(OrderEvent, send=publish)
 # remote relay orders.events:outbox --settings orders.settings
 ```
+
+`add()` belongs to a hook or an action. An event of a write of your own -- a
+view, a command, the service layer you had before any contract -- is written with
+`write()`, inside the transaction of that write:
+
+```python
+from django.db import transaction
+from remote_framework.outbox import Event
+
+with transaction.atomic():
+    order.save()
+    outbox.write(Event.now("order-placed", {"order": order.pk}))
+```
+
+`SQLAlchemyOutbox` takes the connection of the transaction too:
+`outbox.write(event, connection)`. The relay sends both kinds alike.
 
 What it guarantees, and what it does not:
 

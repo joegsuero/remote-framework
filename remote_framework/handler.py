@@ -779,6 +779,11 @@ def _write_steps(steps: _Steps | None = None) -> Iterator[_Steps]:
         _STEPS.reset(token)
 
 
+def in_a_write() -> bool:
+    """Whether a hook or an action is running, for :func:`with_the_write` to add to."""
+    return _STEPS.get() is not None
+
+
 def with_the_write(step: Callable[[Any, Any], Any]) -> None:
     """Run ``step(record, connection)`` inside the store's own transaction.
 

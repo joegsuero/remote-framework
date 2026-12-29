@@ -50,7 +50,7 @@ from . import codec
 from .concurrency import capture, restore
 from .effects import is_async
 from .exceptions import ConfigurationError
-from .handler import with_the_write
+from .handler import in_a_write, with_the_write
 
 if TYPE_CHECKING:
     import sqlalchemy as sa
@@ -143,10 +143,17 @@ class Outbox(ABC):
     def add(self, type: str, data: Data) -> None:
         """Write an event with the record of the hook or action that is running.
 
-        In the transaction of its write: both are stored, or neither.
+        In the transaction of its write: both are stored, or neither. Anywhere else
+        there is no such write, and :meth:`write` is the one to call.
         """
         if not isinstance(type, str) or not 0 < len(type) <= MAX_TYPE:
             raise ValueError(f'the type of an event has 1 to {MAX_TYPE} characters, not {type!r}')
+        if not in_a_write():
+            raise RuntimeError(
+                'outbox.add() writes an event with the record a hook or an action of a '
+                'contract is about to write, and none is running. In a transaction of your '
+                'own, call outbox.write(Event.now(type, data), connection); in Django, '
+                'without the connection.')
         context = capture(deadline=False)
 
         def step(record: Any, connection: Any) -> None:

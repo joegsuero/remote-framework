@@ -14,12 +14,13 @@ from typing import Optional
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
+from django.db import IntegrityError
 from django.urls import include, path
 
-from remote_framework import Field, Resource, service
+from remote_framework import Field, Resource, action, service
 from remote_framework.binding.rest import item_url
 from remote_framework.server import serve
-from tests.serverapp.models import Producto
+from tests.serverapp.models import Categoria, Part, Producto, current_owner
 
 EVERYTHING = ['list', 'get', 'create', 'update', 'delete']
 COLLECTION = '/api/v1/productos/'
@@ -831,6 +832,170 @@ def test_the_key_id_that_signed_is_who_callers_is_checked_against(
 
 def test_without_an_identity_a_restricted_resource_is_a_401(mount):
     assert mount(despacho()).get(COLLECTION).status_code == 401
+
+
+PARTS = '/api/v1/parts/'
+
+
+def parts_contract():
+    @service(name='store', version='v1')
+    class Store:
+        class Category(Resource, operations=['list']):
+            id: int = Field(pk=True)
+            nombre: str = Field(max_length=50)
+
+        class Part(Resource, operations=EVERYTHING, batch=10):
+            id: int = Field(pk=True)
+            code: str = Field(max_length=20)
+            quantity: Decimal = Field(default=Decimal('0'))
+            category: int | None = Field(ref='Category')
+
+            @action()
+            def rename(self, code: str) -> 'Store.Part': ...
+
+    return Store
+
+
+@pytest.fixture
+def as_owner():
+    """Who the requests are from, as a middleware of the project would set it."""
+    def become(name):
+        current_owner.set(name)
+    token = current_owner.set('')
+    yield become
+    current_owner.reset(token)
+
+
+@pytest.fixture
+def parts(mount, as_owner):
+    as_owner('acme')
+    return mount(parts_contract(), Category=Categoria.objects, Part=Part.objects,
+                 actions={'Part': {'rename': lambda record, code: {'code': code}}})
+
+
+def post(client, body, path=PARTS):
+    return client.post(path, body, content_type='application/json')
+
+
+class TestAManagerThatLooksAtTheRequest:
+    """``serve(Part=Part.objects)``: a manager with tenants answers each its own."""
+
+    def test_each_request_gets_the_rows_of_whoever_asks(self, parts, as_owner):
+        # The URLs were loaded as acme, which is what the first request does
+        # under a server that imports them lazily.
+        assert post(parts, {'code': 'secret'}).status_code == 201
+        assert parts.get(PARTS).json()['count'] == 1
+        as_owner('globex')
+
+        assert parts.get(PARTS).json()['count'] == 0
+        assert parts.get(f'{PARTS}{Part.everyone.get().pk}/').status_code == 404
+
+    def test_a_queryset_of_one_is_warned_of(self, mount, as_owner, caplog):
+        as_owner('acme')
+        mount(parts_contract(), Category=Categoria.objects, Part=Part.objects.all(),
+              actions={'Part': {'rename': lambda record, code: None}})
+
+        (record,) = caplog.records
+        assert 'Part=Part.objects' in record.getMessage()
+
+    def test_and_nothing_else_is(self, mount, caplog):
+        mount(parts_contract(), Category=Categoria.objects.filter(nombre='a'),
+              Part=Part.everyone.all(), actions={'Part': {'rename': lambda record, code: None}})
+
+        assert caplog.records == []
+
+
+class TestWhatTheModelRefusesIsTheClientsToKnow:
+    """A 400 by field, and not a 500: the rules were there before the contract."""
+
+    @pytest.mark.parametrize(('body', 'errors'), [
+        ({'code': 'a', 'quantity': '-1'}, {'quantity': ['not enough parts']}),
+        ({'code': 'closed'}, {'non_field_errors': ['the store is closed']}),
+        # A column the contract does not have: the caller knows no such name.
+        ({'code': 'hidden'}, {'non_field_errors': ['has no store']}),
+    ])
+    def test_a_validation_error_of_save(self, parts, body, errors):
+        response = post(parts, body)
+
+        assert (response.status_code, response.json()) == (400, errors)
+        assert not Part.everyone.exists()
+
+    def test_in_an_update_and_in_a_batch_too(self, parts):
+        pk = post(parts, {'code': 'a'}).json()['id']
+
+        change = parts.patch(f'{PARTS}{pk}/', {'quantity': '-1'},
+                             content_type='application/json')
+        batch = post(parts, {'records': [{'code': 'b'}, {'code': 'c', 'quantity': '-1'}]},
+                     f'{PARTS}_batch_create/')
+
+        assert (change.status_code, change.json()) == (400, {'quantity': ['not enough parts']})
+        assert (batch.status_code, batch.json()) == (
+            400, {'record 1: quantity': ['not enough parts']})
+        assert Part.everyone.count() == 1
+
+    def test_a_constraint_over_a_column_save_fills(self, parts, as_owner):
+        assert post(parts, {'code': 'a'}).status_code == 201
+
+        again = post(parts, {'code': 'a'})
+        as_owner('globex')
+        another_owner = post(parts, {'code': 'a'})
+
+        assert again.status_code == 400
+        assert set(again.json()) == {'non_field_errors'}
+        assert another_owner.status_code == 201
+
+    def test_a_constraint_broken_by_an_action(self, parts):
+        post(parts, {'code': 'a'})
+        pk = post(parts, {'code': 'b'}).json()['id']
+
+        response = post(parts, {'code': 'a'}, f'{PARTS}{pk}/rename/')
+
+        assert response.status_code == 400
+        assert Part.everyone.get(pk=pk).code == 'b'
+
+    def test_a_key_nothing_has(self, parts):
+        response = post(parts, {'code': 'a', 'category': 999})
+
+        assert (response.status_code, response.json()) == (
+            400, {'category': ['no Category has the key 999']})
+
+    @pytest.mark.parametrize('quantity', ['1.234', '12345', '1e9'])
+    def test_a_decimal_the_column_cannot_hold(self, parts, quantity):
+        response = post(parts, {'code': 'a', 'quantity': quantity})
+
+        assert response.status_code == 400
+        assert set(response.json()) == {'quantity'}
+        # On SQLite it used to be stored, and no list could be read after it.
+        assert parts.get(PARTS).status_code == 200
+
+    @pytest.mark.parametrize('quantity', ['1.500', '1234.56', '1e3'])
+    def test_and_one_it_can(self, parts, quantity):
+        assert post(parts, {'code': 'a', 'quantity': quantity}).status_code == 201
+        assert Part.everyone.get().quantity == Decimal(quantity)
+
+    def test_what_the_service_itself_sets_is_not_the_clients_to_correct(self, mount, as_owner):
+        @service(name='store', version='v1')
+        class Store:
+            class Part(Resource, operations=['create'], batch=10):
+                id: int = Field(pk=True)
+                code: str = Field(max_length=20)
+                quantity: Decimal = Field(read_only=True)
+
+        client = mount(Store, Part=Part.objects, hooks={
+            'Part': {'create': lambda values: dict(values, quantity=Decimal('10') / 3)}})
+
+        assert post(client, {'code': 'a'}).status_code == 201
+        # A batch asks the store after the hooks have run.
+        assert post(client, {'records': [{'code': 'b'}]},
+                    f'{PARTS}_batch_create/').status_code == 201
+
+    def test_an_integrity_error_no_rule_explains_is_still_a_500(self, parts, monkeypatch):
+        def broken(self, *args, **kwargs):
+            raise IntegrityError('a trigger of the database')
+        monkeypatch.setattr(Part, 'save', broken)
+        parts.raise_request_exception = False
+
+        assert post(parts, {'code': 'a'}).status_code == 500
 
 
 class TestReadyAndTheBodyLimit:

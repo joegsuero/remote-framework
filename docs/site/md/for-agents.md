@@ -45,7 +45,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Serve from FastAPI | `contract_router(Service, stores, dependencies=[Depends(signed())], actions=...)` | [Serving](serving.md#fastapi) |
 | Serve from Flask | `RemoteFramework(app)`, then `app.register_blueprint(contract_blueprint(Service, stores, authenticate=signed(), ...))` | [Serving](serving.md#flask) |
 | Serve from any WSGI server | `wsgi_app(Service, stores, authenticate=signed(), ...)` | [Serving](serving.md#any-wsgi-server) |
-| Serve from Django | `include(serve(Service, Resource=queryset))` + `RemoteSignatureMiddleware` | [Serving](serving.md#django) |
+| Serve from Django | `include(serve(Service, Resource=Model.objects))`, with the manager and not a queryset of it, and `RemoteSignatureMiddleware` | [Serving](serving.md#django) |
 | Signature, context and deadline on your own routes | `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware` from `remote_framework.asgi`, `.wsgi` or `.middleware` (Django) | [Serving](serving.md#your-own-routes-the-middlewares) |
 | Serve over gRPC | `remote contract lock`, commit, then `grpc_server(...)` | [Serving](serving.md#grpc) |
 | Store in SQL | `SQLAlchemyStore(Service.Resource, table, engine)` | [Serving](serving.md#stores) |
