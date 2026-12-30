@@ -188,6 +188,49 @@ for a field the contract says is never null, a column shorter than the
 contract's `max_length`, a field with no column. Every problem is one line of
 one `ImproperlyConfigured`.
 
+### A field from another table, or under another name
+
+A field is served from the model field of the same name. `sources=` names another:
+of the same model, or of one that a relation leads to, written as in a `filter()`.
+
+```python
+# contracts/inventory.py
+@service(name="inventory", version="v1")
+class Inventory:
+    class Stock(Resource, operations=["list", "get", "create", "update"]):
+        id: int = Field(pk=True)
+        item: int = Field(ref="Item")
+        item_sku: str = Field(read_only=True, max_length=20, filterable=True, orderable=True)
+        lot: str = Field(max_length=50, default="")
+```
+
+```python
+# urls.py
+serve(Inventory, Item=Item.objects, Stock=Stock.objects,
+      sources={"Stock": {"item_sku": "item__sku", "lot": "batch_number"}})
+```
+
+The contract does not say where a value is kept, so you can move a column without
+changing it. For a door of another framework, the store takes the names of its
+resource: `DjangoStore(Inventory.Stock, Stock.objects, sources={"item_sku": "item__sku"})`.
+
+A field with another name, like `lot`, does all that any other does. One read through
+a relation, like `item_sku`, belongs to another record, and that decides the rest:
+
+| | |
+|:--|:--|
+| Queries | It is joined to the query that reads the records, so a list costs the same whatever its length. The join reads every column of the other table |
+| Filters, search, ordering, pages by cursor | As any other field, if the contract declares them. Index the column in its own table |
+| A relation that is empty | The field is `null`, and has to be `Optional[...]` in the contract |
+| Writes | It is `Field(read_only=True)`. To give the record another item, write `item`; the answer has the new `item_sku` |
+| Who may see it | Whoever sees the record. The other model's manager, and the scopes of its resource, are not asked: a deleted item still shows its SKU. Serve only what every caller of this resource may read |
+| Actions and [`if_unchanged=`](calling.md#two-that-write-at-once) | If the value had changed when the write arrives, or the record refers to another item, it is a conflict. Another table's row is not locked: a change to it in the instant between that check and the write is not seen. Each such write makes one more query |
+
+`serve()` refuses to start on a name that leads to no column, on a relation that leads
+to many records (serve those as a resource of their own), on a key read from another
+table, and on a field that a client would write there. What `annotate()` adds is not a
+column, and is not served.
+
 ## Your own routes: the middlewares
 
 A door applies the deadline, the request context and the signature check to
@@ -281,7 +324,7 @@ field to Python value.
 | `MemoryStore(Catalog.Product)` | Tests, prototypes |
 | `SQLAlchemyStore(Catalog.Product, table, engine)` | A SQLAlchemy Core table (`sqlalchemy` extra). Checked against the contract when built |
 | `AsyncSQLAlchemyStore(Catalog.Product, table, async_engine)` | The same table over an `AsyncEngine`, awaited on the loop (see [Async](#async)) |
-| `DjangoStore(Catalog.Product, Product.objects)` | A Django model; `serve()` builds it for you |
+| `DjangoStore(Catalog.Product, Product.objects, sources=None)` | A Django model; `serve()` builds it for you |
 | your own `Store` subclass | Anything else |
 
 Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
@@ -858,6 +901,10 @@ def whose():
 
 - The field has to be in the contract. It can be `read_only`, and then a
   create takes it from the scope alone.
+- It can be one [read from another table](#a-field-from-another-table-or-under-another-name),
+  such as the customer of the order of a line, in a resource that only reads. A door
+  refuses to start if a create, or an update of the reference, could put the record under
+  somebody else's.
 - With several fields, a record has to pass all of them: a tenant and a user.
 - An action on the collection has no record to check. Read
   `current_context()` in it.

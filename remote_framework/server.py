@@ -40,6 +40,15 @@ request: every resource has a queryset, and every field is a model field of a
 compatible type whose NULLs and lengths the contract can honour. Every problem
 is reported at once, as ``ImproperlyConfigured``.
 
+A field is served from the model field of its name. ``sources=`` names another,
+of this model or of one that a relation leads to::
+
+    serve(Inventory, Stock=Stock.objects,
+          sources={'Stock': {'item_sku': 'item__sku'}})
+
+It is said here and not in the contract, because where a value is kept is the
+service's business: a client that knew would break when it moves.
+
 Needs the ``server`` extra (Django REST framework).
 """
 
@@ -52,15 +61,20 @@ import logging
 import uuid
 from collections.abc import Callable, Mapping
 from contextvars import Token
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 try:
     from django.conf import settings
-    from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
+    from django.core.exceptions import (
+        FieldDoesNotExist,
+        ImproperlyConfigured,
+        ObjectDoesNotExist,
+    )
     from django.core.exceptions import ValidationError as DjangoValidationError
     from django.core.validators import DecimalValidator
     from django.db import IntegrityError, connections, router, transaction
-    from django.db.models import Manager, Q, QuerySet
+    from django.db.models import Manager, Q, QuerySet, prefetch_related_objects
     from django.urls import path
     from django.utils.timezone import now as django_now
     from rest_framework import viewsets
@@ -133,6 +147,7 @@ def serve(service: Any,
           idempotency: Any = True,
           scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
           limits: Any = True,
+          sources: Mapping[str, Mapping[str, str]] | None = None,
           **querysets: Any) -> list[Any]:
     """URL patterns serving ``service``, one manager or queryset per resource.
 
@@ -151,6 +166,9 @@ def serve(service: Any,
     request may see (:mod:`remote_framework.scopes`).
     ``limits`` is how many requests each caller may make, as
     ``REMOTE_MODEL_RATE_LIMITS`` says by default (:mod:`remote_framework.limits`).
+    ``sources`` maps a resource name to ``{field: model field}``, for a field
+    whose column has another name (``{'code': 'sku'}``) or is in another table
+    (``{'item_sku': 'item__sku'}``, which no write can carry).
     """
     spec = service if isinstance(service, ServiceSpec) else contract_of(service)
     if not isinstance(spec, ServiceSpec):
@@ -158,15 +176,17 @@ def serve(service: Any,
             f'{service!r} is a resource. serve() takes the service, the class '
             f'decorated with @service')
 
-    problems = _configuration_problems(spec, querysets)
-    for taken in ('actions', 'hooks', 'idempotency', 'scopes', 'limits'):
+    sources = sources or {}
+    problems = _configuration_problems(spec, querysets, sources)
+    for taken in ('actions', 'hooks', 'idempotency', 'scopes', 'limits', 'sources'):
         if taken in {resource.name for resource in spec.resources}:
             problems.append(f"a resource called {taken!r} cannot be passed to serve(), "
                             f"whose {taken}= argument has that name")
     _warn_of_frozen_scopes(spec, querysets)
     names = [resource.name for resource in spec.resources]
     problems += [f'{what} for {name}: no resource of {spec.name} {spec.version} has that '
-                 f'name' for what, given in (('hooks', hooks), ('scopes', scopes))
+                 f'name' for what, given in (('hooks', hooks), ('scopes', scopes),
+                                               ('sources', sources))
                  for name in sorted(set(given or {}) - set(names))]
     if problems:
         listing = '\n'.join(f'  - {problem}' for problem in problems)
@@ -186,7 +206,7 @@ def serve(service: Any,
                                (actions or {}).get(resource.name), spec,
                                hooks=(hooks or {}).get(resource.name), idempotency=kept,
                                scope=(scopes or {}).get(resource.name), limiter=limiter,
-                               usage=usage)
+                               usage=usage, sources=sources.get(resource.name))
         except ConfigurationError as error:
             raise ImproperlyConfigured(str(error))
         route = collection_path(spec, resource).lstrip('/')
@@ -233,7 +253,7 @@ def serve(service: Any,
                 name=f'{name}-{act.name}'))
     patterns.append(path(HEALTH_PATH.lstrip('/'), _health_view(spec),
                          name=f'{spec.name}-{spec.version}-health'))
-    patterns.append(path(READY_PATH.lstrip('/'), _ready_view(spec, querysets, kept),
+    patterns.append(path(READY_PATH.lstrip('/'), _ready_view(spec, querysets, kept, sources),
                          name=f'{spec.name}-{spec.version}-ready'))
     return patterns
 
@@ -256,7 +276,8 @@ def _health_view(spec: ServiceSpec) -> Callable[[Any], Any]:
 
 
 def _ready_view(spec: ServiceSpec, querysets: Mapping[str, Any],
-                idempotency: Any) -> Callable[[Any], Any]:
+                idempotency: Any,
+                sources: Mapping[str, Mapping[str, str]]) -> Callable[[Any], Any]:
     """``GET <mount>/_ready``, as the other doors answer it.
 
     Each resource's table, and the shared stores the settings name. A
@@ -267,7 +288,8 @@ def _ready_view(spec: ServiceSpec, querysets: Mapping[str, Any],
 
     from .serving import ReadyChecks, readiness
 
-    stores = {resource.name: DjangoStore(resource, querysets[resource.name])
+    stores = {resource.name: DjangoStore(resource, querysets[resource.name],
+                                         sources=sources.get(resource.name))
               for resource in spec.resources}
     built: list[tuple[str, Callable[[], Any]]] | None = None
 
@@ -315,7 +337,8 @@ def _warn_of_frozen_scopes(spec: ServiceSpec, querysets: Mapping[str, Any]) -> N
                 break
 
 
-def _configuration_problems(spec: ServiceSpec, querysets: Mapping[str, Any]) -> list[str]:
+def _configuration_problems(spec: ServiceSpec, querysets: Mapping[str, Any],
+                            sources: Mapping[str, Mapping[str, str]]) -> list[str]:
     problems: list[str] = []
     names = [resource.name for resource in spec.resources]
     problems += [
@@ -335,11 +358,11 @@ def _configuration_problems(spec: ServiceSpec, querysets: Mapping[str, Any]) -> 
             problems.append(f'{resource.name}: {type(queryset).__name__} is '
                             f'not a queryset')
             continue
+        given = sources.get(resource.name) or {}
+        problems += _source_problems(resource, model, given)
         for field in resource.fields:
-            field_problems = _field_problems(resource, field, model)
-            problems += field_problems
-            if not field_problems:
-                problems += _write_problems(resource, field, model)
+            problems += (_field_problems(resource, field, model, given.get(field.name))
+                         or _write_problems(resource, field, model, given.get(field.name)))
 
     datetimes = [f'{resource.name}.{field.name}' for resource in spec.resources
                  for field in resource.fields if field.type is datetime.datetime]
@@ -351,16 +374,143 @@ def _configuration_problems(spec: ServiceSpec, querysets: Mapping[str, Any]) -> 
     return problems
 
 
-def _field_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> list[str]:
-    where = f'{resource.name}.{field.name}'
+@dataclass(frozen=True)
+class _Source:
+    """Where the value of a contract field is, from a record of the model."""
+
+    #: The model field that holds it, and the model that has that field.
+    column: Any
+    model: Any
+    #: What the ORM calls it in a filter or an ordering: ``item__sku``.
+    lookup: str
+    #: The relations followed to it, as the ORM names them (``item``) and as
+    #: the instance does, which for the far end of a ``OneToOneField`` can differ.
+    relations: tuple[str, ...]
+    steps: tuple[str, ...]
+    #: The attribute that holds it, on the instance the last step leads to. For
+    #: a ``ForeignKey`` it is the key (``category_id``) and never the related
+    #: instance, which would cost a query per row.
+    attribute: str
+    #: Whether the record itself holds it, so that a write can carry it.
+    own: bool
+    #: The column of the record that says which other record is read, if one does.
+    anchor: str | None
+    #: Whether some relation on the way may lead nowhere.
+    optional: bool
+
+    @property
+    def null(self) -> bool:
+        return self.optional or bool(self.column.null)
+
+    @property
+    def called(self) -> str:
+        return f'{self.model.__name__}.{self.column.name}'
+
+    def of(self, instance: Any) -> Any:
+        for step in self.steps:
+            try:
+                instance = getattr(instance, step)
+            except ObjectDoesNotExist:
+                return None
+            if instance is None:
+                return None
+        return getattr(instance, self.attribute)
+
+
+class _NoSource(FieldDoesNotExist):
+    """Why a name leads to no value of a record."""
+
+
+def _source_of(model: Any, path: str) -> _Source:
+    """The column ``path`` leads to from ``model``: ``sku``, ``item__sku``.
+
+    Only through relations that lead to one record. Through one that leads to
+    many, a record has many values of the field, and a filter on it repeats
+    the record once for each.
+    """
+    *hops, last = path.split('__')
+    at, relation, optional = model, None, False
+    followed: list[Any] = []
+    for hop in hops:
+        relation = _model_field(at, hop)
+        if not relation.is_relation or relation.related_model is None:
+            raise _NoSource(f'{at.__name__}.{hop} is not a relation to another model, so '
+                            f'nothing can be read through it')
+        if not (relation.many_to_one or relation.one_to_one):
+            raise _NoSource(f'{at.__name__}.{hop} leads to many records, and a field holds '
+                            f'the value of one. Serve them as a resource of their own')
+        followed.append(relation)
+        # The far end of a OneToOneField is no column: nobody promises a row there.
+        optional = optional or not relation.concrete or relation.null
+        at = relation.related_model
+    column = _model_field(at, last)
+    anchor = followed[0].attname if followed and followed[0].concrete else None
+    attribute = getattr(column, 'attname', column.name)
+    if relation is not None and relation.concrete and column is relation.target_field:
+        # item__id is the item_id that the record already holds: no join for it.
+        followed.pop()
+        attribute = relation.attname
+    names = tuple(each.name for each in followed)
+    return _Source(
+        column=column, model=at, lookup='__'.join((*names, attribute)), relations=names,
+        steps=tuple(each.name if each.concrete else each.get_accessor_name()
+                    for each in followed),
+        attribute=attribute, own=not hops, anchor=anchor, optional=optional)
+
+
+def _model_field(model: Any, name: str) -> Any:
     try:
-        column = model._meta.get_field(field.name)
+        return model._meta.get_field(name)
     except FieldDoesNotExist:
-        return [f'{where}: {model.__name__} has no field {field.name}. A '
-                f'contract field is served from the model field of the same '
-                f'name']
+        raise _NoSource(f'{model.__name__} has no field {name}') from None
+
+
+def _source_problems(resource: ResourceSpec, model: Any,
+                     given: Mapping[str, str]) -> list[str]:
+    """What is wrong with ``sources`` itself, before any field is looked at."""
+    names = [field.name for field in resource.fields]
+    problems = [f'sources for {resource.name}.{name}: the contract has no such field. It has '
+                f'{", ".join(names)}' for name in sorted(set(given) - set(names))]
+    written: dict[str, str] = {}
+    for field in resource.fields:
+        if field.read_only:
+            continue
+        try:
+            source = _source_of(model, str(given.get(field.name, field.name)))
+        except _NoSource:
+            continue        # _field_problems says it
+        first = written.setdefault(source.lookup, field.name) if source.own else field.name
+        if first != field.name:
+            problems.append(
+                f'{resource.name}.{field.name}: {source.called} already stores '
+                f'{resource.name}.{first}, and a write that carried both would keep one of '
+                f'them without a word. Declare one Field(read_only=True)')
+    return problems
+
+
+def _field_problems(resource: ResourceSpec, field: FieldSpec, model: Any,
+                    path: str | None = None) -> list[str]:
+    where = f'{resource.name}.{field.name}'
+    if path is not None and not isinstance(path, str):
+        return [f"{where}: its source is the name of a model field, such as 'item__sku', and "
+                f"not {type(path).__name__}"]
+    try:
+        source = _source_of(model, path or field.name)
+    except _NoSource as error:
+        return [f'{where}: {error}' + ('' if path else
+                '. A contract field is served from the model field of the same name, or from '
+                'the one that sources= names')]
+    if field.pk and not source.own:
+        return [f'{where}: it identifies records, and {path} is a column of another one: '
+                f'several records could share it']
+    column = source.column
+    if source.optional and not field.nullable:
+        # Said before the column's own NULL, which has another remedy.
+        return [f'{where}: {path} goes through a relation that may be empty, and the contract '
+                f'says it is never null. Declare it '
+                f"Optional[{_TYPE_NAMES.get(cast('type', field.type), '...')}]"]
     if column.is_relation:
-        return _relation_problems(where, field, model, column)
+        return _relation_problems(where, field, source)
 
     kind = column.get_internal_type()
     if field.stored_as_json:
@@ -368,7 +518,7 @@ def _field_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> lis
         what = 'a list' if field.many else f"a {cast('MessageSpec', field.message).name}"
         if kind != 'JSONField':
             return [f'{where}: the contract says it is {what}, and '
-                    f'{model.__name__}.{field.name} is a {kind}. It is '
+                    f'{source.called} is a {kind}. It is '
                     f'stored in a JSONField, in its wire form']
         if column.null and not field.nullable:
             return [f'{where}: the column admits NULL and the contract says '
@@ -377,11 +527,11 @@ def _field_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> lis
         return []
     holds = MODEL_FIELD_TYPES.get(kind)
     if holds is None:
-        return [f'{where}: {model.__name__}.{field.name} is a {kind}, which has '
+        return [f'{where}: {source.called} is a {kind}, which has '
                 f'no contract type']
     if holds is not field.type:
         return [f'{where}: the contract says {_TYPE_NAMES[field.type]}, and '
-                f'{model.__name__}.{field.name} is a {kind}, which holds '
+                f'{source.called} is a {kind}, which holds '
                 f'{_TYPE_NAMES[holds]}']
 
     problems: list[str] = []
@@ -400,28 +550,30 @@ def _field_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> lis
                 f'could never be sent. Align the two')
     if field.pk and not (column.primary_key or column.unique):
         problems.append(
-            f'{where}: it identifies records, and {model.__name__}.{field.name} '
+            f'{where}: it identifies records, and {source.called} '
             f'is not unique: one URL could name several rows')
     return problems
 
 
-def _relation_problems(where: str, field: FieldSpec, model: Any, column: Any) -> list[str]:
+def _relation_problems(where: str, field: FieldSpec, source: _Source) -> list[str]:
     """A ForeignKey can serve a reference, and nothing else can be a relation."""
-    if field.ref is None or not (column.many_to_one or column.one_to_one):
-        return [f'{where}: {model.__name__}.{field.name} is a relation, and only a '
+    column = source.column
+    if (field.ref is None or not column.concrete
+            or not (column.many_to_one or column.one_to_one)):
+        return [f'{where}: {source.called} is a relation, and only a '
                 f'ForeignKey serving a Field(ref=...) can be one in a contract']
     if field.ref_service is not None:
         # Another service's records are not rows of this database: a key of
         # theirs is a plain column, and a ForeignKey here points elsewhere.
         return [f'{where}: {field.ref} is a resource of another service, and '
-                f'{model.__name__}.{field.name} is a ForeignKey into this database. '
+                f'{source.called} is a ForeignKey into this database. '
                 f'Store the key in a plain column']
     target = column.target_field
     # Any: an identity test against it would narrow field.type to Optional.
     holds: Any = MODEL_FIELD_TYPES.get(target.get_internal_type())
     if holds is not field.type:
         return [f'{where}: the contract says the key is a '
-                f'{_TYPE_NAMES[field.type]}, and {model.__name__}.{field.name} '
+                f'{_TYPE_NAMES[field.type]}, and {source.called} '
                 f'points at a {target.get_internal_type()}']
     if column.null and not field.nullable:
         return [f'{where}: the column admits NULL and the contract says it is '
@@ -434,16 +586,27 @@ def _relation_problems(where: str, field: FieldSpec, model: Any, column: Any) ->
 _AUTO_FIELDS = ('AutoField', 'BigAutoField', 'SmallAutoField')
 
 
-def _write_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> list[str]:
+def _write_problems(resource: ResourceSpec, field: FieldSpec, model: Any,
+                    path: str | None = None) -> list[str]:
     """Where the model would contradict what the contract says a write does.
 
     The contract decides what a write requires, and the model has to
     be able to honour it; each of these would otherwise fail on every create,
     or silently drop what a client sent.
     """
-    column = model._meta.get_field(field.name)
+    source = _source_of(model, path or field.name)
+    column = source.column
     where = f'{resource.name}.{field.name}'
     writes = any(op in resource.operations for op in ('create', 'update'))
+    if not source.own:
+        if writes and not field.read_only:
+            return [f'{where}: the contract says a client writes it, and {path} belongs to '
+                    f'another record, which a write of this one does not change. Declare it '
+                    f'Field(read_only=True)']
+        if field.has_initial:
+            return [f'{where}: the contract gives it an initial= value, and {path} belongs to '
+                    f'another record, so there is nowhere to store it. Drop initial=']
+        return []
     creates = 'create' in resource.operations
     assigned = (column.get_internal_type() in _AUTO_FIELDS
                 or field.has_initial
@@ -454,20 +617,20 @@ def _write_problems(resource: ResourceSpec, field: FieldSpec, model: Any) -> lis
     if field.pk and field.read_only and creates and not assigned:
         problems.append(
             f'{where}: the contract says the server assigns it, and '
-            f'{model.__name__}.{field.name} is neither generated by the '
+            f'{source.called} is neither generated by the '
             f'database nor given a default, so every create would fail. Declare '
             f'it Field(pk=True, read_only=False) if the client chooses it')
     elif not field.read_only and writes and not column.editable:
         problems.append(
             f'{where}: the contract says a client writes it, and '
-            f'{model.__name__}.{field.name} is not editable (auto_now, '
+            f'{source.called} is not editable (auto_now, '
             f'editable=False): what a client sends would be dropped without '
             f'a word. Declare it Field(read_only=True)')
     elif (field.read_only and not field.pk and creates and not assigned
           and not column.null):
         problems.append(
             f'{where}: the contract says the server sets it, and '
-            f'{model.__name__}.{field.name} has no default, is not automatic '
+            f'{source.called} has no default, is not automatic '
             f'and does not admit NULL, so every create would fail. Give the '
             f'column a default, or make the field writable')
     return problems
@@ -507,22 +670,40 @@ class DjangoStore(Store):
     Each condition is applied as its own ``filter()`` or ``exclude()``, which
     is what chained calls mean in the ORM: ``exclude(a=1).exclude(b=2)`` leaves
     out either, where ``exclude(a=1, b=2)`` would only leave out both.
+
+    ``sources`` is what ``serve()`` takes for one resource: ``{field: model
+    field}``. What is read through a relation comes in the query that reads the
+    record, joined to it, and never in one of its own.
     """
 
-    def __init__(self, resource: Any, queryset: Any) -> None:
+    def __init__(self, resource: Any, queryset: Any,
+                 sources: Mapping[str, str] | None = None) -> None:
         from .handler import _resource_spec
         resource = _resource_spec(resource)
         self.resource = resource
         self.queryset = queryset
         self.model = queryset.model
-        # A reference served by a ForeignKey is the key itself on the wire:
-        # read and written through the column's attname (category_id), never
-        # as the related instance, which would cost a query per row.
-        self._attnames: dict[str, str] = {}
+        given = dict(sources or {})
+        problems = _source_problems(resource, self.model, given)
         for spec in resource.fields:
-            column = self.model._meta.get_field(spec.name)
-            self._attnames[spec.name] = (column.attname if column.is_relation
-                                         else spec.name)
+            if spec.name in given:
+                problems += (_field_problems(resource, spec, self.model, given[spec.name])
+                             or _write_problems(resource, spec, self.model, given[spec.name]))
+        if problems:
+            raise ConfigurationError('\n'.join(problems))
+        self._sources = {spec.name: _source_of(self.model, given.get(spec.name, spec.name))
+                         for spec in resource.fields}
+        self._pk = self._sources[resource.pk.name].lookup
+        # As the ORM names them, for the join, and as an instance does.
+        self._joins = sorted({'__'.join(source.relations)
+                              for source in self._sources.values() if source.relations})
+        self._steps = sorted({'__'.join(source.steps)
+                              for source in self._sources.values() if source.steps})
+        #: See :attr:`~remote_framework.handler.Store.read_elsewhere`.
+        self.read_elsewhere = {
+            name: frozenset(other for other, held in self._sources.items()
+                            if held.own and held.attribute == source.anchor)
+            for name, source in self._sources.items() if not source.own}
 
     def ready(self) -> bool:
         """Whether the queryset's database answers, and has the table."""
@@ -534,8 +715,13 @@ class DjangoStore(Store):
         return True
 
     def _record(self, instance: Any) -> dict[str, Any]:
-        return {spec.name: self._stored(spec, getattr(instance, self._attnames[spec.name]))
+        return {spec.name: self._stored(spec, self._sources[spec.name].of(instance))
                 for spec in self.resource.fields}
+
+    def _rows(self) -> Any:
+        """The queryset, with the other records its fields are read from."""
+        rows = self.queryset.all()
+        return rows.select_related(*self._joins) if self._joins else rows
 
     @staticmethod
     def _stored(spec: FieldSpec, value: Any) -> Any:
@@ -546,14 +732,24 @@ class DjangoStore(Store):
         return value
 
     def _column_values(self, values: Mapping[str, Any]) -> dict[str, Any]:
-        out = dict(values)
-        for spec in self.resource.fields:
-            if spec.stored_as_json and out.get(spec.name) is not None:
-                out[spec.name] = to_wire(spec, out[spec.name])
-        return {self._attnames.get(name, name): value for name, value in out.items()}
+        out: dict[str, Any] = {}
+        for name, value in values.items():
+            source = self._sources.get(name)
+            if source is None:          # a column of the model that a hook sets
+                out[name] = value
+                continue
+            if not source.own:
+                raise ConfigurationError(
+                    f'{self.resource.name}.{name} is read from {source.called}, and a hook or '
+                    f'an action gave it a value to store. It is not a column of this record: '
+                    f'leave it out of what the function returns, and change it where it is')
+            spec = self.resource.field(name)
+            out[source.attribute] = (to_wire(spec, value) if spec.stored_as_json
+                                     and value is not None else value)
+        return out
 
     def _one(self, pk: Any) -> Any:
-        return self.queryset.all().filter(**{self.resource.pk.name: pk}).first()
+        return self._rows().filter(**{self._pk: pk}).first()
 
     pages_by_cursor = True
 
@@ -565,7 +761,8 @@ class DjangoStore(Store):
         past = Q(pk__in=[])
         for name, value in reversed(builtins.list(zip(query.ordering, query.after or (), strict=True))):
             field = name.lstrip('-')
-            column = self._attnames.get(field, field)
+            source = self._sources[field]
+            column = source.lookup
             nulls_ahead = nulls_last if not name.startswith('-') else not nulls_last
             if value is None:
                 past &= Q(**{f'{column}__isnull': True})
@@ -577,28 +774,28 @@ class DjangoStore(Store):
             # on the first column is what lets an index start at the place.
             past = Q(**{f'{column}__{beyond}e': value}) & (
                 Q(**{f'{column}__{beyond}': value}) | past)
-            if nulls_ahead and self.model._meta.get_field(field).null:
+            if nulls_ahead and source.null:
                 past |= Q(**{f'{column}__isnull': True})
         return past
 
     def list(self, query: Query, limit: int,
              offset: int) -> tuple[list[dict[str, Any]], int | None]:
-        rows = self.queryset.all()
+        rows = self._rows()
         for condition in query.conditions:
             value = (list(condition.value) if condition.lookup == 'in'
                      else condition.value)
-            column = self._attnames.get(condition.field, condition.field)
+            column = self._sources[condition.field].lookup
             keyword = {f'{column}__{condition.lookup}': value}
             rows = rows.exclude(**keyword) if condition.negated else rows.filter(**keyword)
         for term in query.search:
             either = Q()
             for name in query.searched_fields:
-                either |= Q(**{f'{name}__icontains': term})
+                either |= Q(**{f'{self._sources[name].lookup}__icontains': term})
             rows = rows.filter(either)
         # By the key column: ordering by a ForeignKey's name would order by
         # the related model's own ordering, which the contract knows nothing of.
         rows = rows.order_by(*[('-' if name.startswith('-') else '')
-                               + self._attnames.get(name.lstrip('-'), name.lstrip('-'))
+                               + self._sources[name.lstrip('-')].lookup
                                for name in query.ordering])
         count = None
         if query.after is None:
@@ -639,10 +836,13 @@ class DjangoStore(Store):
                 steps: builtins.list[Callable[[Any, Any], Any]] | None = None
                 ) -> dict[str, Any]:
         def write() -> dict[str, Any]:
-            instance = self.model(**self._column_values(values))
-            self._written(lambda: instance, lambda: self._save(instance))
-            return self._record(instance)
+            return self._record(self._insert(values))
         return cast('dict[str, Any]', self._with_steps(write, lambda record: record, steps))
+
+    def _insert(self, values: dict[str, Any]) -> Any:
+        instance = self.model(**self._column_values(values))
+        self._written(lambda: instance, lambda: self._save(instance))
+        return instance
 
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
@@ -651,21 +851,36 @@ class DjangoStore(Store):
 
     def get_many(self, pks: builtins.list[Any]) -> builtins.list[dict[str, Any]]:
         return [self._record(instance) for instance in
-                self.queryset.all().filter(**{f'{self.resource.pk.name}__in': pks})]
+                self._rows().filter(**{f'{self._pk}__in': pks})]
 
     def write_many(self, writes: builtins.list[Write]) -> builtins.list[Any]:
         with transaction.atomic(using=self.queryset.db):
-            done = []
+            done: list[Any] = []
+            created: dict[int, Any] = {}
             for write in writes:
                 with write.named():
-                    done.append(self._write(write))
+                    if write.kind == 'create' and self._steps and not write.steps:
+                        self._refuse(write)
+                        created[len(done)] = self._insert(write.values)
+                        done.append(None)
+                    else:
+                        done.append(self._write(write))
+            if created:
+                # What they are answered with is in other records: read for all
+                # of them at once, and not one by one as each is created.
+                prefetch_related_objects(builtins.list(created.values()), *self._steps)
+                for index, instance in created.items():
+                    done[index] = self._record(instance)
             return done
+
+    def _refuse(self, write: Write) -> None:
+        refused = self.check(write.values, write.pk)
+        if refused:
+            raise InvalidInput(refused)
 
     def _write(self, write: Write) -> Any:
         if write.kind != 'delete':
-            refused = self.check(write.values, write.pk)
-            if refused:
-                raise InvalidInput(refused)
+            self._refuse(write)
         if write.kind == 'create':
             return self._create(write.values, write.steps)
         done = (self._delete(write.pk, write.steps) if write.kind == 'delete' else
@@ -698,15 +913,43 @@ class DjangoStore(Store):
         ``_save`` do not run for an action's write; ``auto_now`` columns are
         set here as ``save()`` would. Lists and messages (``JSONField``) are
         left out of the condition, as in every store.
+
+        A value of another record cannot be in the condition either: with a
+        join, the statement becomes ``WHERE id IN (SELECT ...)``, and
+        PostgreSQL does not ask the subquery again after waiting for another
+        write, which is then lost. So it is compared here, just before, and
+        the condition is that the record still refers to the same one.
         """
+        held: dict[str, Any] = {}
+        joined: dict[_Source, Any] = {}
+        for name, value in expected.items():
+            source = self._sources[name]
+            if self.resource.field(name).stored_as_json:
+                continue
+            if source.relations:
+                joined[source] = value
+            else:
+                held[source.lookup] = value
+        given_back = [name for name in values if name in self.read_elsewhere]
+        if joined or given_back:
+            instance = self._one(pk)
+            if instance is None:
+                return None
+            # An action may answer the whole record it was shown. Another
+            # record's value, as it is there, is nothing to store.
+            values = {name: value for name, value in values.items()
+                      if name not in given_back or value != self._stored(
+                          self.resource.field(name), self._sources[name].of(instance))}
+            if any(source.of(instance) != value for source, value in joined.items()):
+                raise Conflict(f'{self.resource.name} {pk} changed since it was read')
+            held.update({source.anchor: getattr(instance, source.anchor)
+                         for source in joined if source.anchor is not None})
         columns = self._column_values(values)
         for field in self.model._meta.concrete_fields:
             if getattr(field, 'auto_now', False) and field.attname not in columns:
                 columns[field.attname] = django_now()
-        condition: dict[str, Any] = {self.resource.pk.name: pk}
-        scalars = {name: value for name, value in expected.items()
-                   if not self.resource.field(name).stored_as_json}
-        for column, value in self._column_values(scalars).items():
+        condition: dict[str, Any] = {self._pk: pk}
+        for column, value in held.items():
             if value is None:
                 condition[f'{column}__isnull'] = True
             else:
@@ -756,7 +999,9 @@ class DjangoStore(Store):
             instance = self.model()
         for name, value in self._column_values(values).items():
             setattr(instance, name, value)
-        unchecked = [f.name for f in self.model._meta.fields if f.name not in values]
+        sent = {self._sources[name].column.name if name in self._sources else name
+                for name in values}
+        unchecked = [f.name for f in self.model._meta.fields if f.name not in sent]
         try:
             instance.validate_unique(exclude=unchecked)
         except DjangoValidationError as error:
@@ -774,7 +1019,7 @@ class DjangoStore(Store):
             value = values.get(spec.name)
             if value is None or spec.read_only or spec.stored_as_json:
                 continue
-            column = self.model._meta.get_field(spec.name)
+            column = self._sources[spec.name].column
             if column.is_relation:
                 # _base_manager, as the database's own check: every row, also
                 # those a default manager hides.
@@ -797,10 +1042,14 @@ class DjangoStore(Store):
         """
         by_name = (error.message_dict if hasattr(error, 'error_dict')
                    else {'': error.messages})
-        known = {spec.name for spec in self.resource.fields}
+        # By the model's name for it, which is the only one the model says. Where
+        # two fields share a column, by the one that writes it.
+        known = {source.column.name: name for name, source in sorted(
+            self._sources.items(), key=lambda each: not self.resource.field(each[0]).read_only)
+            if source.own}
         refused: dict[str, builtins.list[str]] = {}
         for name, messages in by_name.items():
-            refused.setdefault(name if name in known else 'non_field_errors', []).extend(
+            refused.setdefault(known.get(name, 'non_field_errors'), []).extend(
                 str(message) for message in messages)
         return refused
 
@@ -986,8 +1235,9 @@ def _viewset(resource: ResourceSpec, queryset: Any,
              idempotency: Any = None,
              scope: Mapping[str, Callable[[], Any]] | None = None,
              limiter: Limiter | None = None,
-             usage: Usage | None = None) -> type[_ContractViewSet]:
-    handler = ResourceHandler(resource, DjangoStore(resource, queryset), actions=actions,
+             usage: Usage | None = None,
+             sources: Mapping[str, str] | None = None) -> type[_ContractViewSet]:
+    handler = ResourceHandler(resource, DjangoStore(resource, queryset, sources), actions=actions,
                               hooks=hooks, idempotency=idempotency, scope=scope, usage=usage)
     if handler.asynchronous:
         raise ConfigurationError(
