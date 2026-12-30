@@ -592,6 +592,9 @@ Failures are typed by what you can conclude from them:
 | `RemoteRateLimited` (429): `.retry_after` | |
 | `RemoteServerError` (5xx), `RemoteUnavailable` (502/503/504): `.retry_after`, if the service said it | |
 
+A request larger than the service reads is a plain `RemoteAPIError`, with 413 in
+`.status_code` ([Request size](production.md#request-size)).
+
 A `RemoteAPIError` proves the request arrived, but for one case: a key that no
 URL can hold (empty, `None`, `.` or `..`) is a `RemoteNotFound` and nothing is
 sent. A `RemoteConnectionError`

@@ -124,6 +124,21 @@ and is the single source of everything below.
 
 ### Fixed
 
+- **A gRPC service said it was healthy with its database down.** The health check
+  answered `SERVING` whatever it was asked. Asked for the service by its name
+  (`inventory.v1.Inventory`) it now asks the stores, as `/_ready` does over HTTP, and
+  is what a readiness probe wants. With no name it still says only that the process is
+  up. **A liveness probe that gives the name has to drop it**, or a database that is
+  down restarts every pod. `ping()` says whether the service is up, as before.
+- **A gRPC health check waited for a thread behind the calls**, so a service with all
+  its workers busy failed its probe and could be restarted for it. It has threads of
+  its own.
+- **An answer over 4 MB failed over gRPC**, and as a `RemoteRateLimited`: a page of
+  5,000 records, which the guide suggests for an export, was enough. The client reads
+  one of any size, as over HTTP. A request over the 4 MB a gRPC server reads is a
+  `RemoteAPIError` with 413 in `status_code`, and no longer looks like a rate limit.
+- `DjangoStore.ready()` lets go of a connection the database dropped before it asks,
+  so a gRPC service is ready again when its database is.
 - **One tenant could read the records of another.** The Django guide served
   `Product.objects.all()`, a queryset built once. If `objects` filters by the tenant of
   the request, every request got the filter of the first one. The guide and `remote

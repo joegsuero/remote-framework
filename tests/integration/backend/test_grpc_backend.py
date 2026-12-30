@@ -4,7 +4,11 @@ Real gRPC servers on loopback, real TLS handshakes with throwaway
 certificates; only the retry tests swap the transport for a scripted one.
 """
 import asyncio
+import contextlib
 import datetime
+import logging
+import threading
+from concurrent import futures
 
 import pytest
 
@@ -25,11 +29,18 @@ from remote_framework.config import RemoteSettings, ServiceSettings  # noqa: E40
 from remote_framework.deadlines import current_deadline, deadline  # noqa: E402
 from remote_framework.exceptions import (  # noqa: E402
     ConfigurationError,
+    RemoteAPIError,
     RemoteAuthenticationError,
     RemoteConnectionError,
+    RemoteRateLimited,
     SecurityError,
 )
-from remote_framework.grpc_server import HEALTH_METHOD, grpc_server, health_messages  # noqa: E402
+from remote_framework.grpc_server import (  # noqa: E402
+    HEALTH_METHOD,
+    grpc_handlers,
+    grpc_server,
+    health_messages,
+)
 from remote_framework.handler import MemoryStore  # noqa: E402
 from remote_framework.pipeline import TransportError  # noqa: E402
 from remote_framework.resilience import NullCircuitBreaker  # noqa: E402
@@ -457,6 +468,210 @@ class TestThePolicyIsTheHttpOne:
             check(request_class(service='otro.v1.Otro'), timeout=5)
         assert caught.value.code() == grpc.StatusCode.NOT_FOUND
         channel.close()
+
+
+SERVING, NOT_SERVING = 1, 2
+FULL_NAME = 'almacen.v1.Almacen'
+
+
+def probe(port, name='', timeout=5):
+    """What an orchestrator's gRPC probe does: a client of its own, no contract."""
+    request_class, response_class = health_messages()
+    with grpc.insecure_channel(f'127.0.0.1:{port}') as channel:
+        return channel.unary_unary(
+            HEALTH_METHOD, request_serializer=lambda m: m.SerializeToString(),
+            response_deserializer=response_class.FromString)(
+                request_class(service=name), timeout=timeout).status
+
+
+class Database(MemoryStore):
+    """A store whose database can be down, or take the question and not answer."""
+
+    def __init__(self):
+        super().__init__(CAJA, [{'id': 1, 'etiqueta': 'a'}])
+        self.down = False
+        self.asked = 0
+        self.answers = threading.Event()
+        self.answers.set()
+
+    def ready(self):
+        self.asked += 1
+        self.answers.wait(30)
+        if self.down:
+            raise RuntimeError('postgres://user:secret@db refused')
+
+
+@contextlib.contextmanager
+def door(kept, action=medir, **options):
+    server = grpc_server(Almacen, {'Caja': kept}, '127.0.0.1:0', anonymous=True,
+                         actions={'Caja': {'medir': action}}, lock=LOCK, **options)
+    try:
+        yield server.port
+    finally:
+        server.stop(0)
+
+
+class TestHealth:
+    """The two questions HTTP asks at /_health and /_ready, by the name asked for."""
+
+    def test_the_service_by_name_is_not_serving_while_a_store_is_down(self, caplog):
+        kept = Database()
+        with door(kept) as port:
+            assert probe(port, FULL_NAME) == SERVING
+            kept.down = True
+            with caplog.at_level(logging.WARNING, 'remote_framework.server'):
+                assert probe(port, FULL_NAME) == NOT_SERVING
+            kept.down = False
+            assert probe(port, FULL_NAME) == SERVING
+        assert 'Caja store' in caplog.text and 'secret' not in caplog.text
+
+    def test_the_server_as_a_whole_is_up_and_asks_no_store(self):
+        # The liveness probe: a database that is down must not restart every pod.
+        kept = Database()
+        kept.down = True
+        with door(kept) as port:
+            assert probe(port) == SERVING
+        assert kept.asked == 0
+
+    @pytest.mark.parametrize('ping', [lambda c: c.ping(), lambda c: asyncio.run(c.aping())])
+    def test_ping_says_the_service_is_up_as_over_http(self, ping):
+        kept = Database()
+        kept.down = True
+        with door(kept) as port:
+            remote = client(Almacen, backend=backend(f'grpc://127.0.0.1:{port}'))
+            assert ping(remote) == {'status': 'ok', 'service': 'almacen', 'version': 'v1'}
+
+    def test_a_readiness_that_cannot_be_asked_is_not_serving(self, settings):
+        settings.REMOTE_MODEL_SIGNATURE_NONCE_STORE = 'no.such.Store'
+        with door(Database()) as port:
+            assert probe(port, FULL_NAME) == NOT_SERVING
+
+    @pytest.mark.parametrize('name', ['', FULL_NAME])
+    def test_it_answers_while_every_worker_is_busy(self, name):
+        started, release = threading.Semaphore(0), threading.Event()
+
+        def busy(record):
+            started.release()
+            release.wait(30)
+
+        with door(Database(), busy, max_workers=2) as port, \
+                futures.ThreadPoolExecutor(4) as callers:
+            remote = client(Almacen, backend=backend(f'grpc://127.0.0.1:{port}'))
+            # Two running and two waiting for a thread.
+            calls = [callers.submit(remote.Caja.medir, 1) for _ in range(4)]
+            try:
+                assert started.acquire(timeout=10) and started.acquire(timeout=10)
+                assert probe(port, name, timeout=2) == SERVING
+            finally:
+                release.set()
+            for call in calls:
+                call.result(10)
+
+    def test_a_store_that_never_answers_does_not_take_liveness_with_it(self, monkeypatch):
+        monkeypatch.setattr('remote_framework.grpc_server.READY_WAIT', 1.0)
+        kept = Database()
+        kept.answers.clear()
+        with door(kept) as port, futures.ThreadPoolExecutor(3) as probes:
+            try:
+                waiting = [probes.submit(probe, port, FULL_NAME) for _ in range(3)]
+                assert probe(port, timeout=0.8) == SERVING      # while they wait
+                assert [one.result(10) for one in waiting] == [NOT_SERVING] * 3
+            finally:
+                kept.answers.set()
+            assert probe(port, FULL_NAME) == SERVING
+        # One question for the three, and at most another for the last: not one
+        # more connection for each probe that gave up, nor a queue to work off.
+        assert kept.asked <= 2
+
+    def test_in_a_server_of_your_own_it_does_not_wait_for_a_worker_either(self):
+        release = threading.Event()
+        started = threading.Event()
+
+        def busy(record):
+            started.set()
+            release.wait(30)
+
+        server = grpc.server(futures.ThreadPoolExecutor(1))
+        server.add_generic_rpc_handlers(grpc_handlers(
+            Almacen, {'Caja': Database()}, anonymous=True, lock=LOCK,
+            actions={'Caja': {'medir': busy}}))
+        port = server.add_insecure_port('127.0.0.1:0')
+        server.start()
+        remote = client(Almacen, backend=backend(f'grpc://127.0.0.1:{port}'))
+        caller = threading.Thread(target=lambda: remote.Caja.medir(1))
+        caller.start()
+        try:
+            assert started.wait(10)
+            assert probe(port, timeout=2) == SERVING
+        finally:
+            release.set()
+            caller.join(10)
+            server.stop(0)
+
+
+@service(name='archivo', version='v1')
+class Archivo:
+    class Hoja(Resource, operations=['list', 'get', 'create'], max_page_size=5000):
+        id: int = Field(pk=True)
+        texto: str = Field()
+
+
+HOJAS = make_lock(Archivo)
+LONG = 'x' * 1500
+
+
+class TestLargeMessages:
+    """gRPC's own default refuses what is over 4 MB, on whichever side receives it."""
+
+    @pytest.fixture
+    def remote(self):
+        kept = MemoryStore(contract_of(Archivo).resource('Hoja'),
+                           [{'id': n, 'texto': LONG} for n in range(1, 5001)])
+        server = grpc_server(Archivo, {'Hoja': kept}, '127.0.0.1:0', anonymous=True, lock=HOJAS)
+        yield client(Archivo, backend=GrpcBackend(
+            Archivo, f'grpc://127.0.0.1:{server.port}', lock=HOJAS, auth_method='none',
+            max_retries=0, circuit_breaker=NullCircuitBreaker()))
+        server.stop(0)
+
+    def test_a_page_over_four_megabytes_is_read(self, remote):
+        # 7.5 MB: the page size the guide gives for an export.
+        rows = list(remote.Hoja.objects.all().iterator(chunk_size=5000))
+        assert len(rows) == 5000 and rows[-1].texto == LONG
+
+    def test_and_awaited(self, remote):
+        async def read():
+            return [row async for row in
+                    remote.Hoja.objects.all().aiterator(chunk_size=5000)]
+        assert len(asyncio.run(read())) == 5000
+
+    @pytest.mark.parametrize('create', [
+        lambda c, **values: c.Hoja.objects.create(**values),
+        lambda c, **values: asyncio.run(c.Hoja.objects.acreate(**values))])
+    def test_a_request_the_server_finds_too_large_is_a_413_not_a_rate_limit(self, remote, create):
+        with pytest.raises(RemoteAPIError, match='larger than max') as caught:
+            create(remote, id=9000, texto='x' * 5_000_000)
+        assert caught.value.status_code == 413
+        assert not isinstance(caught.value, RemoteRateLimited)
+
+    @pytest.mark.parametrize('details, retry_after, status', [
+        ('SERVER: Received message larger than max (5000019 vs. 4194304)', None, 413),
+        ('grpc: received message larger than max (5000019 vs. 4194304)', None, 413),  # Go
+        ('gRPC message exceeds maximum size 4194304: 5000019', None, 413),            # Java
+        ('Concurrent RPC limit exceeded!', None, 429),
+        ('too many requests', '3', 429),
+        # Whoever says when to come back is limiting, whatever its words.
+        ('a quota larger than max', '3', 429)])
+    def test_only_a_size_is_told_from_a_limit(self, details, retry_after, status):
+        from remote_framework.backends.grpc_backend import _failed
+
+        class Refused(grpc.RpcError):
+            def code(self): return grpc.StatusCode.RESOURCE_EXHAUSTED
+            def details(self): return details
+            def initial_metadata(self): return ()
+
+            def trailing_metadata(self):
+                return (('retry-after', retry_after),) if retry_after else ()
+        assert _failed(Refused(), 'http://x').status_code == status
 
 
 def _model():

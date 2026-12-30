@@ -25,7 +25,7 @@ For **every service** that calls or serves a contract:
 - [ ] Timeouts, retries and deadlines fit the latency budget, and `remote
       doctor` reports no `resilience.worst-case` warning you have not
       accepted. ([Resilience](#resilience))
-- [ ] Liveness probes point at `/_health`, readiness probes at `/_ready` (HTTP), or `grpc.health.v1` (gRPC). ([Health](#health-checks))
+- [ ] Liveness probes point at `/_health`, readiness probes at `/_ready`. Over gRPC, liveness asks `grpc.health.v1` with no service name, readiness with the service's. ([Health](#health-checks))
 - [ ] `REMOTE_MODEL_MAX_BODY_SIZE` fits the largest request you accept (1 MiB by default). ([Request size](#request-size))
 - [ ] A caller that goes wild cannot take the service from the rest:
       `REMOTE_MODEL_RATE_LIMITS`. ([Rate limits](#rate-limits))
@@ -436,10 +436,12 @@ readinessProbe:
 # gRPC door
 livenessProbe:
   grpc: {port: 9002}
+readinessProbe:
+  grpc: {port: 9002, service: inventory.v1.Inventory}
 ```
 
-Both answer without authentication and say which service and version
-answered. Behind `RemoteSignatureMiddleware` that takes
+Both answer without authentication. Over HTTP they say which service and
+version answered. Behind `RemoteSignatureMiddleware` that takes
 `REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/v"]`, which leaves them
 out. Kubernetes' built-in gRPC probe does not speak TLS: on a TLS gRPC
 port, probe the HTTP door, or use an `exec` probe with `grpc_health_probe
@@ -454,7 +456,21 @@ idempotency store, and the nonce store and undo journal the settings name
 goes to the log, by its class only. A store of your own takes part by
 having a `ready()` method, plain or `async`, that raises or returns `False`.
 
-It never asks another service. If it did, one service down would take
+Over gRPC the standard protocol has one method, and the name asked for tells
+the two questions apart:
+
+| `grpc.health.v1.Health/Check` for | Is | Answers |
+|:--|:--|:--|
+| no name | `/_health` | `SERVING` while the process is up |
+| `inventory.v1.Inventory`: the contract's name, its version and its class | `/_ready` | `SERVING`, or `NOT_SERVING` when a store does not answer in 5 seconds, or in the time the probe gives |
+
+Never give the service's name to a **liveness** probe: a database that is down
+would restart every pod that uses it, and none would be any better for it. A
+gRPC probe does not wait for one of the `max_workers` threads the calls run in,
+so a service with all of them busy still answers it. In a `grpc.aio` server of your
+own it does: gRPC runs every plain handler there in the `migration_thread_pool`.
+
+Readiness never asks another service. If it did, one service down would take
 every service that calls it out of its load balancer too, and a failure
 would spread instead of staying where it is. A dependency that is down is
 answered request by request, with a 503 and `X-Remote-Dependency: failed`.
@@ -466,8 +482,13 @@ request body, 1 MiB by default, and answers a bigger one with
 `413 Content Too Large`: before reading it when `Content-Length` says so,
 and as soon as a chunked body passes the limit otherwise. Without a limit
 one request could fill the process's memory. `None` reads any size. Django's
-own `DATA_UPLOAD_MAX_MEMORY_SIZE` (2.5 MB) still applies under `serve()`;
-gRPC has its own limit, 4 MB.
+own `DATA_UPLOAD_MAX_MEMORY_SIZE` (2.5 MB) still applies under `serve()`.
+
+A gRPC door does not read this setting: gRPC's own limit for a request is 4 MB.
+The caller gets the same error over both, a `RemoteAPIError` whose `status_code`
+is 413. An answer has no limit, over HTTP or gRPC: what bounds a page is the
+contract's `max_page_size`. A gRPC client that is not this library's
+stops at 4 MB until its own channel says otherwise, and so may a proxy between them.
 
 ## Rate limits
 

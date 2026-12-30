@@ -229,6 +229,10 @@ class GrpcTransport:
                  authority: str) -> list[tuple[str, Any]]:
         options: list[tuple[str, Any]] = [('grpc.enable_retries', 0),
                                           ('grpc.default_authority', authority),
+                                          # An answer of any size, as over HTTP: at
+                                          # gRPC's own 4 MB a page fails for being
+                                          # long, whatever the contract allows.
+                                          ('grpc.max_receive_message_length', -1),
                                           # A replica that comes back is dialled
                                           # when its turn comes, not up to two
                                           # minutes later.
@@ -407,6 +411,22 @@ def _business_answer(text: Any, detail: str) -> tuple[int, bytes] | None:
         return None
 
 
+#: How gRPC (its core, Go; Java) words the refusal of a message for its size.
+_TOO_LARGE = ('larger than max', 'exceeds maximum size')
+
+
+def _too_large(error: grpc.RpcError, trailing: Mapping[str, Any]) -> bool:
+    """Whether a RESOURCE_EXHAUSTED is about the size of a message, not a rate.
+
+    gRPC has one code for both, and only its words tell them apart. A server
+    that says when to come back is limiting, whatever its words.
+    """
+    detail = error.details() or ''
+    return (error.code() == grpc.StatusCode.RESOURCE_EXHAUSTED
+            and RETRY_METADATA not in trailing
+            and any(words in detail for words in _TOO_LARGE))
+
+
 def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     code = error.code()
     trailing = dict(error.trailing_metadata() or ())
@@ -432,7 +452,10 @@ def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     if body is None:
         body = json.dumps({'detail': detail})
     headers = {**dict(error.initial_metadata() or ()), **wait}
-    return GrpcResponse(STATUS_FOR_CODE.get(code, 502), body.encode('utf-8'), headers, url)
+    # 413, as the HTTP doors answer it: a RemoteRateLimited would send whoever
+    # reads it to look for a limit on requests, and waiting would not help.
+    status = 413 if _too_large(error, trailing) else STATUS_FOR_CODE.get(code, 502)
+    return GrpcResponse(status, body.encode('utf-8'), headers, url)
 
 
 class GrpcBackend(AsyncPages, HttpBackend):
@@ -783,9 +806,13 @@ class GrpcBackend(AsyncPages, HttpBackend):
         from ..grpc_server import health_messages
         if response.status_code >= 400:
             raise self._api_error(response, 'grpc.health.v1.Health/Check')
+        # By the service's name, so that a URL leading to another service's port
+        # is an error. The status that name gets is about its stores, and what
+        # is asked here is /_health's question, whether the service is up: an
+        # answer, either way, says that it is.
         _, response_class = health_messages()
         status = response_class.FromString(response.content).status
-        return {'status': 'ok' if status == 1 else 'not serving',
+        return {'status': 'ok' if status in (1, 2) else 'not serving',
                 'service': self.protobuf.spec.name, 'version': self.protobuf.spec.version}
 
     def health(self) -> dict[str, Any]:
