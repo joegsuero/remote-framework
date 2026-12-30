@@ -472,8 +472,9 @@ def _source_problems(resource: ResourceSpec, model: Any,
     problems = [f'sources for {resource.name}.{name}: the contract has no such field. It has '
                 f'{", ".join(names)}' for name in sorted(set(given) - set(names))]
     written: dict[str, str] = {}
+    writes = any(op in resource.operations for op in ('create', 'update'))
     for field in resource.fields:
-        if field.read_only:
+        if field.read_only or not writes:
             continue
         try:
             source = _source_of(model, str(given.get(field.name, field.name)))

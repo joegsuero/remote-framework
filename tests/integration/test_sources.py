@@ -504,15 +504,23 @@ class TestItRefusesToStart:
         assert 'Stock.valeu: the contract has no such field' in str(refused.value)
         assert 'sources for Stok' in str(refused.value)
 
-    def test_two_fields_that_would_write_one_column(self):
-        with pytest.raises(ImproperlyConfigured, match='Stock.shelf already stores Stock.shelf'):
-            @service(name='inventory', version='v1')
-            class Twice:
-                class Stock(Resource, operations=['create']):
-                    id: int = Field(pk=True)
-                    shelf: str = Field(max_length=10)
-                    place: str = Field(max_length=10)
-            serve(Twice, Stock=Stock.objects, sources={'Stock': {'place': 'shelf'}})
+    @pytest.mark.parametrize('operations', [['create'], ['update'], ['list', 'get']])
+    def test_two_fields_that_would_write_one_column(self, items, operations):
+        @service(name='inventory', version='v1')
+        class Twice:
+            class Stock(Resource, operations=operations):
+                id: int = Field(pk=True)
+                shelf: str = Field(max_length=10)
+                place: str = Field(max_length=10)
+        fill(items, 1)
+
+        def store():
+            return DjangoStore(Twice.Stock, Stock.objects, sources={'place': 'shelf'})
+        if operations == ['list', 'get']:       # nothing to lose
+            assert store().get(Stock.objects.get().pk)['place'] == 's0'
+        else:
+            with pytest.raises(ConfigurationError, match='Stock.shelf already stores Stock.shelf'):
+                store()
 
 
 def test_a_public_key_with_another_name(items):
