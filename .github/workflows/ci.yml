@@ -274,7 +274,6 @@ jobs:
         with:
           label: py3.10 / grpcio 1.60, protobuf 5.26
           markers: not fastapi and not flask
-          args: -k "grpc or protobuf"
 
   example:
     # The mixed example (examples/django-fastapi): a Django service and a

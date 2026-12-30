@@ -147,7 +147,7 @@ and is the single source of everything below.
   request opens a connection, where a thread used to keep one for ever.
 - The versions the `grpc` extra asks for work. With `protobuf` older than 6.31 most calls
   failed, and with an older `grpcio` the asynchronous client did. A CI job
-  runs the gRPC tests with the oldest of both.
+  runs the suite with the oldest of both.
 - **One tenant could read the records of another.** The Django guide served
   `Product.objects.all()`, a queryset built once. If `objects` filters by the tenant of
   the request, every request got the filter of the first one. The guide and `remote
