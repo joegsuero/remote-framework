@@ -4,6 +4,7 @@ Managed, unlike the remote models in ``tests/models.py``: the server reads
 and writes a real table. No migrations, so the test database creates the
 table directly.
 """
+import uuid
 from contextvars import ContextVar
 
 from django.core.exceptions import ValidationError
@@ -100,6 +101,75 @@ class Part(models.Model):
         if self.code == 'hidden':
             raise ValidationError({'owner': 'has no store'})
         super().save(*args, **kwargs)
+
+
+class Maker(models.Model):
+    name = models.CharField(max_length=30)
+    country = models.CharField(max_length=2, null=True)
+
+    class Meta:
+        app_label = 'serverapp'
+
+
+class VisibleManager(models.Manager):
+    def get_queryset(self):
+        return super().get_queryset().filter(hidden=False)
+
+
+class Item(models.Model):
+    """What a :class:`Stock` is of: the other table a contract's field is read from."""
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    sku = models.CharField(max_length=20, unique=True)
+    owner = models.CharField(max_length=20, default='')
+    price = models.DecimalField(max_digits=8, decimal_places=2, null=True)
+    maker = models.ForeignKey(Maker, null=True, on_delete=models.SET_NULL)
+    hidden = models.BooleanField(default=False)
+    labels = models.JSONField(default=list)
+
+    objects = VisibleManager()
+
+    class Meta:
+        app_label = 'serverapp'
+        ordering = ['-sku']
+
+
+class Sheet(models.Model):
+    """At most one for each item, which has no column that says so."""
+    item = models.OneToOneField(Item, on_delete=models.CASCADE, related_name='its_sheet',
+                                related_query_name='sheet')
+    text = models.CharField(max_length=50)
+
+    class Meta:
+        app_label = 'serverapp'
+
+
+class Stock(models.Model):
+    item = models.ForeignKey(Item, on_delete=models.CASCADE)
+    spare = models.ForeignKey(Item, null=True, on_delete=models.SET_NULL, related_name='+')
+    shelf = models.CharField(max_length=10, unique=True)
+    quantity = models.IntegerField(default=0)
+
+    class Meta:
+        app_label = 'serverapp'
+
+
+class Listing(models.Model):
+    """The table of ``Product`` as a project that chose its own names has it."""
+    number = models.AutoField(primary_key=True)
+    code = models.CharField(max_length=20, unique=True)
+    title = models.CharField(max_length=100)
+    cost = models.DecimalField(max_digits=20, decimal_places=10)
+    units = models.IntegerField(null=True, blank=True)
+    on_sale = models.BooleanField(default=True)
+    since = models.DateTimeField()
+    state = models.CharField(max_length=10, default='open')
+    labels = models.JSONField(default=list)
+    place = models.JSONField(null=True, blank=True)
+    # The contract's name for another column: what it says is not `code`.
+    sku = models.CharField(max_length=5, default='old', editable=False)
+
+    class Meta:
+        app_label = 'serverapp'
 
 
 class Evento(OutboxEvent):

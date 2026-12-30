@@ -411,6 +411,11 @@ class Store:
     #: that does not is asked by offset, and does both.
     pages_by_cursor = False
 
+    #: Fields whose value belongs to another record that this one refers to,
+    #: each with the fields of the contract that say which. No write carries
+    #: one, so a scope by it cannot say whose a new record is.
+    read_elsewhere: Mapping[str, frozenset[str]] = {}
+
     def list(self, query: Query, limit: int,
              offset: int) -> tuple[list[dict[str, Any]], int | None]:  # pragma: no cover
         raise NotImplementedError
@@ -1079,6 +1084,7 @@ class ResourceHandler:
         self.usage = usage
         #: Whose records a request may see (:mod:`remote_framework.scopes`).
         self.scope = Scope(resource, scope or {})
+        self._refuse_open_scopes()
         #: Where answers to ``Idempotency-Key`` requests are kept, or ``None``
         #: to keep none (``remote_framework.idempotency``).
         self.idempotency = idempotency
@@ -1124,6 +1130,28 @@ class ResourceHandler:
                 + '; '.join([f'no implementation for the action {n!r}' for n in missing]
                             + [f'{n!r} is not an action of the contract' for n in unknown])
                 + '. A declared action nobody implemented would be a 500 on every call')
+
+    def _refuse_open_scopes(self) -> None:
+        """Refuse a scope by another record's field that a write could step out of.
+
+        A write says which record it refers to and not whose that one is, so
+        nothing would stop a caller from referring to somebody else's.
+        """
+        elsewhere = getattr(self.store, 'read_elsewhere', {})
+        for name in self.scope.rules:
+            if name not in elsewhere:
+                continue
+            through = sorted(other for other in elsewhere[name]
+                             if not self.resource.field(other).read_only)
+            what = ('a create' if 'create' in self.resource.operations else
+                    f'an update of {", ".join(through)}'
+                    if through and 'update' in self.resource.operations else None)
+            if what is not None:
+                raise ConfigurationError(
+                    f'the scope of {self.resource.name} by {name!r}: its value is read from '
+                    f'another record, so {what} could refer to one of somebody else and '
+                    f'nothing would tell. Take the operation out of operations=, or scope by '
+                    f'a column of {self.resource.name}')
 
     # --- reading ---
 

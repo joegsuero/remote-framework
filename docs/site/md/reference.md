@@ -177,7 +177,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None, scopes=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. |
 | `remote_framework.pydantic` | `model_of(declaration, purpose='read')`, `purpose` one of `read`, `create`, `update` (`pydantic` extra) |
-| `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, scopes=None, limits=True, **querysets)`, `DjangoStore` (`server` extra) |
+| `remote_framework.server` | `serve(service, actions=None, hooks=None, idempotency=True, scopes=None, limits=True, sources=None, **querysets)`, `DjangoStore(resource, queryset, sources=None)` (`server` extra) |
 | `remote_framework.fastapi` | `contract_router`, `remote_client`, `signed`, `bearer`, `install_error_handlers`, `close_clients` (`fastapi` extra) |
 | `remote_framework.flask` | `RemoteFramework(app)`, `contract_blueprint`, `remote_client`, `signed`, `bearer`, `install_error_handlers` (`flask` extra) |
 | `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True, scopes=None, limits=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (WSGI) |
