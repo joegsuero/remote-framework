@@ -55,6 +55,7 @@ CORE = {
     'remote_framework.binding.rest',
     'remote_framework.cli',
     'remote_framework.codec',
+    'remote_framework.columns',
     'remote_framework.concurrency',
     'remote_framework.config',
     # The public conformance suite: a third party certifies a

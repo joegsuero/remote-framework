@@ -133,6 +133,24 @@ and is the single source of everything below.
 - **A gRPC health check waited for a thread behind the calls**, so a service with all
   its workers busy failed its probe and could be restarted for it. It has threads of
   its own.
+- **What a column cannot hold was a 500 on PostgreSQL**, and on SQLite was stored:
+  an integer past its column, a text longer than it, a decimal with too many digits
+  (over SQLAlchemy), a date-time that leaves the years 1 to 9999 in UTC, and a text
+  with the character U+0000. It is a 400 that names the field, over Django and
+  SQLAlchemy. That date-time was worse over Django: it was stored, and no list of the
+  resource could be read after it.
+- **A filter or a key past its column was a 500 over SQLAlchemy on PostgreSQL**:
+  `GET /products/5000000000/` is a 404, and `?stock__gt=5000000000` an empty list. Over
+  Django, `?stock__lt=5000000000` also answered the records with no stock.
+- **A foreign key to no record, over SQLAlchemy**, is a 400 by field, as over Django.
+  PostgreSQL answered with a 500 and SQLite stored it. Deleting a record that others
+  point at is a 409 over both, and was a 500.
+- **A date-time could change on SQLite over SQLAlchemy.** `table_for` declares
+  `DateTime(timezone=True)`, which SQLite does not have: `12:00+02:00` was
+  stored without its offset and read back as `12:00Z`. It is stored in UTC. Rows
+  written before with an offset other than UTC stay as they were.
+- `/_ready` in a project with `ATOMIC_REQUESTS`, and `DjangoOutbox.relay()` inside a
+  transaction, such as a `TestCase`, closed the connection they were using.
 - **An answer over 4 MB failed over gRPC**, and as a `RemoteRateLimited`: a page of
   5,000 records, which the guide suggests for an export, was enough. The client reads
   one of any size, as over HTTP. A request over the 4 MB a gRPC server reads is a

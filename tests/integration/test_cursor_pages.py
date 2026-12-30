@@ -32,6 +32,7 @@ from remote_framework.exceptions import ConfigurationError  # noqa: E402
 from remote_framework.handler import MemoryStore, ResourceHandler, Store  # noqa: E402
 from remote_framework.server import DjangoStore  # noqa: E402
 from remote_framework.sqlalchemy_store import SQLAlchemyStore, table_for  # noqa: E402
+from tests.databases import after_given_keys, async_engine_on, engine_on, seed_model  # noqa: E402
 from tests.serverapp.models import Producto as ProductoModel  # noqa: E402
 
 UTC = datetime.timezone.utc
@@ -67,19 +68,20 @@ def rows():
 
 def sqlalchemy_store(dialect=None):
     metadata = sa.MetaData()
-    engine = sa.create_engine('sqlite://')
+    engine = engine_on()
     store = SQLAlchemyStore(RESOURCE, table_for(RESOURCE, metadata, name='productos'), engine)
     metadata.create_all(engine)
     for row in rows():
         store.create(row)
+    with engine.begin() as connection:
+        after_given_keys(connection, store.table)
     if dialect:
         store._dialect = dialect
     return store
 
 
 def django_store():
-    for row in rows():
-        ProductoModel.objects.create(**row)
+    seed_model(ProductoModel, rows())
     return DjangoStore(RESOURCE, ProductoModel.objects.all())
 
 
@@ -292,13 +294,11 @@ class TestAStoreOfYourOwn:
 def test_the_asynchronous_store_answers_the_same_pages(tmp_path):
     pytest.importorskip('aiosqlite')
     pytest.importorskip('greenlet')
-    from sqlalchemy.ext.asyncio import create_async_engine
-
     from remote_framework.sqlalchemy_store import AsyncSQLAlchemyStore
 
     async def scenario():
         metadata = sa.MetaData()
-        engine = create_async_engine(f'sqlite+aiosqlite:///{tmp_path}/p.db')
+        engine = async_engine_on(tmp_path / 'p.db')
         store = AsyncSQLAlchemyStore(RESOURCE, table_for(RESOURCE, metadata, name='productos'),
                                      engine)
         async with engine.begin() as connection:

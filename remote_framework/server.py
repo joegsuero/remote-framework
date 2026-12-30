@@ -76,6 +76,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "pip install 'remote-framework[server]'") from error
 
 from .binding.rest import HEALTH_PATH, READY_PATH, QueryRefused, parse_list
+from .columns import INTEGERS, answered, held, not_held
 from .context import reset_caller, set_caller
 from .contract import _TYPE_NAMES, ServiceSpec, contract_of
 from .effects import run_blocking
@@ -87,6 +88,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
     InvalidInput,
     NotFound,
     ResourceHandler,
+    StillReferenced,
     Store,
     Write,
     deprecation_headers,
@@ -528,8 +530,11 @@ class DjangoStore(Store):
         """Whether the queryset's database answers, and has the table."""
         # Nobody else does it where no Django request is served: the gRPC door
         # asks from one thread that stays, and a connection the database dropped
-        # in a restart would say "not ready" for ever after.
-        connections[self.queryset.db].close_if_unusable_or_obsolete()
+        # in a restart would say "not ready" for ever after. Not inside a
+        # transaction (ATOMIC_REQUESTS, a TestCase): closing it there loses it.
+        connection = connections[self.queryset.db]
+        if not connection.in_atomic_block:
+            connection.close_if_unusable_or_obsolete()
         self.queryset.exists()
         return True
 
@@ -552,7 +557,23 @@ class DjangoStore(Store):
                 out[spec.name] = to_wire(spec, out[spec.name])
         return {self._attnames.get(name, name): value for name, value in out.items()}
 
+    def _holds(self, name: str) -> tuple[tuple[int, int] | None, bool]:
+        """The first and last integer the column of ``name`` holds, if it holds
+        integers, and whether this database keeps U+0000 in a text."""
+        connection = connections[self.queryset.db]
+        nul = connection.vendor != 'postgresql'
+        column = self.model._meta.get_field(name)
+        kind = (column.target_field if column.is_relation else column).get_internal_type()
+        if MODEL_FIELD_TYPES.get(kind) is not int:
+            return None, nul
+        lowest, highest = connection.ops.integer_field_range(kind)
+        if lowest is None or highest is None:       # SQLite: eight bytes, whatever it is called
+            return (INTEGERS[8] if connection.vendor == 'sqlite' else None), nul
+        return (lowest, highest), nul
+
     def _one(self, pk: Any) -> Any:
+        if not held([pk], *self._holds(self.resource.pk.name)):
+            return None
         return self.queryset.all().filter(**{self.resource.pk.name: pk}).first()
 
     pages_by_cursor = True
@@ -584,17 +605,27 @@ class DjangoStore(Store):
     def list(self, query: Query, limit: int,
              offset: int) -> tuple[list[dict[str, Any]], int | None]:
         rows = self.queryset.all()
+        nul = connections[self.queryset.db].vendor != 'postgresql'
         for condition in query.conditions:
-            value = (list(condition.value) if condition.lookup == 'in'
-                     else condition.value)
             column = self._attnames.get(condition.field, condition.field)
-            keyword = {f'{column}__{condition.lookup}': value}
+            between, _ = self._holds(condition.field)
+            every = answered(condition.lookup, condition.value, between, nul)
+            if every is False:
+                rows = rows if condition.negated else rows.none()
+                continue
+            # The ORM knows integers past a column too, and answers "less than
+            # five billion" with the nulls as well.
+            keyword = ({f'{column}__isnull': False} if every else
+                       {f'{column}__in': held(condition.value, between, nul)}
+                       if condition.lookup == 'in' else
+                       {f'{column}__{condition.lookup}': condition.value})
             rows = rows.exclude(**keyword) if condition.negated else rows.filter(**keyword)
         for term in query.search:
             either = Q()
             for name in query.searched_fields:
                 either |= Q(**{f'{name}__icontains': term})
-            rows = rows.filter(either)
+            rows = (rows.filter(either) if answered('icontains', term, None, nul) is None
+                    else rows.none())
         # By the key column: ordering by a ForeignKey's name would order by
         # the related model's own ordering, which the contract knows nothing of.
         rows = rows.order_by(*[('-' if name.startswith('-') else '')
@@ -650,8 +681,9 @@ class DjangoStore(Store):
             lambda: self._update(pk, values, expected), lambda record: record))
 
     def get_many(self, pks: builtins.list[Any]) -> builtins.list[dict[str, Any]]:
-        return [self._record(instance) for instance in
-                self.queryset.all().filter(**{f'{self.resource.pk.name}__in': pks})]
+        name = self.resource.pk.name
+        return [self._record(instance) for instance in self.queryset.all().filter(
+            **{f'{name}__in': held(pks, *self._holds(name))})]
 
     def write_many(self, writes: builtins.list[Write]) -> builtins.list[Any]:
         with transaction.atomic(using=self.queryset.db):
@@ -741,7 +773,12 @@ class DjangoStore(Store):
                 return False
             # As it was, for the steps: after delete() it has no key.
             before.append(self._record(instance))
-            instance.delete()
+            try:
+                with transaction.atomic(using=self.queryset.db):
+                    instance.delete()
+            except IntegrityError as error:         # PROTECT and RESTRICT are ones too
+                raise StillReferenced(f'{self.resource.name} {pk} was not deleted: other '
+                                      f'records point at it') from error
             return True
         return bool(self._with_steps(write, lambda deleted: before[0] if deleted else None,
                                      steps))
@@ -751,17 +788,21 @@ class DjangoStore(Store):
               pk: Any = None) -> dict[str, builtins.list[str]]:
         # Uniqueness is a refusal of the request, not a server error: asked
         # before saving, as DRF's validators did, and answered with a 400.
+        # What a column cannot hold first: the database refuses to be asked
+        # whether it is taken.
+        refused = self._not_held(values)
         instance = self._one(pk) if pk is not None else None
         if instance is None:
             instance = self.model()
         for name, value in self._column_values(values).items():
             setattr(instance, name, value)
-        unchecked = [f.name for f in self.model._meta.fields if f.name not in values]
+        unchecked = [f.name for f in self.model._meta.fields
+                     if f.name not in values or f.name in refused]
         try:
             instance.validate_unique(exclude=unchecked)
         except DjangoValidationError as error:
-            return self._refusals(error)
-        return self._not_held(values)
+            return {**self._refusals(error), **refused}
+        return refused
 
     def _not_held(self, values: Mapping[str, Any]) -> dict[str, builtins.list[str]]:
         """What the columns could not hold of what a client sent, by field.
@@ -772,20 +813,29 @@ class DjangoStore(Store):
         refused: dict[str, builtins.list[str]] = {}
         for spec in self.resource.fields:
             value = values.get(spec.name)
-            if value is None or spec.read_only or spec.stored_as_json:
+            if value is None or spec.read_only:
                 continue
             column = self.model._meta.get_field(spec.name)
-            if column.is_relation:
+            between, nul = self._holds(spec.name)
+            if spec.stored_as_json:
+                problems = not_held(to_wire(spec, value), nul=nul)
+            elif column.is_relation:
                 # _base_manager, as the database's own check: every row, also
                 # those a default manager hides.
                 target = column.related_model
-                if not target._base_manager.using(self.queryset.db).filter(
-                        **{column.target_field.name: value}).exists():
-                    refused[spec.name] = [f'no {spec.ref} has the key {value}']
+                problems = not_held(value, between=between, nul=nul) or (
+                    [] if target._base_manager.using(self.queryset.db).filter(
+                        **{column.target_field.name: value}).exists()
+                    else [f'no {spec.ref} has the key {value}'])
             elif spec.type is decimal.Decimal:
-                too_wide = _too_wide(column, value)
-                if too_wide:
-                    refused[spec.name] = too_wide
+                problems = _too_wide(column, value)
+            else:
+                # A TextField's max_length is its form's, not its column's.
+                text = column.get_internal_type() == 'TextField'
+                problems = not_held(value, between=between, nul=nul,
+                                    longest=None if text else column.max_length)
+            if problems:
+                refused[spec.name] = problems
         return refused
 
     def _refusals(self, error: DjangoValidationError) -> dict[str, builtins.list[str]]:

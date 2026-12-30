@@ -24,6 +24,7 @@ from remote_framework.sqlalchemy_store import (  # noqa: E402
     SQLAlchemyStore,
     table_for,
 )
+from tests.databases import async_engine_on, engine_on  # noqa: E402
 
 
 class Nota(Resource, operations=['list', 'get', 'create', 'update']):
@@ -49,7 +50,7 @@ def table(**overrides):
 
 @pytest.fixture
 def handler():
-    engine = sa.create_engine('sqlite://')
+    engine = engine_on()
     metadata, notas = table()
     metadata.create_all(engine)
     store = SQLAlchemyStore(Nota, notas, engine)
@@ -129,16 +130,13 @@ class TestItRefusesTheOtherKindOfEngine:
 # --- the async store ----------------------------------------------------------------------
 
 def awaited(scenario):
-    """``scenario(handler, store)`` on one loop, over a fresh in-memory database.
+    """``scenario(handler, store)`` on one loop, over a fresh database.
 
     One loop for the whole test: the engine's pool belongs to the loop that
-    first used it. StaticPool, so that every checkout sees the same memory.
+    first used it.
     """
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.pool import StaticPool
-
     async def run():
-        engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)
+        engine = async_engine_on()
         metadata, notas = table()
         try:
             async with engine.begin() as connection:
@@ -220,11 +218,8 @@ def eventos_table(metadata):
 
 def with_outbox(scenario):
     """``scenario(handler, store, eventos)``, with an events table beside the notes."""
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.pool import StaticPool
-
     async def run():
-        engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)
+        engine = async_engine_on()
         metadata, notas = table()
         eventos = eventos_table(metadata)
         try:
@@ -346,10 +341,10 @@ class TestReady:
     """What GET /_ready asks the store: the database, and the table."""
 
     def test_the_blocking_store_is_ready_with_its_table_and_not_without(self):
-        engine = sa.create_engine('sqlite://')
+        engine = engine_on()
         metadata, notas = table()
         store = SQLAlchemyStore(Nota, notas, engine)
-        with pytest.raises(sa.exc.OperationalError):
+        with pytest.raises(sa.exc.DBAPIError):
             store.ready()                         # no table yet
 
         metadata.create_all(engine)
@@ -357,15 +352,12 @@ class TestReady:
 
     @needs_aiosqlite
     def test_the_async_store_is_ready_with_its_table_and_not_without(self):
-        from sqlalchemy.ext.asyncio import create_async_engine
-        from sqlalchemy.pool import StaticPool
-
         async def scenario():
-            engine = create_async_engine('sqlite+aiosqlite://', poolclass=StaticPool)
+            engine = async_engine_on()
             metadata, notas = table()
             store = AsyncSQLAlchemyStore(Nota, notas, engine)
             try:
-                with pytest.raises(sa.exc.OperationalError):
+                with pytest.raises(sa.exc.DBAPIError):
                     await store.ready()
                 async with engine.begin() as connection:
                     await connection.run_sync(metadata.create_all)
@@ -406,7 +398,7 @@ class TestTheTableFromTheContract:
             nombre: str = Field(max_length=10)
 
         fichas = table_for(Ficha, sa.MetaData())
-        engine = sa.create_engine('sqlite://')
+        engine = engine_on()
         fichas.metadata.create_all(engine)
         created = SQLAlchemyStore(Ficha, fichas, engine).create({'nombre': 'a'})
 
@@ -454,7 +446,7 @@ class TestTheTableFromTheContract:
         assert avisos.c.nivel.type.length == len('error')
 
     def test_a_store_serves_it(self, tmp_path):
-        engine = sa.create_engine('sqlite://')
+        engine = engine_on()
         metadata = sa.MetaData()
         notas = table_for(Nota, metadata, unique=['codigo'])
         metadata.create_all(engine)

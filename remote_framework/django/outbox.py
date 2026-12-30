@@ -63,8 +63,10 @@ class DjangoOutbox(Outbox):
     @contextmanager
     def _taken(self, limit: int) -> Iterator[Any]:
         using = router.db_for_write(self.model)
-        # Nobody else does it in a process that serves no request.
-        close_old_connections()
+        # Nobody else does it in a process that serves no request. Inside a
+        # transaction (a TestCase that calls relay()) it would lose it.
+        if not connections[using].in_atomic_block:
+            close_old_connections()
         rows = self.model._default_manager.using(using)
         skip = connections[using].features.has_select_for_update_skip_locked
         with transaction.atomic(using=using):

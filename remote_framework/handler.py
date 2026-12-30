@@ -162,6 +162,16 @@ class _LostRace(Conflict):
     undone = False
 
 
+class StillReferenced(HandlerError):
+    """A 409: the record was not deleted, because others in the database point at it.
+
+    Not a :class:`Conflict`, which a hook's write is run again after: it would
+    only be refused again.
+    """
+
+    status = 409
+
+
 class KeyInUse(HandlerError):
     """A 409: a request with this ``Idempotency-Key`` is still running.
 

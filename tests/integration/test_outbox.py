@@ -7,7 +7,6 @@ import signal
 import sys
 import textwrap
 import threading
-import uuid
 from decimal import Decimal
 
 import pytest
@@ -32,6 +31,7 @@ from remote_framework.sqlalchemy_store import (  # noqa: E402
     SQLAlchemyStore,
     table_for,
 )
+from tests.databases import POSTGRES_URL, async_engine_on, engine_on  # noqa: E402
 
 ALL = ['list', 'get', 'create', 'update', 'delete']
 
@@ -81,7 +81,7 @@ def outbox(request, queue):
         made.rows = lambda: list(Evento.objects.order_by('pk'))
         made.put = lambda ref: made.write(Event.now('placed', {'ref': ref}))
         return made
-    engine = sa.create_engine('sqlite://', poolclass=sa.StaticPool)
+    engine = engine_on()
     table = outbox_table(sa.MetaData())
     table.metadata.create_all(engine)
     made = SQLAlchemyOutbox(table, lambda: engine, queue.send)
@@ -231,7 +231,7 @@ class TestTheLoop:
 
 @pytest.fixture
 def orders(tmp_path, queue):
-    engine = sa.create_engine(f'sqlite:///{tmp_path}/orders.db')
+    engine = engine_on(tmp_path / 'orders.db')
     metadata = sa.MetaData()
     outbox = SQLAlchemyOutbox(outbox_table(metadata), engine, queue.send)
     table = table_for(Orders.Order, metadata)
@@ -276,11 +276,10 @@ class TestWithTheWrite:
 
     def test_on_the_async_store(self, orders, queue, tmp_path):
         pytest.importorskip('aiosqlite')
-        from sqlalchemy.ext.asyncio import create_async_engine
         outbox, table, _, hooks = orders
 
         async def write():
-            engine = create_async_engine(f'sqlite+aiosqlite:///{tmp_path}/orders.db')
+            engine = async_engine_on(tmp_path / 'orders.db')
             handler = ResourceHandler(contract_of(Orders).resource('Order'),
                                       AsyncSQLAlchemyStore(Orders.Order, table, engine),
                                       hooks=hooks)
@@ -359,8 +358,9 @@ def project(tmp_path, monkeypatch):
     (tmp_path / 'shop_events.py').write_text(textwrap.dedent(f'''
         import sqlalchemy as sa
         from remote_framework.outbox import Event, SQLAlchemyOutbox, outbox_table
+        from tests.databases import engine_on
 
-        engine = sa.create_engine('sqlite:///{tmp_path}/shop.db')
+        engine = engine_on({str(tmp_path / 'shop.db')!r})
         table = outbox_table(sa.MetaData())
         table.metadata.create_all(engine)
         sent, broken = [], set()
@@ -426,31 +426,42 @@ class TestTheCommand:
 # --- several at once -------------------------------------------------------------------
 
 
-def test_two_relays_take_turns_on_postgresql():
+@pytest.mark.skipif(not POSTGRES_URL, reason='REMOTE_TEST_POSTGRES_URL names no PostgreSQL')
+@pytest.mark.parametrize('kind', ['sqlalchemy', 'django'])
+def test_two_relays_take_turns_on_postgresql(kind, transactional_db, settings):
     # Row locks: SQLite has none, and there it is one relay.
-    url = os.environ.get('REMOTE_TEST_POSTGRES_URL')
-    if not url:
-        pytest.skip('REMOTE_TEST_POSTGRES_URL names no PostgreSQL')
-    engine = sa.create_engine(url)
-    table = outbox_table(sa.MetaData(), f'outbox_{uuid.uuid4().hex[:8]}')
-    table.metadata.create_all(engine)
+    settings.USE_TZ = True
     sent, both = [], threading.Barrier(2, timeout=10)
 
     def send(event):
         if event.data['n'] % 10 == 0:
             both.wait()                   # Each holds its batch while the other has one.
         sent.append(event.data['n'])
-    outbox = SQLAlchemyOutbox(table, engine, send)
-    try:
+    events = [Event.now('placed', {'n': n}) for n in range(20)]
+    if kind == 'django':
+        from remote_framework.django.outbox import DjangoOutbox
+        from tests.serverapp.models import Evento
+        outbox = DjangoOutbox(Evento, send)
+        for event in events:
+            outbox.write(event)
+    else:
+        engine = engine_on()
+        table = outbox_table(sa.MetaData())
+        table.metadata.create_all(engine)
+        outbox = SQLAlchemyOutbox(table, engine, send)
         with engine.begin() as connection:
-            for n in range(20):
-                outbox.write(Event.now('placed', {'n': n}), connection)
-        relays = [threading.Thread(target=outbox.relay, args=[10]) for _ in range(2)]
-        for relay in relays:
-            relay.start()
-        for relay in relays:
-            relay.join()
-        assert sorted(sent) == list(range(20)) and outbox.waiting() == 0
-    finally:
-        table.metadata.drop_all(engine)
-        engine.dispose()
+            for event in events:
+                outbox.write(event, connection)
+
+    def relay():
+        from django.db import connections
+        try:
+            outbox.relay(10)
+        finally:
+            connections.close_all()
+    relays = [threading.Thread(target=relay) for _ in range(2)]
+    for each in relays:
+        each.start()
+    for each in relays:
+        each.join()
+    assert sorted(sent) == list(range(20)) and outbox.waiting() == 0

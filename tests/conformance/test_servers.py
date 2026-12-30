@@ -12,11 +12,13 @@ thread, a connection).
 Nothing new is done until it passes here: a server or a store that answers
 one query differently is a server that lies about the contract.
 """
+import threading
 import types
 from urllib.parse import urlsplit
 
 import pytest
 from django.conf import settings as django_settings
+from django.db import connections
 from django.test import Client
 from django.urls import include, path
 
@@ -39,6 +41,13 @@ from remote_framework.handler import AsyncMemoryStore, MemoryStore
 from remote_framework.server import DjangoStore, serve
 from remote_framework.testing import fake
 from remote_framework.wsgi import wsgi_app
+from tests.databases import (
+    POSTGRES_URL,
+    after_given_keys,
+    async_engine_on,
+    engine_on,
+    seed_model,
+)
 from tests.serverapp.models import Product as Tabla
 
 # What other test modules import from here.
@@ -50,27 +59,18 @@ MOUNT = urlsplit(django_settings.REMOTE_MODEL_BASE_URL).path.rsplit('/v1', 1)[0]
 
 # --- the stores -----------------------------------------------------------------
 
-def sqlalchemy_store(seed=None, url='sqlite://', from_the_contract=False):
-    """The rows in a SQLAlchemy table, on its own SQLite database.
+def sqlalchemy_store(seed=None, path=None, from_the_contract=False):
+    """The rows in a SQLAlchemy table, on a database of its own.
 
+    With a ``path``, one that threads can write to at once.
     ``from_the_contract`` declares the table with ``table_for``
     rather than by hand.
     """
     import sqlalchemy as sa
-    from sqlalchemy.pool import StaticPool
 
     from remote_framework.sqlalchemy_store import SQLAlchemyStore
 
-    if url == 'sqlite://':
-        # One connection shared by every thread: the ASGI door runs the store
-        # in a worker thread, and an in-memory database is per connection.
-        engine = sa.create_engine(url, poolclass=StaticPool,
-                                  connect_args={'check_same_thread': False})
-    else:
-        # Real threads at once need real connections, which SQLite allows
-        # only on a file.
-        engine = sa.create_engine(url, connect_args={'check_same_thread': False,
-                                                     'timeout': 30})
+    engine = engine_on(path)
     if from_the_contract:
         from remote_framework.sqlalchemy_store import table_for
         metadata = sa.MetaData()
@@ -81,6 +81,8 @@ def sqlalchemy_store(seed=None, url='sqlite://', from_the_contract=False):
     store = SQLAlchemyStore(Catalog.Product, table, engine)
     for row in (rows() if seed is None else seed):
         store.create(row)
+    with engine.begin() as connection:
+        after_given_keys(connection, table)
     return store
 
 
@@ -105,25 +107,24 @@ def products_table():
 
 
 async def async_sqlalchemy_store(path, seed=None):
-    """The rows in a SQLAlchemy table on a SQLite file, through aiosqlite.
+    """The rows in a SQLAlchemy table, through an async driver.
 
     Built and filled on the running loop, by the async store's own create:
     the engine's pool belongs to this loop from here on. A file, not memory:
     thirty actions at once need connections of their own, and an in-memory
     database is one per connection.
     """
-    from sqlalchemy.ext.asyncio import create_async_engine
-
     from remote_framework.sqlalchemy_store import AsyncSQLAlchemyStore
 
-    engine = create_async_engine(f'sqlite+aiosqlite:///{path}',
-                                 connect_args={'timeout': 30})
+    engine = async_engine_on(path)
     metadata, table = products_table()
     async with engine.begin() as connection:
         await connection.run_sync(metadata.create_all)
     store = AsyncSQLAlchemyStore(Catalog.Product, table, engine)
     for row in (rows() if seed is None else seed):
         await store.create(row)
+    async with engine.begin() as connection:
+        await connection.run_sync(after_given_keys, table)
     return store
 
 
@@ -134,20 +135,16 @@ def unpooled_async_sqlalchemy_store(path, seed=None):
     a pooled connection outlives the loop that opened it -- what the store's
     docstring warns a real server against.
     """
-    from sqlalchemy.ext.asyncio import create_async_engine
-    from sqlalchemy.pool import NullPool
-
     from remote_framework.sqlalchemy_store import AsyncSQLAlchemyStore
 
-    filled = sqlalchemy_store(seed, url=f'sqlite:///{path}')
+    filled = sqlalchemy_store(seed, path)
     filled.engine.dispose()
-    return AsyncSQLAlchemyStore(Catalog.Product, filled.table, create_async_engine(
-        f'sqlite+aiosqlite:///{path}', poolclass=NullPool, connect_args={'timeout': 30}))
+    return AsyncSQLAlchemyStore(Catalog.Product, filled.table,
+                                async_engine_on(path, pooled=False))
 
 
 def django_store(seed):
-    for row in seed:
-        Tabla.objects.create(**row)
+    seed_model(Tabla, seed)
     return DjangoStore(PRODUCT, Tabla.objects.all())
 
 
@@ -194,6 +191,41 @@ class TestDjangoStore(OnTheTestDatabase, StoreConformance):
         return django_store(rows)
 
 
+class WithItsOwnConnections(DjangoStore):
+    """Leaves no connection open behind the thread that made it, as the end of
+    a request does; the test database could not be dropped."""
+
+    def get(self, pk):
+        try:
+            return super().get(pk)
+        finally:
+            self._let_go()
+
+    def update(self, pk, values, expected=None):
+        try:
+            return super().update(pk, values, expected)
+        finally:
+            self._let_go()
+
+    @staticmethod
+    def _let_go():
+        if threading.current_thread() is not threading.main_thread():
+            connections.close_all()
+
+
+@pytest.mark.skipif(not POSTGRES_URL, reason='threads of the ORM need a real server: '
+                                             'REMOTE_TEST_POSTGRES_URL names no PostgreSQL')
+def test_thirty_simultaneous_actions_over_the_orm_confirm_ten(transactional_db, settings):
+    # What TestDjangoStore has to skip on an in-memory SQLite.
+    settings.USE_TZ = True
+
+    class Row(StoreConformance):
+        def make_concurrent_store(self, resource, rows):
+            django_store(rows)
+            return WithItsOwnConnections(PRODUCT, Tabla.objects.all())
+    Row().test_thirty_simultaneous_actions_on_ten_units_confirm_ten()
+
+
 class TestSQLAlchemyStore(StoreConformance):
     @pytest.fixture(autouse=True)
     def _file(self, tmp_path):
@@ -203,7 +235,7 @@ class TestSQLAlchemyStore(StoreConformance):
         return sqlalchemy_store(rows)
 
     def make_concurrent_store(self, resource, rows):
-        return sqlalchemy_store(rows, url=f'sqlite:///{self.tmp_path}/contention.sqlite3')
+        return sqlalchemy_store(rows, path=self.tmp_path / 'contention.sqlite3')
 
 
 class TestSQLAlchemyStoreOnATableFromTheContract(StoreConformance):
@@ -218,7 +250,7 @@ class TestSQLAlchemyStoreOnATableFromTheContract(StoreConformance):
         return sqlalchemy_store(rows, from_the_contract=True)
 
     def make_concurrent_store(self, resource, rows):
-        return sqlalchemy_store(rows, url=f'sqlite:///{self.tmp_path}/contention.sqlite3',
+        return sqlalchemy_store(rows, path=self.tmp_path / 'contention.sqlite3',
                                 from_the_contract=True)
 
 

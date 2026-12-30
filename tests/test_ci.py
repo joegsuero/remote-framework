@@ -80,6 +80,18 @@ def test_every_test_runs_in_exactly_one_job():
     assert _markers_of(jobs['django']) == ['not fastapi and not flask']
 
 
+def test_a_job_runs_every_test_again_on_postgresql():
+    # The suite is green on SQLite with the variable missing or misspelt, so
+    # the job would be too, having tried nothing: both ends of it are held here.
+    from tests import databases
+    job = _jobs()['postgresql']
+    assert _markers_of(job) == ['']
+    assert job['env'].keys() == {'REMOTE_TEST_POSTGRES_URL'}
+    assert "os.environ.get('REMOTE_TEST_POSTGRES_URL'" in Path(databases.__file__).read_text(
+        encoding='utf-8')
+    assert job['services']['postgresql']['image'].startswith('postgres:')
+
+
 @pytest.mark.parametrize('extra, package, job, key', [
     ('fastapi', 'fastapi', 'fastapi', 'fastapi'),
     ('flask', 'flask', 'flask', 'flask'),

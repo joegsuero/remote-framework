@@ -1,6 +1,7 @@
 """
 Minimal Django settings for running remote_framework tests in isolation.
 """
+from tests.databases import django_database
 
 SECRET_KEY = 'test-secret-key-for-remote-framework'
 
@@ -11,12 +12,8 @@ INSTALLED_APPS = [
     'tests.serverapp',
 ]
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': ':memory:',
-    }
-}
+# SQLite in memory, or the PostgreSQL that REMOTE_TEST_POSTGRES_URL names.
+DATABASES = {'default': django_database()}
 
 # Remote framework settings for tests.
 # The 'dev' profile is the honest way to say "this is not production": it

@@ -112,6 +112,77 @@ jobs:
           # Nobody reads last month's coverage, and storage is finite.
           retention-days: 7
 
+  postgresql:
+    # The whole suite once more, with the stores on PostgreSQL. Not a few tests
+    # written for it: SQLite stores what does not fit its column, goes on after
+    # a statement that failed and closes no in-memory database, so the faults
+    # that matter are in tests that look as if they had nothing to do with it.
+    name: py${{ matrix.python-version }} / PostgreSQL ${{ matrix.postgresql }} / Django ${{ matrix.django-version }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest and the newest of the three together: each Django writes
+          # its own SQL, and each server refuses its own things.
+          - python-version: "3.10"
+            postgresql: "14"
+            django-version: "4.2"
+          - python-version: "3.14"
+            postgresql: "18"
+            django-version: "6.1"
+    services:
+      postgresql:
+        image: postgres:${{ matrix.postgresql }}
+        env:
+          POSTGRES_PASSWORD: remote
+          POSTGRES_DB: remote
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 2s --health-retries 30
+    env:
+      REMOTE_TEST_POSTGRES_URL: postgresql://postgres:remote@localhost:5432/remote
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install, with Django pinned in the same resolution
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[server,jwt,test]" "psycopg[binary]>=3.1.8" \
+            "Django~=${{ matrix.django-version }}.0"
+
+      - name: Say which database this is, and refuse another
+        env:
+          EXPECTED: ${{ matrix.postgresql }}
+        run: |
+          python - <<'PY'
+          import os
+
+          import django
+          import psycopg
+
+          with psycopg.connect(os.environ["REMOTE_TEST_POSTGRES_URL"]) as connection:
+              version = connection.info.server_version // 10000
+          print("PostgreSQL", version, "Django", django.get_version())
+          if str(version) != os.environ["EXPECTED"]:
+              raise SystemExit(f"asked for PostgreSQL {os.environ['EXPECTED']}, got {version}")
+          PY
+
+      - uses: ./.github/actions/pytest
+        with:
+          label: py${{ matrix.python-version }} / PostgreSQL ${{ matrix.postgresql }}
+          # Every test, those of FastAPI and Flask over a store included.
+          markers: ""
+
   fastapi:
     name: py${{ matrix.python-version }} / FastAPI ${{ matrix.fastapi }}
     runs-on: ubuntu-latest
