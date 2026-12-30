@@ -280,6 +280,7 @@ class TestReferences:
         written = draft(Producto, name='tienda')
 
         assert 'categoria' not in fields(written, 'Producto')
+        assert any('sources=' in line for line in written.source.splitlines())
         assert any('it refers to Categoria, which is not in this draft' in line
                    for line in written.left_out)
 
@@ -441,7 +442,7 @@ class TestTheCommand:
 
         assert out.startswith('"""The contract of tienda v1.')
         assert 'remote contract draft tests.serverapp.models' in out
-        assert 'tienda v1: 4 resources' in err and 'left out Producto.etiquetas: ' in err
+        assert 'tienda v1: 9 resources' in err and 'left out Producto.etiquetas: ' in err
         assert 'no resource for Evento: it is an outbox' in err and 'class Evento' not in out
 
     def test_an_outbox_of_sqlalchemy_is_no_resource_either(self):

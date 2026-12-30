@@ -463,7 +463,9 @@ service the door admits may read, and naming them later is a breaking change.
 
 **It can be served as it is.** Each field is checked against its column as the
 server checks it at startup, and one that would be refused is left out with
-the reason.
+the reason. In Django, a foreign key to a model that is not in the draft is one:
+draft the two together, or serve a column of the other table with
+[`sources=`](serving.md#a-field-from-another-table-or-under-another-name).
 
 | | |
 |:--|:--|

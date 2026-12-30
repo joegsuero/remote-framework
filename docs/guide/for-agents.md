@@ -62,6 +62,7 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Calls in threads or Celery | `fan_out(...)`, `capture()` / `restore()` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Deferred work that outlives the request | `capture(deadline=False)` or `capture(deadline=seconds)` | [Calling](calling.md#several-calls-at-once-and-task-queues) |
 | Each user sees only their own records | `scopes={"Order": {"customer": lambda: current_context().user_id}}` in the door, never an `if` after a `get` in each caller | [Serving](serving.md#each-user-their-own-records) |
+| A Django field from another table (`item__sku`), or under another name | `serve(..., sources={"Stock": {"item_sku": "item__sku"}})` and `Field(read_only=True)`, never a query per record or a store of your own | [Serving](serving.md#a-field-from-another-table-or-under-another-name) |
 | Read a record, decide, write it back | `update(pk, ..., if_unchanged={"field": value_read})` or `record.save(if_unchanged=["field"])`; better, an action that decides in the service | [Calling](calling.md#two-that-write-at-once) |
 | Test code that calls a service | `with fake(Service, seed=..., actions=...) as served:` | [Testing](testing.md) |
 | Test what happens when that service is down | `with served.failing(503):`, `with served.failing(RemoteTimeout, on="Stock.reserve", work_done=True):` | [Testing](testing.md#a-service-that-is-down) |

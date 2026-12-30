@@ -54,6 +54,11 @@ and is the single source of everything below.
 - **Each user their own records.** `scopes={"Order": {"customer": lambda:
   current_context().user_id}}`, in every server: a record of somebody else is left
   out of a list and is a 404 anywhere else, and a create is the caller's own.
+- **A Django field from another table, or under another name.** `serve(...,
+  sources={"Stock": {"item_sku": "item__sku", "lot": "batch_number"}})`: a relation is
+  followed in the query that reads the records, so a list costs the same queries
+  whatever its length, and what it leads to can be filtered, searched and ordered by.
+  A value of another record is read-only. It needed a store of your own.
 - **Many records in one request.** `class Product(Resource, batch=500)` lets
   `bulk_create()`, the new `bulk_update()`, and `.update()` and `.delete()` on a
   queryset send up to 500 records together, over HTTP and gRPC. Each request is

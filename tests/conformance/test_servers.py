@@ -39,6 +39,7 @@ from remote_framework.handler import AsyncMemoryStore, MemoryStore
 from remote_framework.server import DjangoStore, serve
 from remote_framework.testing import fake
 from remote_framework.wsgi import wsgi_app
+from tests.serverapp.models import Listing
 from tests.serverapp.models import Product as Tabla
 
 # What other test modules import from here.
@@ -192,6 +193,19 @@ class TestTheFake(StoreConformance):
 class TestDjangoStore(OnTheTestDatabase, StoreConformance):
     def make_store(self, resource, rows):
         return django_store(rows)
+
+
+class TestDjangoStoreOnATableWithOtherNames(OnTheTestDatabase, StoreConformance):
+    """The whole suite with ``sources=``: every column has another name, and the
+    model has a ``sku`` that is not the contract's."""
+    NAMES = {'id': 'number', 'sku': 'code', 'name': 'title', 'price': 'cost', 'stock': 'units',
+             'active': 'on_sale', 'created': 'since', 'status': 'state', 'tags': 'labels',
+             'address': 'place'}
+
+    def make_store(self, resource, rows):
+        for row in rows:
+            Listing.objects.create(**{self.NAMES[name]: value for name, value in row.items()})
+        return DjangoStore(PRODUCT, Listing.objects, sources=self.NAMES)
 
 
 class TestSQLAlchemyStore(StoreConformance):
