@@ -150,6 +150,15 @@ and is the single source of everything below.
 - **A foreign key to no record, over SQLAlchemy**, is a 400 by field, as over Django.
   PostgreSQL answered with a 500 and SQLite stored it. Deleting a record that others
   point at is a 409 over both, and was a 500.
+- **Two writes at once of one unique value, over SQLAlchemy**, were a 500 for the one
+  that came second, in a create, an update or a batch. It is the 400 by field that a
+  value already taken always was, as over Django, and so is one that an action writes.
+  A hook that caught SQLAlchemy's `IntegrityError` around its `yield` for this receives
+  `InvalidInput`.
+- **Values that are unique together, over SQLAlchemy**, a `UniqueConstraint` of several
+  columns, were a 500 whenever they were taken, with no race. They are a 400 under
+  `non_field_errors`. So is a unique column of a table read with `autoload_with`, by
+  field. It costs one more query for each such constraint a write touches.
 - **A date-time could change on SQLite over SQLAlchemy.** `table_for` declares
   `DateTime(timezone=True)`, which SQLite does not have: `12:00+02:00` was
   stored without its offset and read back as `12:00Z`. It is stored in UTC. Rows

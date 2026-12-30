@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="231f4f13840f47a0ddcbea0e8115957e3e1afc3701f722caf0e39d6f75be45be">
+<meta name="docs-source-digest" content="7cfda2a067870a96bfd915ecf8de32f2160f9b509f0bce7542812a93d17331c8">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2177,6 +2177,37 @@ record with a stock. A <code>DELETE</code> that the database refuses because oth
 point at that one is a <code>409</code>, <code>remote_framework.handler.StillReferenced</code>.</p>
 <p>A value your hook or action sets is yours, not the caller&rsquo;s: one that does not
 fit is still a <code>500</code>.</p>
+<h3 id="serving-a-value-another-record-has">A value another record has</h3>
+<p>A key or a unique value that another record holds is a <code>400</code>, also when two
+requests send it at once: one is written, and the other hears what it would have
+heard a moment later. Nothing of the refused one is stored, nor its
+<a href="#serving-events-to-your-queue">events</a>.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Unique in the table</th>
+<th style="text-align: left;">The caller gets</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">One column, or the key</td>
+<td style="text-align: left;"><code>{"sku": ["a record with this sku already exists"]}</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Several columns together</td>
+<td style="text-align: left;">The same under <code>non_field_errors</code>, with the names of those the contract has</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>SQLAlchemyStore</code> and <code>AsyncSQLAlchemyStore</code> read it from the table you give them:
+its <code>UniqueConstraint</code>s, <code>unique=True</code>, and unique <code>Index</code>es. A rule they cannot ask
+about is still the database&rsquo;s <code>IntegrityError</code>, a <code>500</code>: an index over an expression
+or over some of the rows, a constraint checked at the commit (<code>initially="DEFERRED"</code>),
+and, on a create, one with a column the contract does not have. <code>DjangoStore</code> asks
+the model, with Django&rsquo;s own message.</p>
+<p>A hook that catches the failed write around its <code>yield</code> receives <code>InvalidInput</code>,
+not SQLAlchemy&rsquo;s <code>IntegrityError</code>.</p>
 <h2 id="serving-async">Async</h2>
 <p>A store&rsquo;s methods, a hook, an action, the idempotency store, <code>authenticate</code>
 and an undo step may be <code>async</code>. <code>asgi_app()</code> and <code>contract_router()</code> await
