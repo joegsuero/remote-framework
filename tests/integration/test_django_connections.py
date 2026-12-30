@@ -54,6 +54,11 @@ class Database:
 @pytest.fixture
 def database(monkeypatch):
     kept = Database()
+    # The tables of the test database live in memory, and as long as somebody has it
+    # open. These tests close connections, so this one stays for all of them.
+    connection.ensure_connection()
+    keeper = base.Database.connect(**{
+        **connection.get_connection_params(), 'check_same_thread': False})
     open_, execute = base.DatabaseWrapper.get_new_connection, base.SQLiteCursorWrapper.execute
 
     def opened(self, params):
@@ -70,7 +75,12 @@ def database(monkeypatch):
                         lambda self: id(self.connection) not in kept.dead)
     # Django keeps an in-memory database open whatever is asked.
     monkeypatch.setattr(base.DatabaseWrapper, 'is_in_memory_db', lambda self: False)
-    return kept
+    yield kept
+    connection.close()
+    monkeypatch.undo()
+    connection.ensure_connection()
+    keeper.close()
+    assert 'serverapp_producto' in connection.introspection.table_names()
 
 
 def through_wsgi(thread):
