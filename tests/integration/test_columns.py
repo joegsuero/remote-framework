@@ -343,3 +343,42 @@ def test_a_foreign_key_to_a_table_nobody_described_is_left_to_the_database():
     ('9' * 28 + '.' + '9' * 10, 38, 10, True), ('9' * 28 + '.' + '9' * 11, 38, 10, False)])
 def test_a_number_that_rounds_past_its_column_does_not_fit(value, precision, scale, fits):
     assert (too_many_digits(Decimal(value), precision, scale) == []) is fits
+
+
+@pytest.mark.parametrize('params, found', [
+    ({'spare_number__lt': BIG}, ['a']), ({'spare_number__gt': BIG}, []),
+    ({'spare_number': HUGE}, []), ({'exclude__spare_number': BIG}, ['a', 'b']),
+    ({'spare_sku__in': 'S-1,\0'}, ['a']), ({'exclude__spare_sku': '\0'}, ['a', 'b']),
+    pytest.param({'search': '\0'}, [], marks=pytest.mark.skipif(
+        not POSTGRES_URL, reason='SQLite ends the text at U+0000 and finds all'))], ids=str)
+def test_a_field_of_another_table_is_asked_by_its_own_column(db, params, found):
+    class Stock(Resource, operations=['list']):
+        shelf: str = Field(pk=True, max_length=10)
+        spare_number: int | None = Field(filterable=['exact', 'lt', 'gt'])
+        spare_sku: str | None = Field(max_length=20, filterable=['exact', 'in'], searchable=True)
+
+    item = models.Item.objects.create(sku='S-1')
+    models.Stock.objects.create(item=item, spare=item, shelf='a')
+    models.Stock.objects.create(item=item, shelf='b')
+    handler = ResourceHandler(contract_of(Stock), DjangoStore(
+        Stock, models.Stock.objects,
+        sources={'spare_number': 'spare__id', 'spare_sku': 'spare__sku'}))
+    query = parse_list(contract_of(Stock), [(name, [value]) for name, value in params.items()])
+
+    assert [record['shelf'] for record in handler.list(query).records] == found
+
+
+def test_what_a_renamed_column_cannot_hold_is_said_with_the_contracts_name(db):
+    class Stock(Resource, operations=['create']):
+        id: int = Field(pk=True)
+        item: int = Field(ref='Item')
+        place: str                      # `shelf`: unique, and ten characters
+        units: int
+
+    item = models.Item.objects.create(sku='S-1')
+    handler = ResourceHandler(contract_of(Stock), DjangoStore(
+        Stock, models.Stock.objects, sources={'place': 'shelf', 'units': 'quantity'}))
+    places = ['x' * 11] + (['a\0b'] if POSTGRES_URL else [])
+    for place in places:
+        errors = refused(handler.create, {'item': item.pk, 'place': place, 'units': 2 ** 70})
+        assert sorted(errors) == ['place', 'units']

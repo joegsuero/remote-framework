@@ -690,7 +690,7 @@ class _Writer:
                                spec)
         if problems and column.target is not None and 'ref' not in options:
             return None, (f'it refers to {column.target_name}, which is not in this draft. '
-                          f'Draft the two together')
+                          f'Draft the two together, or serve a column of it with sources=')
         where = f'{model.name}.{column.name}: '
         return (None if problems else spec,
                 '; '.join(problem.removeprefix(where) for problem in problems))

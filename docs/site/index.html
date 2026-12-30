@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="d5eef713557f0ec38d25c6c6129d7034a3a5f6af108aba17828e2ef4a24f69c6">
+<meta name="docs-source-digest" content="155270e71f1d0ba31933a54f8026dd2bd4d273e89b4cee59225b2716ec28f5e3">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1513,7 +1513,9 @@ the ones nobody asked for; and without <a href="#contracts-who-may-call"><code>c
 service the door admits may read, and naming them later is a breaking change.</p>
 <p><strong>It can be served as it is.</strong> Each field is checked against its column as the
 server checks it at startup, and one that would be refused is left out with
-the reason.</p>
+the reason. In Django, a foreign key to a model that is not in the draft is one:
+draft the two together, or serve a column of the other table with
+<a href="#serving-a-field-from-another-table-or-under-another-name"><code>sources=</code></a>.</p>
 <div class="scroll"><table>
 <thead>
 <tr>
@@ -1835,6 +1837,67 @@ bounds a client has to respect.</p>
 for a field the contract says is never null, a column shorter than the
 contract&rsquo;s <code>max_length</code>, a field with no column. Every problem is one line of
 one <code>ImproperlyConfigured</code>.</p>
+<h3 id="serving-a-field-from-another-table-or-under-another-name">A field from another table, or under another name</h3>
+<p>A field is served from the model field of the same name. <code>sources=</code> names another:
+of the same model, or of one that a relation leads to, written as in a <code>filter()</code>.</p>
+<div class="hl"><pre><span></span><code><span class="c1"># contracts/inventory.py</span>
+<span class="nd">@service</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"inventory"</span><span class="p">,</span> <span class="n">version</span><span class="o">=</span><span class="s2">"v1"</span><span class="p">)</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Inventory</span><span class="p">:</span>
+    <span class="k">class</span><span class="w"> </span><span class="nc">Stock</span><span class="p">(</span><span class="n">Resource</span><span class="p">,</span> <span class="n">operations</span><span class="o">=</span><span class="p">[</span><span class="s2">"list"</span><span class="p">,</span> <span class="s2">"get"</span><span class="p">,</span> <span class="s2">"create"</span><span class="p">,</span> <span class="s2">"update"</span><span class="p">]):</span>
+        <span class="nb">id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">pk</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">item</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ref</span><span class="o">=</span><span class="s2">"Item"</span><span class="p">)</span>
+        <span class="n">item_sku</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">read_only</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">max_length</span><span class="o">=</span><span class="mi">20</span><span class="p">,</span> <span class="n">filterable</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">orderable</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+        <span class="n">lot</span><span class="p">:</span> <span class="nb">str</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">max_length</span><span class="o">=</span><span class="mi">50</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="s2">""</span><span class="p">)</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code><span class="c1"># urls.py</span>
+<span class="n">serve</span><span class="p">(</span><span class="n">Inventory</span><span class="p">,</span> <span class="n">Item</span><span class="o">=</span><span class="n">Item</span><span class="o">.</span><span class="n">objects</span><span class="p">,</span> <span class="n">Stock</span><span class="o">=</span><span class="n">Stock</span><span class="o">.</span><span class="n">objects</span><span class="p">,</span>
+      <span class="n">sources</span><span class="o">=</span><span class="p">{</span><span class="s2">"Stock"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"item_sku"</span><span class="p">:</span> <span class="s2">"item__sku"</span><span class="p">,</span> <span class="s2">"lot"</span><span class="p">:</span> <span class="s2">"batch_number"</span><span class="p">}})</span>
+</code></pre></div>
+
+<p>The contract does not say where a value is kept, so you can move a column without
+changing it. For a door of another framework, the store takes the names of its
+resource: <code>DjangoStore(Inventory.Stock, Stock.objects, sources={"item_sku": "item__sku"})</code>.</p>
+<p>A field with another name, like <code>lot</code>, does all that any other does. One read through
+a relation, like <code>item_sku</code>, belongs to another record, and that decides the rest:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;"></th>
+<th style="text-align: left;"></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">Queries</td>
+<td style="text-align: left;">It is joined to the query that reads the records, so a list costs the same whatever its length. The join reads every column of the other table</td>
+</tr>
+<tr>
+<td style="text-align: left;">Filters, search, ordering, pages by cursor</td>
+<td style="text-align: left;">As any other field, if the contract declares them. Index the column in its own table</td>
+</tr>
+<tr>
+<td style="text-align: left;">A relation that is empty</td>
+<td style="text-align: left;">The field is <code>null</code>, and has to be <code>Optional[...]</code> in the contract</td>
+</tr>
+<tr>
+<td style="text-align: left;">Writes</td>
+<td style="text-align: left;">It is <code>Field(read_only=True)</code>. To give the record another item, write <code>item</code>; the answer has the new <code>item_sku</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">Who may see it</td>
+<td style="text-align: left;">Whoever sees the record. The other model&rsquo;s manager, and the scopes of its resource, are not asked: a deleted item still shows its SKU. Serve only what every caller of this resource may read</td>
+</tr>
+<tr>
+<td style="text-align: left;">Actions and <a href="#calling-two-that-write-at-once"><code>if_unchanged=</code></a></td>
+<td style="text-align: left;">If the value had changed when the write arrives, or the record refers to another item, it is a conflict. Another table&rsquo;s row is not locked: a change to it in the instant between that check and the write is not seen. Each such write makes one more query</td>
+</tr>
+</tbody>
+</table></div>
+<p><code>serve()</code> refuses to start on a name that leads to no column, on a relation that leads
+to many records (serve those as a resource of their own), on a key read from another
+table, and on a field that a client would write there. What <code>annotate()</code> adds is not a
+column, and is not served.</p>
 <h2 id="serving-your-own-routes-the-middlewares">Your own routes: the middlewares</h2>
 <p>A door applies the deadline, the request context and the signature check to
 the contract&rsquo;s routes. The routes your app writes itself get the same three
@@ -1973,7 +2036,7 @@ field to Python value.</p>
 <td style="text-align: left;">The same table over an <code>AsyncEngine</code>, awaited on the loop (see <a href="#serving-async">Async</a>)</td>
 </tr>
 <tr>
-<td style="text-align: left;"><code>DjangoStore(Catalog.Product, Product.objects)</code></td>
+<td style="text-align: left;"><code>DjangoStore(Catalog.Product, Product.objects, sources=None)</code></td>
 <td style="text-align: left;">A Django model; <code>serve()</code> builds it for you</td>
 </tr>
 <tr>
@@ -2617,6 +2680,10 @@ a door with an event loop. It answers one of these:</p>
 <ul>
 <li>The field has to be in the contract. It can be <code>read_only</code>, and then a
   create takes it from the scope alone.</li>
+<li>It can be one <a href="#serving-a-field-from-another-table-or-under-another-name">read from another table</a>,
+  such as the customer of the order of a line, in a resource that only reads. A door
+  refuses to start if a create, or an update of the reference, could put the record under
+  somebody else&rsquo;s.</li>
 <li>With several fields, a record has to pass all of them: a tenant and a user.</li>
 <li>An action on the collection has no record to check. Read
   <code>current_context()</code> in it.</li>
@@ -5551,7 +5618,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.server</code></td>
-<td style="text-align: left;"><code>serve(service, actions=None, hooks=None, idempotency=True, scopes=None, limits=True, **querysets)</code>, <code>DjangoStore</code> (<code>server</code> extra)</td>
+<td style="text-align: left;"><code>serve(service, actions=None, hooks=None, idempotency=True, scopes=None, limits=True, sources=None, **querysets)</code>, <code>DjangoStore(resource, queryset, sources=None)</code> (<code>server</code> extra)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.fastapi</code></td>
@@ -5837,6 +5904,11 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 <td style="text-align: left;">Each user sees only their own records</td>
 <td style="text-align: left;"><code>scopes={"Order": {"customer": lambda: current_context().user_id}}</code> in the door, never an <code>if</code> after a <code>get</code> in each caller</td>
 <td style="text-align: left;"><a href="#serving-each-user-their-own-records">Serving</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">A Django field from another table (<code>item__sku</code>), or under another name</td>
+<td style="text-align: left;"><code>serve(..., sources={"Stock": {"item_sku": "item__sku"}})</code> and <code>Field(read_only=True)</code>, never a query per record or a store of your own</td>
+<td style="text-align: left;"><a href="#serving-a-field-from-another-table-or-under-another-name">Serving</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Read a record, decide, write it back</td>

@@ -48,6 +48,7 @@ from tests.databases import (
     engine_on,
     seed_model,
 )
+from tests.serverapp.models import Listing
 from tests.serverapp.models import Product as Tabla
 
 # What other test modules import from here.
@@ -224,6 +225,19 @@ def test_thirty_simultaneous_actions_over_the_orm_confirm_ten(transactional_db, 
             django_store(rows)
             return WithItsOwnConnections(PRODUCT, Tabla.objects.all())
     Row().test_thirty_simultaneous_actions_on_ten_units_confirm_ten()
+
+
+class TestDjangoStoreOnATableWithOtherNames(OnTheTestDatabase, StoreConformance):
+    """The whole suite with ``sources=``: every column has another name, and the
+    model has a ``sku`` that is not the contract's."""
+    NAMES = {'id': 'number', 'sku': 'code', 'name': 'title', 'price': 'cost', 'stock': 'units',
+             'active': 'on_sale', 'created': 'since', 'status': 'state', 'tags': 'labels',
+             'address': 'place'}
+
+    def make_store(self, resource, rows):
+        seed_model(Listing, [{self.NAMES[name]: value for name, value in row.items()}
+                             for row in rows])
+        return DjangoStore(PRODUCT, Listing.objects, sources=self.NAMES)
 
 
 class TestSQLAlchemyStore(StoreConformance):
