@@ -203,7 +203,7 @@ def _endpoint(app: ContractApp, template: str) -> Callable[[Request], Awaitable[
             # Awaited here, each plain call in Starlette's own threads.
             answer = await app.ahandle(contract_request, run_sync=run_in_threadpool)
         else:
-            answer = await run_in_threadpool(app.handle, contract_request)
+            answer = await run_in_threadpool(app.serve, contract_request)
         return Response(content=answer.body, status_code=answer.status,
                         headers=dict(answer.all_headers()))
     return endpoint

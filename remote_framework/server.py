@@ -111,7 +111,7 @@ from .handler import (  # noqa: F401 -- ContractViolation re-exported
 from .idempotency import store_for
 from .limits import Limiter, limiter_for
 from .openapi import batched, collection_path
-from .serving import only_updates, refusal_headers
+from .serving import only_updates, refresh_connection, refusal_headers
 from .usage import READS_HEADER, usage_for
 from .wire import UNCHANGED_HEADER
 
@@ -711,7 +711,7 @@ class DjangoStore(Store):
         # Nobody else does it where no Django request is served: the gRPC door
         # asks from one thread that stays, and a connection the database dropped
         # in a restart would say "not ready" for ever after.
-        connections[self.queryset.db].close_if_unusable_or_obsolete()
+        refresh_connection(connections[self.queryset.db])
         self.queryset.exists()
         return True
 
