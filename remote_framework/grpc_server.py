@@ -28,15 +28,21 @@ two transports cannot disagree about what a contract allows.
   ``ABORTED``; any other status by the table below; a contract violation or an
   unexpected error -> ``INTERNAL``, whose detail says nothing more.
 - **Health**: ``grpc.health.v1.Health/Check``, the standard protocol, answered
-  without authentication -- what Kubernetes' native gRPC probes call.
+  without authentication -- what Kubernetes' native gRPC probes call. With no
+  service name it says the process is up, as ``/_health`` does, for a liveness
+  probe; with the service's (``inventory.v1.Inventory``) it says whether its
+  stores answer, as ``/_ready`` does, for a readiness probe. Neither waits for
+  a thread of the pool the calls run in.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 import uuid
 from collections.abc import Callable, Mapping
+from concurrent import futures
 from typing import TYPE_CHECKING, Any, cast
 
 try:
@@ -160,7 +166,7 @@ def grpc_handlers(service: Any, stores: Mapping[str, Any],
     door = _Door(app, binding(service, lock))
     handlers = [door.handler()]
     if health:
-        handlers.append(_health_handler(door.binding.service))
+        handlers.append(_health_handler(door.binding.service, _Readiness(app)))
     return tuple(handlers)
 
 
@@ -174,8 +180,6 @@ def grpc_server(service: Any, stores: Mapping[str, Any], address: str,
     which only the ``dev`` profile and a mesh that encrypts for you
     (``internal``) should use; under ``public`` this refuses.
     """
-    from concurrent import futures
-
     from .security import get_profile
     profile = get_profile(SETTINGS.get_value('REMOTE_MODEL_SECURITY_PROFILE', 'public'))
     if credentials is None and profile.require_https:
@@ -488,15 +492,68 @@ def health_messages() -> tuple[Any, Any]:
 HEALTH_METHOD = '/grpc.health.v1.Health/Check'
 
 
-def _health_handler(served: str) -> grpc.GenericRpcHandler:
+#: Seconds a readiness probe waits for the stores before it is told NOT_SERVING.
+READY_WAIT = 5.0
+
+#: Threads that answer probes, each started only when it is needed: most are for
+#: the readiness probes that wait on a store that hangs, and one of them has to
+#: be left for the liveness probe.
+HEALTH_THREADS = 32
+
+
+class _Readiness:
+    """Whether the service's stores answer, asked once however many probes wait.
+
+    The question runs in one thread of its own. A database that takes it and
+    never answers would otherwise hold one more thread, and one more connection,
+    for every probe that gave up waiting.
+    """
+
+    def __init__(self, app: ContractApp) -> None:
+        self._app = app
+        self._thread = futures.ThreadPoolExecutor(1, thread_name_prefix='remote-ready')
+        self._lock = threading.Lock()
+        self._asked: futures.Future[Any] | None = None
+
+    def serving(self, wait: float) -> bool:
+        with self._lock:
+            if self._asked is None or self._asked.done():
+                self._asked = self._thread.submit(self._app.ready)
+            asked = self._asked
+        try:
+            # What failed, by name, was logged by the check itself.
+            return bool(asked.result(wait).status == 200)
+        except futures.TimeoutError:
+            logger.warning('Not ready: the stores of %s did not answer in %.1f s',
+                           self._app.spec.name, wait)
+        except Exception:
+            # A setting that names no store, for one: nothing here can serve.
+            logger.exception('Not ready: the stores of %s could not be asked',
+                             self._app.spec.name)
+        return False
+
+
+def _health_handler(served: str, readiness: _Readiness) -> grpc.GenericRpcHandler:
     request_class, response_class = health_messages()
 
     def check(request: Any, context: grpc.ServicerContext) -> Any:
-        # '' asks about the server as a whole; the service by its full name.
-        if request.service not in ('', served):
+        # '' asks about the server as a whole, and gets what /_health says: the
+        # process is up. Were it to ask the stores, a database that is down
+        # would have Kubernetes restart every pod that uses it.
+        if not request.service:
+            return response_class(status=1)        # SERVING
+        if request.service != served:
             context.abort(grpc.StatusCode.NOT_FOUND, f'unknown service {request.service!r}')
-        return response_class(status=1)        # SERVING
+        remaining = context.time_remaining()
+        wait = READY_WAIT if remaining is None else min(READY_WAIT, remaining)
+        return response_class(status=1 if readiness.serving(wait) else 2)      # NOT_SERVING
 
+    # Not a thread of the calls': with all of them busy the probe would wait its
+    # turn, time out, and have a service that is only working hard restarted.
+    # grpcio calls the attribute experimental and has read it since before 1.60,
+    # the oldest supported; without it, a probe waits as it used to.
+    cast(Any, check).experimental_thread_pool = futures.ThreadPoolExecutor(
+        HEALTH_THREADS, thread_name_prefix='remote-health')
     return grpc.method_handlers_generic_handler('grpc.health.v1.Health', {
         'Check': grpc.unary_unary_rpc_method_handler(
             check, request_deserializer=request_class.FromString,

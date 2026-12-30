@@ -264,7 +264,8 @@ server.wait_for_termination()
 
 Under the `public` profile a plaintext port is refused. Every gRPC door
 answers the standard `grpc.health.v1.Health/Check`, unauthenticated, for
-Kubernetes gRPC probes. Without a lock, or with one behind the contract,
+Kubernetes gRPC probes: with no service name for liveness, and with
+`inventory.v1.Inventory` for readiness ([Production](production.md#health-checks)). Without a lock, or with one behind the contract,
 neither side starts; `remote contract lock --check` is the CI step.
 
 With several replicas, the client shares its calls among the addresses of the
@@ -966,7 +967,8 @@ Every HTTP door answers `GET <mount>/_health` without authentication (`200`
 and `{"status": "ok"}`), for a liveness probe, and `GET <mount>/_ready`, for a
 readiness probe: `200` when the service's stores answer, `503` naming the
 ones that do not ([Production](production.md#health-checks)). gRPC doors
-answer `grpc.health.v1.Health/Check`. `RemoteSignatureMiddleware`, in any framework,
+answer both through `grpc.health.v1.Health/Check`, by the service name it is asked
+for. `RemoteSignatureMiddleware`, in any framework,
 runs before the door: give it prefixes that leave these two paths out, as
 [Django](#django) does.
 

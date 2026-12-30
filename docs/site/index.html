@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="0e158c41c0d3ae49b344f2ebffa5db16e1d72badd6ff66769b68d4634b26c7e7">
+<meta name="docs-source-digest" content="e804f0a504bf212ad1fa2d8fa019222af6acabdac1c9eaa4b930db3ce44dcccb">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1938,7 +1938,8 @@ committed lock file.</p>
 
 <p>Under the <code>public</code> profile a plaintext port is refused. Every gRPC door
 answers the standard <code>grpc.health.v1.Health/Check</code>, unauthenticated, for
-Kubernetes gRPC probes. Without a lock, or with one behind the contract,
+Kubernetes gRPC probes: with no service name for liveness, and with
+<code>inventory.v1.Inventory</code> for readiness (<a href="#production-health-checks">Production</a>). Without a lock, or with one behind the contract,
 neither side starts; <code>remote contract lock --check</code> is the CI step.</p>
 <p>With several replicas, the client shares its calls among the addresses of the
 service&rsquo;s name (<a href="#production-several-replicas-over-grpc">Production</a>).</p>
@@ -2706,7 +2707,8 @@ in your own FastAPI and Flask routes (<a href="#calling-errors">Calling</a>).</p
 and <code>{"status": "ok"}</code>), for a liveness probe, and <code>GET &lt;mount&gt;/_ready</code>, for a
 readiness probe: <code>200</code> when the service&rsquo;s stores answer, <code>503</code> naming the
 ones that do not (<a href="#production-health-checks">Production</a>). gRPC doors
-answer <code>grpc.health.v1.Health/Check</code>. <code>RemoteSignatureMiddleware</code>, in any framework,
+answer both through <code>grpc.health.v1.Health/Check</code>, by the service name it is asked
+for. <code>RemoteSignatureMiddleware</code>, in any framework,
 runs before the door: give it prefixes that leave these two paths out, as
 <a href="#serving-django">Django</a> does.</p>
 <p>A request body over
@@ -3271,6 +3273,8 @@ update with <code>model_dump(exclude_unset=True)</code>. Needs the <code>pydanti
 </tr>
 </tbody>
 </table></div>
+<p>A request larger than the service reads is a plain <code>RemoteAPIError</code>, with 413 in
+<code>.status_code</code> (<a href="#production-request-size">Request size</a>).</p>
 <p>A <code>RemoteAPIError</code> proves the request arrived, but for one case: a key that no
 URL can hold (empty, <code>None</code>, <code>.</code> or <code>..</code>) is a <code>RemoteNotFound</code> and nothing is
 sent. A <code>RemoteConnectionError</code>
@@ -3871,7 +3875,7 @@ each item links to the section that explains it.</p>
 <li><span class="box"></span> Timeouts, retries and deadlines fit the latency budget, and <code>remote
       doctor</code> reports no <code>resilience.worst-case</code> warning you have not
       accepted. (<a href="#production-resilience">Resilience</a>)</li>
-<li><span class="box"></span> Liveness probes point at <code>/_health</code>, readiness probes at <code>/_ready</code> (HTTP), or <code>grpc.health.v1</code> (gRPC). (<a href="#production-health-checks">Health</a>)</li>
+<li><span class="box"></span> Liveness probes point at <code>/_health</code>, readiness probes at <code>/_ready</code>. Over gRPC, liveness asks <code>grpc.health.v1</code> with no service name, readiness with the service&rsquo;s. (<a href="#production-health-checks">Health</a>)</li>
 <li><span class="box"></span> <code>REMOTE_MODEL_MAX_BODY_SIZE</code> fits the largest request you accept (1 MiB by default). (<a href="#production-request-size">Request size</a>)</li>
 <li><span class="box"></span> A caller that goes wild cannot take the service from the rest:
       <code>REMOTE_MODEL_RATE_LIMITS</code>. (<a href="#production-rate-limits">Rate limits</a>)</li>
@@ -4340,10 +4344,12 @@ itself, with either kind.</p>
 <span class="c1"># gRPC door</span>
 <span class="nt">livenessProbe</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">grpc</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="nv">9002</span><span class="p p-Indicator">}</span>
+<span class="nt">readinessProbe</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">grpc</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="nv">9002</span><span class="p p-Indicator">,</span><span class="nt"> service</span><span class="p">:</span><span class="w"> </span><span class="nv">inventory.v1.Inventory</span><span class="p p-Indicator">}</span>
 </code></pre></div>
 
-<p>Both answer without authentication and say which service and version
-answered. Behind <code>RemoteSignatureMiddleware</code> that takes
+<p>Both answer without authentication. Over HTTP they say which service and
+version answered. Behind <code>RemoteSignatureMiddleware</code> that takes
 <code>REMOTE_MODEL_SIGNATURE_REQUIRED_PREFIXES = ["/api/v"]</code>, which leaves them
 out. Kubernetes&rsquo; built-in gRPC probe does not speak TLS: on a TLS gRPC
 port, probe the HTTP door, or use an <code>exec</code> probe with <code>grpc_health_probe
@@ -4356,7 +4362,35 @@ idempotency store, and the nonce store and undo journal the settings name
 <code>503</code> with <code>"failing": ["Product store", "nonce store"]</code>; the error itself
 goes to the log, by its class only. A store of your own takes part by
 having a <code>ready()</code> method, plain or <code>async</code>, that raises or returns <code>False</code>.</p>
-<p>It never asks another service. If it did, one service down would take
+<p>Over gRPC the standard protocol has one method, and the name asked for tells
+the two questions apart:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;"><code>grpc.health.v1.Health/Check</code> for</th>
+<th style="text-align: left;">Is</th>
+<th style="text-align: left;">Answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">no name</td>
+<td style="text-align: left;"><code>/_health</code></td>
+<td style="text-align: left;"><code>SERVING</code> while the process is up</td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>inventory.v1.Inventory</code>: the contract&rsquo;s name, its version and its class</td>
+<td style="text-align: left;"><code>/_ready</code></td>
+<td style="text-align: left;"><code>SERVING</code>, or <code>NOT_SERVING</code> when a store does not answer in 5 seconds, or in the time the probe gives</td>
+</tr>
+</tbody>
+</table></div>
+<p>Never give the service&rsquo;s name to a <strong>liveness</strong> probe: a database that is down
+would restart every pod that uses it, and none would be any better for it. A
+gRPC probe does not wait for one of the <code>max_workers</code> threads the calls run in,
+so a service with all of them busy still answers it. In a <code>grpc.aio</code> server of your
+own it does: gRPC runs every plain handler there in the <code>migration_thread_pool</code>.</p>
+<p>Readiness never asks another service. If it did, one service down would take
 every service that calls it out of its load balancer too, and a failure
 would spread instead of staying where it is. A dependency that is down is
 answered request by request, with a 503 and <code>X-Remote-Dependency: failed</code>.</p>
@@ -4366,8 +4400,12 @@ request body, 1 MiB by default, and answers a bigger one with
 <code>413 Content Too Large</code>: before reading it when <code>Content-Length</code> says so,
 and as soon as a chunked body passes the limit otherwise. Without a limit
 one request could fill the process&rsquo;s memory. <code>None</code> reads any size. Django&rsquo;s
-own <code>DATA_UPLOAD_MAX_MEMORY_SIZE</code> (2.5 MB) still applies under <code>serve()</code>;
-gRPC has its own limit, 4 MB.</p>
+own <code>DATA_UPLOAD_MAX_MEMORY_SIZE</code> (2.5 MB) still applies under <code>serve()</code>.</p>
+<p>A gRPC door does not read this setting: gRPC&rsquo;s own limit for a request is 4 MB.
+The caller gets the same error over both, a <code>RemoteAPIError</code> whose <code>status_code</code>
+is 413. An answer has no limit, over HTTP or gRPC: what bounds a page is the
+contract&rsquo;s <code>max_page_size</code>. A gRPC client that is not this library&rsquo;s
+stops at 4 MB until its own channel says otherwise, and so may a proxy between them.</p>
 <h2 id="production-rate-limits">Rate limits</h2>
 <p>One caller in a loop can take a service from all the others. A limit per caller
 keeps it to its share:</p>

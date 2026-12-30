@@ -526,6 +526,10 @@ class DjangoStore(Store):
 
     def ready(self) -> bool:
         """Whether the queryset's database answers, and has the table."""
+        # Nobody else does it where no Django request is served: the gRPC door
+        # asks from one thread that stays, and a connection the database dropped
+        # in a restart would say "not ready" for ever after.
+        connections[self.queryset.db].close_if_unusable_or_obsolete()
         self.queryset.exists()
         return True
 
