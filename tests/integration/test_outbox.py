@@ -431,11 +431,15 @@ class TestTheCommand:
 def test_two_relays_take_turns_on_postgresql(kind, transactional_db, settings):
     # Row locks: SQLite has none, and there it is one relay.
     settings.USE_TZ = True
-    sent, both = [], threading.Barrier(2, timeout=10)
+    sent, both, mine = [], threading.Barrier(2, timeout=10), threading.local()
 
     def send(event):
-        if event.data['n'] % 10 == 0:
-            both.wait()                   # Each holds its batch while the other has one.
+        # Each holds its batch while the other has one. On the first of each relay
+        # and not on the events 0 and 10: two that take rows at the same moment
+        # share them out in any way, and one of them can get both.
+        if not hasattr(mine, 'began'):
+            mine.began = True
+            both.wait()
         sent.append(event.data['n'])
     events = [Event.now('placed', {'n': n}) for n in range(20)]
     if kind == 'django':
