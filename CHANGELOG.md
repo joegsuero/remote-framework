@@ -139,6 +139,15 @@ and is the single source of everything below.
   `RemoteAPIError` with 413 in `status_code`, and no longer looks like a rate limit.
 - `DjangoStore.ready()` lets go of a connection the database dropped before it asks,
   so a gRPC service is ready again when its database is.
+- **A service that uses Django's ORM behind another door never recovered from a
+  restart of its database.** Over gRPC, ASGI, WSGI, FastAPI and Flask each thread kept
+  its dead connection, and every request it served was a 500 until the process was
+  restarted. These doors now let go of a connection around each request, as Django
+  does with its own. `CONN_MAX_AGE` therefore counts there too: at its default, `0`, a
+  request opens a connection, where a thread used to keep one for ever.
+- The versions the `grpc` extra asks for work. With `protobuf` older than 6.31 most calls
+  failed, and with an older `grpcio` the asynchronous client did. A CI job
+  runs the gRPC tests with the oldest of both.
 - **One tenant could read the records of another.** The Django guide served
   `Product.objects.all()`, a queryset built once. If `objects` filters by the tenant of
   the request, every request got the filter of the first one. The guide and `remote

@@ -208,7 +208,7 @@ class GrpcTransport:
         """
         if error.code() not in (grpc.StatusCode.UNAVAILABLE,
                                 grpc.StatusCode.DEADLINE_EXCEEDED) \
-                or dict(error.trailing_metadata() or ()).get('x-remote-dependency') == 'failed':
+                or _pairs(error.trailing_metadata()).get('x-remote-dependency') == 'failed':
             return
         first, longest = SET_ASIDE
         with self._lock:
@@ -317,7 +317,7 @@ class GrpcTransport:
                     continue
                 return _failed(error, effect.url)
             self._answered(parts.netloc, address)
-            return GrpcResponse(200, answer, dict(outcome.initial_metadata() or ()),
+            return GrpcResponse(200, answer, _pairs(outcome.initial_metadata()),
                                 effect.url)
 
     def close(self) -> None:
@@ -364,7 +364,7 @@ class AsyncGrpcTransport(GrpcTransport):
                     continue
                 return _failed(error, effect.url)
             self._answered(parts.netloc, address)
-            return GrpcResponse(200, answer, dict(initial or ()), effect.url)
+            return GrpcResponse(200, answer, _pairs(initial), effect.url)
 
     async def aclose(self) -> None:
         with self._lock:
@@ -377,6 +377,15 @@ def _from(addresses: list[str], turn: int) -> list[str]:
     """``addresses`` starting at the ``turn``-th, going round."""
     start = turn % len(addresses) if addresses else 0
     return addresses[start:] + addresses[:start]
+
+
+def _pairs(metadata: Any) -> dict[str, Any]:
+    """What a call's metadata says, by name.
+
+    Taken pair by pair: ``dict()`` of a ``grpc.aio.Metadata`` asks for its
+    ``keys()``, which in older versions of grpcio are the pairs themselves.
+    """
+    return dict(tuple(metadata or ()))
 
 
 def _seconds(timeout: float | tuple[float | None, ...] | None) -> float | None:
@@ -429,7 +438,7 @@ def _too_large(error: grpc.RpcError, trailing: Mapping[str, Any]) -> bool:
 
 def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     code = error.code()
-    trailing = dict(error.trailing_metadata() or ())
+    trailing = _pairs(error.trailing_metadata())
     wait = ({RETRY_METADATA: trailing[RETRY_METADATA]} if RETRY_METADATA in trailing else {})
     if trailing.get('x-remote-dependency') == 'failed':
         # The service answered: a dependency of its own failed. An
@@ -447,11 +456,11 @@ def _failed(error: grpc.RpcError, url: str) -> GrpcResponse:
     business = _business_answer(trailing.get(ERROR_METADATA), detail)
     if business is not None:
         status, content = business
-        return GrpcResponse(status, content, dict(error.initial_metadata() or ()), url)
+        return GrpcResponse(status, content, _pairs(error.initial_metadata()), url)
     body = trailing.get(ERRORS_METADATA)
     if body is None:
         body = json.dumps({'detail': detail})
-    headers = {**dict(error.initial_metadata() or ()), **wait}
+    headers = {**_pairs(error.initial_metadata()), **wait}
     # 413, as the HTTP doors answer it: a RemoteRateLimited would send whoever
     # reads it to look for a limit on requests, and waiting would not help.
     status = 413 if _too_large(error, trailing) else STATUS_FOR_CODE.get(code, 502)

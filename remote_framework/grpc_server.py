@@ -65,7 +65,15 @@ from .exceptions import SecurityError
 from .handler import BusinessError, HandlerError, InvalidInput, NotFound, deprecation_headers
 from .observability import current_server_span
 from .openapi import filter_parameters
-from .serving import ContractApp, Headers, Request, _once, only_updates, retry_after_seconds
+from .serving import (
+    ContractApp,
+    Headers,
+    Request,
+    _once,
+    django_connections,
+    only_updates,
+    retry_after_seconds,
+)
 from .usage import READS_HEADER
 from .wire import UNCHANGED_HEADER
 
@@ -223,7 +231,8 @@ class _Door:
 
         def method(raw: bytes, context: grpc.ServicerContext) -> Any:
             try:
-                return self._serve(path, raw, context, message_class, handler, operation)
+                with django_connections():
+                    return self._serve(path, raw, context, message_class, handler, operation)
             except _Refused as refused:
                 trailing = []
                 if refused.errors is not None:

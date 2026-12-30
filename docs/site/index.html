@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="e804f0a504bf212ad1fa2d8fa019222af6acabdac1c9eaa4b930db3ce44dcccb">
+<meta name="docs-source-digest" content="6b98e20c3183b164b922a8f197935b706e920be9d31043a541667766c10b09d2">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1977,6 +1977,15 @@ field to Python value.</p>
 </tbody>
 </table></div>
 <p>Each takes the <code>Resource</code> class or its spec (<code>contract_of(Catalog).resource("Product")</code>).</p>
+<p><strong>Django&rsquo;s connections, outside Django.</strong> A <code>DjangoStore</code>, or a store or a hook of
+yours that uses the ORM, may be behind any door. Django closes a connection that died,
+or that is older than <code>CONN_MAX_AGE</code>, around each request of its own, and
+<code>grpc_server</code>, <code>wsgi_app</code>, <code>asgi_app</code>, FastAPI and Flask do the same around each of
+theirs: after the database restarts, the next request opens another. As in Django,
+<code>CONN_MAX_AGE = 0</code>, its default, opens one for each request. To keep them, set
+<code>CONN_MAX_AGE</code> to some seconds and <code>CONN_HEALTH_CHECKS = True</code>. An app with anything
+<code>async</code> is the exception: its plain calls go to threads one at a time, and nothing
+closes their connections.</p>
 <p>Every answer to <code>list</code> is a page: <code>count</code>, <code>next</code>, <code>next_cursor</code>, <code>previous</code>
 and <code>results</code>. <code>next_cursor</code> says after which record the next page starts, and
 goes back as <code>?cursor=</code>, with the same filters and ordering; that page&rsquo;s <code>count</code>

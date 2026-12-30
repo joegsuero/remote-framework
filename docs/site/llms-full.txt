@@ -1245,6 +1245,16 @@ field to Python value.
 
 Each takes the `Resource` class or its spec (`contract_of(Catalog).resource("Product")`).
 
+**Django's connections, outside Django.** A `DjangoStore`, or a store or a hook of
+yours that uses the ORM, may be behind any door. Django closes a connection that died,
+or that is older than `CONN_MAX_AGE`, around each request of its own, and
+`grpc_server`, `wsgi_app`, `asgi_app`, FastAPI and Flask do the same around each of
+theirs: after the database restarts, the next request opens another. As in Django,
+`CONN_MAX_AGE = 0`, its default, opens one for each request. To keep them, set
+`CONN_MAX_AGE` to some seconds and `CONN_HEALTH_CHECKS = True`. An app with anything
+`async` is the exception: its plain calls go to threads one at a time, and nothing
+closes their connections.
+
 Every answer to `list` is a page: `count`, `next`, `next_cursor`, `previous`
 and `results`. `next_cursor` says after which record the next page starts, and
 goes back as `?cursor=`, with the same filters and ordering; that page's `count`
