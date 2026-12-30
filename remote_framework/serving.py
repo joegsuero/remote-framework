@@ -36,6 +36,8 @@ import json
 import logging
 import math
 import re
+import sys
+import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, cast, overload
@@ -304,6 +306,13 @@ class ContractApp:
             return run_blocking(self._handle(request))
         except Exception:
             return self._failed(request)
+
+    def serve(self, request: Request) -> Response:
+        """:meth:`handle`, for a door: a request that came from outside, in a
+        thread whose Django connections nobody else looks after. A call made in
+        process, a fake's, is :meth:`handle`'s: there they are its caller's."""
+        with django_connections():
+            return self.handle(request)
 
     async def ahandle(self, request: Request, run_sync: RunSync | None = None) -> Response:
         """The :class:`Response` to ``request``, on the running event loop. Never raises.
@@ -618,6 +627,56 @@ def only_updates(headers: Mapping[str, str]) -> None:
     would delete a record believing it was as they read it."""
     if headers.get(UNCHANGED_HEADER) is not None:
         raise InvalidInput({UNCHANGED_HEADER: ['only an update takes a condition']})
+
+
+def refresh_connection(connection: Any) -> None:
+    """Close a Django connection that died, or that outlived ``CONN_MAX_AGE``.
+
+    Not inside a transaction: closing it there would throw the transaction
+    away, and a test in a ``TestCase`` is always in one.
+
+    Django's ``close_if_unusable_or_obsolete()`` is called only when there is
+    something for it to look into. It begins by making sure there is a connection,
+    which pytest-django refuses to a test that did not ask for the database, and
+    a test that calls a door in its own thread need not have.
+    """
+    if connection.connection is None or connection.in_atomic_block:
+        return
+    if connection.close_at is not None and time.monotonic() >= connection.close_at:
+        connection.close()
+    elif connection.errors_occurred \
+            or connection.autocommit != connection.settings_dict['AUTOCOMMIT']:
+        connection.close_if_unusable_or_obsolete()
+    else:
+        # The next query asks whether it works, under CONN_HEALTH_CHECKS.
+        connection.health_check_done = False
+
+
+@contextlib.contextmanager
+def django_connections() -> Iterator[None]:
+    """What Django does with its connections around a request, for one it did not serve.
+
+    Django lets go of them when a request of its own starts and ends, and
+    these doors are not one. The thread of a gRPC server kept its connection for
+    ever: once the database had restarted, every call it served was a 500 until
+    the process did too. For any code that uses the ORM: a ``DjangoStore``, a store
+    of your own, a hook. Nothing happens where Django is not in use.
+    """
+    _refresh_connections()
+    try:
+        yield
+    finally:
+        _refresh_connections()
+
+
+def _refresh_connections() -> None:
+    # Looked up, never imported: a service without Django must not load it.
+    database = sys.modules.get('django.db')
+    conf = sys.modules.get('django.conf')
+    if database is None or conf is None or not conf.settings.configured:
+        return
+    for connection in database.connections.all(initialized_only=True):
+        refresh_connection(connection)
 
 
 #: Sent with a 5xx that a dependency of the answering service caused, so the

@@ -131,7 +131,7 @@ def asgi_app(service: Any, stores: Mapping[str, Any],
         if app.asynchronous:
             response = await app.ahandle(request, run_sync=run_sync)
         else:
-            response = await run(app.handle, request)
+            response = await run(app.serve, request)
         await send({'type': 'http.response.start', 'status': response.status,
                     'headers': [(name.lower().encode('latin-1'), value.encode('latin-1'))
                                 for name, value in response.all_headers()]})

@@ -1040,14 +1040,13 @@ class TestReadyAndTheBodyLimit:
     def test_a_connection_that_died_is_let_go_before_the_table_is_asked(self, monkeypatch):
         # Over gRPC one thread asks for as long as the process lives, and no
         # request_started closes what the database dropped when it restarted.
-        from django.db import connection
         from django.db.models import QuerySet
 
         from remote_framework.server import DjangoStore
         done = []
-        monkeypatch.setattr(connection, 'close_if_unusable_or_obsolete',
-                            lambda: done.append('let go'))
+        monkeypatch.setattr('remote_framework.server.refresh_connection',
+                            lambda connection: done.append(connection.alias))
         monkeypatch.setattr(QuerySet, 'exists', lambda self: done.append('asked'))
 
         assert DjangoStore(catalogo().Producto, Producto.objects.all()).ready()
-        assert done == ['let go', 'asked']
+        assert done == ['default', 'asked']

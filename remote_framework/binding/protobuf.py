@@ -403,6 +403,13 @@ def _file(spec: ServiceSpec, lock: Mapping[str, Any]) -> descriptor_pb2.FileDesc
     return built
 
 
+def _repeated(field: Any) -> bool:
+    """Whether a field's descriptor is a list. ``is_repeated`` says it since
+    protobuf 6.31; ``label`` said it before, and is on its way out."""
+    known = getattr(field, 'is_repeated', None)
+    return bool(field.label == field.LABEL_REPEATED if known is None else known)
+
+
 class ProtobufBinding:
     """A contract's messages and methods. One per contract and lock; cached."""
 
@@ -448,7 +455,7 @@ class ProtobufBinding:
             target = fields[key]
             inner = target.message_type
             if inner is not None and inner.full_name == 'google.protobuf.Timestamp':
-                if target.is_repeated:
+                if _repeated(target):
                     for item in value:
                         getattr(message, key).add().FromDatetime(_aware(item))
                 else:
@@ -456,14 +463,14 @@ class ProtobufBinding:
             elif inner is not None and inner.file is self.file_descriptor:
                 # One of the contract's messages, given as its wire dict; an
                 # already-built message (a page's records) is taken as it is.
-                items = value if target.is_repeated else [value]
+                items = value if _repeated(target) else [value]
                 built = [item if not isinstance(item, dict)
                          else self.to_message(inner.name, item) for item in items]
-                if target.is_repeated:
+                if _repeated(target):
                     getattr(message, key).extend(built)
                 else:
                     getattr(message, key).CopyFrom(built[0])
-            elif target.is_repeated:
+            elif _repeated(target):
                 getattr(message, key).extend(value)
             else:
                 setattr(message, key, value)
@@ -482,7 +489,7 @@ class ProtobufBinding:
             if spec.name not in fields or (only is not None and spec.name not in only):
                 continue
             field = fields[spec.name]
-            if field.is_repeated:
+            if _repeated(field):
                 values[spec.name] = [self.wire(spec, item)
                                      for item in getattr(message, spec.name)]
             elif field.has_presence and not message.HasField(spec.name):
@@ -502,7 +509,7 @@ class ProtobufBinding:
                  for field in UnknownFieldSet(message)]
         for field, value in message.ListFields():
             if field.message_type is not None:
-                for item in value if field.is_repeated else [value]:
+                for item in value if _repeated(field) else [value]:
                     found += self.undeclared(item)
         return found
 

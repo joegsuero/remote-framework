@@ -400,7 +400,7 @@ def _view(app: ContractApp) -> Callable[[str], Response]:
         # whatever stands before the path the converter matched: the links of
         # a page and the signed path both need them.
         root = full[:-len(routed)] if full.endswith(routed) else ''
-        answer = app.handle(ContractRequest(
+        answer = app.serve(ContractRequest(
             method=request.method, path=routed, root=request.script_root + root,
             query_string=request.environ.get('QUERY_STRING', ''),
             headers=Headers(request.headers.items()),

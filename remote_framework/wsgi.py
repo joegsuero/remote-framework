@@ -109,7 +109,7 @@ def wsgi_app(service: Any, stores: Mapping[str, Any],
                           headers=Headers(_header_pairs(environ)), body=body,
                           scheme=environ.get('wsgi.url_scheme', 'http'), host=host,
                           signed_by=environ.get(SIGNED_BY_ENVIRON))
-        return _respond(start_response, app.handle(request))
+        return _respond(start_response, app.serve(request))
 
     wsgi = cast('ContractWSGIApp', application)
     wsgi.contract_app = app
