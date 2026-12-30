@@ -28,6 +28,7 @@ from remote_framework.query import RemoteQuerySet
 from remote_framework.resilience import reset_shared_breaker
 from remote_framework.security import clear_dns_cache
 from remote_framework.testing import MockBackend
+from tests.databases import drop_schemas
 from tests.models import SAMPLE_PRODUCTS, FakeProduct
 
 # --- Fixtures ---
@@ -114,6 +115,13 @@ def isolated_process_state():
     reset_instrumentation()
     reset_shared_breaker()
     clear_dns_cache()
+
+
+@pytest.fixture(autouse=True)
+def dropped_schemas():
+    """On PostgreSQL, the schemas a test made go with it."""
+    yield
+    drop_schemas()
 
 
 @pytest.fixture

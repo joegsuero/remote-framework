@@ -19,6 +19,7 @@ from remote_framework.handler import MemoryStore
 from remote_framework.serving import ContractApp, Request
 from remote_framework.testing import fake
 from remote_framework.wsgi import wsgi_app
+from tests.databases import POSTGRES_URL
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -51,8 +52,24 @@ class Database:
         self.dead = {id(one) for one in self.opened}
 
 
+class PostgreSQL(Database):
+    """The same, and nothing pretended: the server ends each connection."""
+
+    def restart(self):
+        import psycopg
+        settings = connection.settings_dict
+        pids = [one.info.backend_pid for one in self.opened if not one.closed]
+        with psycopg.connect(host=settings['HOST'], port=settings['PORT'], user=settings['USER'],
+                             password=settings['PASSWORD'], dbname='postgres') as other:
+            other.execute('SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity '
+                          'WHERE pid = ANY(%s)', [pids])
+
+
 @pytest.fixture
 def database(monkeypatch):
+    if POSTGRES_URL:
+        yield from on_postgresql(monkeypatch)
+        return
     kept = Database()
     # The tables of the test database live in memory, and as long as somebody has it
     # open. These tests close connections, so this one stays for all of them.
@@ -81,6 +98,23 @@ def database(monkeypatch):
     connection.ensure_connection()
     keeper.close()
     assert 'serverapp_producto' in connection.introspection.table_names()
+
+
+def on_postgresql(monkeypatch):
+    kept = PostgreSQL()
+    wrapper = type(connections['default'])
+    open_ = wrapper.get_new_connection
+
+    def opened(self, params):
+        kept.opened.append(open_(self, params))
+        return kept.opened[-1]
+    connection.ensure_connection()              # the test's own, which no restart is about
+    monkeypatch.setattr(wrapper, 'get_new_connection', opened)
+    yield kept
+    connection.close()
+    # A thread of the gRPC server may still hold one, and the test database could
+    # not be dropped.
+    kept.restart()
 
 
 def through_wsgi(thread):
@@ -227,7 +261,7 @@ def test_a_door_that_uses_no_database_asks_for_none(max_age, database, monkeypat
 
     def refused(self):
         raise RuntimeError('Database access not allowed')
-    monkeypatch.setattr(base.DatabaseWrapper, 'ensure_connection', refused)
+    monkeypatch.setattr(type(connections['default']), 'ensure_connection', refused)
     app = ContractApp(Cajas, {'Caja': MemoryStore(contract_of(Cajas).resource('Caja'),
                                                   [{'id': 1}])}, anonymous=True)
     assert app.serve(Request('GET', '/v1/cajas/1/')).status == 200

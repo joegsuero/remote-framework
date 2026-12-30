@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="aaf10cda92e6cc6b6d9beb8849a1802d4a27dd1887a3dfc8ba547a80b7258014">
+<meta name="docs-source-digest" content="231f4f13840f47a0ddcbea0e8115957e3e1afc3701f722caf0e39d6f75be45be">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1821,8 +1821,14 @@ there.</p>
 <td style="text-align: left;">A decimal with more digits than the column&rsquo;s <code>max_digits</code> or <code>decimal_places</code></td>
 <td style="text-align: left;">The field, and how many fit</td>
 </tr>
+<tr>
+<td style="text-align: left;"><a href="#serving-what-a-column-cannot-hold">Any other value its column cannot hold</a></td>
+<td style="text-align: left;">The field, and what fits</td>
+</tr>
 </tbody>
 </table></div>
+<p>A record that others point at (<code>on_delete=PROTECT</code> or <code>RESTRICT</code>) is not
+deleted, and the caller gets a <code>409</code>.</p>
 <p>A message about the whole record, or about a column that is not in the contract,
 goes under <code>non_field_errors</code>. Django does not run a model&rsquo;s validators or its
 <code>clean()</code> when it saves, and neither does the door: put in the contract the
@@ -2126,6 +2132,51 @@ the contract does not say goes in <code>unique=</code> and <code>types=</code>. 
 as the URL names the collection (<code>products</code>, or the resource&rsquo;s <code>path=</code>), or
 <code>name=</code>. It is checked as any table given to a store is, so a type that cannot
 hold a field fails here, not at the first request.</p>
+<h3 id="serving-what-a-column-cannot-hold">What a column cannot hold</h3>
+<p>A contract that says <code>int</code> lets through a number that a four-byte column does
+not hold. PostgreSQL refuses it and SQLite may store it, so a suite that runs on
+SQLite would not show you the difference. <code>DjangoStore</code> and both SQLAlchemy
+stores ask before they write, and the caller gets a <code>400</code> that names the field:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">Value</th>
+<th style="text-align: left;">Refused</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">An integer past its column: over 2,147,483,647 in an <code>Integer</code></td>
+<td style="text-align: left;">By what the database&rsquo;s own column holds: SQLite&rsquo;s take eight bytes</td>
+</tr>
+<tr>
+<td style="text-align: left;">A text longer than its column, where the contract gives no <code>max_length</code></td>
+<td style="text-align: left;">Always</td>
+</tr>
+<tr>
+<td style="text-align: left;">A decimal with too many digits before the point</td>
+<td style="text-align: left;">Always. Those after it are rounded by the database, except over Django, which refuses them</td>
+</tr>
+<tr>
+<td style="text-align: left;">A date-time that falls outside the years 1 to 9999 in UTC</td>
+<td style="text-align: left;">Always</td>
+</tr>
+<tr>
+<td style="text-align: left;">A key of a declared foreign key that no record has</td>
+<td style="text-align: left;">Always, when it is one column and its table is in the same <code>MetaData</code></td>
+</tr>
+<tr>
+<td style="text-align: left;">The character U+0000 in a text, or in a <code>jsonb</code> column</td>
+<td style="text-align: left;">On PostgreSQL, which cannot store it</td>
+</tr>
+</tbody>
+</table></div>
+<p>A filter or a key past its column is not an error: no record holds it, so
+<code>GET /products/5000000000/</code> is a <code>404</code> and <code>?stock__lt=5000000000</code> finds every
+record with a stock. A <code>DELETE</code> that the database refuses because other records
+point at that one is a <code>409</code>, <code>remote_framework.handler.StillReferenced</code>.</p>
+<p>A value your hook or action sets is yours, not the caller&rsquo;s: one that does not
+fit is still a <code>500</code>.</p>
 <h2 id="serving-async">Async</h2>
 <p>A store&rsquo;s methods, a hook, an action, the idempotency store, <code>authenticate</code>
 and an undo step may be <code>async</code>. <code>asgi_app()</code> and <code>contract_router()</code> await
@@ -3735,6 +3786,9 @@ missing.</p>
 <p>For a store that leaves <code>pages_by_cursor</code> unset, set <code>pages_by_cursor = False</code>
 in the test class too: it cannot pass the test that deletes a record between
 two pages. For one without <code>write_many</code>, set <code>writes_together = False</code>.</p>
+<p>The rows bring their own keys, 1 to 5. PostgreSQL does not count those: tell its
+sequence to go on after the last one, or the first create of the exam repeats
+the key 1.</p>
 <p>An adapter builds its app around the exam&rsquo;s service, stores and actions, and
 says how it is called:</p>
 <div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">starlette.applications</span><span class="w"> </span><span class="kn">import</span> <span class="n">Starlette</span>
@@ -5597,7 +5651,7 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.handler</code></td>
-<td style="text-align: left;"><code>MemoryStore</code>, <code>Store</code>, <code>InvalidInput</code>, <code>ResourceHandler</code>, <code>take_steps</code> (for a store that runs <code>with_the_write</code>&rsquo;s steps)</td>
+<td style="text-align: left;"><code>MemoryStore</code>, <code>Store</code>, <code>InvalidInput</code>, <code>StillReferenced</code>, <code>ResourceHandler</code>, <code>take_steps</code> (for a store that runs <code>with_the_write</code>&rsquo;s steps)</td>
 </tr>
 <tr>
 <td style="text-align: left;"><code>remote_framework.outbox</code></td>

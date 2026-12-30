@@ -32,6 +32,7 @@ from remote_framework.contract_draft import MAX_CHOICES, draft
 from remote_framework.exceptions import ContractError
 from remote_framework.handler import ResourceHandler
 from remote_framework.sqlalchemy_store import SQLAlchemyStore
+from tests.databases import engine_on
 from tests.models import FakeProduct
 from tests.serverapp.models import Categoria, Producto
 
@@ -163,12 +164,12 @@ class TestWhatItWritesIsServedAsItIs:
             owner: Mapped[uuid.UUID] = mapped_column(sa.ForeignKey('owners.id'))
             balance: Mapped[Decimal] = mapped_column(sa.Numeric(12, 2), default=0)
             channel: Mapped[Channel] = mapped_column(default=Channel.WEB)
-            kind: Mapped[str] = mapped_column(sa.Enum('current', 'saving'), default='current')
+            kind: Mapped[str] = mapped_column(sa.Enum('current', 'saving', name='kind'), default='current')
             opened: Mapped[datetime.datetime] = mapped_column(server_default=sa.func.now())
             limit: Mapped[int | None]
 
         written = draft(Base, name='bank', operations=ALL)
-        engine = sa.create_engine('sqlite://', poolclass=sa.StaticPool)
+        engine = engine_on()
         Base.metadata.create_all(engine)
         stores = {model.__name__: ResourceHandler(
             written.service.resource(model.__name__),
@@ -442,7 +443,7 @@ class TestTheCommand:
 
         assert out.startswith('"""The contract of tienda v1.')
         assert 'remote contract draft tests.serverapp.models' in out
-        assert 'tienda v1: 9 resources' in err and 'left out Producto.etiquetas: ' in err
+        assert 'tienda v1: 10 resources' in err and 'left out Producto.etiquetas: ' in err
         assert 'no resource for Evento: it is an outbox' in err and 'class Evento' not in out
 
     def test_an_outbox_of_sqlalchemy_is_no_resource_either(self):

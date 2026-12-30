@@ -59,6 +59,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
         "Install the sqlalchemy extra: pip install 'remote-framework[sqlalchemy]'"
     ) from error
 
+from .columns import INTEGERS, answered, held, in_utc, not_held, too_many_digits
 from .contract import _TYPE_NAMES, ResourceSpec, contract_of
 from .effects import is_async
 from .exceptions import ConfigurationError
@@ -66,6 +67,7 @@ from .handler import (
     AsyncStore,
     Conflict,
     InvalidInput,
+    StillReferenced,
     Store,
     Write,
     from_json,
@@ -77,7 +79,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
     from .binding.rest import Condition, Query
-    from .contract import MessageSpec
+    from .contract import FieldSpec, MessageSpec
 
 #: The SQLAlchemy type classes that hold each contract type. Checked with
 #: isinstance, so a dialect's subclass (postgresql.UUID) counts.
@@ -111,6 +113,7 @@ class _OnATable:
     table: sa.Table
     _pk: sa.Column[Any]
     _dialect: str
+    engine: Any
 
     def _on(self, resource: Any, table: sa.Table) -> None:
         if not isinstance(resource, ResourceSpec):
@@ -147,13 +150,80 @@ class _OnATable:
             column = self.table.c[name]
             if value is not None and spec.stored_as_json:
                 value = to_wire(spec, value)
-            elif (value is not None and spec.type is datetime.datetime
-                  and not getattr(column.type, 'timezone', False)):
-                # A column without time zone holds UTC, by convention and here
-                # by rule: the offset is not stored, so it has to be known.
-                value = value.astimezone(_UTC).replace(tzinfo=None)
+            elif value is not None and spec.type is datetime.datetime:
+                value = self._moment(column, value)
             out[name] = value
         return out
+
+    @staticmethod
+    def _moment(column: sa.Column[Any], value: datetime.datetime) -> datetime.datetime:
+        """``value`` as ``column`` keeps it: in UTC, with its offset or without.
+
+        A column without time zone holds UTC, by convention and here by rule:
+        the offset is not stored, so it has to be known. One with a time zone
+        gets it in UTC too, because SQLite and MySQL have no such column and
+        drop the offset without a word: 12:00+02:00 was read back as 12:00Z.
+        """
+        value = in_utc(value)
+        return value if getattr(column.type, 'timezone', False) else value.replace(tzinfo=None)
+
+    # --- what a column holds ---------------------------------------------------
+
+    def _type(self, column: sa.Column[Any]) -> Any:
+        """The column's type in this database: of a ``with_variant``, the variant."""
+        return column.type.dialect_impl(self.engine.dialect)
+
+    def _between(self, column: sa.Column[Any]) -> tuple[int, int] | None:
+        """The first and last integer ``column`` holds, or ``None`` when it is not known."""
+        kind = self._type(column)
+        if not isinstance(kind, sa.Integer):
+            return None
+        if self._dialect == 'sqlite':
+            return INTEGERS[8]          # whatever the column is called
+        if self._dialect != 'postgresql':
+            return None
+        return INTEGERS[8 if isinstance(kind, sa.BigInteger) else
+                        2 if isinstance(kind, sa.SmallInteger) else 4]
+
+    @property
+    def _nul(self) -> bool:
+        """Whether this database keeps U+0000 in a text."""
+        return self._dialect != 'postgresql'
+
+    def _is(self, column: sa.Column[Any], value: Any) -> sa.ColumnElement[bool]:
+        """``column == value``, or false when no record can hold ``value``: the
+        database would refuse the question."""
+        if answered('exact', value, self._between(column), self._nul) is False:
+            return sa.false()
+        return column == value
+
+    def _not_held(self, values: Mapping[str, Any]) -> dict[str, builtins.list[str]]:
+        """What the columns could not hold of what a client sent, by field.
+
+        Only what a client may write: a value the service sets is not the
+        client's to correct, and a 400 would blame it.
+        """
+        refused: dict[str, builtins.list[str]] = {}
+        for spec in self.resource.fields:
+            value = values.get(spec.name)
+            if value is not None and not spec.read_only:
+                problems = self._problems_of(spec, value)
+                if problems:
+                    refused[spec.name] = problems
+        return refused
+
+    def _problems_of(self, spec: FieldSpec, value: Any) -> builtins.list[str]:
+        kind = self._type(self.table.c[spec.name])
+        if spec.stored_as_json:
+            # JSON keeps U+0000 as an escape; JSONB, PostgreSQL's alone, does not.
+            return not_held(to_wire(spec, value),
+                            nul=self._nul or type(kind).__visit_name__ != 'JSONB')
+        if isinstance(value, decimal.Decimal):
+            precision = getattr(kind, 'precision', None)
+            return ([] if precision is None else
+                    too_many_digits(value, precision, getattr(kind, 'scale', None) or 0))
+        return not_held(value, between=self._between(self.table.c[spec.name]),
+                        longest=getattr(kind, 'length', None), nul=self._nul)
 
     # --- the query -------------------------------------------------------------
 
@@ -162,24 +232,31 @@ class _OnATable:
         value = condition.value
         lookup = condition.lookup
         if lookup == 'isnull':
-            clause = column.is_(None) if value else column.is_not(None)
-            return sa.not_(clause) if condition.negated else clause
-        if (self.resource.field(condition.field).type is datetime.datetime and value
-                is not None and not getattr(column.type, 'timezone', False)):
-            value = (tuple(v.astimezone(_UTC).replace(tzinfo=None) for v in value)
-                     if lookup == 'in' else value.astimezone(_UTC).replace(tzinfo=None))
-        clause = {
-            'exact': lambda: column == value,
-            'in': lambda: column.in_(list(value)),
-            'gt': lambda: column > value,
-            'gte': lambda: column >= value,
-            'lt': lambda: column < value,
-            'lte': lambda: column <= value,
-            'contains': lambda: column.contains(value, autoescape=True),
-            'icontains': lambda: column.icontains(value, autoescape=True),
-            'startswith': lambda: column.startswith(value, autoescape=True),
-            'endswith': lambda: column.endswith(value, autoescape=True),
-        }[lookup]()
+            null = column.is_(None) if value else column.is_not(None)
+            return sa.not_(null) if condition.negated else null
+        if self.resource.field(condition.field).type is datetime.datetime and value is not None:
+            value = (tuple(self._moment(column, v) for v in value)
+                     if lookup == 'in' else self._moment(column, value))
+        between = self._between(column)
+        if lookup == 'in':
+            value = held(value, between, self._nul)
+        every = answered(lookup, value, between, self._nul)
+        clause: sa.ColumnElement[bool]
+        if every is not None:
+            clause = column.is_not(None) if every else sa.false()
+        else:
+            clause = {
+                'exact': lambda: column == value,
+                'in': lambda: column.in_(value),
+                'gt': lambda: column > value,
+                'gte': lambda: column >= value,
+                'lt': lambda: column < value,
+                'lte': lambda: column <= value,
+                'contains': lambda: column.contains(value, autoescape=True),
+                'icontains': lambda: column.icontains(value, autoescape=True),
+                'startswith': lambda: column.startswith(value, autoescape=True),
+                'endswith': lambda: column.endswith(value, autoescape=True),
+            }[lookup]()
         if not condition.negated:
             return clause
         # The ORM's meaning of exclude, not SQL's three-valued NOT: a NULL
@@ -191,8 +268,9 @@ class _OnATable:
     def _where(self, query: Query) -> builtins.list[sa.ColumnElement[bool]]:
         clauses = [self._condition(c) for c in query.conditions]
         for term in query.search:
-            clauses.append(sa.or_(*[self.table.c[name].icontains(term, autoescape=True)
-                                    for name in query.searched_fields]))
+            clauses.append(sa.false() if answered('icontains', term, None, self._nul) is False
+                           else sa.or_(*[self.table.c[name].icontains(term, autoescape=True)
+                                         for name in query.searched_fields]))
         return clauses
 
     # --- the statements ---------------------------------------------------------
@@ -240,7 +318,7 @@ class _OnATable:
         return past
 
     def _one(self, pk: Any) -> sa.Select[Any]:
-        return sa.select(self.table).where(self._pk == pk)
+        return sa.select(self.table).where(self._is(self._pk, pk))
 
     def _inserted(self, values: Mapping[str, Any], result: sa.CursorResult[Any]) -> Any:
         # An INSERT always has an inserted_primary_key; SQLAlchemy types it Optional.
@@ -261,7 +339,7 @@ class _OnATable:
         ``expected``. An update that named nothing but read-only fields has
         none left, and ``UPDATE ... SET WHERE`` is no SQL.
         """
-        condition = [self._pk == pk]
+        condition = [self._is(self._pk, pk)]
         if expected:
             scalars = {name: value for name, value in expected.items()
                        if not self.resource.field(name).stored_as_json}
@@ -281,21 +359,47 @@ class _OnATable:
     def _uniques(self, values: Mapping[str, Any],
                  pk: Any) -> builtins.list[tuple[str, sa.Select[Any]]]:
         """For each key or unique column ``values`` sets: a query that finds it taken."""
-        asked = []
+        asked: builtins.list[tuple[str, sa.Select[Any]]] = []
         for column in self.table.columns:
             if not (column.primary_key or column.unique):
                 continue
             if column.name not in values or values[column.name] is None:
                 continue
             taken = sa.select(sa.literal(1)).select_from(self.table).where(
-                column == self._in({column.name: values[column.name]})[column.name])
+                self._is(column, self._in({column.name: values[column.name]})[column.name]))
             if pk is not None:
                 taken = taken.where(self._pk != pk)
             asked.append((column.name, taken))
         return asked
 
+    def _targets(self, values: Mapping[str, Any]
+                 ) -> builtins.list[tuple[str, sa.Select[Any], builtins.list[str]]]:
+        """For each foreign key a client sets: a query that finds the record it names,
+        and what to say when there is none.
+
+        PostgreSQL refuses the write, and SQLite, unless it is told to look,
+        stores a key that leads nowhere.
+        """
+        asked = []
+        for spec in self.resource.fields:
+            value = values.get(spec.name)
+            if value is None or spec.read_only or spec.stored_as_json:
+                continue
+            for key in self.table.c[spec.name].foreign_keys:
+                if key.constraint is not None and len(key.constraint.elements) > 1:
+                    continue            # one of several columns names nothing by itself
+                try:
+                    target = key.column
+                except sa.exc.InvalidRequestError:
+                    continue            # its table is not in this MetaData: not known here
+                asked.append((spec.name, sa.select(sa.literal(1)).select_from(
+                    target.table).where(self._is(target, value)),
+                    [f"no {spec.ref or target.table.name} has the key {value}"]))
+        return asked
+
     def _of(self, pks: builtins.list[Any]) -> sa.Select[Any]:
-        return sa.select(self.table).where(self._pk.in_(pks))
+        return sa.select(self.table).where(
+            self._pk.in_(held(pks, self._between(self._pk), self._nul)))
 
     def _in_order(self, writes: builtins.list[Write], done: builtins.list[Any],
                   rows: Iterable[sa.Row[Any]]) -> builtins.list[Any]:
@@ -308,6 +412,13 @@ class _OnATable:
     def _gone(self, write: Write) -> Conflict:
         return Conflict(f'{self.resource.name} {write.pk} was deleted or changed since it '
                         f'was read')
+
+    def _removal(self, pk: Any) -> sa.Delete:
+        return sa.delete(self.table).where(self._is(self._pk, pk))
+
+    def _referenced(self, pk: Any) -> StillReferenced:
+        return StillReferenced(f'{self.resource.name} {pk} was not deleted: other records '
+                               f'point at it')
 
     def _changed(self, pk: Any) -> Conflict:
         return Conflict(f'{self.resource.name} {pk} changed since it was read')
@@ -428,8 +539,10 @@ class SQLAlchemyStore(_OnATable, Store):
                 steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
         # As it was, for the steps: after the DELETE there is no row to read.
         record = self._read(connection, pk) if steps else None
-        deleted = connection.execute(
-            sa.delete(self.table).where(self._pk == pk)).rowcount > 0
+        try:
+            deleted = connection.execute(self._removal(pk)).rowcount > 0
+        except sa.exc.IntegrityError as error:
+            raise self._referenced(pk) from error
         if steps and deleted:
             self._run_steps(steps, connection, record)
         return deleted
@@ -469,14 +582,22 @@ class SQLAlchemyStore(_OnATable, Store):
 
     def check(self, values: dict[str, Any],
               pk: Any = None) -> dict[str, builtins.list[str]]:
-        """A key or a unique column already holding the value: a 400, asked first."""
+        """A value its column cannot hold, a key or a unique value already taken, a
+        foreign key to no record: a 400, asked first."""
         with self.engine.connect() as connection:
             return self._taken(connection, values, pk)
 
     def _taken(self, connection: sa.Connection, values: Mapping[str, Any],
                pk: Any) -> dict[str, builtins.list[str]]:
-        return {name: self._unique_message(name) for name, taken in self._uniques(values, pk)
-                if connection.execute(taken).first() is not None}
+        refused = self._not_held(values)
+        asked = {name: value for name, value in values.items() if name not in refused}
+        for name, taken in self._uniques(asked, pk):
+            if connection.execute(taken).first() is not None:
+                refused[name] = self._unique_message(name)
+        for name, target, message in self._targets(asked):
+            if connection.execute(target).first() is None:
+                refused.setdefault(name, message)
+        return refused
 
 
 class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
@@ -604,8 +725,10 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
                       steps: builtins.list[Callable[[Any, Any], Any]]) -> bool:
         # As it was, for the steps: after the DELETE there is no row to read.
         record = await self._read(connection, pk) if steps else None
-        deleted = (await connection.execute(
-            sa.delete(self.table).where(self._pk == pk))).rowcount > 0
+        try:
+            deleted = (await connection.execute(self._removal(pk))).rowcount > 0
+        except sa.exc.IntegrityError as error:
+            raise self._referenced(pk) from error
         if steps and deleted:
             await self._run_steps(steps, connection, record)
         return deleted
@@ -649,14 +772,21 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
 
     async def check(self, values: dict[str, Any],  # type: ignore[override]  # the async form
                     pk: Any = None) -> dict[str, builtins.list[str]]:
-        """As :meth:`SQLAlchemyStore.check`: a duplicate key or unique value, asked first."""
+        """As :meth:`SQLAlchemyStore.check`, awaited."""
         async with self.engine.connect() as connection:
             return await self._taken(connection, values, pk)
 
     async def _taken(self, connection: AsyncConnection, values: Mapping[str, Any],
                      pk: Any) -> dict[str, builtins.list[str]]:
-        return {name: self._unique_message(name) for name, taken in self._uniques(values, pk)
-                if (await connection.execute(taken)).first() is not None}
+        refused = self._not_held(values)
+        asked = {name: value for name, value in values.items() if name not in refused}
+        for name, taken in self._uniques(asked, pk):
+            if (await connection.execute(taken)).first() is not None:
+                refused[name] = self._unique_message(name)
+        for name, target, message in self._targets(asked):
+            if (await connection.execute(target)).first() is None:
+                refused.setdefault(name, message)
+        return refused
 
 
 def table_for(resource: Any, metadata: sa.MetaData, name: str | None = None, *,

@@ -103,6 +103,14 @@ class Part(models.Model):
         super().save(*args, **kwargs)
 
 
+class Label(models.Model):
+    """What keeps a category from being deleted."""
+    category = models.ForeignKey(Categoria, on_delete=models.PROTECT)
+
+    class Meta:
+        app_label = 'serverapp'
+
+
 class Maker(models.Model):
     name = models.CharField(max_length=30)
     country = models.CharField(max_length=2, null=True)

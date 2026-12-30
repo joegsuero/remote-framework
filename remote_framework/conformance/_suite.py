@@ -655,7 +655,11 @@ class StoreConformance(Conformance):
     """
 
     def make_store(self, resource: Any, rows: list[dict[str, Any]]) -> Store:
-        """A store for ``resource`` holding ``rows``. Each call, a fresh one."""
+        """A store for ``resource`` holding ``rows``. Each call, a fresh one.
+
+        The rows bring their own keys. A database that assigns them from a
+        sequence, as PostgreSQL does, has to be told to go on after the last.
+        """
         raise NotImplementedError(f'{type(self).__name__} has to build the store it '
                                   'certifies: define make_store(resource, rows)')
 

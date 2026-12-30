@@ -12,6 +12,7 @@ from remote_framework.exceptions import ConfigurationError
 from remote_framework.handler import MemoryStore, ResourceHandler, Store, with_the_write
 from remote_framework.server import DjangoStore
 from tests.conformance.test_servers import ACTIONS, PRODUCT, rows, sqlalchemy_store
+from tests.databases import seed_model
 from tests.serverapp.models import Product as Tabla
 
 NUEVO = {'sku': 'Z-1', 'name': 'Nuevo', 'price': '1.00', 'stock': 5,
@@ -23,8 +24,7 @@ def memory():
 
 
 def django():
-    for row in rows():
-        Tabla.objects.create(**row)
+    seed_model(Tabla, rows())
     return DjangoStore(PRODUCT, Tabla.objects.all())
 
 

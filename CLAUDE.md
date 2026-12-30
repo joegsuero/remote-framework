@@ -38,6 +38,7 @@ python -m venv .venv && . .venv/Scripts/activate   # or bin/activate
 pip install -e ".[dev]"
 
 pytest -q                  # the whole suite
+REMOTE_TEST_POSTGRES_URL=postgresql://... pytest -q   # again on PostgreSQL, as CI does
 ruff check .               # must be clean
 mypy                       # must be clean; configured in pyproject.toml
 remote doctor --settings myproject.settings   # audits a configuration

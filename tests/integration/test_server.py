@@ -14,7 +14,7 @@ from typing import Optional
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
-from django.db import IntegrityError
+from django.db import IntegrityError, connection
 from django.urls import include, path
 
 from remote_framework import Field, Resource, action, service
@@ -341,7 +341,12 @@ class TestARecordThatBreaksTheContractIsNeverSent:
     @pytest.fixture
     def too_long(self, rows):
         # SQLite does not enforce a CharField's length; plenty of real data
-        # arrives by routes that skip the model's validation too.
+        # arrives by routes that skip the model's validation too. On PostgreSQL,
+        # a column that is not what the model says does the same.
+        if connection.vendor == 'postgresql':
+            connection.check_constraints()      # a table with checks to come cannot be altered
+            with connection.cursor() as cursor:
+                cursor.execute('ALTER TABLE serverapp_producto ALTER COLUMN nombre TYPE text')
         return Producto.objects.create(
             sku='X-1', nombre='secreto ' * 20, precio=Decimal('1'),
             activo=True, alta=moment(3))

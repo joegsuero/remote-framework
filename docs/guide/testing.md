@@ -240,6 +240,10 @@ For a store that leaves `pages_by_cursor` unset, set `pages_by_cursor = False`
 in the test class too: it cannot pass the test that deletes a record between
 two pages. For one without `write_many`, set `writes_together = False`.
 
+The rows bring their own keys, 1 to 5. PostgreSQL does not count those: tell its
+sequence to go on after the last one, or the first create of the exam repeats
+the key 1.
+
 An adapter builds its app around the exam's service, stores and actions, and
 says how it is called:
 

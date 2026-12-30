@@ -16,6 +16,7 @@ from remote_framework import Field, Resource, contract_of
 from remote_framework.binding.rest import parse_list
 from remote_framework.handler import InvalidInput, MemoryStore, ResourceHandler
 from remote_framework.server import DjangoStore
+from tests.databases import seed_model
 from tests.serverapp.models import Producto as ProductoModel
 
 UTC = datetime.timezone.utc
@@ -63,8 +64,7 @@ def rows():
 @pytest.fixture
 def handlers(db, settings):
     settings.USE_TZ = True
-    for row in rows():
-        ProductoModel.objects.create(**row)
+    seed_model(ProductoModel, rows())
     return {
         'django': ResourceHandler(RESOURCE, DjangoStore(RESOURCE, ProductoModel.objects.all())),
         'memory': ResourceHandler(RESOURCE, MemoryStore(RESOURCE, rows())),

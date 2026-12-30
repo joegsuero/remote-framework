@@ -183,7 +183,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.wsgi` | `wsgi_app(service, stores, authenticate=None, anonymous=False, actions=None, hooks=None, idempotency=True, scopes=None, limits=True)`; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (WSGI) |
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
-| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
+| `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `StillReferenced`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
 | `remote_framework.outbox` | `outbox_table(metadata, name='outbox_events')`, `SQLAlchemyOutbox(table, engine, send)`, and on either outbox `add(type, data)`, `write(event, connection)`, `relay(batch=100)`, `run(stop, every=1.0)`, `waiting()`, `in_memory`; `Event` with `to_json()` and `from_json()` |
 | `remote_framework.django.outbox` | `OutboxEvent`, the abstract model, and `DjangoOutbox(Model, send)` |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver); `table_for(resource, metadata, name=None, unique=(), types=None, index=True)` |

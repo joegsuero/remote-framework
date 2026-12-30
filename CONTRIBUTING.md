@@ -27,6 +27,17 @@ ruff check .                       # lint
 mypy                               # type check, configured in pyproject.toml
 ```
 
+The stores run on SQLite. One job of CI runs the whole suite on PostgreSQL too,
+and so can you, on a database you can lose:
+
+```bash
+pip install "psycopg[binary]"
+REMOTE_TEST_POSTGRES_URL=postgresql://user:password@localhost:5432/remote pytest -q
+```
+
+A test of a store gets its database from `tests/databases.py`, so that it runs on
+both.
+
 Before opening a pull request:
 
 ```bash

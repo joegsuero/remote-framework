@@ -177,6 +177,10 @@ there.
 | A unique column, or a `UniqueConstraint` or `CheckConstraint` of `Meta.constraints` | Django's own message for it |
 | A `ForeignKey` to a key that no record has | The field, and the key |
 | A decimal with more digits than the column's `max_digits` or `decimal_places` | The field, and how many fit |
+| [Any other value its column cannot hold](#what-a-column-cannot-hold) | The field, and what fits |
+
+A record that others point at (`on_delete=PROTECT` or `RESTRICT`) is not
+deleted, and the caller gets a `409`.
 
 A message about the whole record, or about a column that is not in the contract,
 goes under `non_field_errors`. Django does not run a model's validators or its
@@ -399,6 +403,30 @@ the contract does not say goes in `unique=` and `types=`. The table is named
 as the URL names the collection (`products`, or the resource's `path=`), or
 `name=`. It is checked as any table given to a store is, so a type that cannot
 hold a field fails here, not at the first request.
+
+### What a column cannot hold
+
+A contract that says `int` lets through a number that a four-byte column does
+not hold. PostgreSQL refuses it and SQLite may store it, so a suite that runs on
+SQLite would not show you the difference. `DjangoStore` and both SQLAlchemy
+stores ask before they write, and the caller gets a `400` that names the field:
+
+| Value | Refused |
+|:--|:--|
+| An integer past its column: over 2,147,483,647 in an `Integer` | By what the database's own column holds: SQLite's take eight bytes |
+| A text longer than its column, where the contract gives no `max_length` | Always |
+| A decimal with too many digits before the point | Always. Those after it are rounded by the database, except over Django, which refuses them |
+| A date-time that falls outside the years 1 to 9999 in UTC | Always |
+| A key of a declared foreign key that no record has | Always, when it is one column and its table is in the same `MetaData` |
+| The character U+0000 in a text, or in a `jsonb` column | On PostgreSQL, which cannot store it |
+
+A filter or a key past its column is not an error: no record holds it, so
+`GET /products/5000000000/` is a `404` and `?stock__lt=5000000000` finds every
+record with a stock. A `DELETE` that the database refuses because other records
+point at that one is a `409`, `remote_framework.handler.StillReferenced`.
+
+A value your hook or action sets is yours, not the caller's: one that does not
+fit is still a `500`.
 
 ## Async
 
