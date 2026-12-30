@@ -356,21 +356,86 @@ class _OnATable:
         """Whether :meth:`_conditional` found its row: a SELECT has no portable rowcount."""
         return result.rowcount > 0 if values else result.first() is not None
 
-    def _uniques(self, values: Mapping[str, Any],
-                 pk: Any) -> builtins.list[tuple[str, sa.Select[Any]]]:
-        """For each key or unique column ``values`` sets: a query that finds it taken."""
-        asked: builtins.list[tuple[str, sa.Select[Any]]] = []
-        for column in self.table.columns:
-            if not (column.primary_key or column.unique):
+    def _unique_together(self) -> builtins.list[tuple[str, ...]]:
+        """The columns of each key, unique constraint and unique index of the table.
+
+        Not those whose rule no query here can ask: an index over an expression
+        or over some of the rows, and a column of JSON, which has no portable
+        equality. Nor a constraint checked at the commit, which the writes of
+        a batch may break on their way to it. What the database refuses for one
+        of these goes on as its own error.
+        """
+        found: set[tuple[str, ...]] = {(self.resource.pk.name,)}
+        for constraint in self.table.constraints:
+            if (isinstance(constraint, (sa.PrimaryKeyConstraint, sa.UniqueConstraint))
+                    and (constraint.initially or '').upper() != 'DEFERRED'):
+                found.add(tuple(column.key for column in constraint.columns))
+        for index in self.table.indexes:
+            columns = [each for each in index.expressions if isinstance(each, sa.Column)]
+            if (index.unique and len(columns) == len(index.expressions)
+                    and index.dialect_kwargs.get(f'{self._dialect}_where') is None):
+                found.add(tuple(column.key for column in columns))
+        place = {column.key: at for at, column in enumerate(self.table.columns)}
+        return sorted((names for names in found if names and not any(
+            isinstance(self.table.c[name].type, sa.JSON) for name in names)),
+            key=lambda names: [place[name] for name in names])
+
+    def _uniques(self, values: Mapping[str, Any], pk: Any, besides: Iterable[Any] = (),
+                 refused: Iterable[str] = ()
+                 ) -> builtins.list[tuple[tuple[str, ...], sa.Select[Any]]]:
+        """For each key or unique value ``values`` sets: a query that finds it taken.
+
+        ``besides`` are keys whose records do not count, and ``refused`` the fields
+        whose value is at fault already: what they are unique with is not asked.
+        """
+        asked: builtins.list[tuple[tuple[str, ...], sa.Select[Any]]] = []
+        besides = held(builtins.list(besides), self._between(self._pk), self._nul)
+        refused, before = frozenset(refused), self.table.alias()
+        for names in self._unique_together():
+            given = [name for name in names if name in values]
+            # A null equals no other. Nor is there anything to compare on a
+            # create that leaves a column out: it is null, or the database's
+            # default, which only the database knows.
+            if (not given or not refused.isdisjoint(names)
+                    or any(values[name] is None for name in given)
+                    or (pk is None and len(given) < len(names))):
                 continue
-            if column.name not in values or values[column.name] is None:
-                continue
-            taken = sa.select(sa.literal(1)).select_from(self.table).where(
-                self._is(column, self._in({column.name: values[column.name]})[column.name]))
+            sent = self._in({name: values[name] for name in given})
+            taken = sa.select(sa.literal(1)).select_from(self.table).where(*(
+                self._is(self.table.c[name], sent[name]) if name in sent else
+                # What the update leaves as it was, read from the record itself.
+                self.table.c[name] == sa.select(before.c[name]).where(
+                    self._is(before.c[self._pk.key], pk)).scalar_subquery()
+                for name in names))
             if pk is not None:
                 taken = taken.where(self._pk != pk)
-            asked.append((column.name, taken))
+            if besides:
+                taken = taken.where(self._pk.not_in(besides))
+            asked.append((names, taken))
         return asked
+
+    def _say_taken(self, names: tuple[str, ...],
+                   refused: dict[str, builtins.list[str]]) -> None:
+        """Add to ``refused`` that another record holds the values of ``names``."""
+        # By the contract's names: the caller knows no other column.
+        known = [spec.name for spec in self.resource.fields if spec.name in names]
+        refused.setdefault(names[0] if len(names) == 1 else 'non_field_errors', []).append(
+            f'a record with this {" and ".join(known)} already exists')
+
+    @staticmethod
+    def _failed(writes: builtins.list[Write], done: builtins.list[Any]
+                ) -> tuple[Write, builtins.list[Any]] | None:
+        """The write of a batch the database refused, and the keys the batch had
+        updated or deleted by then; ``None`` if it was refused at the commit.
+
+        Those records are as they were once it is rolled back, and may hold again
+        what the batch had made them let go of. Whether one of them was in the
+        way was asked inside the transaction.
+        """
+        if len(done) == len(writes):
+            return None
+        return writes[len(done)], [write.pk for write in writes[:len(done)]
+                                   if write.kind != 'create']
 
     def _targets(self, values: Mapping[str, Any]
                  ) -> builtins.list[tuple[str, sa.Select[Any], builtins.list[str]]]:
@@ -435,10 +500,6 @@ class _OnATable:
                 f'would never run and the record would be stored without it. Make it a plain '
                 f'function, or an `async def` served by AsyncSQLAlchemyStore')
 
-    @staticmethod
-    def _unique_message(name: str) -> builtins.list[str]:
-        return [f'a record with this {name} already exists']
-
 
 class SQLAlchemyStore(_OnATable, Store):
     """Records of ``resource`` in ``table``, through ``engine``.
@@ -498,8 +559,12 @@ class SQLAlchemyStore(_OnATable, Store):
             self._not_awaited(step, step(record, connection))
 
     def create(self, values: dict[str, Any]) -> dict[str, Any]:
-        with self.engine.begin() as connection:
-            pk = self._insert(connection, values, take_steps())
+        try:
+            with self.engine.begin() as connection:
+                pk = self._insert(connection, values, take_steps())
+        except sa.exc.IntegrityError as error:
+            self._refuse_taken(error, values)
+            raise
         # The row was inserted just above.
         return cast('dict[str, Any]', self.get(pk))
 
@@ -514,8 +579,12 @@ class SQLAlchemyStore(_OnATable, Store):
     def update(self, pk: Any, values: dict[str, Any],
                expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """The write, and with ``expected`` only where the row still holds it."""
-        with self.engine.begin() as connection:
-            written = self._set(connection, pk, values, expected, take_steps())
+        try:
+            with self.engine.begin() as connection:
+                written = self._set(connection, pk, values, expected, take_steps())
+        except sa.exc.IntegrityError as error:
+            self._refuse_taken(error, values, pk)
+            raise
         if not written:
             if expected and self.get(pk) is not None:
                 raise self._changed(pk)
@@ -554,15 +623,23 @@ class SQLAlchemyStore(_OnATable, Store):
             return [self._out(row) for row in connection.execute(self._of(pks))]
 
     def write_many(self, writes: builtins.list[Write]) -> builtins.list[Any]:
-        with self.engine.begin() as connection:
-            done = []
-            for write in writes:
+        done: builtins.list[Any] = []
+        try:
+            with self.engine.begin() as connection:
+                for write in writes:
+                    with write.named():
+                        done.append(self._write(connection, write))
+                keys = [pk for pk, write in zip(done, writes, strict=True)
+                        if pk is not None and write.kind != 'delete']
+                return self._in_order(writes, done,
+                                      connection.execute(self._of(keys)).all() if keys else ())
+        except sa.exc.IntegrityError as error:
+            failed = self._failed(writes, done)
+            if failed is not None:
+                write, besides = failed
                 with write.named():
-                    done.append(self._write(connection, write))
-            keys = [pk for pk, write in zip(done, writes, strict=True)
-                    if pk is not None and write.kind != 'delete']
-            return self._in_order(writes, done,
-                                  connection.execute(self._of(keys)).all() if keys else ())
+                    self._refuse_taken(error, write.values, write.pk, besides)
+            raise
 
     def _write(self, connection: sa.Connection, write: Write) -> Any:
         """The key written, ``True`` for a delete, or ``None`` when no row has it."""
@@ -591,13 +668,34 @@ class SQLAlchemyStore(_OnATable, Store):
                pk: Any) -> dict[str, builtins.list[str]]:
         refused = self._not_held(values)
         asked = {name: value for name, value in values.items() if name not in refused}
-        for name, taken in self._uniques(asked, pk):
+        for names, taken in self._uniques(asked, pk, refused=refused):
             if connection.execute(taken).first() is not None:
-                refused[name] = self._unique_message(name)
+                self._say_taken(names, refused)
         for name, target, message in self._targets(asked):
             if connection.execute(target).first() is None:
                 refused.setdefault(name, message)
         return refused
+
+    def _refuse_taken(self, error: sa.exc.IntegrityError, values: Mapping[str, Any],
+                      pk: Any = None, besides: Iterable[Any] = ()) -> None:
+        """:class:`InvalidInput` if ``error`` is of a value another record took meanwhile.
+
+        Two requests at once both pass :meth:`check`, and the database refuses the
+        second. Which rule it broke is asked again and not read from the error,
+        which each driver words its own way. If nothing is taken, this returns:
+        the error is of another rule, and not the client's to correct.
+
+        Asked once the write is rolled back, on a connection of its own:
+        PostgreSQL answers nothing more in a transaction where a statement
+        failed, and under REPEATABLE READ one does not see the record that won.
+        """
+        refused: dict[str, builtins.list[str]] = {}
+        with self.engine.connect() as connection:
+            for names, taken in self._uniques(values, pk, besides):
+                if connection.execute(taken).first() is not None:
+                    self._say_taken(names, refused)
+        if refused:
+            raise InvalidInput(refused) from error
 
 
 class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
@@ -684,8 +782,12 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
 
     async def create(self, values: dict[str, Any]  # type: ignore[override]  # the async form
                      ) -> dict[str, Any]:
-        async with self.engine.begin() as connection:
-            pk = await self._insert(connection, values, take_steps())
+        try:
+            async with self.engine.begin() as connection:
+                pk = await self._insert(connection, values, take_steps())
+        except sa.exc.IntegrityError as error:
+            await self._refuse_taken(error, values)
+            raise
         # The row was inserted just above.
         return cast('dict[str, Any]', await self.get(pk))
 
@@ -700,8 +802,12 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
     async def update(self, pk: Any, values: dict[str, Any],  # type: ignore[override]  # async
                      expected: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """As :meth:`SQLAlchemyStore.update`: one conditional ``UPDATE``."""
-        async with self.engine.begin() as connection:
-            written = await self._set(connection, pk, values, expected, take_steps())
+        try:
+            async with self.engine.begin() as connection:
+                written = await self._set(connection, pk, values, expected, take_steps())
+        except sa.exc.IntegrityError as error:
+            await self._refuse_taken(error, values, pk)
+            raise
         if not written:
             if expected and await self.get(pk) is not None:
                 raise self._changed(pk)
@@ -742,15 +848,24 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
 
     async def write_many(self, writes: builtins.list[Write]  # type: ignore[override]  # async
                          ) -> builtins.list[Any]:
-        async with self.engine.begin() as connection:
-            done = []
-            for write in writes:
+        done: builtins.list[Any] = []
+        try:
+            async with self.engine.begin() as connection:
+                for write in writes:
+                    with write.named():
+                        done.append(await self._write(connection, write))
+                keys = [pk for pk, write in zip(done, writes, strict=True)
+                        if pk is not None and write.kind != 'delete']
+                return self._in_order(
+                    writes, done,
+                    (await connection.execute(self._of(keys))).all() if keys else ())
+        except sa.exc.IntegrityError as error:
+            failed = self._failed(writes, done)
+            if failed is not None:
+                write, besides = failed
                 with write.named():
-                    done.append(await self._write(connection, write))
-            keys = [pk for pk, write in zip(done, writes, strict=True)
-                    if pk is not None and write.kind != 'delete']
-            return self._in_order(
-                writes, done, (await connection.execute(self._of(keys))).all() if keys else ())
+                    await self._refuse_taken(error, write.values, write.pk, besides)
+            raise
 
     async def _write(self, connection: AsyncConnection, write: Write) -> Any:
         """As :meth:`SQLAlchemyStore._write`."""
@@ -780,13 +895,24 @@ class AsyncSQLAlchemyStore(_OnATable, AsyncStore):
                      pk: Any) -> dict[str, builtins.list[str]]:
         refused = self._not_held(values)
         asked = {name: value for name, value in values.items() if name not in refused}
-        for name, taken in self._uniques(asked, pk):
+        for names, taken in self._uniques(asked, pk, refused=refused):
             if (await connection.execute(taken)).first() is not None:
-                refused[name] = self._unique_message(name)
+                self._say_taken(names, refused)
         for name, target, message in self._targets(asked):
             if (await connection.execute(target)).first() is None:
                 refused.setdefault(name, message)
         return refused
+
+    async def _refuse_taken(self, error: sa.exc.IntegrityError, values: Mapping[str, Any],
+                            pk: Any = None, besides: Iterable[Any] = ()) -> None:
+        """As :meth:`SQLAlchemyStore._refuse_taken`, awaited."""
+        refused: dict[str, builtins.list[str]] = {}
+        async with self.engine.connect() as connection:
+            for names, taken in self._uniques(values, pk, besides):
+                if (await connection.execute(taken)).first() is not None:
+                    self._say_taken(names, refused)
+        if refused:
+            raise InvalidInput(refused) from error
 
 
 def table_for(resource: Any, metadata: sa.MetaData, name: str | None = None, *,

@@ -1389,6 +1389,28 @@ point at that one is a `409`, `remote_framework.handler.StillReferenced`.
 A value your hook or action sets is yours, not the caller's: one that does not
 fit is still a `500`.
 
+### A value another record has
+
+A key or a unique value that another record holds is a `400`, also when two
+requests send it at once: one is written, and the other hears what it would have
+heard a moment later. Nothing of the refused one is stored, nor its
+[events](#events-to-your-queue).
+
+| Unique in the table | The caller gets |
+|:--|:--|
+| One column, or the key | `{"sku": ["a record with this sku already exists"]}` |
+| Several columns together | The same under `non_field_errors`, with the names of those the contract has |
+
+`SQLAlchemyStore` and `AsyncSQLAlchemyStore` read it from the table you give them:
+its `UniqueConstraint`s, `unique=True`, and unique `Index`es. A rule they cannot ask
+about is still the database's `IntegrityError`, a `500`: an index over an expression
+or over some of the rows, a constraint checked at the commit (`initially="DEFERRED"`),
+and, on a create, one with a column the contract does not have. `DjangoStore` asks
+the model, with Django's own message.
+
+A hook that catches the failed write around its `yield` receives `InvalidInput`,
+not SQLAlchemy's `IntegrityError`.
+
 ## Async
 
 A store's methods, a hook, an action, the idempotency store, `authenticate`
