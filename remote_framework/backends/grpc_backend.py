@@ -45,10 +45,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import random
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, NoReturn, cast
 from urllib.parse import SplitResult, urlsplit
@@ -83,6 +85,8 @@ if TYPE_CHECKING:
     from ..pipeline import Effect, Send
     from ..tls import RotationWatcher
 
+logger = logging.getLogger('remote_framework.grpc')
+
 #: gRPC codes as the handler's statuses: what the policy and the error
 #: mapping of the HTTP backend read.
 STATUS_FOR_CODE = {
@@ -107,6 +111,19 @@ STATUS_FOR_CODE = {
 SET_ASIDE = (5.0, 60.0)
 #: Seconds without a call after which the channel to an address is let go.
 CHANNEL_IDLE = 600.0
+#: Seconds a connection may leave calls unanswered before it is given up for
+#: dead: what gRPC itself waits for the answer to a keepalive ping.
+SILENCE = 20.0
+#: Seconds between keepalive pings, sent only while a call waits. A server
+#: closes the connection of a client that pings more often than it allows, and
+#: every gRPC server allows one in five minutes unless told otherwise. The half
+#: minute more is for a ping the network delivers early.
+KEEPALIVE = 330.0
+
+#: The codes a client of gRPC gives by itself, with nobody at the other end. After
+#: an UNAVAILABLE it opens the connection again without being told.
+_GRPC_S_OWN = (grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.UNAVAILABLE,
+               grpc.StatusCode.CANCELLED)
 
 #: Replaced by tests that do not want to wait.
 _now = time.monotonic
@@ -154,6 +171,11 @@ class GrpcTransport:
         self._channels: dict[tuple[Any, ...], Any] = {}
         #: When each channel was last asked for.
         self._used: dict[tuple[Any, ...], float] = {}
+        #: When each channel last brought an answer, and since when it has
+        #: brought none to calls that gave up waiting. By the channel, since a
+        #: call may end on one that has already been replaced.
+        self._heard: weakref.WeakKeyDictionary[Any, float] = weakref.WeakKeyDictionary()
+        self._silent: weakref.WeakKeyDictionary[Any, float] = weakref.WeakKeyDictionary()
         self._lock = threading.Lock()
         #: Calls made so far to each ``host:port``: whose turn it is.
         self._turns: dict[str, int] = {}
@@ -225,6 +247,34 @@ class GrpcTransport:
         dialled = f'[{address}]:{port}' if ':' in address else f'{address}:{port}'
         return parts, secure, dialled, f'{parts.hostname}:{port}'
 
+    # --- whether the connection is still there ---
+
+    def _answered_on(self, channel: Any) -> None:
+        with self._lock:
+            self._heard[channel] = _now()
+            self._silent.pop(channel, None)
+
+    def _unanswered_on(self, channel: Any, since: float) -> None:
+        """A call sent at ``since`` gave up waiting, and nothing came back for it.
+
+        The server may only be slow. Or the network dropped the connection and
+        told nobody -- a balancer that forgot it, a node that went away -- and
+        every call on it would wait its whole timeout for as long as the kernel
+        goes on sending again, a quarter of an hour on Linux. HTTP opens another
+        connection after a timeout. Here the connection is everybody's, so it is
+        replaced only after :data:`SILENCE` in which it answered nobody.
+        """
+        with self._lock:
+            if self._heard.get(channel, since) <= since:
+                self._silent.setdefault(channel, since)
+
+    def _failed_on(self, channel: Any, since: float, error: grpc.RpcError) -> None:
+        if error.initial_metadata() or error.trailing_metadata() \
+                or error.code() not in _GRPC_S_OWN:
+            self._answered_on(channel)          # somebody at the other end said so
+        elif error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
+            self._unanswered_on(channel, since)
+
     def _options(self, parts: SplitResult, secure: bool,
                  authority: str) -> list[tuple[str, Any]]:
         options: list[tuple[str, Any]] = [('grpc.enable_retries', 0),
@@ -237,7 +287,13 @@ class GrpcTransport:
                                           # when its turn comes, not up to two
                                           # minutes later.
                                           ('grpc.max_reconnect_backoff_ms',
-                                           int(SET_ASIDE[0] * 1000))]
+                                           int(SET_ASIDE[0] * 1000)),
+                                          # For a call with a long timeout, or none.
+                                          # On Linux it also has the kernel close a
+                                          # connection whose packets nobody has
+                                          # acknowledged for SILENCE, with no ping.
+                                          ('grpc.keepalive_time_ms', int(KEEPALIVE * 1000)),
+                                          ('grpc.keepalive_timeout_ms', int(SILENCE * 1000))]
         if secure:
             # The certificate is checked against the name, while the socket
             # goes to the approved address.
@@ -264,18 +320,18 @@ class GrpcTransport:
         parts, secure, dialled, authority = self._target(effect, address)
         key: tuple[Any, ...] = (dialled, authority, secure)
         with self._lock:
-            channel = self._channel(key)
+            channel, replaces = self._channel(key)
             if channel is None:
-                options = self._options(parts, secure, authority)
+                options = self._options(parts, secure, authority) + replaces
                 channel = (grpc.secure_channel(dialled, self._credentials(), options=options)
                            if secure else grpc.insecure_channel(dialled, options=options))
                 self._channels[key] = channel
         return channel
 
-    def _channel(self, key: tuple[Any, ...]) -> Any:
-        """The channel already open for ``key``, or ``None``, having let go of
-        those of addresses no call has gone to in a while: every deploy gives
-        the replicas new ones. Under the lock."""
+    def _channel(self, key: tuple[Any, ...]) -> tuple[Any, list[tuple[str, Any]]]:
+        """The channel already open for ``key``, or ``None`` and the options of
+        the one to open, having let go of those of addresses no call has gone to
+        in a while: every deploy gives the replicas new ones. Under the lock."""
         now = _now()
         self._used[key] = now
         if key not in self._channels:
@@ -284,7 +340,17 @@ class GrpcTransport:
                 # and the last one to let go closes it.
                 del self._used[idle]
                 self._channels.pop(idle, None)
-        return self._channels.get(key)
+        channel = self._channels.get(key)
+        if channel is not None and now - self._silent.get(channel, now) >= SILENCE:
+            logger.warning(
+                'The gRPC connection to %s has answered no call for %.0f s; opening another',
+                key[0], now - self._silent[channel])
+            # Forgotten, not closed, as above. gRPC hands a new channel the
+            # connection another one of the process has to the same address,
+            # which is the one being left: this one is to open its own.
+            del self._channels[key]
+            return None, [('grpc.use_local_subchannel_pool', 1)]
+        return channel, []
 
     # --- the call ---
 
@@ -306,17 +372,21 @@ class GrpcTransport:
         metadata = self.metadata(effect, path, body)
         addresses = self.addresses(effect)
         for address in addresses:
-            call = self.channel(effect, address).unary_unary(
+            channel = self.channel(effect, address)
+            call = channel.unary_unary(
                 path, request_serializer=None, response_deserializer=None)
+            sent = _now()
             try:
                 answer, outcome = call.with_call(body, timeout=_seconds(effect.timeout),
                                                  metadata=metadata)
             except grpc.RpcError as error:
                 self._set_aside(parts.netloc, address, error)
+                self._failed_on(channel, sent, error)
                 if address != addresses[-1] and _never_connected(error):
                     continue
                 return _failed(error, effect.url)
             self._answered(parts.netloc, address)
+            self._answered_on(channel)
             return GrpcResponse(200, answer, _pairs(outcome.initial_metadata()),
                                 effect.url)
 
@@ -334,9 +404,9 @@ class AsyncGrpcTransport(GrpcTransport):
         parts, secure, dialled, authority = self._target(effect, address)
         key = (dialled, authority, secure, id(asyncio.get_running_loop()))
         with self._lock:
-            channel = self._channel(key)
+            channel, replaces = self._channel(key)
             if channel is None:
-                options = self._options(parts, secure, authority)
+                options = self._options(parts, secure, authority) + replaces
                 channel = (grpc.aio.secure_channel(dialled, self._credentials(),
                                                    options=options)
                            if secure else grpc.aio.insecure_channel(dialled, options=options))
@@ -352,18 +422,26 @@ class AsyncGrpcTransport(GrpcTransport):
         metadata = self.metadata(effect, path, body)
         addresses = self.addresses(effect)
         for address in addresses:
-            call = self.channel(effect, address).unary_unary(
+            channel = self.channel(effect, address)
+            call = channel.unary_unary(
                 path, request_serializer=None, response_deserializer=None)
+            sent = _now()
             try:
                 pending = call(body, timeout=_seconds(effect.timeout), metadata=metadata)
                 answer = await pending
                 initial = await pending.initial_metadata()
+            except asyncio.CancelledError:
+                # asyncio.timeout() around the call: the caller's way to give up.
+                self._unanswered_on(channel, sent)
+                raise
             except grpc.RpcError as error:
                 self._set_aside(parts.netloc, address, error)
+                self._failed_on(channel, sent, error)
                 if address != addresses[-1] and _never_connected(error):
                     continue
                 return _failed(error, effect.url)
             self._answered(parts.netloc, address)
+            self._answered_on(channel)
             return GrpcResponse(200, answer, _pairs(initial), effect.url)
 
     async def aclose(self) -> None:

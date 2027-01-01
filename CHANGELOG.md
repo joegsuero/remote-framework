@@ -165,6 +165,11 @@ and is the single source of everything below.
   written before with an offset other than UTC stay as they were.
 - `/_ready` in a project with `ATOMIC_REQUESTS`, and `DjangoOutbox.relay()` inside a
   transaction, such as a `TestCase`, closed the connection they were using.
+- **A gRPC connection dropped without a word was used for ever.** When a balancer,
+  a NAT or a lost node drops it and tells nobody, every call on it timed out, for
+  as long as the kernel went on sending again: still failing after 150 seconds,
+  where it is now replaced after 20 without an answer. A connection that answers
+  other calls is kept, however slow one of them is.
 - **An answer over 4 MB failed over gRPC**, and as a `RemoteRateLimited`: a page of
   5,000 records, which the guide suggests for an export, was enough. The client reads
   one of any size, as over HTTP. A request over the 4 MB a gRPC server reads is a
