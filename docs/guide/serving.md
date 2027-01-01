@@ -734,7 +734,17 @@ what is in it to a queue of yours.
 ```python run
 import sqlalchemy as sa
 
+from remote_framework import DomainEvent, Field, Resource, service
 from remote_framework.outbox import SQLAlchemyOutbox, outbox_table
+
+@service(name="orders", version="v1")
+class Orders:
+    class Order(Resource, operations=["get", "create"]):
+        id: int = Field(pk=True)
+        ref: str = Field(max_length=20)
+
+    class OrderPlaced(DomainEvent):
+        order: int = Field(ref="Order")
 
 engine = sa.create_engine("sqlite://", poolclass=sa.StaticPool)
 metadata = sa.MetaData()
@@ -746,14 +756,20 @@ def publish(event):
 outbox = SQLAlchemyOutbox(outbox_table(metadata), engine, send=publish)
 
 def place_order(values):                     # a hook of create
-    outbox.add("order-placed", lambda order: {"order": order["id"]})
+    outbox.add(lambda order: Orders.OrderPlaced(order=order["id"]))
     return values
 ```
 
 `add()` is `with_the_write()` with a table made for it: the event is stored
-with the record, or neither is. Its data is a dictionary, or a function of the
-record that gives one. The user, the tenant, the correlation id and the trace of
-the request go with it.
+with the record, or neither is. It takes an event the
+[contract declares](contracts.md#events), or a function of the record that gives
+one. The user, the tenant, the correlation id and the trace of the request go
+with it. An event that breaks its contract is a `ValueError` that names the
+field, and the record is not written either.
+
+An event can also be only a name and a dictionary,
+`outbox.add("order-placed", lambda order: {"order": order["id"]})`. Nothing
+checks that one, and `contract diff` cannot see it change.
 
 Then run the relay beside the service, as one more process:
 
@@ -778,8 +794,8 @@ outbox = DjangoOutbox(OrderEvent, send=publish)
 # remote relay orders.events:outbox --settings orders.settings
 ```
 
-`add()` belongs to a hook or an action. An event of a write of your own -- a
-view, a command, the service layer you had before any contract -- is written with
+`add()` belongs to a hook or an action. An event of a write of your own, in a
+view, a command or the service layer you had before any contract, is written with
 `write()`, inside the transaction of that write:
 
 ```python
@@ -788,7 +804,7 @@ from remote_framework.outbox import Event
 
 with transaction.atomic():
     order.save()
-    outbox.write(Event.now("order-placed", {"order": order.pk}))
+    outbox.write(Event.now(Orders.OrderPlaced(order=order.pk)))
 ```
 
 `SQLAlchemyOutbox` takes the connection of the transaction too:
@@ -813,8 +829,9 @@ What it guarantees, and what it does not:
 - **Several relays** share the rows with `FOR UPDATE SKIP LOCKED`
   (PostgreSQL, MySQL 8, MariaDB 10.6). On SQLite, run one.
 
-On the other side of the queue, the worker restores the request's context, so
-its calls keep the user, the correlation id and the trace:
+On the other side of the queue, `read()` gives the event as its class, with its
+types. The worker restores the request's context, so its calls keep the user, the
+correlation id and the trace:
 
 ```python
 from remote_framework.concurrency import restore
@@ -822,14 +839,52 @@ from remote_framework.outbox import Event
 
 def receive(raw):
     event = Event.from_json(raw)
-    if not seen(event.id):                   # yours: a key in Redis, a unique column
-        with restore(event.context):
-            notify(event.type, event.data)
+    if seen(event.id):                       # yours: a key in Redis, a unique column
+        return
+    with restore(event.context):
+        match event.read(Orders):
+            case Orders.OrderPlaced() as placed:
+                notify(placed.order)
+            case None:                       # no event of this contract, or a newer one
+                pass
 ```
 
-Restore it only from a queue that nobody but your services writes to, because
-the user it names is believed. In a test with `fake()`, the events are in
-`outbox.in_memory`, and none is sent.
+- **What it checks** is what the class promises: the types, and the nulls. A
+  limit or a choice that changed in the other service is no reason to lose the
+  event, and a field it does not bring is read with its default.
+- **`ValueError`** is an event that is not what the contract says. Reading it
+  again will not help: send it where your broker puts those (a dead letter).
+- **Restore the context only from a queue that nobody but your services writes
+  to**, because the user it names is believed.
+- **In a test** with `fake()`, the events are in `outbox.in_memory`, and none is
+  sent: `outbox.in_memory[0].read(Orders) == Orders.OrderPlaced(order=1)`. To test
+  a consumer, `Event.now(Orders.OrderPlaced(order=1)).to_json()` is what the queue
+  would bring it.
+
+What travels, for an event of a contract, is a
+[CloudEvent](https://cloudevents.io) 1.0 in JSON, so a consumer in another
+language reads it with the library it has:
+
+```json
+{
+  "specversion": "1.0",
+  "id": "5f0c3c1e-6f0a-4f0e-9d55-0d3e3a4b7c11",
+  "source": "/orders",
+  "type": "orders.v1.OrderPlaced",
+  "time": "2027-01-01T12:00:00+00:00",
+  "datacontenttype": "application/json",
+  "authtype": "app_user", "authid": "7", "tenantid": "acme",
+  "correlationid": "8c1d", "traceparent": "00-...-01",
+  "data": {"order": 42}
+}
+```
+
+Its media type, for a broker that keeps one, is `application/cloudevents+json`.
+The user is there by its id: brokers may log these attributes, so an id that is
+an e-mail address is better kept out of `user_id`. An event that is only a name
+travels as before, `{"id", "type", "created", "data", "context"}`, and
+`from_json()` reads both. So declaring one you already send changes its JSON:
+give it `type="order-placed"`, and let whoever reads that JSON by hand know first.
 
 **It is not a queue.** Who subscribes, retries there and dead letters are your
 broker's.

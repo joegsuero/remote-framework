@@ -51,7 +51,9 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Store in SQL | `SQLAlchemyStore(Service.Resource, table, engine)` | [Serving](serving.md#stores) |
 | Store in SQL, awaited | `AsyncSQLAlchemyStore(Service.Resource, table, async_engine)` | [Serving](serving.md#async) |
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
-| An event sent when a record is written (outbox) | `outbox.add(type, data)` in the hook or action and `remote relay module:outbox` as a process. Never publish to the queue from the hook: the write may still fail. The receiver drops an `event.id` it has seen | [Serving](serving.md#events-to-your-queue) |
+| Something other services have to know | `class OrderPlaced(DomainEvent)` inside the `@service` class. A field added later needs a default or `Optional`: events written before it are still in a queue | [Contracts](contracts.md#events) |
+| An event sent when a record is written (outbox) | `outbox.add(lambda order: Orders.OrderPlaced(order=order["id"]))` in the hook or action and `remote relay module:outbox` as a process. Never publish to the queue from the hook: the write may still fail | [Serving](serving.md#events-to-your-queue) |
+| An event received | `Event.from_json(raw).read(Orders)`: an instance of its class, or `None` when the contract has no such event. Drop an `event.id` already seen | [Serving](serving.md#events-to-your-queue) |
 | Anything else written with the record (a ledger line) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
 | Calls a type checker can check | `remote export --client module:Service -o service_client.py`, commit it, `client(ServiceClient)`. Export it again after changing the contract; never edit it | [Calling](calling.md#with-types-for-the-editor-and-mypy) |

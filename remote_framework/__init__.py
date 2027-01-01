@@ -23,6 +23,7 @@ __all__ = [
     'Resource',
     'Message',
     'DomainError',
+    'DomainEvent',
     'Field',
     'contract_of',
     'action',
@@ -89,6 +90,7 @@ if TYPE_CHECKING:
     from .context import current_context as current_context
     from .context import request_context as request_context
     from .contract import DomainError as DomainError
+    from .contract import DomainEvent as DomainEvent
     from .contract import Field as Field
     from .contract import Message as Message
     from .contract import Resource as Resource
@@ -170,8 +172,8 @@ def __getattr__(name: str) -> Any:
     if name == 'MockBackend':
         from . import testing
         return getattr(testing, name)
-    if name in ('service', 'Resource', 'Message', 'DomainError', 'Field', 'contract_of',
-                'action'):
+    if name in ('service', 'Resource', 'Message', 'DomainError', 'DomainEvent', 'Field',
+                'contract_of', 'action'):
         from . import contract
         return getattr(contract, name)
     if name == 'client':

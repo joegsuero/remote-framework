@@ -26,6 +26,9 @@ the server, the client and the fakes share.
   nullable field is ``[type, "null"]``.
 - A Message is a component schema of its own name, marked
   ``x-remote-message``, which the fields that hold it refer to with ``$ref``.
+- An event the service sends is a component schema of its own name, marked
+  ``x-remote-event`` with its type: what its ``data`` holds. No path leads to it,
+  since it travels by a queue, as a CloudEvent, and not by HTTP.
 
 The same contract always produces the same document, byte for byte, so the
 exported file can be committed and its diff read.
@@ -55,6 +58,7 @@ from .contract import (
     NO_DEFAULT,
     ActionSpec,
     ErrorSpec,
+    EventSpec,
     FieldSpec,
     MessageSpec,
     ResourceSpec,
@@ -192,6 +196,8 @@ def to_openapi(service: ServiceSpec) -> dict[str, Any]:
         schemas[message.name] = _message_schema(message)
     for error in service.errors:
         schemas[error.name] = _error_schema(error)
+    for event in service.events:
+        schemas[event.name] = _event_schema(event)
 
     schemas[ERROR_SCHEMA] = {
         'type': 'object',
@@ -423,6 +429,17 @@ def _batch_schema(resource: ResourceSpec, operation: str) -> dict[str, Any]:
     }
 
 
+def _structure_properties(fields: Sequence[FieldSpec]) -> dict[str, Any]:
+    """The fields of a message, an error or an event, each with its default."""
+    properties: dict[str, Any] = {}
+    for field in fields:
+        schema = _value_schema(field)
+        if field.has_default:
+            schema['default'] = _json_default(field)
+        properties[field.name] = schema
+    return properties
+
+
 def _message_schema(message: MessageSpec) -> dict[str, Any]:
     """A message as a component: its fields, their defaults, what is required.
 
@@ -430,13 +447,8 @@ def _message_schema(message: MessageSpec) -> dict[str, Any]:
     ``required`` is what a write has to send, and an answer carries every
     field anyway.
     """
-    properties: dict[str, Any] = {}
-    for field in message.fields:
-        schema = _value_schema(field)
-        if field.has_default:
-            schema['default'] = _json_default(field)
-        properties[field.name] = schema
-    schema = {'type': 'object', 'x-remote-message': True, 'properties': properties,
+    schema = {'type': 'object', 'x-remote-message': True,
+              'properties': _structure_properties(message.fields),
               'description': f'A {message.name}: a structure without identity.'}
     required = [field.name for field in message.fields if field.required]
     if required:
@@ -450,13 +462,8 @@ def _error_schema(error: ErrorSpec) -> dict[str, Any]:
     ``x-remote-error`` marks it and holds its status, which a schema has no
     other place for; the code is the one value ``code`` takes.
     """
-    properties: dict[str, Any] = {}
-    for field in error.fields:
-        schema = _value_schema(field)
-        if field.has_default:
-            schema['default'] = _json_default(field)
-        properties[field.name] = schema
-    data: dict[str, Any] = {'type': 'object', 'properties': properties}
+    data: dict[str, Any] = {'type': 'object',
+                            'properties': _structure_properties(error.fields)}
     if error.fields:
         # Every field is in every answer; a default is what raising it may omit.
         data['required'] = [field.name for field in error.fields]
@@ -468,6 +475,19 @@ def _error_schema(error: ErrorSpec) -> dict[str, Any]:
         'required': ['detail', 'code', 'data'],
         'description': error.description or f'The request was refused: {error.code}.',
     }
+
+
+def _event_schema(event: EventSpec) -> dict[str, Any]:
+    """An event as a component: what its ``data`` holds, and its type as the mark."""
+    schema: dict[str, Any] = {'type': 'object', 'x-remote-event': event.type}
+    if event.deprecated is not None:
+        schema.update({'deprecated': True, 'x-remote-deprecated': event.deprecated})
+    schema['properties'] = _structure_properties(event.fields)
+    if event.fields:
+        # Every one says them all; a default is what sending it may omit.
+        schema['required'] = [field.name for field in event.fields]
+    schema['description'] = event.description or f'What an event {event.type} says.'
+    return schema
 
 
 def _json_default(field: FieldSpec) -> Any:
@@ -907,12 +927,16 @@ class _Reader:
                                  and schema.get('x-remote-message') is True}
         self._error_schemas = {name: schema for name, schema in schemas.items()
                                if isinstance(schema, dict) and 'x-remote-error' in schema}
+        self._event_schemas = {name: schema for name, schema in schemas.items()
+                               if isinstance(schema, dict) and 'x-remote-event' in schema}
         self._messages: dict[str, MessageSpec | None] = {}
         self._reading: list[str] = []
         for name in self._message_schemas:
             self._message(name, f'schema {name}')
         self._errors = {name: self._read_error(name, schema)
                         for name, schema in self._error_schemas.items()}
+        events = [self._read_event(name, schema)
+                  for name, schema in self._event_schemas.items()]
         declared = self._declared_resources(schemas)
         served = self._served_paths(declared, paths)
         resources = [self._resource(name, declared[name], served.get(name, {}),
@@ -923,7 +947,8 @@ class _Reader:
             try:
                 return ServiceSpec(name=self.name, version=self.version,
                                    resources=[r for r in resources if r],
-                                   deprecated=self.deprecated, sunset=self.sunset)
+                                   deprecated=self.deprecated, sunset=self.sunset,
+                                   events=[event for event in events if event])
             except ContractError as error:
                 self.problems += cast('tuple[str, ...]', error.problems)
         raise ContractError(f'OpenAPI document {self.name!r}', self.problems)
@@ -971,7 +996,7 @@ class _Reader:
         """Resource name -> its schema. Generated schemas carry a dot."""
         return {name: schema for name, schema in schemas.items()
                 if '.' not in name and name not in self._message_schemas
-                and name not in self._error_schemas}
+                and name not in self._error_schemas and name not in self._event_schemas}
 
     # --- messages -------------
 
@@ -1023,19 +1048,44 @@ class _Reader:
         parts = self._mapping(schema.get('properties', {}), f'{where}.properties')
         code = self._mapping(parts.get('code', {}), f'{where}.code').get('const')
         data = self._mapping(parts.get('data', {}), f'{where}.data')
-        properties = self._mapping(data.get('properties', {}), f'{where}.data.properties')
+        fields = self._structure(where, data, 'its data', 'every answer carries')
+        if fields is None:
+            return None
+        try:
+            return ErrorSpec(name=name, code=cast('str', code), status=schema['x-remote-error'],
+                             fields=fields)
+        except ContractError as error:
+            self.problems += [f'{where}: {problem}' for problem in error.problems]
+            return None
+
+    def _structure(self, where: str, schema: dict[str, Any], what: str,
+                   carried: str) -> list[FieldSpec] | None:
+        """The fields of an error or an event, which always carry them all."""
+        properties = self._mapping(schema.get('properties', {}), f'{where}.properties')
         defaults = {key: value['default'] for key, value in properties.items()
                     if isinstance(value, dict) and 'default' in value}
         fields = [self._field(where, key, value, None, {}, set(), set(), defaults)
                   for key, value in properties.items()]
         if None in fields:
             return None
-        if sorted(data.get('required', [])) != sorted(properties):
-            self.problems.append(f'{where}: every property of its data has to be required, '
-                                 f'since every answer carries them all')
+        if sorted(schema.get('required', [])) != sorted(properties):
+            self.problems.append(f'{where}: every property of {what} has to be required, '
+                                 f'since {carried} them all')
+        return cast('list[FieldSpec]', fields)
+
+    # --- events ---
+
+    def _read_event(self, name: str, schema: dict[str, Any]) -> EventSpec | None:
+        where = f'schema {name}'
+        fields = self._structure(where, schema, 'an event', 'every one says')
+        if fields is None:
+            return None
+        if not schema['x-remote-event']:
+            self.problems.append(f'{where}: x-remote-event is the type of the event')
+            return None
         try:
-            return ErrorSpec(name=name, code=cast('str', code), status=schema['x-remote-error'],
-                             fields=cast('list[FieldSpec]', fields))
+            return EventSpec(name=name, type=schema['x-remote-event'], fields=fields,
+                             deprecated=schema.get('x-remote-deprecated'))
         except ContractError as error:
             self.problems += [f'{where}: {problem}' for problem in error.problems]
             return None

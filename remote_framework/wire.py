@@ -6,6 +6,9 @@ generated server checks every record against it before sending it, so a
 record that breaks the contract is caught by the side that produced it, and
 not by a client far away that misreads it.
 
+An event is checked twice, and not alike: whole when it is written, and only for what
+its class promises when it is read (:func:`event_problems`).
+
 Problems name the field and what is wrong with it, never the value: a record
 can carry anything, and these messages end up in logs.
 """
@@ -21,6 +24,8 @@ from typing import TYPE_CHECKING, Any
 from .contract import constraint_problem, count_problem
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from .contract import FieldSpec, MessageSpec, ResourceSpec
 
 #: Carries, as a JSON object, the values an update was decided on: field to the
@@ -64,28 +69,61 @@ def record_problems(resource: ResourceSpec, record: object) -> list[str]:
     return problems
 
 
-def value_problem(field: FieldSpec, value: Any) -> str | None:
-    """Why a non-null wire value breaks ``field``, or ``None``."""
+def event_problems(fields: Iterable[FieldSpec], data: object, *,
+                   reading: bool = False) -> list[str]:
+    """Why ``data`` is not what an event with ``fields`` says; empty when it is.
+
+    Written, every field is there, within its limits. Read (``reading``), what counts is
+    what the reader's own code relies on, the types and the nulls. The service that wrote
+    it may have another version of the contract: a limit it loosened, or a choice it
+    added, is no reason to lose the event; and one written before a field existed is
+    read with its default.
+    """
+    if not isinstance(data, dict):
+        return ['its data is not a JSON object']
+    return _fields_problems(fields, data, reading)
+
+
+def completed(fields: Iterable[FieldSpec], data: dict[str, Any],
+              wire: Callable[[FieldSpec, Any], Any]) -> dict[str, Any]:
+    """The declared fields of ``data``, with the default of each that is missing, at any
+    depth. ``wire`` writes a default as it travels."""
+    found: dict[str, Any] = {}
+    for field in fields:
+        value = data.get(field.name, wire(field, field.default) if field.has_default else None)
+        if field.message is not None and value is not None:
+            inner = field.message.fields
+            value = ([completed(inner, item, wire) for item in value] if field.many
+                     else completed(inner, value, wire))
+        found[field.name] = value
+    return found
+
+
+def value_problem(field: FieldSpec, value: Any, reading: bool = False) -> str | None:
+    """Why a non-null wire value breaks ``field``, or ``None``; its type alone when
+    ``reading``."""
     if field.many:
         if not isinstance(value, list):
             return 'not a list'
-        counted = count_problem(field, len(value))
+        counted = None if reading else count_problem(field, len(value))
         if counted:
             return counted
         for item in value:
             if item is None:
                 return 'a list holding null'
-            problem = _one(field, item)
+            problem = _one(field, item, reading)
             if problem:
                 return f'an element is {problem}'
         return None
-    return _one(field, value)
+    return _one(field, value, reading)
 
 
-def _one(field: FieldSpec, value: Any) -> str | None:
+def _one(field: FieldSpec, value: Any, reading: bool) -> str | None:
     if field.message is not None:
-        return _message_problem(field.message, value)
+        return _message_problem(field.message, value, reading)
     problem = _CHECKS[field.type](field, value)
+    if reading:
+        return problem
     if problem is None and field.choices and value not in field.choices:
         # Never the value itself: problems end up in logs.
         return 'not one of the choices the contract lists'
@@ -97,7 +135,7 @@ def _one(field: FieldSpec, value: Any) -> str | None:
     return problem
 
 
-def _message_problem(message: MessageSpec, value: Any) -> str | None:
+def _message_problem(message: MessageSpec, value: Any, reading: bool) -> str | None:
     """Why a value breaks a message, field by field, or ``None``.
 
     As a record: every field it declares is there, and keys it does not
@@ -105,18 +143,25 @@ def _message_problem(message: MessageSpec, value: Any) -> str | None:
     """
     if not isinstance(value, dict):
         return f'not a JSON object, as a {message.name} is'
+    problems = _fields_problems(message.fields, value, reading)
+    return f'a {message.name} with ' + '; '.join(problems) if problems else None
+
+
+def _fields_problems(fields: Iterable[FieldSpec], data: dict[str, Any],
+                     reading: bool) -> list[str]:
     problems: list[str] = []
-    for field in message.fields:
-        if field.name not in value:
-            problems.append(f'{field.name} missing')
-        elif value[field.name] is None:
+    for field in fields:
+        if field.name not in data:
+            if not (reading and (field.has_default or field.nullable)):
+                problems.append(f'{field.name} missing')
+        elif data[field.name] is None:
             if not field.nullable:
                 problems.append(f'{field.name} null, and it never is')
         else:
-            problem = value_problem(field, value[field.name])
+            problem = value_problem(field, data[field.name], reading)
             if problem:
                 problems.append(f'{field.name} {problem}')
-    return f'a {message.name} with ' + '; '.join(problems) if problems else None
+    return problems
 
 
 def _boolean(field: FieldSpec, value: Any) -> str | None:
