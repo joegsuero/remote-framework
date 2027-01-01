@@ -157,11 +157,14 @@ class TestTheProfileStillDecides:
         with pytest.raises(SecurityError, match='loopback'):
             signing.get(_model(), 1)
 
-    def test_unverified_tls_and_spiffe_are_refused_not_degraded(self, tmp_path):
+    def test_unverified_tls_is_refused_not_degraded(self):
         with pytest.raises(ConfigurationError, match='cannot be turned off'):
             backend('grpcs://localhost:9001', tls=_tls(verify=False, profile='dev'))
-        ca = Authority()
-        bundle = write_pem(tmp_path / 'ca.pem', certificate=ca.certificate)
+
+    def test_spiffe_is_refused_where_its_socket_would_be_everybodys(
+            self, tmp_path, monkeypatch):
+        monkeypatch.delattr('socket.AF_UNIX')
+        bundle = write_pem(tmp_path / 'ca.pem', certificate=Authority().certificate)
         with pytest.raises(ConfigurationError, match='SPIFFE'):
             backend('grpcs://localhost:9001',
                     tls=_tls(ca_bundle=bundle, spiffe_trust_domain='example.org'))

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="a3f2fdbd51e3514ec3ff29d60a67c06d5007a08a0fc96b634c41fbb221d35117">
+<meta name="docs-source-digest" content="5fed92bf47541f0109b908681e87b54f2aa8e70b7ee2849d5e295bc735f7f898">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2047,18 +2047,19 @@ committed lock file.</p>
 <div class="hl"><pre><span></span><code>remote<span class="w"> </span>contract<span class="w"> </span>lock<span class="w"> </span>contracts.inventory:Inventory<span class="w">   </span><span class="c1"># writes inventory.v1.lock.json; commit it</span>
 </code></pre></div>
 
-<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">grpc</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.grpc_server</span><span class="w"> </span><span class="kn">import</span> <span class="n">grpc_server</span>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.grpc_server</span><span class="w"> </span><span class="kn">import</span> <span class="n">grpc_server</span><span class="p">,</span> <span class="n">server_credentials</span>
 
 <span class="n">server</span> <span class="o">=</span> <span class="n">grpc_server</span><span class="p">(</span>
     <span class="n">Inventory</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Stock"</span><span class="p">:</span> <span class="n">store</span><span class="p">},</span> <span class="s2">"0.0.0.0:9002"</span><span class="p">,</span>
-    <span class="n">credentials</span><span class="o">=</span><span class="n">grpc</span><span class="o">.</span><span class="n">ssl_server_credentials</span><span class="p">([(</span><span class="n">key_pem</span><span class="p">,</span> <span class="n">cert_pem</span><span class="p">)]),</span>
+    <span class="n">credentials</span><span class="o">=</span><span class="n">server_credentials</span><span class="p">(</span><span class="s2">"server.pem"</span><span class="p">,</span> <span class="s2">"server.key"</span><span class="p">),</span>
     <span class="n">authenticate</span><span class="o">=</span><span class="n">signed</span><span class="p">(),</span> <span class="n">actions</span><span class="o">=</span><span class="p">{</span><span class="s2">"Stock"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"reserve"</span><span class="p">:</span> <span class="n">reserve</span><span class="p">}},</span>
 <span class="p">)</span>
 <span class="n">server</span><span class="o">.</span><span class="n">wait_for_termination</span><span class="p">()</span>
 </code></pre></div>
 
-<p>Under the <code>public</code> profile a plaintext port is refused. Every gRPC door
+<p>Under the <code>public</code> profile a plaintext port is refused. <code>server_credentials</code> reads
+the files again when they are replaced (<a href="#production-identity-between-services">Production</a>), and any
+<code>grpc.ServerCredentials</code> will do. Every gRPC door
 answers the standard <code>grpc.health.v1.Health/Check</code>, unauthenticated, for
 Kubernetes gRPC probes: with no service name for liveness, and with
 <code>inventory.v1.Inventory</code> for readiness (<a href="#production-health-checks">Production</a>). Without a lock, or with one behind the contract,
@@ -4425,8 +4426,30 @@ to the request. For those, encrypt the hop.</p>
 </code></pre></div>
 
 <p>Paths are checked when the backend is built, and a rotated certificate is
-picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
-refused rather than half-checked, and certificate rotation needs a restart.</p>
+picked up without a restart, over HTTP and over gRPC. gRPC keeps one
+connection open for ever, so it opens another with the new certificate; the
+calls underway end on the old one. Files that are only half replaced are left
+for the next check, 5 seconds later.</p>
+<p>Over gRPC, a SPIFFE identity is checked on every connection, before anything is
+sent on it, and another identity is a <code>SecurityError</code>, as over HTTP. <code>grpcio</code>
+cannot read the certificate of who answered, so for these connections TLS is
+Python&rsquo;s own, in a thread of the client: about 0.3 ms more a call. It needs Unix
+sockets, which Windows does not have, and does not go through a proxy of the
+environment.</p>
+<p><strong>The certificate of a gRPC port</strong> is read from files too, and again when they
+change:</p>
+<div class="hl"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.grpc_server</span><span class="w"> </span><span class="kn">import</span> <span class="n">grpc_server</span><span class="p">,</span> <span class="n">server_credentials</span>
+
+<span class="n">server</span> <span class="o">=</span> <span class="n">grpc_server</span><span class="p">(</span>
+    <span class="n">Inventory</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Stock"</span><span class="p">:</span> <span class="n">store</span><span class="p">},</span> <span class="s2">"0.0.0.0:9002"</span><span class="p">,</span> <span class="n">authenticate</span><span class="o">=</span><span class="n">signed</span><span class="p">(),</span>
+    <span class="n">credentials</span><span class="o">=</span><span class="n">server_credentials</span><span class="p">(</span><span class="s2">"/run/spiffe/svid.pem"</span><span class="p">,</span> <span class="s2">"/run/spiffe/svid.key"</span><span class="p">,</span>
+                                   <span class="n">client_ca</span><span class="o">=</span><span class="s2">"/run/spiffe/bundle.pem"</span><span class="p">),</span>   <span class="c1"># mTLS: callers show one too</span>
+<span class="p">)</span>
+</code></pre></div>
+
+<p>The next connection gets the new one; those open keep what they had.
+<code>client_ca</code> asks a caller for a certificate that it signed. Which caller it is,
+<code>authenticate=</code> says: the SPIFFE ID of a caller is not read.</p>
 <p><strong>The end user, across a hop.</strong> A gateway that authenticated a user &ndash; with
 <code>bearer()</code> (<a href="#serving-users-tokens-at-the-edge">Users&rsquo; tokens</a>) &ndash; and
 calls the next service signing with its own key sends the user in
@@ -5187,8 +5210,8 @@ surprise:</p>
 <li>Traffic through a proxy is not address-pinned: the proxy resolves the
   name. Under <code>internal</code> the environment&rsquo;s proxy is ignored unless
   <code>REMOTE_MODEL_TRUST_ENV_PROXIES = True</code>.</li>
-<li>Over gRPC, a SPIFFE requirement on the peer is refused and certificate
-  rotation needs a restart.</li>
+<li>Over gRPC, a server does not read the SPIFFE ID of who calls: mTLS lets in
+  whoever <code>client_ca</code> signed, and <code>authenticate=</code> tells them apart.</li>
 <li>Without <a href="#calling-many-at-once"><code>batch=</code></a> in the contract, <code>bulk_create()</code>, and
   <code>.update()</code> and <code>.delete()</code> on a queryset, send one request per record. With it, a
   batch is one transaction: a big one holds its rows locked for longer. An action

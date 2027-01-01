@@ -66,6 +66,11 @@ and is the single source of everything below.
 - **Each user their own records.** `scopes={"Order": {"customer": lambda:
   current_context().user_id}}`, in every server: a record of somebody else is left
   out of a list and is a 404 anywhere else, and a create is the caller's own.
+- **SPIFFE identities and certificates replaced on disk, over gRPC too.** The client
+  refused a SPIFFE requirement, and presented the certificate it started with until it
+  was restarted. It now checks who answered on every connection, before anything is
+  sent, and reopens its connections when the files change. `server_credentials()` does
+  the same for the certificate of the gRPC port.
 - **A Django field from another table, or under another name.** `serve(...,
   sources={"Stock": {"item_sku": "item__sku", "lot": "batch_number"}})`: a relation is
   followed in the query that reads the records, so a list costs the same queries

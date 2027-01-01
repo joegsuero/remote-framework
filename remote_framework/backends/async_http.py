@@ -57,6 +57,7 @@ from ..pipeline import (  # noqa: F401 -- drive_async re-exported
     drive_async,
     idempotency_headers,
 )
+from ..tls import client_context
 from ..transport import current_peer_verifier, current_pin, peer_must_be, pinned_to
 from .http import (
     _COLLECTION,
@@ -76,7 +77,7 @@ from .http import (
 if TYPE_CHECKING:
     from ..contract import ActionSpec, ErrorSpec
     from ..pipeline import Effect, Send
-    from ..tls import RotationWatcher, TLSConfig
+    from ..tls import RotationWatcher
 
 _REDIRECTS = (301, 302, 303, 307, 308)
 
@@ -180,34 +181,6 @@ class AsyncResponse:
 
 # --- THE TRANSPORT ------------------------------------------------------------
 
-def _ssl_context(tls: TLSConfig) -> ssl.SSLContext:
-    """The TLS posture of a :class:`~remote_framework.tls.TLSConfig`, as a context."""
-    verify = tls.requests_verify
-    if verify is False:
-        context = ssl.create_default_context()
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-    elif isinstance(verify, str):
-        context = ssl.create_default_context(cafile=None if _is_dir(verify) else verify,
-                                             capath=verify if _is_dir(verify) else None)
-    else:
-        import certifi
-        context = ssl.create_default_context(cafile=certifi.where())
-    if tls.client_cert:
-        context.load_cert_chain(tls.client_cert, tls.client_key)
-    verifier = tls.spiffe_verifier
-    if verifier is not None and verifier.replaces_hostname_check and verify is not False:
-        # A workload certificate usually has no DNS SAN; the SPIFFE check in
-        # _VerifiedStream replaces the hostname match, never just drops it.
-        context.check_hostname = False
-    return context
-
-
-def _is_dir(path: str) -> bool:
-    import os
-    return os.path.isdir(path)
-
-
 class HttpcoreTransport:
     """Performs each :class:`~remote_framework.pipeline.Send`, asynchronously."""
 
@@ -219,7 +192,7 @@ class HttpcoreTransport:
     def _connection_pool(self) -> httpcore.AsyncConnectionPool:
         if self._pool is None:
             self._pool = httpcore.AsyncConnectionPool(
-                ssl_context=_ssl_context(self.backend.tls),
+                ssl_context=client_context(self.backend.tls),
                 network_backend=_PinnedNetworkBackend())
         return self._pool
 

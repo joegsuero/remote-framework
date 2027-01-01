@@ -61,7 +61,7 @@ from .context import CORRELATION_HEADER, calling_as
 from .contract import BATCHED
 from .deadlines import DEADLINE_HEADER
 from .effects import run_blocking
-from .exceptions import SecurityError
+from .exceptions import ConfigurationError, SecurityError
 from .handler import BusinessError, HandlerError, InvalidInput, NotFound, deprecation_headers
 from .observability import current_server_span
 from .openapi import filter_parameters
@@ -74,6 +74,7 @@ from .serving import (
     only_updates,
     retry_after_seconds,
 )
+from .tls import RotationWatcher, read_material
 from .usage import READS_HEADER
 from .wire import UNCHANGED_HEADER
 
@@ -183,8 +184,8 @@ def grpc_server(service: Any, stores: Mapping[str, Any], address: str,
                 **options: Any) -> GrpcServer:
     """A started ``grpc.Server`` serving ``service`` at ``address``.
 
-    ``credentials``: ``grpc.ssl_server_credentials(...)`` for TLS (and mTLS
-    with ``require_client_auth=True``). Without it the port is plaintext,
+    ``credentials``: :func:`server_credentials` for TLS and mTLS from files, or
+    any ``grpc.ServerCredentials``. Without it the port is plaintext,
     which only the ``dev`` profile and a mesh that encrypts for you
     (``internal``) should use; under ``public`` this refuses.
     """
@@ -194,8 +195,8 @@ def grpc_server(service: Any, stores: Mapping[str, Any], address: str,
         raise SecurityError(
             f"the '{profile.name}' profile requires encryption and the gRPC port would be "
             f"plaintext: anybody on the path reads and rewrites every message. Pass "
-            f"credentials=grpc.ssl_server_credentials(...), or use the 'internal' profile "
-            f"behind a mesh that encrypts")
+            f"credentials=server_credentials(certificate, key), or use the 'internal' "
+            f"profile behind a mesh that encrypts")
     server = cast('GrpcServer', grpc.server(futures.ThreadPoolExecutor(max_workers=max_workers),
                                             options=[('grpc.so_reuseport', 0)]))
     server.add_generic_rpc_handlers(grpc_handlers(service, stores, **options))
@@ -206,6 +207,50 @@ def grpc_server(service: Any, stores: Mapping[str, Any], address: str,
     server.start()
     server.port = port
     return server
+
+
+def server_credentials(certificate: str, key: str | None = None,
+                       client_ca: str | None = None) -> grpc.ServerCredentials:
+    """The ``credentials`` of :func:`grpc_server`, from files replaced while it runs.
+
+    ``grpc.ssl_server_credentials`` takes the bytes, and presents them until the
+    process ends: a certificate that lasts an hour is no use to it. These read the
+    files again when they change, and present the new ones from the next connection
+    on. ``key`` may be inside ``certificate``. With ``client_ca`` a caller has to
+    present a certificate that it signed (mTLS).
+
+    Files that do not belong together stop the service from starting. Later, when
+    they are most likely being replaced, what they were before is kept, and the log
+    says so.
+    """
+    watcher = RotationWatcher([path for path in (certificate, key, client_ca) if path])
+
+    def read() -> grpc.ServerCertificateConfiguration:
+        chain, private, ca = read_material(certificate, key, client_ca)
+        return grpc.ssl_server_certificate_configuration([(private, chain)],
+                                                         root_certificates=ca)
+
+    def newer() -> grpc.ServerCertificateConfiguration | None:
+        if not watcher.rotated():
+            return None
+        try:
+            fresh = read()
+        except OSError as error:
+            logger.warning('The certificate of the gRPC port rotated, but it cannot be used '
+                           'yet: %s', error)
+            watcher.again()
+            return None
+        logger.info('The certificate of the gRPC port rotated; the next connections get it.')
+        return fresh
+
+    try:
+        first = read()
+    except OSError as error:
+        raise ConfigurationError(
+            f'the gRPC port cannot be served with {certificate}: {error}. A certificate and '
+            f'its key must belong together, in PEM') from error
+    return grpc.dynamic_ssl_server_credentials(
+        first, newer, require_client_authentication=client_ca is not None)
 
 
 class _Door:
@@ -570,4 +615,4 @@ def _health_handler(served: str, readiness: _Readiness) -> grpc.GenericRpcHandle
 
 
 __all__ = ['ERRORS_METADATA', 'ERROR_METADATA', 'HEALTH_METHOD', 'grpc_handlers',
-           'grpc_server', 'health_messages']
+           'grpc_server', 'health_messages', 'server_credentials']
