@@ -81,6 +81,7 @@ CORE = {
     'remote_framework.handler',
     'remote_framework.idempotency',
     'remote_framework.inbound',
+    'remote_framework.inbox',
     'remote_framework.limits',
     'remote_framework.logging',
     'remote_framework.observability',
@@ -130,6 +131,7 @@ DJANGO = {
     'remote_framework.django',       # the Django adapter's package
     'remote_framework.django.models',  # a models.Model
     'remote_framework.django.outbox',  # another
+    'remote_framework.django.inbox',  # and another
     'remote_framework.model_fields',  # the Django field of each contract field
     'remote_framework.server',       # serve(): DRF views over querysets
     # Imports without Django, but reads request.META and builds an

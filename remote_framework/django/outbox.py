@@ -8,7 +8,7 @@
     outbox = DjangoOutbox(OrderEvent, send=publish)
 
     # in a hook or an action
-    outbox.add('order-placed', lambda order: {'order': order['id']})
+    outbox.add(lambda order: Orders.OrderPlaced(order=order['id']))
 
     # beside the service
     #   remote relay orders.events:outbox --settings orders.settings
@@ -25,7 +25,7 @@ from django.conf import settings
 from django.db import close_old_connections, connections, models, router, transaction
 from django.utils import timezone
 
-from ..outbox import MAX_TYPE, Event, Outbox
+from ..outbox import MAX_TYPE, Event, Outbox, stored_context, stored_event
 
 
 class OutboxEvent(models.Model):
@@ -57,7 +57,8 @@ class DjangoOutbox(Outbox):
     def write(self, event: Event, connection: Any = None) -> None:
         using = connection.alias if connection is not None else router.db_for_write(self.model)
         self.model._default_manager.using(using).create(
-            event_id=event.id, type=event.type, data=event.data, context=event.context,
+            event_id=event.id, type=event.type, data=event.data,
+            context=stored_context(event),
             created=_kept(event.created), due=_kept(event.created))
 
     @contextmanager
@@ -73,8 +74,8 @@ class DjangoOutbox(Outbox):
             found = list(rows.select_for_update(skip_locked=skip).filter(
                 due__lte=timezone.now()).order_by('pk')[:limit])
             yield (
-                [(row.pk, Event(row.event_id, row.type, _utc(row.created), row.data,
-                                row.context), row.attempts) for row in found],
+                [(row.pk, stored_event(row.event_id, row.type, _utc(row.created), row.data,
+                                       row.context), row.attempts) for row in found],
                 lambda pk: rows.filter(pk=pk).delete(),
                 lambda pk, attempts, due: rows.filter(pk=pk).update(
                     attempts=attempts, due=_kept(due)))

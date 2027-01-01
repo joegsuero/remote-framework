@@ -13,7 +13,14 @@ import pytest
 
 sa = pytest.importorskip('sqlalchemy')
 
-from remote_framework import Field, Resource, contract_of, request_context, service  # noqa: E402
+from remote_framework import (  # noqa: E402
+    DomainEvent,
+    Field,
+    Resource,
+    contract_of,
+    request_context,
+    service,
+)
 from remote_framework.cli import main  # noqa: E402
 from remote_framework.concurrency import restore  # noqa: E402
 from remote_framework.context import current_context  # noqa: E402
@@ -42,6 +49,11 @@ class Orders:
         id: int = Field(pk=True)
         ref: str = Field(max_length=20)
         total: Decimal = Field(default=Decimal(0))
+
+    class OrderPlaced(DomainEvent):
+        ref: str
+        order: int = Field(ref='Order', default=0)
+        total: Decimal = Field(ge=0, default=Decimal(0))
 
 
 class Queue:
@@ -80,6 +92,7 @@ def outbox(request, queue):
             2000, 1, 1, tzinfo=datetime.timezone.utc if changed.USE_TZ else None))
         made.rows = lambda: list(Evento.objects.order_by('pk'))
         made.put = lambda ref: made.write(Event.now('placed', {'ref': ref}))
+        made.put_event = made.write
         return made
     engine = engine_on()
     table = outbox_table(sa.MetaData())
@@ -92,10 +105,11 @@ def outbox(request, queue):
     made.due_now = lambda: run(table.update().values(due=datetime.datetime(2000, 1, 1)))
     made.rows = lambda: run(table.select().order_by(table.c.id)).all()
 
-    def put(ref):
+    def put(event):
         with engine.begin() as connection:
-            made.write(Event.now('placed', {'ref': ref}), connection)
-    made.put = put
+            made.write(event, connection)
+    made.put = lambda ref: put(Event.now('placed', {'ref': ref}))
+    made.put_event = put
     return made
 
 
@@ -172,6 +186,18 @@ class TestTheRelay:
             (current_context().user_id, current_context().tenant)))
         outbox.relay()
         assert seen == [('7', 'acme')] and current_context().user_id is None
+
+    def test_one_of_the_contract_leaves_the_table_as_it_was_written(self, outbox, queue):
+        # The table has no column for where it comes from, which is a migration saved.
+        with request_context(user_id='7'):
+            event = Event.now(Orders.OrderPlaced(ref='a', total=Decimal('9.50')))
+        outbox.put_event(event)
+        outbox.put('b')
+        assert outbox.relay() == Passed(sent=2)
+        sent, free = queue.events
+        assert sent == event and sent.source == '/orders' and sent.context == {'user_id': '7'}
+        assert sent.read(Orders) == Orders.OrderPlaced(ref='a', total=Decimal('9.50'))
+        assert free.source is None and 'specversion' not in free.to_json()
 
 
 class FakeOutbox(Outbox):
@@ -264,6 +290,27 @@ class TestWithTheWrite:
         with restore(received.context):
             assert (current_context().user_id, current_context().correlation_id) == ('7', 'abc')
 
+    def test_one_of_the_contract_is_checked_with_the_record(self, orders, queue):
+        outbox, table, engine, _ = orders
+
+        def place(values):
+            outbox.add(lambda order: Orders.OrderPlaced(
+                ref=order['ref'], order=order['id'], total=order['total']))
+            return values
+        store = SQLAlchemyStore(Orders.Order, table, engine)
+        handler = ResourceHandler(contract_of(Orders).resource('Order'), store,
+                                  hooks={'create': place})
+        made = handler.create({'ref': 'A-1', 'total': '9.50'})
+        with pytest.raises(ValueError, match='total less than its minimum'):
+            handler.create({'ref': 'A-2', 'total': '-1'})
+        outbox.relay()
+
+        [event] = queue.events
+        assert event.read(Orders) == Orders.OrderPlaced(
+            ref='A-1', order=made['id'], total=Decimal('9.50'))
+        with engine.connect() as connection:     # neither the second record nor its event
+            assert connection.execute(sa.select(sa.func.count()).select_from(table)).scalar() == 1
+
     def test_and_not_when_the_record_is_not(self, orders):
         outbox, table, engine, hooks = orders
         store = SQLAlchemyStore(Orders.Order, table, engine)
@@ -343,6 +390,25 @@ class TestWithTheWrite:
             outbox.add('order-placed', {})
         with pytest.raises(ValueError, match='1 to 100 characters'):
             outbox.add('x' * 101, {})
+        with pytest.raises(TypeError, match='takes its data too'):
+            outbox.add('order-placed')
+        for wrong, got in ((Orders.OrderPlaced, 'the class OrderPlaced'), (None, 'a NoneType'),
+                           ({'ref': 'hunter2'}, 'a dict')):
+            with pytest.raises(TypeError, match=f'function of the record .* It got {got}$'):
+                outbox.add(wrong)
+
+    def test_a_function_that_gives_no_event_writes_nothing(self, orders):
+        outbox, table, engine, _ = orders
+
+        def place(values):
+            outbox.add(lambda order: {'ref': order['ref']})
+            return values
+        handler = ResourceHandler(contract_of(Orders).resource('Order'),
+                                  SQLAlchemyStore(Orders.Order, table, engine),
+                                  hooks={'create': place})
+        with pytest.raises(TypeError, match='returned a dict'):
+            handler.create({'ref': 'A-1'})
+        assert outbox.waiting() == 0
 
     def test_an_async_send_is_refused(self):
         async def send(event): ...

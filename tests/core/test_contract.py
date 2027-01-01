@@ -1555,9 +1555,9 @@ class TestTheService:
 
         assert caught.value.problems == (
             'TIMEOUT is not a resource (<int>). A service holds resources and '
-            'nothing else, for now: move it out of the class',
+            'events, and nothing else, for now: move it out of the class',
             'cancelar is not a resource (a method). A service holds resources '
-            'and nothing else, for now: move it out of the class')
+            'and events, and nothing else, for now: move it out of the class')
 
     def test_an_alias_would_rename_a_resource_and_is_refused(self):
         with pytest.raises(ContractError) as caught:
