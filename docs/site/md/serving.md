@@ -819,7 +819,7 @@ What it guarantees, and what it does not:
   sent.
 - **At least once.** A relay that dies after sending and before committing
   sends again what it had sent of its batch. `event.id` is the same both
-  times, so whoever receives it drops the one it has seen.
+  times, and whoever receives it [applies it once](#receive-each-event-once).
 - **Nothing is given up.** If the queue is down the events wait in the table.
   One that cannot be sent is put off, for up to an hour, and the rest go on; each
   try is logged as an error. Deleting it is your decision.
@@ -839,8 +839,6 @@ from remote_framework.outbox import Event
 
 def receive(raw):
     event = Event.from_json(raw)
-    if seen(event.id):                       # yours: a key in Redis, a unique column
-        return
     with restore(event.context):
         match event.read(Orders):
             case Orders.OrderPlaced() as placed:
@@ -888,6 +886,112 @@ give it `type="order-placed"`, and let whoever reads that JSON by hand know firs
 
 **It is not a queue.** Who subscribes, retries there and dead letters are your
 broker's.
+
+### Receive each event once
+
+The relay can send an event twice, and so can any broker. A list of the ids seen
+does not solve it: written before the work, a crash loses the event, and written
+after it, a crash repeats it. An inbox writes that the event was handled in the
+same transaction as what the handler did with it:
+
+```python run
+import sqlalchemy as sa
+
+from remote_framework import DomainEvent, Field, Resource, service
+from remote_framework.inbox import SQLAlchemyInbox, inbox_table
+from remote_framework.outbox import Event
+
+@service(name="orders", version="v1")                    # the contract of the other service
+class Orders:
+    class Order(Resource):
+        id: int = Field(pk=True)
+
+    class OrderPlaced(DomainEvent):
+        order: int = Field(ref="Order")
+
+engine = sa.create_engine("sqlite://", poolclass=sa.StaticPool)
+metadata = sa.MetaData()
+invoices = sa.Table("invoices", metadata, sa.Column("id", sa.Integer, primary_key=True),
+                    sa.Column("order", sa.Integer))
+inbox = SQLAlchemyInbox(inbox_table(metadata), engine)
+metadata.create_all(engine)
+
+def bill(event, connection):                             # everything in one transaction
+    placed = event.read(Orders)
+    if placed is not None:
+        connection.execute(invoices.insert().values(order=placed.order))
+
+def receive(raw):                                        # for each message of your queue
+    return inbox.once("bill-order", Event.from_json(raw), bill)
+
+raw = Event.now(Orders.OrderPlaced(order=7)).to_json()
+assert receive(raw) is True                              # done, and stored
+assert receive(raw) is False                             # it had been done, and nothing ran
+```
+
+In Django, the table is a model of yours, and the ORM is in the transaction by
+itself:
+
+```python
+# billing/models.py
+from remote_framework.django.inbox import InboxEvent
+
+class HandledEvent(InboxEvent):
+    pass
+
+# billing/events.py
+from remote_framework.django.inbox import DjangoInbox
+
+inbox = DjangoInbox(HandledEvent)
+
+def bill(event, connection):
+    Invoice.objects.create(order=event.read(Orders).order)
+```
+
+Acknowledge the message when `once()` returns, whatever it returns, and not
+before.
+
+- **The name**, `"bill-order"`, says what is done once. Two things done with one
+  event have two names, each in a transaction of its own. Keep the name when the
+  function changes its own.
+- **If the handler fails,** nothing is stored and its error goes on. The queue
+  brings the event again, and it is handled then. One that always fails is your
+  broker's to put aside (a dead letter).
+- **Two workers with the same event:** the second waits for the first. If the
+  first finishes, the second gets `False`; if it fails, the second does it. On
+  SQLite it waits as long as the connection's `timeout`, and then fails.
+- **An event of its own** goes with what it wrote:
+  `outbox.write(Event.now(Billing.InvoiceMade(order=7)), connection)`.
+- **A handler that swallows a database error** is a `RuntimeError` or the
+  database's own error, and never done: PostgreSQL undoes that transaction at its
+  commit without saying so. Put what may fail in a savepoint.
+- **On an event loop,** `await asyncio.to_thread(inbox.once, ...)`, with a plain
+  `Engine`.
+
+**What it does not cover** is what the handler does outside that connection. A call
+to another service, an e-mail or a file happens again if the handler fails after
+it. Give the call a key made of the event, and a service of this library does its
+part once too:
+
+```python
+def bill(event, connection):
+    placed = event.read(Orders)
+    payments.Charge.create(order=placed.order, idempotency_key=f"bill-{event.id}")
+    connection.execute(invoices.insert().values(order=placed.order))
+```
+
+A `SQLAlchemyStore` opens its own transaction, so a record written through one is
+also outside. Write to the table with the connection.
+
+The table grows by one short row for each event. Clear it on a schedule:
+
+```python
+inbox.forget(older_than=datetime.timedelta(days=30))     # how many it deleted
+```
+
+An event that comes after it was forgotten is handled again. Keep them for longer
+than your queue keeps a message, and than somebody takes to send the dead letters
+again.
 
 ### Undos that outlive the process
 

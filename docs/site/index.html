@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="dae11b64ed4ff9ceef8fbaf02cf260f22c397c68efe0387ccd37a42784a9a884">
+<meta name="docs-source-digest" content="a3f2fdbd51e3514ec3ff29d60a67c06d5007a08a0fc96b634c41fbb221d35117">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2588,7 +2588,7 @@ view, a command or the service layer you had before any contract, is written wit
   sent.</li>
 <li><strong>At least once.</strong> A relay that dies after sending and before committing
   sends again what it had sent of its batch. <code>event.id</code> is the same both
-  times, so whoever receives it drops the one it has seen.</li>
+  times, and whoever receives it <a href="#serving-receive-each-event-once">applies it once</a>.</li>
 <li><strong>Nothing is given up.</strong> If the queue is down the events wait in the table.
   One that cannot be sent is put off, for up to an hour, and the rest go on; each
   try is logged as an error. Deleting it is your decision.</li>
@@ -2606,8 +2606,6 @@ correlation id and the trace:</p>
 
 <span class="k">def</span><span class="w"> </span><span class="nf">receive</span><span class="p">(</span><span class="n">raw</span><span class="p">):</span>
     <span class="n">event</span> <span class="o">=</span> <span class="n">Event</span><span class="o">.</span><span class="n">from_json</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span>
-    <span class="k">if</span> <span class="n">seen</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">id</span><span class="p">):</span>                       <span class="c1"># yours: a key in Redis, a unique column</span>
-        <span class="k">return</span>
     <span class="k">with</span> <span class="n">restore</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">context</span><span class="p">):</span>
         <span class="k">match</span> <span class="n">event</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="n">Orders</span><span class="p">):</span>
             <span class="k">case</span> <span class="n">Orders</span><span class="o">.</span><span class="n">OrderPlaced</span><span class="p">()</span> <span class="k">as</span> <span class="n">placed</span><span class="p">:</span>
@@ -2653,6 +2651,101 @@ travels as before, <code>{"id", "type", "created", "data", "context"}</code>, an
 give it <code>type="order-placed"</code>, and let whoever reads that JSON by hand know first.</p>
 <p><strong>It is not a queue.</strong> Who subscribes, retries there and dead letters are your
 broker&rsquo;s.</p>
+<h3 id="serving-receive-each-event-once">Receive each event once</h3>
+<p>The relay can send an event twice, and so can any broker. A list of the ids seen
+does not solve it: written before the work, a crash loses the event, and written
+after it, a crash repeats it. An inbox writes that the event was handled in the
+same transaction as what the handler did with it:</p>
+<div class="hl"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">sqlalchemy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">sa</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework</span><span class="w"> </span><span class="kn">import</span> <span class="n">DomainEvent</span><span class="p">,</span> <span class="n">Field</span><span class="p">,</span> <span class="n">Resource</span><span class="p">,</span> <span class="n">service</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.inbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">SQLAlchemyInbox</span><span class="p">,</span> <span class="n">inbox_table</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.outbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">Event</span>
+
+<span class="nd">@service</span><span class="p">(</span><span class="n">name</span><span class="o">=</span><span class="s2">"orders"</span><span class="p">,</span> <span class="n">version</span><span class="o">=</span><span class="s2">"v1"</span><span class="p">)</span>                    <span class="c1"># the contract of the other service</span>
+<span class="k">class</span><span class="w"> </span><span class="nc">Orders</span><span class="p">:</span>
+    <span class="k">class</span><span class="w"> </span><span class="nc">Order</span><span class="p">(</span><span class="n">Resource</span><span class="p">):</span>
+        <span class="nb">id</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">pk</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+    <span class="k">class</span><span class="w"> </span><span class="nc">OrderPlaced</span><span class="p">(</span><span class="n">DomainEvent</span><span class="p">):</span>
+        <span class="n">order</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">Field</span><span class="p">(</span><span class="n">ref</span><span class="o">=</span><span class="s2">"Order"</span><span class="p">)</span>
+
+<span class="n">engine</span> <span class="o">=</span> <span class="n">sa</span><span class="o">.</span><span class="n">create_engine</span><span class="p">(</span><span class="s2">"sqlite://"</span><span class="p">,</span> <span class="n">poolclass</span><span class="o">=</span><span class="n">sa</span><span class="o">.</span><span class="n">StaticPool</span><span class="p">)</span>
+<span class="n">metadata</span> <span class="o">=</span> <span class="n">sa</span><span class="o">.</span><span class="n">MetaData</span><span class="p">()</span>
+<span class="n">invoices</span> <span class="o">=</span> <span class="n">sa</span><span class="o">.</span><span class="n">Table</span><span class="p">(</span><span class="s2">"invoices"</span><span class="p">,</span> <span class="n">metadata</span><span class="p">,</span> <span class="n">sa</span><span class="o">.</span><span class="n">Column</span><span class="p">(</span><span class="s2">"id"</span><span class="p">,</span> <span class="n">sa</span><span class="o">.</span><span class="n">Integer</span><span class="p">,</span> <span class="n">primary_key</span><span class="o">=</span><span class="kc">True</span><span class="p">),</span>
+                    <span class="n">sa</span><span class="o">.</span><span class="n">Column</span><span class="p">(</span><span class="s2">"order"</span><span class="p">,</span> <span class="n">sa</span><span class="o">.</span><span class="n">Integer</span><span class="p">))</span>
+<span class="n">inbox</span> <span class="o">=</span> <span class="n">SQLAlchemyInbox</span><span class="p">(</span><span class="n">inbox_table</span><span class="p">(</span><span class="n">metadata</span><span class="p">),</span> <span class="n">engine</span><span class="p">)</span>
+<span class="n">metadata</span><span class="o">.</span><span class="n">create_all</span><span class="p">(</span><span class="n">engine</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">bill</span><span class="p">(</span><span class="n">event</span><span class="p">,</span> <span class="n">connection</span><span class="p">):</span>                             <span class="c1"># everything in one transaction</span>
+    <span class="n">placed</span> <span class="o">=</span> <span class="n">event</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="n">Orders</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">placed</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">connection</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="n">invoices</span><span class="o">.</span><span class="n">insert</span><span class="p">()</span><span class="o">.</span><span class="n">values</span><span class="p">(</span><span class="n">order</span><span class="o">=</span><span class="n">placed</span><span class="o">.</span><span class="n">order</span><span class="p">))</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">receive</span><span class="p">(</span><span class="n">raw</span><span class="p">):</span>                                        <span class="c1"># for each message of your queue</span>
+    <span class="k">return</span> <span class="n">inbox</span><span class="o">.</span><span class="n">once</span><span class="p">(</span><span class="s2">"bill-order"</span><span class="p">,</span> <span class="n">Event</span><span class="o">.</span><span class="n">from_json</span><span class="p">(</span><span class="n">raw</span><span class="p">),</span> <span class="n">bill</span><span class="p">)</span>
+
+<span class="n">raw</span> <span class="o">=</span> <span class="n">Event</span><span class="o">.</span><span class="n">now</span><span class="p">(</span><span class="n">Orders</span><span class="o">.</span><span class="n">OrderPlaced</span><span class="p">(</span><span class="n">order</span><span class="o">=</span><span class="mi">7</span><span class="p">))</span><span class="o">.</span><span class="n">to_json</span><span class="p">()</span>
+<span class="k">assert</span> <span class="n">receive</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">True</span>                              <span class="c1"># done, and stored</span>
+<span class="k">assert</span> <span class="n">receive</span><span class="p">(</span><span class="n">raw</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">False</span>                             <span class="c1"># it had been done, and nothing ran</span>
+</code></pre></div>
+
+<p>In Django, the table is a model of yours, and the ORM is in the transaction by
+itself:</p>
+<div class="hl"><pre><span></span><code><span class="c1"># billing/models.py</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.django.inbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">InboxEvent</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">HandledEvent</span><span class="p">(</span><span class="n">InboxEvent</span><span class="p">):</span>
+    <span class="k">pass</span>
+
+<span class="c1"># billing/events.py</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">remote_framework.django.inbox</span><span class="w"> </span><span class="kn">import</span> <span class="n">DjangoInbox</span>
+
+<span class="n">inbox</span> <span class="o">=</span> <span class="n">DjangoInbox</span><span class="p">(</span><span class="n">HandledEvent</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">bill</span><span class="p">(</span><span class="n">event</span><span class="p">,</span> <span class="n">connection</span><span class="p">):</span>
+    <span class="n">Invoice</span><span class="o">.</span><span class="n">objects</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">order</span><span class="o">=</span><span class="n">event</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="n">Orders</span><span class="p">)</span><span class="o">.</span><span class="n">order</span><span class="p">)</span>
+</code></pre></div>
+
+<p>Acknowledge the message when <code>once()</code> returns, whatever it returns, and not
+before.</p>
+<ul>
+<li><strong>The name</strong>, <code>"bill-order"</code>, says what is done once. Two things done with one
+  event have two names, each in a transaction of its own. Keep the name when the
+  function changes its own.</li>
+<li><strong>If the handler fails,</strong> nothing is stored and its error goes on. The queue
+  brings the event again, and it is handled then. One that always fails is your
+  broker&rsquo;s to put aside (a dead letter).</li>
+<li><strong>Two workers with the same event:</strong> the second waits for the first. If the
+  first finishes, the second gets <code>False</code>; if it fails, the second does it. On
+  SQLite it waits as long as the connection&rsquo;s <code>timeout</code>, and then fails.</li>
+<li><strong>An event of its own</strong> goes with what it wrote:
+  <code>outbox.write(Event.now(Billing.InvoiceMade(order=7)), connection)</code>.</li>
+<li><strong>A handler that swallows a database error</strong> is a <code>RuntimeError</code> or the
+  database&rsquo;s own error, and never done: PostgreSQL undoes that transaction at its
+  commit without saying so. Put what may fail in a savepoint.</li>
+<li><strong>On an event loop,</strong> <code>await asyncio.to_thread(inbox.once, ...)</code>, with a plain
+  <code>Engine</code>.</li>
+</ul>
+<p><strong>What it does not cover</strong> is what the handler does outside that connection. A call
+to another service, an e-mail or a file happens again if the handler fails after
+it. Give the call a key made of the event, and a service of this library does its
+part once too:</p>
+<div class="hl"><pre><span></span><code><span class="k">def</span><span class="w"> </span><span class="nf">bill</span><span class="p">(</span><span class="n">event</span><span class="p">,</span> <span class="n">connection</span><span class="p">):</span>
+    <span class="n">placed</span> <span class="o">=</span> <span class="n">event</span><span class="o">.</span><span class="n">read</span><span class="p">(</span><span class="n">Orders</span><span class="p">)</span>
+    <span class="n">payments</span><span class="o">.</span><span class="n">Charge</span><span class="o">.</span><span class="n">create</span><span class="p">(</span><span class="n">order</span><span class="o">=</span><span class="n">placed</span><span class="o">.</span><span class="n">order</span><span class="p">,</span> <span class="n">idempotency_key</span><span class="o">=</span><span class="sa">f</span><span class="s2">"bill-</span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">id</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="n">connection</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="n">invoices</span><span class="o">.</span><span class="n">insert</span><span class="p">()</span><span class="o">.</span><span class="n">values</span><span class="p">(</span><span class="n">order</span><span class="o">=</span><span class="n">placed</span><span class="o">.</span><span class="n">order</span><span class="p">))</span>
+</code></pre></div>
+
+<p>A <code>SQLAlchemyStore</code> opens its own transaction, so a record written through one is
+also outside. Write to the table with the connection.</p>
+<p>The table grows by one short row for each event. Clear it on a schedule:</p>
+<div class="hl"><pre><span></span><code><span class="n">inbox</span><span class="o">.</span><span class="n">forget</span><span class="p">(</span><span class="n">older_than</span><span class="o">=</span><span class="n">datetime</span><span class="o">.</span><span class="n">timedelta</span><span class="p">(</span><span class="n">days</span><span class="o">=</span><span class="mi">30</span><span class="p">))</span>     <span class="c1"># how many it deleted</span>
+</code></pre></div>
+
+<p>An event that comes after it was forgotten is handled again. Keep them for longer
+than your queue keeps a message, and than somebody takes to send the dead letters
+again.</p>
 <h3 id="serving-undos-that-outlive-the-process">Undos that outlive the process</h3>
 <p>An undo written after the <code>yield</code> lives in the process running it: if the
 process dies between two steps, or the undo fails because the other service
@@ -4476,6 +4569,9 @@ the service and two replicas if a restart must not delay them. It ends at
 SIGTERM after the event it is sending. Two things to watch: its errors
 (<code>remote_framework.outbox</code>), one for each try that failed, and how many rows the
 table has, <code>outbox.waiting()</code>, which stays near zero when all is well.</p>
+<p>A service that <a href="#serving-receive-each-event-once">receives events</a> keeps one row
+for each in its inbox. Run <code>inbox.forget(older_than=...)</code> on a schedule, with more
+time than the queue keeps a message.</p>
 <h2 id="production-who-still-uses-what-is-deprecated">Who still uses what is deprecated</h2>
 <p>A field marked <code>deprecated=</code>, or a whole version, can be removed when its last
 caller has moved. Clients log a warning, but in another team&rsquo;s log. The service
@@ -5865,6 +5961,14 @@ is a 503: a shared store that did not answer, so the request was refused.</p>
 <td style="text-align: left;"><code>OutboxEvent</code>, the abstract model, and <code>DjangoOutbox(Model, send)</code></td>
 </tr>
 <tr>
+<td style="text-align: left;"><code>remote_framework.inbox</code></td>
+<td style="text-align: left;"><code>inbox_table(metadata, name='inbox_events')</code>, <code>SQLAlchemyInbox(table, engine)</code>, and on either inbox <code>once(name, event, handle)</code> and <code>forget(older_than=timedelta)</code></td>
+</tr>
+<tr>
+<td style="text-align: left;"><code>remote_framework.django.inbox</code></td>
+<td style="text-align: left;"><code>InboxEvent</code>, the abstract model, and <code>DjangoInbox(Model)</code></td>
+</tr>
+<tr>
 <td style="text-align: left;"><code>remote_framework.sqlalchemy_store</code></td>
 <td style="text-align: left;"><code>SQLAlchemyStore(resource, table, engine)</code> (<code>sqlalchemy</code> extra); <code>AsyncSQLAlchemyStore(resource, table, async_engine)</code> (also <code>sqlalchemy[asyncio]</code> and an async driver); <code>table_for(resource, metadata, name=None, unique=(), types=None, index=True)</code></td>
 </tr>
@@ -6074,8 +6178,13 @@ index of every page, or <code>llms-full.txt</code> for all of them in one file.<
 </tr>
 <tr>
 <td style="text-align: left;">An event received</td>
-<td style="text-align: left;"><code>Event.from_json(raw).read(Orders)</code>: an instance of its class, or <code>None</code> when the contract has no such event. Drop an <code>event.id</code> already seen</td>
+<td style="text-align: left;"><code>Event.from_json(raw).read(Orders)</code>: an instance of its class, or <code>None</code> when the contract has no such event</td>
 <td style="text-align: left;"><a href="#serving-events-to-your-queue">Serving</a></td>
+</tr>
+<tr>
+<td style="text-align: left;">An event that must not be applied twice</td>
+<td style="text-align: left;"><code>inbox.once("bill-order", event, handle)</code>, with everything <code>handle(event, connection)</code> writes going through <code>connection</code>, and the message acknowledged after it returns. Calls to other services from there carry <code>idempotency_key=f"bill-{event.id}"</code></td>
+<td style="text-align: left;"><a href="#serving-receive-each-event-once">Serving</a></td>
 </tr>
 <tr>
 <td style="text-align: left;">Anything else written with the record (a ledger line)</td>

@@ -47,6 +47,10 @@ and is the single source of everything below.
   of the old one are still in a queue when the new one arrives. It travels as a CloudEvent
   1.0 in JSON. An event that is only a name and a dictionary is sent as it was, and no
   outbox table changes.
+- **Each event applied once.** `inbox.once("bill-order", event, handle)` writes that the
+  event was handled in the transaction of what the handler wrote, in a SQLAlchemy table or
+  a Django model of yours. One that comes again runs nothing, one whose handler failed is
+  handled the next time, and a second worker with the same event waits for the first.
 - **Business errors** (`DomainError`): declared in the contract with a code, a
   status and typed values, raised by the service and caught by the caller as the
   same class, over HTTP and gRPC. Every `RemoteAPIError` has `.code`. In the

@@ -446,6 +446,16 @@ class TestTheCommand:
         assert 'tienda v1: 10 resources' in err and 'left out Producto.etiquetas: ' in err
         assert 'no resource for Evento: it is an outbox' in err and 'class Evento' not in out
 
+    def test_an_inbox_is_no_resource_either(self):
+        from remote_framework.inbox import inbox_table
+        from tests.serverapp.models import Listing, Recibido
+        metadata = sa.MetaData()
+        sa.Table('notes', metadata, sa.Column('id', sa.Integer, primary_key=True))
+        inbox_table(metadata)
+        for written in (draft(metadata, name='notes'), draft(Listing, Recibido, name='notes')):
+            assert len(written.service.resources) == 1
+            assert 'it is an inbox' in written.skipped[0]
+
     def test_an_outbox_of_sqlalchemy_is_no_resource_either(self):
         from remote_framework.outbox import outbox_table
         metadata = sa.MetaData()

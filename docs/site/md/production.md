@@ -261,6 +261,10 @@ SIGTERM after the event it is sending. Two things to watch: its errors
 (`remote_framework.outbox`), one for each try that failed, and how many rows the
 table has, `outbox.waiting()`, which stays near zero when all is well.
 
+A service that [receives events](serving.md#receive-each-event-once) keeps one row
+for each in its inbox. Run `inbox.forget(older_than=...)` on a schedule, with more
+time than the queue keeps a message.
+
 ## Who still uses what is deprecated
 
 A field marked `deprecated=`, or a whole version, can be removed when its last

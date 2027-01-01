@@ -186,6 +186,8 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `StillReferenced`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
 | `remote_framework.outbox` | `outbox_table(metadata, name='outbox_events')`, `SQLAlchemyOutbox(table, engine, send)`, and on either outbox `add(event)` or `add(type, data)`, `write(event, connection)`, `relay(batch=100)`, `run(stop, every=1.0)`, `waiting()`, `in_memory`; `Event` with `now(event)` or `now(type, data)`, `to_json()`, `from_json()` and `read(Service)` |
 | `remote_framework.django.outbox` | `OutboxEvent`, the abstract model, and `DjangoOutbox(Model, send)` |
+| `remote_framework.inbox` | `inbox_table(metadata, name='inbox_events')`, `SQLAlchemyInbox(table, engine)`, and on either inbox `once(name, event, handle)` and `forget(older_than=timedelta)` |
+| `remote_framework.django.inbox` | `InboxEvent`, the abstract model, and `DjangoInbox(Model)` |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver); `table_for(resource, metadata, name=None, unique=(), types=None, index=True)` |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.bearer` | `bearer(issuer=..., audience=..., jwks_url=...)`, for [users' tokens](serving.md#users-tokens-at-the-edge) (`jwt` extra) |
