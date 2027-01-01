@@ -134,6 +134,10 @@ test = [
     "grpcio>=1.60",
     "protobuf>=5.26",
     "grpcio-tools>=1.60",
+    # gRPC's own readers of the standard error details and of server reflection,
+    # which remote_framework.binding.standard writes without them.
+    "grpcio-status>=1.60",
+    "grpcio-reflection>=1.60",
     # The Redis stores: fakeredis in tests/core, a real server in
     # tests/integration when REMOTE_TEST_REDIS_URL names one.
     "redis>=5.0",
