@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from django.core.exceptions import ValidationError
 from django.db import models
 
+from remote_framework.django.inbox import InboxEvent
 from remote_framework.django.outbox import OutboxEvent
 
 
@@ -176,6 +177,11 @@ class Listing(models.Model):
     # The contract's name for another column: what it says is not `code`.
     sku = models.CharField(max_length=5, default='old', editable=False)
 
+    class Meta:
+        app_label = 'serverapp'
+
+
+class Recibido(InboxEvent):
     class Meta:
         app_label = 'serverapp'
 

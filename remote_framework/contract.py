@@ -80,6 +80,7 @@ _T = TypeVar('_T', bound=type)
 _R = TypeVar('_R', bound='Resource')
 _M = TypeVar('_M', bound='Message')
 _E = TypeVar('_E', bound='DomainError')
+_V = TypeVar('_V', bound='DomainEvent')
 
 # --- THE VOCABULARY ---------------------------------------------------------
 
@@ -1159,6 +1160,15 @@ class MessageSpec:
         return list(found.values())
 
 
+def _messages_in(fields: Iterable[FieldSpec]) -> list[MessageSpec]:
+    found: dict[str, MessageSpec] = {}
+    for field in fields:
+        if field.message is not None:
+            for inner in field.message.messages():
+                found.setdefault(inner.name, inner)
+    return list(found.values())
+
+
 def _message_field_problems(fields: Sequence[FieldSpec]) -> list[str]:
     problems: list[str] = []
     for field in fields:
@@ -1236,12 +1246,68 @@ class ErrorSpec:
 
     def messages(self) -> list[MessageSpec]:
         """Every message its fields hold, at any depth."""
-        found: dict[str, MessageSpec] = {}
-        for field in self.fields:
-            if field.message is not None:
-                for inner in field.message.messages():
-                    found.setdefault(inner.name, inner)
-        return list(found.values())
+        return _messages_in(self.fields)
+
+
+#: The longest type of an event, which is what the column of an outbox holds.
+MAX_EVENT_TYPE = 100
+
+#: What an event is told apart by, in any language and through any queue: visible
+#: ASCII, which CloudEvents and every header take as it is.
+_EVENT_TYPE = re.compile(rf'[!-~]{{1,{MAX_EVENT_TYPE}}}')
+
+
+def default_event_type(service: str, version: str, name: str) -> str:
+    """The type of an event that does not declare its own: ``orders.v1.OrderPlaced``.
+
+    With the version, so that who reads those of ``v1`` is not sent those of ``v2``.
+    """
+    return f'{service}.{version}.{name}'
+
+
+@dataclass(frozen=True)
+class EventSpec:
+    """Something a service announces: a type that never changes, and what it says.
+
+    ``type`` is ``''`` until a service holds the event and gives it its own.
+    ``description`` and ``declaration`` are as an :class:`ErrorSpec`'s: not part of
+    what two contracts are compared by.
+    """
+
+    name: str
+    type: str = ''
+    fields: Sequence[FieldSpec] = ()
+    #: Why it is on its way out, and what to read instead; ``None`` when it is not.
+    deprecated: str | None = None
+    description: str = dataclasses.field(default='', compare=False)
+    declaration: Any = dataclasses.field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        fields = tuple(self.fields) if _is_collection(self.fields) else None
+        problems: list[str] = []
+        if not (isinstance(self.name, str) and _IDENTIFIER.fullmatch(self.name)):
+            problems.append(f'event name {self.name!r} is not an ASCII identifier starting '
+                            f'with a letter: it becomes a schema of the OpenAPI document')
+        if self.type != '' and not (isinstance(self.type, str)
+                                    and _EVENT_TYPE.fullmatch(self.type)):
+            problems.append(f"type {self.type!r}: consumers in any language compare it, so it "
+                            f"is 1 to {MAX_EVENT_TYPE} visible ASCII characters with no space: "
+                            f"'com.example.orders.placed'")
+        problems += _deprecation_problems('the event', self.deprecated)
+        if fields is None or not all(isinstance(f, FieldSpec) for f in fields):
+            problems.append('fields must be a list of FieldSpec')
+        else:
+            problems += [problem.replace('a message', 'an event')
+                         for problem in _message_field_problems(fields)]
+            problems += [f"{f.name}: every event already has an attribute called that; "
+                         f"rename the field" for f in fields if f.name in _EVENT_ATTRIBUTES]
+        if problems:
+            raise ContractError(f'event {self.name!r}', problems)
+        object.__setattr__(self, 'fields', fields)
+
+    def messages(self) -> list[MessageSpec]:
+        """Every message its fields hold, at any depth."""
+        return _messages_in(self.fields)
 
 
 def _errors(where: str, errors: Any) -> tuple[tuple[ErrorSpec, ...], list[str]]:
@@ -1580,7 +1646,7 @@ class ResourceSpec:
 
 @dataclass(frozen=True)
 class ServiceSpec:
-    """A named, versioned service and the resources it serves."""
+    """A named, versioned service, the resources it serves and the events it sends."""
 
     name: str
     version: str
@@ -1591,17 +1657,22 @@ class ServiceSpec:
     #: The date (``YYYY-MM-DD``) after which this version may stop answering,
     #: sent as the ``Sunset`` header (RFC 8594). Only with ``deprecated``.
     sunset: str | None = None
+    #: What it announces, through an outbox, to whoever reads its queue. Each has its
+    #: type here, its own or :func:`default_event_type`.
+    events: Sequence[EventSpec] = ()
 
     def __post_init__(self) -> None:
         resources = (tuple(self.resources) if _is_collection(self.resources)
                      else self.resources)
+        events = _typed_events(self.name, self.version, self.events)
         problems = (_service_identity_problems(self.name, self.version)
-                    + _service_resource_problems(resources, self.name)
+                    + _service_resource_problems(resources, self.name, events)
                     + _deprecation_problems('the service', self.deprecated)
                     + _sunset_problems(self.deprecated, self.sunset))
         if problems:
             raise ContractError(f'service {self.name!r}', problems)
         object.__setattr__(self, 'resources', resources)
+        object.__setattr__(self, 'events', events)
 
     def resource(self, name: str) -> ResourceSpec:
         for candidate in self.resources:
@@ -1611,14 +1682,20 @@ class ServiceSpec:
             f"service {self.name} {self.version} has no resource {name!r}; it "
             f"has {', '.join(r.name for r in self.resources)}")
 
+    def event(self, name: str) -> EventSpec:
+        for candidate in self.events:
+            if candidate.name == name:
+                return candidate
+        raise KeyError(f"service {self.name} {self.version} has no event {name!r}")
+
     @property
     def messages(self) -> tuple[MessageSpec, ...]:
         """Every message the service uses, by name, inner ones first.
 
-        Derived from the resources, so it cannot list one nobody uses, nor
-        miss one somebody does.
+        Derived from the resources and the events, so it cannot list one nobody
+        uses, nor miss one somebody does.
         """
-        return _messages_of(self.resources)
+        return _messages_of(self.resources, events=self.events)
 
     @property
     def errors(self) -> tuple[ErrorSpec, ...]:
@@ -1644,12 +1721,32 @@ def _error_uses(resources: Iterable[ResourceSpec]) -> Iterator[tuple[str, ErrorS
                 yield f'{resource.name}.{act.name}()', error
 
 
-def _holders(resources: Iterable[ResourceSpec],
-             errors: bool = True) -> Iterator[tuple[str, MessageSpec | None]]:
+def _typed_events(service: str, version: str, events: Any) -> Any:
+    """``events`` with the type each travels under; as they came when they are not events,
+    which :func:`_service_resource_problems` says."""
+    if not (_is_collection(events) and all(isinstance(e, EventSpec) for e in events)):
+        return events
+    # With no name to make a type of, its own stands for it: the service is refused.
+    nameless = bool(_service_identity_problems(service, version))
+    typed = []
+    for event in events:
+        given = event.type or (event.name if nameless
+                               else default_event_type(service, version, event.name))
+        # One too long keeps none, and is a problem of the service's.
+        typed.append(dataclasses.replace(event, type=given) if len(given) <= MAX_EVENT_TYPE
+                     and given != event.type else event)
+    return tuple(typed)
+
+
+def _holders(resources: Iterable[ResourceSpec], errors: bool = True,
+             events: Iterable[EventSpec] = ()) -> Iterator[tuple[str, MessageSpec | None]]:
     """``(where, FieldSpec or MessageSpec)``: every field, parameter and answer
-    of the resources that can hold a message; and every field of their errors,
-    unless ``errors`` is false."""
+    of the resources that can hold a message, and every field of the events; and
+    every field of their errors, unless ``errors`` is false."""
     resources = list(resources)
+    for event in events:
+        for field in event.fields:
+            yield f'{event.name}.{field.name}', field.message
     if errors:
         for where, error in _error_uses(resources):
             for field in error.fields:
@@ -1663,10 +1760,10 @@ def _holders(resources: Iterable[ResourceSpec],
             yield f'{resource.name}.{act.name}()', act.message
 
 
-def _messages_of(resources: Iterable[ResourceSpec],
-                 errors: bool = True) -> tuple[MessageSpec, ...]:
+def _messages_of(resources: Iterable[ResourceSpec], errors: bool = True,
+                 events: Iterable[EventSpec] = ()) -> tuple[MessageSpec, ...]:
     found: dict[str, MessageSpec] = {}
-    for _where, message in _holders(resources, errors):
+    for _where, message in _holders(resources, errors, events):
         if message is not None:
             for inner in message.messages():
                 found.setdefault(inner.name, inner)
@@ -1710,23 +1807,28 @@ def _service_identity_problems(name: object, version: object) -> list[str]:
     return problems
 
 
-def _referring_fields(resources: Sequence[ResourceSpec]) -> Iterator[tuple[str, FieldSpec]]:
+def _referring_fields(resources: Sequence[ResourceSpec],
+                      events: Sequence[EventSpec] = ()) -> Iterator[tuple[str, FieldSpec]]:
     """``(where, field)`` for every field that may hold a reference: the
-    resources' own, and those of every message they use, at any depth."""
+    resources' and the events' own, and those of every message they use, at any depth."""
     for resource in resources:
         for field in resource.fields:
             yield f'{resource.name}.{field.name}', field
-    for message in _messages_of(resources):
+    for event in events:
+        for field in event.fields:
+            yield f'{event.name}.{field.name}', field
+    for message in _messages_of(resources, events=events):
         for field in message.fields:
             yield f'{message.name}.{field.name}', field
 
 
 def _reference_problems(resources: Sequence[ResourceSpec],
-                        service_name: str | None = None) -> list[str]:
+                        service_name: str | None = None,
+                        events: Sequence[EventSpec] = ()) -> list[str]:
     """Every ``ref`` names a resource of the service, by a key of its type."""
     by_name = {resource.name: resource for resource in resources}
     problems: list[str] = []
-    for where, field in _referring_fields(resources):
+    for where, field in _referring_fields(resources, events):
         if field.ref is not None and field.ref_service == service_name:
             problems.append(
                 f"{where}: {field.ref} is in this service; "
@@ -1750,16 +1852,20 @@ def _reference_problems(resources: Sequence[ResourceSpec],
     return problems
 
 
-def _service_resource_problems(resources: object, service_name: str | None = None) -> list[str]:
+def _service_resource_problems(resources: object, service_name: str | None = None,
+                               events: Any = ()) -> list[str]:
+    if not (isinstance(events, tuple) and all(isinstance(e, EventSpec) for e in events)):
+        return ['events must be a list of EventSpec']
     if not (isinstance(resources, tuple)
             and all(isinstance(r, ResourceSpec) for r in resources)):
         return ['resources must be a list of ResourceSpec']
     if not resources:
         return ["it declares no resources, so it has nothing to serve"]
 
-    problems = _reference_problems(resources, service_name)
-    problems += _message_name_problems(resources)
-    problems += _error_name_problems(resources)
+    problems = _reference_problems(resources, service_name, events)
+    problems += _message_name_problems(resources, events)
+    problems += _error_name_problems(resources, events)
+    problems += _event_name_problems(resources, events)
     served: dict[str, str] = {}
     for resource in resources:
         first = served.setdefault(resource.path, resource.name)
@@ -1781,14 +1887,15 @@ def _service_resource_problems(resources: object, service_name: str | None = Non
     return problems
 
 
-def _message_name_problems(resources: Sequence[ResourceSpec]) -> list[str]:
+def _message_name_problems(resources: Sequence[ResourceSpec],
+                           events: Sequence[EventSpec] = ()) -> list[str]:
     """One name, one structure: two messages called the same, or a message
     called as a resource, would be one schema and one protobuf message for
     two different things."""
     problems: list[str] = []
     taken: dict[str, tuple[str, str, MessageSpec | None]] = {
         resource.name.lower(): ('resource', resource.name, None) for resource in resources}
-    for where, holder in _holders(resources):
+    for where, holder in _holders(resources, events=events):
         if holder is None:
             continue
         for message in holder.messages():
@@ -1813,12 +1920,13 @@ def _message_name_problems(resources: Sequence[ResourceSpec]) -> list[str]:
     return problems
 
 
-def _error_name_problems(resources: Sequence[ResourceSpec]) -> list[str]:
+def _error_name_problems(resources: Sequence[ResourceSpec],
+                         events: Sequence[EventSpec] = ()) -> list[str]:
     """One code and one name, one error: a client tells errors apart by the code,
     and the OpenAPI document by the name, which a resource or a message may have."""
     taken = {resource.name.lower(): f'the resource {resource.name}' for resource in resources}
     taken.update({message.name.lower(): f'the message {message.name}'
-                  for message in _messages_of(resources)})
+                  for message in _messages_of(resources, events=events)})
     problems: list[str] = []
     by_code: dict[str, ErrorSpec] = {}
     by_name: dict[str, ErrorSpec] = {}
@@ -1840,6 +1948,32 @@ def _error_name_problems(resources: Sequence[ResourceSpec]) -> list[str]:
                        f"case")
         if problem is not None and problem not in problems:
             problems.append(problem)
+    return problems
+
+
+def _event_name_problems(resources: Sequence[ResourceSpec],
+                         events: Sequence[EventSpec]) -> list[str]:
+    """One type and one name, one event: a consumer tells them apart by the type, and the
+    OpenAPI document by the name, which a resource, a message or an error may have."""
+    taken = {resource.name.lower(): f'the resource {resource.name}' for resource in resources}
+    taken.update({message.name.lower(): f'the message {message.name}'
+                  for message in _messages_of(resources, events=events)})
+    taken.update({error.name.lower(): f'the error {error.name}'
+                  for _where, error in _error_uses(resources)})
+    types: dict[str, str] = {}
+    problems: list[str] = []
+    for event in events:
+        other = taken.setdefault(event.name.lower(), f'the event {event.name}')
+        if other != f'the event {event.name}' or event.name in types.values():
+            problems.append(f"the event {event.name} is named as {other}. Rename the event")
+        if not event.type:
+            problems.append(f"the event {event.name} would have a type of more than "
+                            f"{MAX_EVENT_TYPE} characters. Give it a shorter one: "
+                            f"class {event.name}(DomainEvent, type='...')")
+        elif event.type in types:
+            problems.append(f"{types[event.type]} and {event.name} have the type "
+                            f"{event.type!r}: a consumer could not tell which one it got")
+        types.setdefault(event.type, event.name)
     return problems
 
 
@@ -2339,6 +2473,126 @@ def error_class(spec: ErrorSpec) -> type[DomainError]:
     return _ERROR_CLASSES[spec]
 
 
+# --- EVENTS -----------------------------------------------------------------
+
+
+@dataclass_transform(kw_only_default=True, field_specifiers=(Field,))
+class DomainEvent:
+    """Something that happened in a service, as a class both sides share::
+
+        @service(name='orders', version='v1')
+        class Orders:
+            class Order(Resource, operations=['list', 'get', 'create']):
+                id: int = Field(pk=True)
+                total: Decimal
+
+            class OrderPlaced(DomainEvent):
+                '''An order was accepted.'''
+                order: int = Field(ref='Order')
+                total: Decimal
+
+    Declared inside the service, as a resource is. The service writes it with the
+    record, in the outbox it has, and a consumer reads it back with the same class::
+
+        outbox.add(lambda order: Orders.OrderPlaced(order=order['id'], total=order['total']))
+
+        placed = Event.from_json(raw).read(Orders)
+
+    See :mod:`remote_framework.outbox`. ``type`` is what travels and what a consumer
+    looks for, ``orders.v1.OrderPlaced`` for this one unless ``type=`` says otherwise.
+    ``deprecated`` says why it is going and what to read instead.
+
+    Fields take the options of a :class:`Message`'s. A default is what sending it may
+    leave out, and what an event written before the field existed is read with.
+    """
+
+    if TYPE_CHECKING:
+        __remote_contract__: ClassVar[EventSpec]
+        __remote_service__: ClassVar[type]
+
+    def __init_subclass__(cls, *, type: str = '', deprecated: str | None = None,
+                          _spec: EventSpec | None = None, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        cls.__remote_contract__ = (_event_from_class(cls, type, deprecated) if _spec is None
+                                   else _spec)
+
+    def __new__(cls: type[_V], *args: Any, **values: Any) -> _V:
+        if cls is DomainEvent:
+            raise TypeError('DomainEvent is the base of a declaration; declare a subclass '
+                            'and send that')
+        return super().__new__(cls)
+
+    def __init__(self, *args: Any, **values: Any) -> None:
+        if args:
+            raise TypeError(f'{type(self).__name__} takes its fields by name')
+        fields = type(self).__remote_contract__.fields
+        names = [field.name for field in fields]
+        unknown = sorted(set(values) - set(names))
+        missing = [f.name for f in fields
+                   if f.name not in values and not f.has_default and not f.nullable]
+        if unknown or missing:
+            raise TypeError(
+                f"{type(self).__name__} has "
+                + (f"the fields {', '.join(names)}" if names else 'no fields')
+                + (f"; unknown: {', '.join(unknown)}" if unknown else '')
+                + (f"; missing: {', '.join(missing)}" if missing else ''))
+        for field in fields:
+            value = values.get(field.name, field.default if field.has_default else None)
+            object.__setattr__(self, field.name,
+                               list(value) if field.many and isinstance(value, tuple)
+                               else value)
+
+    def as_dict(self) -> dict[str, Any]:
+        """What it says, by field name; a message inside, as a dict too."""
+        return {field.name: _plain(getattr(self, field.name))
+                for field in type(self).__remote_contract__.fields}
+
+    def __eq__(self, other: object) -> bool:
+        return type(other) is type(self) and other.as_dict() == self.as_dict()
+
+    __hash__ = None   # type: ignore[assignment]  # mutable, like a record
+
+    def __repr__(self) -> str:
+        # The name only: an event can hold anything, and reprs end up in logs.
+        return f'<{type(self).__name__}>'
+
+
+#: What an event already is, so that no field of one can hide it.
+_EVENT_ATTRIBUTES = frozenset(dir(DomainEvent))
+
+
+def _is_event_class(value: object) -> bool:
+    return isinstance(value, type) and issubclass(value, DomainEvent) and value is not DomainEvent
+
+
+def _event_from_class(cls: type[DomainEvent], type: str, deprecated: str | None) -> EventSpec:
+    fields, problems = _structure_fields(cls, DomainEvent, 'event')
+    if problems:
+        raise ContractError(cls.__qualname__, problems)
+    try:
+        return EventSpec(name=cls.__name__, type=type, fields=tuple(fields),
+                         deprecated=deprecated,
+                         description=inspect.cleandoc(cls.__dict__.get('__doc__') or ''),
+                         declaration=cls)
+    except ContractError as error:
+        raise ContractError(cls.__qualname__, list(error.problems))
+
+
+_EVENT_CLASSES: dict[EventSpec, type[DomainEvent]] = {}
+
+
+def event_class(spec: EventSpec) -> type[DomainEvent]:
+    """The :class:`DomainEvent` an event is read as: its declaration, or, for one read
+    from an OpenAPI document, a class with its name and fields."""
+    if spec.declaration is not None:
+        return cast('type[DomainEvent]', spec.declaration)
+    if spec not in _EVENT_CLASSES:
+        _EVENT_CLASSES[spec] = types.new_class(
+            spec.name, (DomainEvent,), {'_spec': spec},
+            lambda body: body.update(__module__=__name__))
+    return _EVENT_CLASSES[spec]
+
+
 def _own_annotations(cls: type) -> dict[str, Any]:
     # From the class itself, not a base class's: inspect.get_annotations
     # reads only what the class declares, and on 3.14 evaluates them lazily.
@@ -2712,7 +2966,8 @@ def _action_returns(cls: type[Resource], attr: str, function: object,
 
 def service(_cls: object = None, *, name: str | None = None, version: str | None = None,
             deprecated: str | None = None, sunset: str | None = None) -> Callable[[_T], _T]:
-    """Declare a service: a name, a major version and the resources it serves.
+    """Declare a service: a name, a major version, the resources it serves and the
+    events it sends.
 
     ::
 
@@ -2723,7 +2978,7 @@ def service(_cls: object = None, *, name: str | None = None, version: str | None
 
     Returns the class unchanged, so ``Catalog.Product`` is still there; the
     contract is what :func:`contract_of` returns. The class holds resources and
-    nothing else, and each resource belongs to one service only.
+    events (:class:`DomainEvent`) and nothing else, and each belongs to one service only.
     """
     if _cls is not None:
         raise TypeError(
@@ -2759,9 +3014,23 @@ def _declare_service(cls: Any, name: Any, version: Any, deprecated: Any = None,
 
     resources: list[ResourceSpec] = []
     classes: list[type[Resource]] = []
+    events: list[type[DomainEvent]] = []
     refused = 0
     for attr, value in cls.__dict__.items():
         if attr.startswith('_'):
+            continue
+        if _is_event_class(value):
+            owner = value.__dict__.get('__remote_service__')
+            if attr != value.__name__:
+                problems.append(
+                    f"{attr} holds the event {value.__name__}, and its name is part of what "
+                    f"consumers look for. Call the attribute {value.__name__}")
+            elif owner is not None and owner is not cls:
+                problems.append(
+                    f"{attr} already belongs to {owner.__qualname__}. An event is sent by "
+                    f"one service; declare it again in this one")
+            else:
+                events.append(value)
             continue
         if not (isinstance(value, type) and issubclass(value, Resource)
                 and value is not Resource):
@@ -2769,8 +3038,8 @@ def _declare_service(cls: Any, name: Any, version: Any, deprecated: Any = None,
                     else f'<{type(value).__name__}>')
             problems.append(
                 f"{attr} is not a resource ({kind}). A service holds "
-                f"resources and nothing else, for now: move it out of the "
-                f"class")
+                f"resources and events, and nothing else, for now: move it out "
+                f"of the class")
             continue
         owner = value.__dict__.get('__remote_service__')
         if attr != value.__name__:
@@ -2795,18 +3064,23 @@ def _declare_service(cls: Any, name: Any, version: Any, deprecated: Any = None,
     # A service whose every resource was refused above is not also a service
     # "with no resources": that would send the reader after a second problem
     # that is only the first one again.
+    specs = _typed_events(name, version, [event.__remote_contract__ for event in events])
     if resources or not refused:
-        problems += _service_resource_problems(tuple(resources), name)
+        problems += _service_resource_problems(tuple(resources), name, specs)
 
     if problems:
         raise ContractError(f'@service {cls.__qualname__}', problems)
 
     spec = ServiceSpec(name=name, version=version, resources=tuple(resources),
-                       deprecated=deprecated, sunset=sunset)
+                       deprecated=deprecated, sunset=sunset, events=specs)
     # Nothing is bound until everything has passed: a declaration that failed
     # must not leave its resources claimed by a service that does not exist.
     for resource_class in classes:
         resource_class.__remote_service__ = cls
+    for event in events:
+        # With its type, which it has from the service.
+        event.__remote_contract__ = spec.event(event.__name__)
+        event.__remote_service__ = cls
     # Any plain class can be a service, so nothing declares the attribute.
     cls.__remote_contract__ = spec  # type: ignore[attr-defined]
 
@@ -2816,8 +3090,10 @@ def contract_of(declaration: type[Resource]) -> ResourceSpec: ...
 @overload
 def contract_of(declaration: type[Message]) -> MessageSpec: ...
 @overload
+def contract_of(declaration: type[DomainEvent]) -> EventSpec: ...
+@overload
 def contract_of(declaration: object) -> Any: ...
-def contract_of(declaration: object) -> ServiceSpec | ResourceSpec | MessageSpec:
+def contract_of(declaration: object) -> ServiceSpec | ResourceSpec | MessageSpec | EventSpec:
     """The contract a declaration produced.
 
     A :class:`ServiceSpec` for a class decorated with :func:`service`, and a

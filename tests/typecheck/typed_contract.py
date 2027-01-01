@@ -12,7 +12,8 @@ import enum
 from decimal import Decimal
 from typing import Annotated, Literal, Optional
 
-from remote_framework import DomainError, Field, Message, Resource, action, service
+from remote_framework import DomainError, DomainEvent, Field, Message, Resource, action, service
+from remote_framework.outbox import Event, Outbox
 
 
 class Address(Message):
@@ -64,6 +65,10 @@ class Orders:
         @action(on='collection')
         def check(self, lines: Annotated[list[Line], Field(min_items=1)]) -> Quote: ...
 
+    class OrderPlaced(DomainEvent, deprecated='read OrderAccepted'):
+        order: int = Field(ref='Order')
+        total: Decimal
+
 
 # A record and a value, built as the generated client builds them.
 order = Orders.Order(id=1, channel=Channel.WEB, lines=[Line(product=3, quantity=2)],
@@ -83,3 +88,18 @@ def refuse(product: int) -> int:
     except NotForSale as error:
         status: Optional[int] = error.status_code
         return error.product + len(error.message) + (status or 0)
+
+
+def announce(outbox: Outbox) -> None:
+    """An event of the contract, or a function of the record that gives one."""
+    outbox.add(Orders.OrderPlaced(order=1, total=Decimal('9.50')))
+    outbox.add(lambda record: Orders.OrderPlaced(order=record['id'], total=record['total']))
+    outbox.add('order-placed', lambda record: {'order': record['id']})
+    Event.now(Orders.OrderPlaced(order=1, total=Decimal('9.50')))
+
+
+def receive(raw: bytes) -> Decimal:
+    placed = Event.from_json(raw).read(Orders)
+    if isinstance(placed, Orders.OrderPlaced):
+        return placed.total
+    return Decimal(0)

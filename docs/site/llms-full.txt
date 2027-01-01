@@ -728,6 +728,49 @@ own. One code is one error across a service.
 A value a field's own rules refuse needs none of this: it is a 400 by field
 already. Declare an error for what depends on the state of things.
 
+## Events
+
+What a service announces through a queue is a promise too, to consumers it does
+not even know. Declare it inside the service, beside its resources:
+
+```python run
+from remote_framework import DomainEvent
+
+
+@service(name="orders", version="v1")
+class Orders:
+    class Order(Resource, operations=["get", "create"]):
+        id: int = Field(pk=True)
+        total: Decimal = Field(ge=0)
+
+    class OrderPlaced(DomainEvent):
+        """An order was accepted."""
+        order: int = Field(ref="Order")
+        total: Decimal = Field(ge=0)
+
+
+assert contract_of(Orders).events[0].type == "orders.v1.OrderPlaced"
+```
+
+The service writes it with the record,
+`outbox.add(lambda order: Orders.OrderPlaced(order=order["id"], total=order["total"]))`,
+and a consumer reads it with the same class,
+`Event.from_json(raw).read(Orders)`. Both are in
+[Serving](serving.md#events-to-your-queue); the queue is yours.
+
+| In the class header | Default | Meaning |
+|:--|:--|:--|
+| `type=` | service, version and name, `orders.v1.OrderPlaced` | What travels and what a consumer looks for. Give it the name your queue has already, or one your company's rules ask for, `com.example.orders.placed` |
+| `deprecated=` | `None` | Why it is going, and what to read instead |
+
+Fields take the same options as a `Message`'s, and may hold one. A default is
+what sending the event may leave out, and what one written before the field
+existed is read with. What a change breaks is in
+[Evolving contracts](evolving-contracts.md#events).
+
+Put in it what happened and the key of the record, and not the whole record:
+by the time it is read the record may be another, and the consumer can ask for it.
+
 ## Type checking
 
 mypy and pyright read a contract as it is written: `price: Decimal =
@@ -1731,7 +1774,17 @@ what is in it to a queue of yours.
 ```python run
 import sqlalchemy as sa
 
+from remote_framework import DomainEvent, Field, Resource, service
 from remote_framework.outbox import SQLAlchemyOutbox, outbox_table
+
+@service(name="orders", version="v1")
+class Orders:
+    class Order(Resource, operations=["get", "create"]):
+        id: int = Field(pk=True)
+        ref: str = Field(max_length=20)
+
+    class OrderPlaced(DomainEvent):
+        order: int = Field(ref="Order")
 
 engine = sa.create_engine("sqlite://", poolclass=sa.StaticPool)
 metadata = sa.MetaData()
@@ -1743,14 +1796,20 @@ def publish(event):
 outbox = SQLAlchemyOutbox(outbox_table(metadata), engine, send=publish)
 
 def place_order(values):                     # a hook of create
-    outbox.add("order-placed", lambda order: {"order": order["id"]})
+    outbox.add(lambda order: Orders.OrderPlaced(order=order["id"]))
     return values
 ```
 
 `add()` is `with_the_write()` with a table made for it: the event is stored
-with the record, or neither is. Its data is a dictionary, or a function of the
-record that gives one. The user, the tenant, the correlation id and the trace of
-the request go with it.
+with the record, or neither is. It takes an event the
+[contract declares](contracts.md#events), or a function of the record that gives
+one. The user, the tenant, the correlation id and the trace of the request go
+with it. An event that breaks its contract is a `ValueError` that names the
+field, and the record is not written either.
+
+An event can also be only a name and a dictionary,
+`outbox.add("order-placed", lambda order: {"order": order["id"]})`. Nothing
+checks that one, and `contract diff` cannot see it change.
 
 Then run the relay beside the service, as one more process:
 
@@ -1775,8 +1834,8 @@ outbox = DjangoOutbox(OrderEvent, send=publish)
 # remote relay orders.events:outbox --settings orders.settings
 ```
 
-`add()` belongs to a hook or an action. An event of a write of your own -- a
-view, a command, the service layer you had before any contract -- is written with
+`add()` belongs to a hook or an action. An event of a write of your own, in a
+view, a command or the service layer you had before any contract, is written with
 `write()`, inside the transaction of that write:
 
 ```python
@@ -1785,7 +1844,7 @@ from remote_framework.outbox import Event
 
 with transaction.atomic():
     order.save()
-    outbox.write(Event.now("order-placed", {"order": order.pk}))
+    outbox.write(Event.now(Orders.OrderPlaced(order=order.pk)))
 ```
 
 `SQLAlchemyOutbox` takes the connection of the transaction too:
@@ -1800,7 +1859,7 @@ What it guarantees, and what it does not:
   sent.
 - **At least once.** A relay that dies after sending and before committing
   sends again what it had sent of its batch. `event.id` is the same both
-  times, so whoever receives it drops the one it has seen.
+  times, and whoever receives it [applies it once](#receive-each-event-once).
 - **Nothing is given up.** If the queue is down the events wait in the table.
   One that cannot be sent is put off, for up to an hour, and the rest go on; each
   try is logged as an error. Deleting it is your decision.
@@ -1810,8 +1869,9 @@ What it guarantees, and what it does not:
 - **Several relays** share the rows with `FOR UPDATE SKIP LOCKED`
   (PostgreSQL, MySQL 8, MariaDB 10.6). On SQLite, run one.
 
-On the other side of the queue, the worker restores the request's context, so
-its calls keep the user, the correlation id and the trace:
+On the other side of the queue, `read()` gives the event as its class, with its
+types. The worker restores the request's context, so its calls keep the user, the
+correlation id and the trace:
 
 ```python
 from remote_framework.concurrency import restore
@@ -1819,17 +1879,159 @@ from remote_framework.outbox import Event
 
 def receive(raw):
     event = Event.from_json(raw)
-    if not seen(event.id):                   # yours: a key in Redis, a unique column
-        with restore(event.context):
-            notify(event.type, event.data)
+    with restore(event.context):
+        match event.read(Orders):
+            case Orders.OrderPlaced() as placed:
+                notify(placed.order)
+            case None:                       # no event of this contract, or a newer one
+                pass
 ```
 
-Restore it only from a queue that nobody but your services writes to, because
-the user it names is believed. In a test with `fake()`, the events are in
-`outbox.in_memory`, and none is sent.
+- **What it checks** is what the class promises: the types, and the nulls. A
+  limit or a choice that changed in the other service is no reason to lose the
+  event, and a field it does not bring is read with its default.
+- **`ValueError`** is an event that is not what the contract says. Reading it
+  again will not help: send it where your broker puts those (a dead letter).
+- **Restore the context only from a queue that nobody but your services writes
+  to**, because the user it names is believed.
+- **In a test** with `fake()`, the events are in `outbox.in_memory`, and none is
+  sent: `outbox.in_memory[0].read(Orders) == Orders.OrderPlaced(order=1)`. To test
+  a consumer, `Event.now(Orders.OrderPlaced(order=1)).to_json()` is what the queue
+  would bring it.
+
+What travels, for an event of a contract, is a
+[CloudEvent](https://cloudevents.io) 1.0 in JSON, so a consumer in another
+language reads it with the library it has:
+
+```json
+{
+  "specversion": "1.0",
+  "id": "5f0c3c1e-6f0a-4f0e-9d55-0d3e3a4b7c11",
+  "source": "/orders",
+  "type": "orders.v1.OrderPlaced",
+  "time": "2027-01-01T12:00:00+00:00",
+  "datacontenttype": "application/json",
+  "authtype": "app_user", "authid": "7", "tenantid": "acme",
+  "correlationid": "8c1d", "traceparent": "00-...-01",
+  "data": {"order": 42}
+}
+```
+
+Its media type, for a broker that keeps one, is `application/cloudevents+json`.
+The user is there by its id: brokers may log these attributes, so an id that is
+an e-mail address is better kept out of `user_id`. An event that is only a name
+travels as before, `{"id", "type", "created", "data", "context"}`, and
+`from_json()` reads both. So declaring one you already send changes its JSON:
+give it `type="order-placed"`, and let whoever reads that JSON by hand know first.
 
 **It is not a queue.** Who subscribes, retries there and dead letters are your
 broker's.
+
+### Receive each event once
+
+The relay can send an event twice, and so can any broker. A list of the ids seen
+does not solve it: written before the work, a crash loses the event, and written
+after it, a crash repeats it. An inbox writes that the event was handled in the
+same transaction as what the handler did with it:
+
+```python run
+import sqlalchemy as sa
+
+from remote_framework import DomainEvent, Field, Resource, service
+from remote_framework.inbox import SQLAlchemyInbox, inbox_table
+from remote_framework.outbox import Event
+
+@service(name="orders", version="v1")                    # the contract of the other service
+class Orders:
+    class Order(Resource):
+        id: int = Field(pk=True)
+
+    class OrderPlaced(DomainEvent):
+        order: int = Field(ref="Order")
+
+engine = sa.create_engine("sqlite://", poolclass=sa.StaticPool)
+metadata = sa.MetaData()
+invoices = sa.Table("invoices", metadata, sa.Column("id", sa.Integer, primary_key=True),
+                    sa.Column("order", sa.Integer))
+inbox = SQLAlchemyInbox(inbox_table(metadata), engine)
+metadata.create_all(engine)
+
+def bill(event, connection):                             # everything in one transaction
+    placed = event.read(Orders)
+    if placed is not None:
+        connection.execute(invoices.insert().values(order=placed.order))
+
+def receive(raw):                                        # for each message of your queue
+    return inbox.once("bill-order", Event.from_json(raw), bill)
+
+raw = Event.now(Orders.OrderPlaced(order=7)).to_json()
+assert receive(raw) is True                              # done, and stored
+assert receive(raw) is False                             # it had been done, and nothing ran
+```
+
+In Django, the table is a model of yours, and the ORM is in the transaction by
+itself:
+
+```python
+# billing/models.py
+from remote_framework.django.inbox import InboxEvent
+
+class HandledEvent(InboxEvent):
+    pass
+
+# billing/events.py
+from remote_framework.django.inbox import DjangoInbox
+
+inbox = DjangoInbox(HandledEvent)
+
+def bill(event, connection):
+    Invoice.objects.create(order=event.read(Orders).order)
+```
+
+Acknowledge the message when `once()` returns, whatever it returns, and not
+before.
+
+- **The name**, `"bill-order"`, says what is done once. Two things done with one
+  event have two names, each in a transaction of its own. Keep the name when the
+  function changes its own.
+- **If the handler fails,** nothing is stored and its error goes on. The queue
+  brings the event again, and it is handled then. One that always fails is your
+  broker's to put aside (a dead letter).
+- **Two workers with the same event:** the second waits for the first. If the
+  first finishes, the second gets `False`; if it fails, the second does it. On
+  SQLite it waits as long as the connection's `timeout`, and then fails.
+- **An event of its own** goes with what it wrote:
+  `outbox.write(Event.now(Billing.InvoiceMade(order=7)), connection)`.
+- **A handler that swallows a database error** is a `RuntimeError` or the
+  database's own error, and never done: PostgreSQL undoes that transaction at its
+  commit without saying so. Put what may fail in a savepoint.
+- **On an event loop,** `await asyncio.to_thread(inbox.once, ...)`, with a plain
+  `Engine`.
+
+**What it does not cover** is what the handler does outside that connection. A call
+to another service, an e-mail or a file happens again if the handler fails after
+it. Give the call a key made of the event, and a service of this library does its
+part once too:
+
+```python
+def bill(event, connection):
+    placed = event.read(Orders)
+    payments.Charge.create(order=placed.order, idempotency_key=f"bill-{event.id}")
+    connection.execute(invoices.insert().values(order=placed.order))
+```
+
+A `SQLAlchemyStore` opens its own transaction, so a record written through one is
+also outside. Write to the table with the connection.
+
+The table grows by one short row for each event. Clear it on a schedule:
+
+```python
+inbox.forget(older_than=datetime.timedelta(days=30))     # how many it deleted
+```
+
+An event that comes after it was forgotten is handled again. Keep them for longer
+than your queue keeps a message, and than somebody takes to send the dead letters
+again.
 
 ### Undos that outlive the process
 
@@ -3121,6 +3323,7 @@ means a new version (`v2`), served alongside `v1` until its clients move.
 | Any change of `cache=`, though a longer one means older reads | |
 | Adding a caller to `callers=`, or dropping `callers=` | Removing a caller, or restricting an operation that was open |
 | Answering one more [business error](contracts.md#business-errors), or one less | Changing an error's status, or removing a value it carries |
+| Sending one more [event](contracts.md#events); in one, a field with a default or that can be null | Removing an event or changing its `type=`; in one, [the rest](#events) |
 
 Compatible means **the service first, then its clients**. An answer may bring
 a field an older client does not know, and it is left out. A write may not: a
@@ -3133,11 +3336,31 @@ Changing an error's `code` is removing one and adding another: compatible for
 error with its status, but its `except OutOfStock` stops matching. Keep the
 code.
 
-Removing a field that was never deprecated fails **even across a major
+Removing a field, or an event, that was never deprecated fails **even across a major
 version**: deprecate first (`Field(deprecated="use price_net")`), so clients
 of the old version are warned before it goes. `remote contract usage
 contracts.catalog:Catalog` says [which of them still use
 it](production.md#who-still-uses-what-is-deprecated).
+
+### Events
+
+An event is read both ways. A consumer with the old contract reads what is sent
+from today, and one that has the new contract reads what was written yesterday
+and still waits in the outbox or the queue. So more breaks it than an answer:
+
+| In an event | Breaks? | Because |
+|:--|:--|:--|
+| A field more, with a default or `Optional` | No | One written before is read with the default, or `None` |
+| A field more, with neither | Yes | One written before is refused |
+| A field that can be null now | Yes | An old consumer counts on a value |
+| A field that can no longer be null | Yes | One written before may hold a null |
+| A field less, or of another type | Yes | An old consumer reads it |
+| Another limit, pattern or list of choices, either way | No | They are checked when it is written, not when it is read. A consumer may meet a choice it does not know |
+
+A new version is a new type, `orders.v2.OrderPlaced`, so nobody who reads `v1`
+is sent `v2`. Send both until the last consumer has moved. An event with a
+`type=` of its own has to change it: a breaking change under the same type fails
+even in a new version.
 
 ## In CI
 
@@ -3499,6 +3722,10 @@ the service and two replicas if a restart must not delay them. It ends at
 SIGTERM after the event it is sending. Two things to watch: its errors
 (`remote_framework.outbox`), one for each try that failed, and how many rows the
 table has, `outbox.waiting()`, which stays near zero when all is well.
+
+A service that [receives events](serving.md#receive-each-event-once) keeps one row
+for each in its inbox. Run `inbox.forget(older_than=...)` on a schedule, with more
+time than the queue keeps a message.
 
 ## Who still uses what is deprecated
 
@@ -4326,7 +4553,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 
 | Import | What |
 |:--|:--|
-| `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
+| `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `DomainEvent`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)`; `service` is the `@service` class or its typed client |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None, scopes=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. |
@@ -4338,8 +4565,10 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `StillReferenced`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
-| `remote_framework.outbox` | `outbox_table(metadata, name='outbox_events')`, `SQLAlchemyOutbox(table, engine, send)`, and on either outbox `add(type, data)`, `write(event, connection)`, `relay(batch=100)`, `run(stop, every=1.0)`, `waiting()`, `in_memory`; `Event` with `to_json()` and `from_json()` |
+| `remote_framework.outbox` | `outbox_table(metadata, name='outbox_events')`, `SQLAlchemyOutbox(table, engine, send)`, and on either outbox `add(event)` or `add(type, data)`, `write(event, connection)`, `relay(batch=100)`, `run(stop, every=1.0)`, `waiting()`, `in_memory`; `Event` with `now(event)` or `now(type, data)`, `to_json()`, `from_json()` and `read(Service)` |
 | `remote_framework.django.outbox` | `OutboxEvent`, the abstract model, and `DjangoOutbox(Model, send)` |
+| `remote_framework.inbox` | `inbox_table(metadata, name='inbox_events')`, `SQLAlchemyInbox(table, engine)`, and on either inbox `once(name, event, handle)` and `forget(older_than=timedelta)` |
+| `remote_framework.django.inbox` | `InboxEvent`, the abstract model, and `DjangoInbox(Model)` |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver); `table_for(resource, metadata, name=None, unique=(), types=None, index=True)` |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
 | `remote_framework.bearer` | `bearer(issuer=..., audience=..., jwks_url=...)`, for [users' tokens](serving.md#users-tokens-at-the-edge) (`jwt` extra) |
@@ -4417,7 +4646,10 @@ index of every page, or `llms-full.txt` for all of them in one file.
 | Store in SQL | `SQLAlchemyStore(Service.Resource, table, engine)` | [Serving](serving.md#stores) |
 | Store in SQL, awaited | `AsyncSQLAlchemyStore(Service.Resource, table, async_engine)` | [Serving](serving.md#async) |
 | Side effect on create | a generator hook: work, `yield values`, compensate in `except` | [Serving](serving.md#hooks) |
-| An event sent when a record is written (outbox) | `outbox.add(type, data)` in the hook or action and `remote relay module:outbox` as a process. Never publish to the queue from the hook: the write may still fail. The receiver drops an `event.id` it has seen | [Serving](serving.md#events-to-your-queue) |
+| Something other services have to know | `class OrderPlaced(DomainEvent)` inside the `@service` class. A field added later needs a default or `Optional`: events written before it are still in a queue | [Contracts](contracts.md#events) |
+| An event sent when a record is written (outbox) | `outbox.add(lambda order: Orders.OrderPlaced(order=order["id"]))` in the hook or action and `remote relay module:outbox` as a process. Never publish to the queue from the hook: the write may still fail | [Serving](serving.md#events-to-your-queue) |
+| An event received | `Event.from_json(raw).read(Orders)`: an instance of its class, or `None` when the contract has no such event | [Serving](serving.md#events-to-your-queue) |
+| An event that must not be applied twice | `inbox.once("bill-order", event, handle)`, with everything `handle(event, connection)` writes going through `connection`, and the message acknowledged after it returns. Calls to other services from there carry `idempotency_key=f"bill-{event.id}"` | [Serving](serving.md#receive-each-event-once) |
 | Anything else written with the record (a ledger line) | `with_the_write(step)` in the hook or action | [Serving](serving.md#writes-that-go-with-the-record) |
 | Call a service | `client(Service)` with a `REMOTE_SERVICES[name]` section | [Calling](calling.md) |
 | Calls a type checker can check | `remote export --client module:Service -o service_client.py`, commit it, `client(ServiceClient)`. Export it again after changing the contract; never edit it | [Calling](calling.md#with-types-for-the-editor-and-mypy) |

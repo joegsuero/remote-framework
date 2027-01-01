@@ -59,6 +59,7 @@ from .contract import (
     default_path,
 )
 from .exceptions import ContractError
+from .inbox import INBOX
 from .outbox import OUTBOX
 from .security import _is_sensitive_key
 
@@ -145,12 +146,25 @@ class Draft:
     skipped: list[str] = field(default_factory=list)
 
 
-def _is_outbox(source: Any) -> bool:
-    if isinstance(source, type):
-        # A Django model: its module is imported if anything inherits from it.
-        django = sys.modules.get('remote_framework.django.outbox')
-        return django is not None and issubclass(source, django.OutboxEvent)
-    return bool(getattr(source, 'info', {}).get(OUTBOX))
+#: The tables of events a service keeps for itself, and why no caller has to know.
+_OF_EVENTS = (
+    ('remote_framework.django.outbox', 'OutboxEvent', OUTBOX,
+     'it is an outbox, whose events go to a queue and to no caller'),
+    ('remote_framework.django.inbox', 'InboxEvent', INBOX,
+     'it is an inbox, which says what events the service has handled'))
+
+
+def _of_events(source: Any) -> str | None:
+    """Why ``source`` is no resource, when it is an outbox or an inbox."""
+    for module, model, mark, reason in _OF_EVENTS:
+        if isinstance(source, type):
+            # A Django model: its module is imported if anything inherits from it.
+            django = sys.modules.get(module)
+            if django is not None and issubclass(source, getattr(django, model)):
+                return reason
+        elif getattr(source, 'info', {}).get(mark):
+            return reason
+    return None
 
 
 def draft(*targets: Any, name: str | None = None, version: str = 'v1',
@@ -586,8 +600,9 @@ class _Writer:
                      self.left_out, self.skipped)
 
     def _key(self, model: Model) -> tuple[Column | None, str]:
-        if _is_outbox(model.source):
-            return None, 'it is an outbox, whose events go to a queue and to no caller'
+        reason = _of_events(model.source)
+        if reason:
+            return None, reason
         problems = _resource_name_problems(model.name)
         if problems:
             return None, problems[0]

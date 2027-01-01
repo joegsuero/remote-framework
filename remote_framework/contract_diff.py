@@ -23,6 +23,11 @@ contract, talking to a server that now serves the new one.
   error with its status. Changing its code or status, or the values it
   carries, breaks the client that catches it.
 - Adding anything, or loosening it, is compatible.
+- An event is read by consumers nobody asks, and both ways at once: one with the old
+  contract reads what is sent from now on, and one with the new contract reads what was
+  written before and still waits in an outbox or a queue. So adding a field breaks it too,
+  unless the field has a default or can be null, which is how one without it is read. A
+  limit or a choice is no promise to a consumer, and changing it breaks none.
 - A Message is compared field by field wherever it is used, with the same
   rules, under ``Order.lines.quantity``; renaming it is compatible, since
   neither JSON nor protobuf carries the name.
@@ -40,10 +45,18 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from .contract import _type_name
+from .contract import _type_name, default_event_type
 
 if TYPE_CHECKING:
-    from .contract import ActionSpec, ErrorSpec, FieldSpec, MessageSpec, ResourceSpec, ServiceSpec
+    from .contract import (
+        ActionSpec,
+        ErrorSpec,
+        EventSpec,
+        FieldSpec,
+        MessageSpec,
+        ResourceSpec,
+        ServiceSpec,
+    )
 
     #: One side of a bound: ``(value, exclusive)``, or ``None`` when it is open.
     _Bounded = tuple[Any, bool]
@@ -54,6 +67,9 @@ COMPATIBLE = 'compatible'
 
 _WRITES = ('create', 'update')
 
+_NEVER_DEPRECATED = ('. It was never deprecated: deprecate it first, in a version its consumers '
+                     'run, and remove it in a later one')
+
 
 @dataclass(frozen=True)
 class Change:
@@ -62,7 +78,8 @@ class Change:
     kind: str
     where: str
     what: str
-    #: A removal with no deprecation before it: fails whatever the version.
+    #: What a new version does not announce, and so fails whatever the version: a removal
+    #: with no deprecation before it, and an event that changes under the type it had.
     unannounced: bool = False
 
     @property
@@ -138,10 +155,136 @@ def diff(old: ServiceSpec, new: ServiceSpec) -> Diff:
             changes += _resource_changes(before, after)
     changes += [Change(COMPATIBLE, name, 'was added')
                 for name in new_resources if name not in old_resources]
+    changes += _event_changes(old, new)
     if new.deprecated and not old.deprecated:
         changes.append(Change(COMPATIBLE, f'{new.name} {new.version}',
                               f'is deprecated now: {new.deprecated}'))
     return Diff(old=old, new=new, changes=tuple(changes))
+
+
+def _event_changes(old: ServiceSpec, new: ServiceSpec) -> list[Change]:
+    changes: list[Change] = []
+    new_events = {event.name: event for event in new.events}
+    for before in old.events:
+        after = new_events.get(before.name)
+        if after is None:
+            changes.append(Change(
+                BREAKING, before.name,
+                'was removed: a consumer waits for it and it never comes'
+                + _NEVER_DEPRECATED * (not before.deprecated),
+                unannounced=before.deprecated is None))
+            continue
+        # Of another version, each with the type its own gives it: nobody is sent both.
+        apart = old.version != new.version and _own_type(old, before) and _own_type(new, after)
+        if before.type != after.type and not apart:
+            changes.append(Change(
+                BREAKING, after.name,
+                f'has the type {after.type} instead of {before.type}: a consumer that looks '
+                f'for the old one never finds it'))
+        if after.deprecated and not before.deprecated:
+            changes.append(Change(COMPATIBLE, after.name,
+                                  f'is deprecated now: {after.deprecated}'))
+        elif before.deprecated and not after.deprecated:
+            changes.append(Change(COMPATIBLE, after.name, 'is no longer deprecated'))
+        inside = _read_changes(after.name, before.fields, after.fields)
+        if old.version != new.version and before.type == after.type:
+            inside = [Change(BREAKING, change.where,
+                             f'{change.what}. Its type is still {after.type}, so the consumers '
+                             f'of {old.version} are sent it: give it another',
+                             unannounced=True) if change.breaking else change
+                      for change in inside]
+        changes += inside
+    known = {event.name for event in old.events}
+    return changes + [Change(COMPATIBLE, event.name, 'was added')
+                      for event in new.events if event.name not in known]
+
+
+def _own_type(service: ServiceSpec, event: EventSpec) -> bool:
+    return event.type == default_event_type(service.name, service.version, event.name)
+
+
+def _read_changes(where: str, old: Iterable[FieldSpec],
+                  new: Iterable[FieldSpec]) -> list[Change]:
+    """The fields of an event, or of a message it holds: read by both contracts."""
+    changes: list[Change] = []
+    new_fields = {field.name: field for field in new}
+    old_fields = {field.name: field for field in old}
+    for name, before in old_fields.items():
+        inner = f'{where}.{name}'
+        after = new_fields.get(name)
+        if after is None:
+            changes.append(Change(
+                BREAKING, inner,
+                'was removed: a consumer that reads it finds it missing'
+                + _NEVER_DEPRECATED * (not before.deprecated),
+                unannounced=before.deprecated is None))
+            continue
+        changes += _read_field_changes(inner, before, after)
+    for name, added in new_fields.items():
+        if name in old_fields:
+            continue
+        changes.append(
+            Change(COMPATIBLE, f'{where}.{name}', 'was added')
+            if added.has_default or added.nullable else
+            Change(BREAKING, f'{where}.{name}',
+                   'was added with no default: one written before, which still waits in an '
+                   'outbox or a queue, is refused by a consumer with the new contract. Give '
+                   'it a default, or let it be null'))
+    return changes
+
+
+def _read_field_changes(where: str, old: FieldSpec, new: FieldSpec) -> list[Change]:
+    if not _same_type(old, new) or old.many != new.many:
+        before, after = (f"{'a list of ' * field.many}{_type_name(field.type)}"
+                         for field in (old, new))
+        return [Change(BREAKING, where,
+                       f'changed from {before} to {after}: a consumer still reads {before}, '
+                       f'and one with the new contract is refused what was written before')]
+    changes: list[Change] = []
+    if new.nullable and not old.nullable:
+        changes.append(Change(BREAKING, where,
+                              'can now be null: a consumer that counts on a value breaks on '
+                              'the first null'))
+    elif old.nullable and not new.nullable:
+        changes.append(Change(BREAKING, where,
+                              'can no longer be null: one written before with a null, which '
+                              'still waits in an outbox or a queue, is refused by a consumer '
+                              'with the new contract'))
+    elif old.has_default and not new.has_default and not new.nullable:
+        changes.append(Change(BREAKING, where,
+                              'has no default now: one written before the field existed is '
+                              'refused by a consumer with the new contract'))
+    if new.has_default and old.default != new.default:
+        changes.append(Change(COMPATIBLE, where,
+                              f'is read as {new.default!r} now when an event does not say it'))
+    if old.ref != new.ref:
+        changes.append(Change(BREAKING, where,
+                              f'refers to {new.ref} instead of {old.ref}: the key a consumer '
+                              f'reads names another kind of record')
+                       if old.ref is not None and new.ref is not None else
+                       Change(COMPATIBLE, where,
+                              f'is declared a reference to {new.ref}' if new.ref is not None else
+                              f'is no longer declared a reference to {old.ref}'))
+    if new.deprecated and not old.deprecated:
+        changes.append(Change(COMPATIBLE, where, f'is deprecated now: {new.deprecated}'))
+    elif old.deprecated and not new.deprecated:
+        changes.append(Change(COMPATIBLE, where, 'is no longer deprecated'))
+    if old.choices != new.choices:
+        changes.append(Change(
+            COMPATIBLE, where,
+            f"is one of {', '.join(map(str, new.choices))} now: a consumer may read a value it "
+            f"does not know" if new.choices else 'is no longer limited to a list of values'))
+    # A tighter limit refuses nobody: no consumer writes it.
+    changes += _length_changes(where, old.max_length, new.max_length, False)
+    changes += _constraint_changes(where, old, new, False)
+    changes += _count_changes(where, old, new, False)
+    if old.message is not None and new.message is not None:
+        if old.message.name != new.message.name:
+            changes.append(Change(COMPATIBLE, where,
+                                  f'holds {new.message.name} instead of {old.message.name}, '
+                                  f'with the same rules for every field below'))
+        changes += _read_changes(where, old.message.fields, new.message.fields)
+    return changes
 
 
 def _major(version: str) -> int:

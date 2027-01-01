@@ -3,7 +3,7 @@
 Each contract already says it for its own service. ``remote contract map`` puts
 them together, which is what answers the questions no single one does: what
 ``orders`` may call, who is touched by a change in ``catalog``, where the
-customer's email is.
+customer's email is, which events ``orders`` sends.
 
 Markdown, with the diagram as Mermaid, because that is the page a repository
 already shows: GitHub and GitLab draw it, its diff can be reviewed next to the
@@ -11,7 +11,8 @@ contract that changed it, and ``--check`` fails in CI when somebody forgot it. T
 same contracts give the same text, byte for byte.
 
 It says who **may** call, which is what a contract states. Who does call is in the
-traces; who still calls something deprecated, in ``remote contract usage``.
+traces; who still calls something deprecated, in ``remote contract usage``; who reads an
+event, in the queue.
 """
 
 from __future__ import annotations
@@ -147,6 +148,12 @@ def _service(spec: ServiceSpec) -> list[str]:
     lines.append('')
     lines += [f'- {_code(resource.name)}: {", ".join(map(_field, resource.fields))}'
               for resource in spec.resources]
+    if spec.events:
+        lines += ['', '| Event | Type | What it says |', '|:--|:--|:--|']
+        lines += [f'| {_code(event.name)}'
+                  + (f' (deprecated: {_text(event.deprecated)})' if event.deprecated else '')
+                  + f' | {_code(event.type)} | {", ".join(map(_field, event.fields))} |'
+                  for event in spec.events]
     return [*lines, '']
 
 
