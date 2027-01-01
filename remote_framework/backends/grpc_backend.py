@@ -37,8 +37,12 @@ Destination and transport security, each with its equivalent or a refusal:
   resolution for DNS rebinding to win.
 - The environment's proxy is ignored where the profile says so (``grpcio``
   reads ``HTTPS_PROXY`` on its own; through a proxy the address is not pinned).
-- A SPIFFE identity required of the peer, or TLS verification turned off,
-  cannot be honoured over gRPC yet: the backend refuses to build.
+- A SPIFFE identity required of the peer is checked on the handshake of every
+  connection, as over HTTP. ``grpcio`` cannot do it, so those connections, and
+  only those, do their TLS in :mod:`~remote_framework.backends.grpc_relay`.
+- A certificate replaced on disk is presented without a restart: the channels
+  are opened again, and the calls underway end on the ones they had.
+- TLS verification turned off cannot be honoured: the backend refuses to build.
 """
 
 from __future__ import annotations
@@ -66,7 +70,7 @@ except ImportError as error:  # pragma: no cover - depends on the extras
 from ..binding import rest
 from ..binding.protobuf import binding
 from ..contract import BATCHED, MessageSpec
-from ..exceptions import ConfigurationError, RemoteAPIError
+from ..exceptions import ConfigurationError, RemoteAPIError, SecurityError
 from ..openapi import filter_parameters
 from ..pipeline import (
     REMOTE_EXCEPTIONS,
@@ -77,13 +81,14 @@ from ..pipeline import (
     idempotency_headers,
 )
 from ..querystring import MatchesNothing, encode_filters, plain
+from ..tls import RotationWatcher, client_context, read_material
+from .grpc_relay import TlsRelay
 from .grpc_url import http_equivalent, is_grpc_url
 from .http import AsyncPages, HttpBackend, _kept, _on_condition, _repeatable
 
 if TYPE_CHECKING:
     from ..contract import ActionSpec, FieldSpec, ResourceSpec, ServiceSpec
     from ..pipeline import Effect, Send
-    from ..tls import RotationWatcher
 
 logger = logging.getLogger('remote_framework.grpc')
 
@@ -166,7 +171,12 @@ class GrpcTransport:
 
     def __init__(self, backend: GrpcBackend) -> None:
         self.backend = backend
-        self.rotation: RotationWatcher | None = None
+        #: Its own, since a watcher says once that the files changed.
+        paths = backend.tls.material_paths()
+        self.rotation: RotationWatcher | None = RotationWatcher(paths) if paths else None
+        self._material: grpc.ChannelCredentials | None = None
+        verifier = backend.tls.spiffe_verifier
+        self._relay = TlsRelay(verifier, SILENCE) if verifier is not None else None
         # A grpc.Channel here, a grpc.aio.Channel in AsyncGrpcTransport.
         self._channels: dict[tuple[Any, ...], Any] = {}
         #: When each channel was last asked for.
@@ -302,19 +312,75 @@ class GrpcTransport:
             options.append(('grpc.enable_http_proxy', 0))
         return options
 
-    def _credentials(self) -> grpc.ChannelCredentials:
-        tls = self.backend.tls
+    def _open_channel(self, kind: Any, parts: SplitResult, secure: bool, dialled: str,
+                      authority: str, more: list[tuple[str, Any]]) -> Any:
+        """A new channel of ``kind``, ``grpc`` or ``grpc.aio``. Under the lock."""
+        options = self._options(parts, secure, authority) + more
+        if not secure:
+            return kind.insecure_channel(dialled, options=options)
+        if self._material is None:
+            try:
+                self._material = self._read_material()
+            except OSError as error:
+                raise ConfigurationError(
+                    f'the TLS files of {self.backend.grpc_url} cannot be used: {error}. A '
+                    f'certificate and its key must belong together, in PEM') from error
+        if self._relay is None:
+            return kind.secure_channel(dialled, self._material, options=options)
+        # In the clear as far as the relay, which does the TLS and says who answered.
+        return kind.insecure_channel(
+            self._relay.target(dialled, authority),
+            # Its own connection: the certificate is no part of what gRPC tells two
+            # channels apart by here, and one opened after a rotation would share
+            # the connection of a call that is still on the old one.
+            options=[*options, ('grpc.http2_scheme', 'https'),
+                     ('grpc.use_local_subchannel_pool', 1)])
 
-        def read(path: str | None) -> bytes | None:
-            if not path:
-                return None
-            with open(path, 'rb') as handle:
-                return handle.read()
-        # A key kept inside the certificate file is how `requests` takes it too.
-        return grpc.ssl_channel_credentials(
-            root_certificates=read(tls.ca_bundle),
-            private_key=read(tls.client_key or tls.client_cert) if tls.client_cert else None,
-            certificate_chain=read(tls.client_cert))
+    def _read_material(self) -> grpc.ChannelCredentials:
+        """What the connections from now on are made with, or :class:`OSError`."""
+        tls = self.backend.tls
+        certificate, key, ca = read_material(tls.client_cert, tls.client_key, tls.ca_bundle)
+        if self._relay is not None:
+            self._relay.use(client_context(tls))
+        return grpc.ssl_channel_credentials(root_certificates=ca, private_key=key,
+                                            certificate_chain=certificate)
+
+    def _reopen_if_rotated(self) -> None:
+        """Let go of the channels when the certificate on disk has been replaced.
+
+        A connection presents the certificate it was opened with, and a server goes
+        on taking it until it asks again: at the next connection, which then fails.
+        """
+        if self.rotation is None or not self.rotation.rotated():
+            return
+        with self._lock:
+            if self._material is None:
+                return                  # nothing was opened with the old ones
+            try:
+                self._material = self._read_material()
+            except OSError as error:
+                # Half replaced, most likely. The channels there are go on working
+                # with what they were opened with.
+                logger.warning('TLS material rotated, but it cannot be used yet: %s', error)
+                self.rotation.again()
+                return
+            # Forgotten, not closed: the calls on them end where they are.
+            self._channels.clear()
+            self._used.clear()
+        logger.info('TLS material rotated; opening gRPC connections again so the new '
+                    'certificate is presented.')
+
+    def _why(self, effect: Send, address: str) -> Exception | None:
+        """What the relay knows of a connection that could not be made."""
+        if self._relay is None:
+            return None
+        _, _, dialled, authority = self._target(effect, address)
+        reason = self._relay.refused(dialled, authority)
+        if isinstance(reason, SecurityError):
+            # As over HTTP: whoever answers there is not who it has to be, and
+            # the next address is not asked instead.
+            raise SecurityError(str(reason)) from reason
+        return reason
 
     def channel(self, effect: Send, address: str | None = None) -> grpc.Channel:
         parts, secure, dialled, authority = self._target(effect, address)
@@ -322,10 +388,8 @@ class GrpcTransport:
         with self._lock:
             channel, replaces = self._channel(key)
             if channel is None:
-                options = self._options(parts, secure, authority) + replaces
-                channel = (grpc.secure_channel(dialled, self._credentials(), options=options)
-                           if secure else grpc.insecure_channel(dialled, options=options))
-                self._channels[key] = channel
+                channel = self._channels[key] = self._open_channel(
+                    grpc, parts, secure, dialled, authority, replaces)
         return channel
 
     def _channel(self, key: tuple[Any, ...]) -> tuple[Any, list[tuple[str, Any]]]:
@@ -340,6 +404,8 @@ class GrpcTransport:
                 # and the last one to let go closes it.
                 del self._used[idle]
                 self._channels.pop(idle, None)
+                if self._relay is not None and not any(k[:2] == idle[:2] for k in self._used):
+                    self._relay.forget(*idle[:2])
         channel = self._channels.get(key)
         if channel is not None and now - self._silent.get(channel, now) >= SILENCE:
             logger.warning(
@@ -366,6 +432,7 @@ class GrpcTransport:
 
     # The loop cannot fall through: the last address always returns or raises.
     def send(self, effect: Send) -> GrpcResponse:  # type: ignore[return]
+        self._reopen_if_rotated()
         parts = urlsplit(effect.url)
         path = parts.path
         body = effect.kwargs.get('data') or b''
@@ -382,8 +449,12 @@ class GrpcTransport:
             except grpc.RpcError as error:
                 self._set_aside(parts.netloc, address, error)
                 self._failed_on(channel, sent, error)
-                if address != addresses[-1] and _never_connected(error):
-                    continue
+                if _never_connected(error):
+                    reason = self._why(effect, address)
+                    if address != addresses[-1]:
+                        continue
+                    if reason is not None:
+                        raise TransportError(reason) from error
                 return _failed(error, effect.url)
             self._answered(parts.netloc, address)
             self._answered_on(channel)
@@ -395,6 +466,8 @@ class GrpcTransport:
             channels, self._channels = self._channels, {}
         for channel in channels.values():
             channel.close()
+        if self._relay is not None:
+            self._relay.close()
 
 
 class AsyncGrpcTransport(GrpcTransport):
@@ -406,16 +479,14 @@ class AsyncGrpcTransport(GrpcTransport):
         with self._lock:
             channel, replaces = self._channel(key)
             if channel is None:
-                options = self._options(parts, secure, authority) + replaces
-                channel = (grpc.aio.secure_channel(dialled, self._credentials(),
-                                                   options=options)
-                           if secure else grpc.aio.insecure_channel(dialled, options=options))
-                self._channels[key] = channel
+                channel = self._channels[key] = self._open_channel(
+                    grpc.aio, parts, secure, dialled, authority, replaces)
         return channel
 
     # Async where GrpcTransport.send is not: this transport is only ever driven by
     # drive_async. The loop cannot fall through, as in GrpcTransport.send.
     async def send(self, effect: Send) -> GrpcResponse:  # type: ignore[override, return]
+        self._reopen_if_rotated()
         parts = urlsplit(effect.url)
         path = parts.path
         body = effect.kwargs.get('data') or b''
@@ -437,8 +508,12 @@ class AsyncGrpcTransport(GrpcTransport):
             except grpc.RpcError as error:
                 self._set_aside(parts.netloc, address, error)
                 self._failed_on(channel, sent, error)
-                if address != addresses[-1] and _never_connected(error):
-                    continue
+                if _never_connected(error):
+                    reason = self._why(effect, address)
+                    if address != addresses[-1]:
+                        continue
+                    if reason is not None:
+                        raise TransportError(reason) from error
                 return _failed(error, effect.url)
             self._answered(parts.netloc, address)
             self._answered_on(channel)
@@ -449,6 +524,8 @@ class AsyncGrpcTransport(GrpcTransport):
             channels, self._channels = self._channels, {}
         for channel in channels.values():
             await channel.close()
+        if self._relay is not None:
+            self._relay.close()
 
 
 def _from(addresses: list[str], turn: int) -> list[str]:
@@ -571,7 +648,6 @@ class GrpcBackend(AsyncPages, HttpBackend):
         if self.security_profile.require_https and not self.grpc_url.startswith('grpcs://'):
             # Said here, in gRPC's words: the check every request makes
             # would only speak of an 'http' URL nobody wrote.
-            from ..exceptions import SecurityError
             raise SecurityError(
                 f"{self.grpc_url} is plaintext gRPC, and the {self.security_profile.name!r} "
                 f"profile requires TLS: anyone on the path could read and rewrite every "
@@ -585,11 +661,6 @@ class GrpcBackend(AsyncPages, HttpBackend):
             raise ConfigurationError(
                 'gRPC takes a CA bundle file, not a directory of certificates: point '
                 'REMOTE_MODEL_TLS_CA_BUNDLE at one PEM file')
-        if self.tls.spiffe_verifier is not None:
-            raise ConfigurationError(
-                'a SPIFFE identity required of the peer cannot be checked over gRPC yet; '
-                'refusing rather than connecting unchecked. Use https:// for this '
-                'service, or drop the SPIFFE requirement')
         self.protobuf = binding(service, lock)
         self.transport = GrpcTransport(self)
         self.async_transport = AsyncGrpcTransport(self)

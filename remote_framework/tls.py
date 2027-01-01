@@ -41,10 +41,11 @@ SPIFFE-aware.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 from collections.abc import Callable, Iterable, Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
 from .exceptions import ConfigurationError, SecurityError
@@ -303,6 +304,70 @@ class TLSConfig:
                 f'spiffe={self.spiffe_verifier is not None}>')
 
 
+def client_context(tls: TLSConfig) -> ssl.SSLContext:
+    """The TLS posture of a :class:`TLSConfig`, as a context of the standard library."""
+    import ssl
+    verify = tls.requests_verify
+    if verify is False:
+        context = ssl.create_default_context()
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    elif isinstance(verify, str):
+        directory = os.path.isdir(verify)
+        context = ssl.create_default_context(cafile=None if directory else verify,
+                                             capath=verify if directory else None)
+    else:
+        import certifi
+        context = ssl.create_default_context(cafile=certifi.where())
+    if tls.client_cert:
+        context.load_cert_chain(tls.client_cert, tls.client_key)
+    verifier = tls.spiffe_verifier
+    if verifier is not None and verifier.replaces_hostname_check and verify is not False:
+        # A workload certificate usually has no DNS SAN; whoever opens the
+        # connection runs the SPIFFE check in place of the hostname match, never
+        # just without it.
+        context.check_hostname = False
+    return context
+
+
+def read_material(certificate: str | None, key: str | None,
+                  ca: str | None) -> tuple[bytes | None, bytes | None, bytes | None]:
+    """The three files, read whole and belonging together, or :class:`OSError`.
+
+    For a library that takes the bytes and keeps them, as grpcio does. Rotation
+    replaces the files one at a time, and a key that is not its certificate's is
+    not refused there: every connection made with the pair fails, for as long as
+    it is kept.
+    """
+    import ssl
+
+    def read() -> tuple[bytes | None, ...]:
+        contents: list[bytes | None] = []
+        # A key kept inside the certificate file is how `requests` takes it too.
+        for path in (certificate, (key or certificate) if certificate else None, ca):
+            if path is None:
+                contents.append(None)
+                continue
+            with open(path, 'rb') as handle:
+                contents.append(handle.read())
+        return tuple(contents)
+
+    before = read()
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    with contextlib.suppress(ssl.SSLError):     # LibreSSL has no levels
+        # It opens no connection: whether a key is long enough is for those that do.
+        context.set_ciphers('DEFAULT:@SECLEVEL=0')
+    if certificate:
+        # A password of none, for an encrypted key to be an error and not a
+        # question on the terminal.
+        context.load_cert_chain(certificate, key, password='')
+    if ca:
+        context.load_verify_locations(cafile=ca)
+    if read() != before:
+        raise OSError('the certificate files were replaced while they were being read')
+    return cast('tuple[bytes | None, bytes | None, bytes | None]', before)
+
+
 class RotationWatcher:
     """Notices that certificate files on disk have been replaced.
 
@@ -354,3 +419,7 @@ class RotationWatcher:
             return False
         self._state = state
         return True
+
+    def again(self) -> None:
+        """Say so at the next check too: what was there could not be used yet."""
+        self._state = ()

@@ -46,6 +46,7 @@ CORE = {
     'remote_framework.backends.http',
     'remote_framework.backends.http_transport',
     'remote_framework.backends.grpc_backend',
+    'remote_framework.backends.grpc_relay',
     'remote_framework.backends.grpc_url',
     'remote_framework.client',
     'remote_framework.client_export',

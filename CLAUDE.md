@@ -123,9 +123,11 @@ instead, and restore from the copy.
   carry them across a task queue.
 - gRPC is the generated client's and `RemoteModel(contract=...)`'s
   (`GrpcBackend`, `grpc_server`): a hand-written
-  `RemoteModel` is HTTP only, and refuses a gRPC section with the reason. Over gRPC, a SPIFFE requirement on
-  the peer and `TLS_VERIFY=False` are refused, and certificate rotation is
-  not watched. The protobuf lock is committed next to each contract.
+  `RemoteModel` is HTTP only, and refuses a gRPC section with the reason. Over gRPC,
+  `TLS_VERIFY=False` is refused. `grpcio` matches a certificate to a DNS name and
+  nothing else, so with a SPIFFE requirement on the peer the TLS is Python's, in
+  `backends/grpc_relay.py`; without one it is `grpcio`'s. The protobuf lock is
+  committed next to each contract.
 
 ## Reporting back
 

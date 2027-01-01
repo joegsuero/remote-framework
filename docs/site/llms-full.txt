@@ -1259,18 +1259,19 @@ remote contract lock contracts.inventory:Inventory   # writes inventory.v1.lock.
 ```
 
 ```python
-import grpc
-from remote_framework.grpc_server import grpc_server
+from remote_framework.grpc_server import grpc_server, server_credentials
 
 server = grpc_server(
     Inventory, {"Stock": store}, "0.0.0.0:9002",
-    credentials=grpc.ssl_server_credentials([(key_pem, cert_pem)]),
+    credentials=server_credentials("server.pem", "server.key"),
     authenticate=signed(), actions={"Stock": {"reserve": reserve}},
 )
 server.wait_for_termination()
 ```
 
-Under the `public` profile a plaintext port is refused. Every gRPC door
+Under the `public` profile a plaintext port is refused. `server_credentials` reads
+the files again when they are replaced ([Production](production.md#identity-between-services)), and any
+`grpc.ServerCredentials` will do. Every gRPC door
 answers the standard `grpc.health.v1.Health/Check`, unauthenticated, for
 Kubernetes gRPC probes: with no service name for liveness, and with
 `inventory.v1.Inventory` for readiness ([Production](production.md#health-checks)). Without a lock, or with one behind the contract,
@@ -3295,8 +3296,34 @@ REMOTE_MODEL_SPIFFE_TRUST_DOMAIN = "prod.example"     # check who answered, by S
 ```
 
 Paths are checked when the backend is built, and a rotated certificate is
-picked up without a restart over HTTP. Over gRPC a SPIFFE requirement is
-refused rather than half-checked, and certificate rotation needs a restart.
+picked up without a restart, over HTTP and over gRPC. gRPC keeps one
+connection open for ever, so it opens another with the new certificate; the
+calls underway end on the old one. Files that are only half replaced are left
+for the next check, 5 seconds later.
+
+Over gRPC, a SPIFFE identity is checked on every connection, before anything is
+sent on it, and another identity is a `SecurityError`, as over HTTP. `grpcio`
+cannot read the certificate of who answered, so for these connections TLS is
+Python's own, in a thread of the client: about 0.3 ms more a call. It needs Unix
+sockets, which Windows does not have, and does not go through a proxy of the
+environment.
+
+**The certificate of a gRPC port** is read from files too, and again when they
+change:
+
+```python
+from remote_framework.grpc_server import grpc_server, server_credentials
+
+server = grpc_server(
+    Inventory, {"Stock": store}, "0.0.0.0:9002", authenticate=signed(),
+    credentials=server_credentials("/run/spiffe/svid.pem", "/run/spiffe/svid.key",
+                                   client_ca="/run/spiffe/bundle.pem"),   # mTLS: callers show one too
+)
+```
+
+The next connection gets the new one; those open keep what they had.
+`client_ca` asks a caller for a certificate that it signed. Which caller it is,
+`authenticate=` says: the SPIFFE ID of a caller is not read.
 
 **The end user, across a hop.** A gateway that authenticated a user -- with
 `bearer()` ([Users' tokens](serving.md#users-tokens-at-the-edge)) -- and
@@ -3939,8 +3966,8 @@ surprise:
 - Traffic through a proxy is not address-pinned: the proxy resolves the
   name. Under `internal` the environment's proxy is ignored unless
   `REMOTE_MODEL_TRUST_ENV_PROXIES = True`.
-- Over gRPC, a SPIFFE requirement on the peer is refused and certificate
-  rotation needs a restart.
+- Over gRPC, a server does not read the SPIFFE ID of who calls: mTLS lets in
+  whoever `client_ca` signed, and `authenticate=` tells them apart.
 - Without [`batch=`](calling.md#many-at-once) in the contract, `bulk_create()`, and
   `.update()` and `.delete()` on a queryset, send one request per record. With it, a
   batch is one transaction: a big one holds its rows locked for longer. An action

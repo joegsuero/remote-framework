@@ -298,18 +298,19 @@ remote contract lock contracts.inventory:Inventory   # writes inventory.v1.lock.
 ```
 
 ```python
-import grpc
-from remote_framework.grpc_server import grpc_server
+from remote_framework.grpc_server import grpc_server, server_credentials
 
 server = grpc_server(
     Inventory, {"Stock": store}, "0.0.0.0:9002",
-    credentials=grpc.ssl_server_credentials([(key_pem, cert_pem)]),
+    credentials=server_credentials("server.pem", "server.key"),
     authenticate=signed(), actions={"Stock": {"reserve": reserve}},
 )
 server.wait_for_termination()
 ```
 
-Under the `public` profile a plaintext port is refused. Every gRPC door
+Under the `public` profile a plaintext port is refused. `server_credentials` reads
+the files again when they are replaced ([Production](production.md#identity-between-services)), and any
+`grpc.ServerCredentials` will do. Every gRPC door
 answers the standard `grpc.health.v1.Health/Check`, unauthenticated, for
 Kubernetes gRPC probes: with no service name for liveness, and with
 `inventory.v1.Inventory` for readiness ([Production](production.md#health-checks)). Without a lock, or with one behind the contract,
