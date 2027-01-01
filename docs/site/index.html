@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>remote-framework docs</title>
 <meta name="claude:search" content="Documentation for remote-framework, a Python library that serves and calls microservices from one declared contract. Readers browse a guide with a sidebar of sections, copy runnable code examples, and follow a production checklist and release plan. It looks like a technical documentation site or developer handbook, in aluminium grey, black and orange.">
-<meta name="docs-source-digest" content="78efc7977435093af57298dde07d4c695f5502cf013a5ee5c8b5150166cbb08f">
+<meta name="docs-source-digest" content="3612699dac52272a8e931cda9182802174bd95475877f5ce47eb187a7116e27d">
 <meta name="description" content="Serve and call Python microservices from one declared contract, in any Python framework: FastAPI, Flask, Django, any ASGI or WSGI app, or gRPC. A typed client, test fakes, OpenAPI and protobuf from the same class.">
 <link rel="alternate" type="text/plain" href="llms.txt" title="llms.txt">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -2011,6 +2011,57 @@ answers the standard <code>grpc.health.v1.Health/Check</code>, unauthenticated, 
 Kubernetes gRPC probes: with no service name for liveness, and with
 <code>inventory.v1.Inventory</code> for readiness (<a href="#production-health-checks">Production</a>). Without a lock, or with one behind the contract,
 neither side starts; <code>remote contract lock --check</code> is the CI step.</p>
+<h3 id="serving-clients-in-other-languages">Clients in other languages</h3>
+<p><code>remote export --proto</code> writes the <code>.proto</code> they generate their client from. A tool
+that asks the server instead, such as <code>grpcurl</code> or Postman, needs <code>reflection=True</code>:</p>
+<div class="hl"><pre><span></span><code><span class="n">server</span> <span class="o">=</span> <span class="n">grpc_server</span><span class="p">(</span><span class="n">Inventory</span><span class="p">,</span> <span class="p">{</span><span class="s2">"Stock"</span><span class="p">:</span> <span class="n">store</span><span class="p">},</span> <span class="s2">"127.0.0.1:9002"</span><span class="p">,</span>
+                     <span class="n">anonymous</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">reflection</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+</code></pre></div>
+
+<div class="hl"><pre><span></span><code>grpcurl<span class="w"> </span>-plaintext<span class="w"> </span>localhost:9002<span class="w"> </span>describe<span class="w"> </span>inventory.v1.Inventory
+grpcurl<span class="w"> </span>-plaintext<span class="w"> </span>-d<span class="w"> </span><span class="s1">'{"pk": "TRN-1"}'</span><span class="w"> </span>localhost:9002<span class="w"> </span>inventory.v1.Inventory/GetStock
+</code></pre></div>
+
+<p>It is off unless you ask for it, under every profile, because it shows the whole
+contract to whoever reaches the port, without authentication: also the actions and
+fields that a caller may not use. Calling them still takes what it did. Turn it on
+where you develop, and think twice where strangers reach.</p>
+<p>An error carries what gRPC&rsquo;s own libraries read, a <code>google.rpc.Status</code> in
+<code>grpc-status-details-bin</code>, beside the metadata that this library&rsquo;s clients read:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th style="text-align: left;">What went wrong</th>
+<th style="text-align: left;">Code</th>
+<th style="text-align: left;">Detail</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;">A field is refused</td>
+<td style="text-align: left;"><code>INVALID_ARGUMENT</code></td>
+<td style="text-align: left;"><code>BadRequest</code>: each field and what is wrong with it. An empty <code>field</code> is the request as a whole</td>
+</tr>
+<tr>
+<td style="text-align: left;">A <a href="#serving-business-errors">business error</a></td>
+<td style="text-align: left;"><code>FAILED_PRECONDITION</code>, or as <a href="#serving-business-errors">it says</a></td>
+<td style="text-align: left;"><code>ErrorInfo</code>: <code>reason</code> is its code, <code>domain</code> is <code>inventory.v1</code>, and <code>metadata</code> its values as text</td>
+</tr>
+<tr>
+<td style="text-align: left;">Over a <a href="#production-rate-limits">rate limit</a></td>
+<td style="text-align: left;"><code>RESOURCE_EXHAUSTED</code></td>
+<td style="text-align: left;"><code>RetryInfo</code>: how long to wait</td>
+</tr>
+<tr>
+<td style="text-align: left;">Anything else</td>
+<td style="text-align: left;">its own</td>
+<td style="text-align: left;">none: the code and the message say it all</td>
+</tr>
+</tbody>
+</table></div>
+<p>An error over gRPC has to fit in 8 KB, which is all that most clients take. Of a batch
+with hundreds of records refused, the first ones are named and the rest counted.</p>
+<h3 id="serving-several-replicas">Several replicas</h3>
 <p>With several replicas, the client shares its calls among the addresses of the
 service&rsquo;s name (<a href="#production-several-replicas-over-grpc">Production</a>).</p>
 <h2 id="serving-stores">Stores</h2>

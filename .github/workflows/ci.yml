@@ -332,13 +332,14 @@ jobs:
         with:
           python-version: "3.10"
           cache: pip
-      # grpcio-tools pins a protobuf of its own, and only the tests that compile a
-      # .proto need it: the other jobs run them.
+      # grpcio-tools, -status and -reflection need a protobuf as new as themselves, and
+      # only the tests that compile a .proto or stand for a client in another language
+      # need them: the other jobs run those.
       - name: Install, with the oldest of both
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[server,jwt,test]"
-          python -m pip uninstall -y grpcio-tools
+          python -m pip uninstall -y grpcio-tools grpcio-status grpcio-reflection
           python -m pip install "grpcio==1.60.0" "protobuf==5.26.1"
           python -c "import grpc, google.protobuf as p; print(grpc.__version__, p.__version__)"
       - uses: ./.github/actions/pytest

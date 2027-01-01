@@ -24,8 +24,8 @@ two transports cannot disagree about what a contract allows.
   The deadline is the tightest of gRPC's own timeout, the framework's header
   and ``REMOTE_MODEL_DEADLINE``.
 - **Errors**: 404 -> ``NOT_FOUND``; 400 -> ``INVALID_ARGUMENT``, with the
-  errors by field as JSON in the ``remote-errors`` trailing metadata; 409 ->
-  ``ABORTED``; any other status by the table below; a contract violation or an
+  errors by field as JSON in the ``remote-errors`` trailing metadata, and as the
+  ``google.rpc.BadRequest`` that clients of other libraries read; 409 -> ``ABORTED``; any other status by the table below; a contract violation or an
   unexpected error -> ``INTERNAL``, whose detail says nothing more.
 - **Health**: ``grpc.health.v1.Health/Check``, the standard protocol, answered
   without authentication -- what Kubernetes' native gRPC probes call. With no
@@ -47,13 +47,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 try:
     import grpc
-    from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 except ImportError as error:  # pragma: no cover - depends on the extras
     raise ImportError(
         "remote_framework.grpc_server serves contracts with grpcio, which is not "
         "installed. Install the grpc extra: pip install 'remote-framework[grpc]'"
     ) from error
 
+from .binding import standard
 from .binding.protobuf import binding
 from .binding.rest import QueryRefused, parse_list
 from .config import SETTINGS
@@ -158,6 +158,81 @@ class _Refused(Exception):
         self.retry_after = retry_after
 
 
+#: Bytes of trailing metadata that reach any client. Past 8 KB, gRPC's own limit in C
+#: and in Java, the client drops the answer and reports RESOURCE_EXHAUSTED instead, as
+#: if it had called too often. The rest of them is for the names and the status.
+METADATA_ROOM = 7 * 1024
+#: Of which, the most for the errors by field in the library's own metadata, and for
+#: the text of the status when it is the same errors in a sentence.
+ERRORS_ROOM = 4 * 1024
+TEXT_ROOM = 512
+
+
+def _told(refused: _Refused, package: str) -> tuple[str, tuple[tuple[str, Any], ...]]:
+    """What a refusal says: the text of the status, and the trailing metadata.
+
+    Each thing twice, in the metadata the clients of this library read and in the
+    ``google.rpc.Status`` that the others do.
+    """
+    trailing: list[tuple[str, Any]] = []
+    details: list[Any] = []
+    errors, business = refused.errors, refused.business
+    text = _cut(refused.detail, TEXT_ROOM if errors is not None else ERRORS_ROOM)
+    if errors is not None:
+        trailing.append((ERRORS_METADATA, json.dumps(
+            _first(errors, ERRORS_ROOM, lambda some: len(json.dumps(some, default=str))),
+            default=str)))
+    if business is not None:
+        trailing.append((ERROR_METADATA, json.dumps(
+            {'status': business.status, 'code': business.code, 'data': business.data})))
+        details.append(standard.error_info(business.code, package, business.data))
+    if refused.dependency:
+        trailing.append((DEPENDENCY_METADATA, 'failed'))
+    if refused.retry_after is not None:
+        trailing.append((RETRY_METADATA, retry_after_seconds(refused.retry_after)))
+        details.append(standard.retry_info(float(retry_after_seconds(refused.retry_after))))
+    room = METADATA_ROOM - _sent(text) - sum(len(value) for _, value in trailing)
+    if errors is not None:
+        # Binary metadata travels in base64, and the status repeats its text.
+        details.append(standard.bad_request(_first(
+            errors, room * 3 // 4 - len(text.encode()) - 64,
+            lambda some: standard.bad_request(some).ByteSize())))
+    if details:
+        status = standard.status(refused.code.value[0], text, details)
+        if len(status) * 4 // 3 <= room:
+            trailing.append((standard.DETAILS_METADATA, status))
+    return text, tuple(trailing)
+
+
+def _sent(text: str) -> int:
+    """The bytes the text of a status takes, in which gRPC escapes what is not ASCII."""
+    return sum(1 if 32 <= byte < 127 and byte != 37 else 3 for byte in text.encode())
+
+
+def _cut(text: str, room: int) -> str:
+    if _sent(text) <= room:
+        return text
+    while _sent(text) > room - 3:
+        text = text[:len(text) * 9 // 10]
+    return text + '...'
+
+
+def _first(errors: Any, room: int, size: Callable[[Any], int]) -> Any:
+    """Those of ``errors`` that fit in ``room``, and how many did not."""
+    if not isinstance(errors, Mapping) or size(errors) <= room:
+        return errors
+    kept: dict[str, Any] = {}
+    room -= 100                         # for the line that counts the others
+    for field, texts in errors.items():
+        room -= size({field: texts})
+        if room < 0:
+            break
+        kept[field] = texts
+    more = f'and {len(errors) - len(kept)} more, left out of an answer too long for gRPC'
+    kept['non_field_errors'] = [*kept.get('non_field_errors', []), more]
+    return kept
+
+
 def grpc_handlers(service: Any, stores: Mapping[str, Any],
                   authenticate: Callable[[Request], Any] | None = None, anonymous: bool = False,
                   actions: Mapping[str, Mapping[str, Callable[..., Any]]] | None = None,
@@ -165,8 +240,12 @@ def grpc_handlers(service: Any, stores: Mapping[str, Any],
                   health: bool = True,
                   idempotency: Any = True,
                   scopes: Mapping[str, Mapping[str, Callable[[], Any]]] | None = None,
-                  limits: Any = True) -> tuple[grpc.GenericRpcHandler, ...]:
-    """The ``GenericRpcHandler``s serving ``service``: its methods, and health."""
+                  limits: Any = True, reflection: bool = False) -> tuple[grpc.GenericRpcHandler, ...]:
+    """The ``GenericRpcHandler``s serving ``service``: its methods, and health.
+
+    ``reflection=True`` also tells whoever reaches the port what the contract is, for
+    ``grpcurl`` and its like (:mod:`~remote_framework.grpc_reflection`).
+    """
     app = ContractApp(service, stores, authenticate=authenticate, anonymous=anonymous,
                       actions=actions, hooks=hooks, idempotency=idempotency, scopes=scopes,
                       limits=limits)
@@ -176,6 +255,9 @@ def grpc_handlers(service: Any, stores: Mapping[str, Any],
     handlers = [door.handler()]
     if health:
         handlers.append(_health_handler(door.binding.service, _Readiness(app)))
+    if reflection:
+        from .grpc_reflection import reflection_handlers
+        handlers.extend(reflection_handlers(door.binding, health))
     return tuple(handlers)
 
 
@@ -271,6 +353,7 @@ class _Door:
     def _method(self, rpc: str, resource: ResourceSpec, operation: str | tuple[str, str],
                 request_name: str) -> Callable[[bytes, grpc.ServicerContext], Any]:
         path = self.binding.path(rpc)
+        package = self.binding.service.rpartition('.')[0]
         message_class = self.binding.message(request_name)
         handler = self.app.handlers[resource.name]
 
@@ -279,20 +362,10 @@ class _Door:
                 with django_connections():
                     return self._serve(path, raw, context, message_class, handler, operation)
             except _Refused as refused:
-                trailing = []
-                if refused.errors is not None:
-                    trailing.append((ERRORS_METADATA, json.dumps(refused.errors, default=str)))
-                if refused.business is not None:
-                    trailing.append((ERROR_METADATA, json.dumps(
-                        {'status': refused.business.status, 'code': refused.business.code,
-                         'data': refused.business.data})))
-                if refused.dependency:
-                    trailing.append((DEPENDENCY_METADATA, 'failed'))
-                if refused.retry_after is not None:
-                    trailing.append((RETRY_METADATA, retry_after_seconds(refused.retry_after)))
+                text, trailing = _told(refused, package)
                 if trailing:
-                    context.set_trailing_metadata(tuple(trailing))
-                context.abort(refused.code, refused.detail)
+                    context.set_trailing_metadata(trailing)
+                context.abort(refused.code, text)
         return method
 
     def _serve(self, path: str, raw: bytes, context: grpc.ServicerContext, message_class: Any,
@@ -516,31 +589,10 @@ def _query(resource: ResourceSpec, message: Any,
 
 # --- grpc.health.v1, the standard health protocol -------------------------------------
 
-_HEALTH: dict[str, Any] = {}
-
-
 def health_messages() -> tuple[Any, Any]:
-    """``(HealthCheckRequest, HealthCheckResponse)``, built once, in their own pool."""
-    if not _HEALTH:
-        F = descriptor_pb2.FieldDescriptorProto
-        built = descriptor_pb2.FileDescriptorProto(
-            name='grpc/health/v1/health.proto', package='grpc.health.v1', syntax='proto3')
-        built.message_type.add(name='HealthCheckRequest').field.add(
-            name='service', number=1, type=F.TYPE_STRING, label=F.LABEL_OPTIONAL)
-        answer = built.message_type.add(name='HealthCheckResponse')
-        status = answer.enum_type.add(name='ServingStatus')
-        for number, name in enumerate(('UNKNOWN', 'SERVING', 'NOT_SERVING',
-                                       'SERVICE_UNKNOWN')):
-            status.value.add(name=name, number=number)
-        answer.field.add(name='status', number=1, type=F.TYPE_ENUM, label=F.LABEL_OPTIONAL,
-                         type_name='.grpc.health.v1.HealthCheckResponse.ServingStatus')
-        pool = descriptor_pool.DescriptorPool()
-        pool.Add(built)
-        _HEALTH['request'] = message_factory.GetMessageClass(
-            pool.FindMessageTypeByName('grpc.health.v1.HealthCheckRequest'))
-        _HEALTH['response'] = message_factory.GetMessageClass(
-            pool.FindMessageTypeByName('grpc.health.v1.HealthCheckResponse'))
-    return _HEALTH['request'], _HEALTH['response']
+    """``(HealthCheckRequest, HealthCheckResponse)``."""
+    return (standard.message('grpc.health.v1.HealthCheckRequest'),
+            standard.message('grpc.health.v1.HealthCheckResponse'))
 
 
 HEALTH_METHOD = '/grpc.health.v1.Health/Check'

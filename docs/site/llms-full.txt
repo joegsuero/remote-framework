@@ -1277,6 +1277,41 @@ Kubernetes gRPC probes: with no service name for liveness, and with
 `inventory.v1.Inventory` for readiness ([Production](production.md#health-checks)). Without a lock, or with one behind the contract,
 neither side starts; `remote contract lock --check` is the CI step.
 
+### Clients in other languages
+
+`remote export --proto` writes the `.proto` they generate their client from. A tool
+that asks the server instead, such as `grpcurl` or Postman, needs `reflection=True`:
+
+```python
+server = grpc_server(Inventory, {"Stock": store}, "127.0.0.1:9002",
+                     anonymous=True, reflection=True)
+```
+
+```bash
+grpcurl -plaintext localhost:9002 describe inventory.v1.Inventory
+grpcurl -plaintext -d '{"pk": "TRN-1"}' localhost:9002 inventory.v1.Inventory/GetStock
+```
+
+It is off unless you ask for it, under every profile, because it shows the whole
+contract to whoever reaches the port, without authentication: also the actions and
+fields that a caller may not use. Calling them still takes what it did. Turn it on
+where you develop, and think twice where strangers reach.
+
+An error carries what gRPC's own libraries read, a `google.rpc.Status` in
+`grpc-status-details-bin`, beside the metadata that this library's clients read:
+
+| What went wrong | Code | Detail |
+|:--|:--|:--|
+| A field is refused | `INVALID_ARGUMENT` | `BadRequest`: each field and what is wrong with it. An empty `field` is the request as a whole |
+| A [business error](#business-errors) | `FAILED_PRECONDITION`, or as [it says](#business-errors) | `ErrorInfo`: `reason` is its code, `domain` is `inventory.v1`, and `metadata` its values as text |
+| Over a [rate limit](production.md#rate-limits) | `RESOURCE_EXHAUSTED` | `RetryInfo`: how long to wait |
+| Anything else | its own | none: the code and the message say it all |
+
+An error over gRPC has to fit in 8 KB, which is all that most clients take. Of a batch
+with hundreds of records refused, the first ones are named and the rest counted.
+
+### Several replicas
+
 With several replicas, the client shares its calls among the addresses of the
 service's name ([Production](production.md#several-replicas-over-grpc)).
 

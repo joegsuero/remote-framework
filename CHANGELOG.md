@@ -59,6 +59,10 @@ and is the single source of everything below.
   was restarted. It now checks who answered on every connection, before anything is
   sent, and reopens its connections when the files change. `server_credentials()` does
   the same for the certificate of the gRPC port.
+- **gRPC clients in other languages** read why a call was refused: the fields, the code
+  and values of a business error and the time to wait travel as `google.rpc.Status`,
+  beside what this library's clients read. `grpc_server(..., reflection=True)` tells
+  `grpcurl`, Postman and the like what the port serves; it is off unless asked for.
 - **A Django field from another table, or under another name.** `serve(...,
   sources={"Stock": {"item_sku": "item__sku", "lot": "batch_number"}})`: a relation is
   followed in the query that reads the records, so a list costs the same queries
@@ -175,6 +179,9 @@ and is the single source of everything below.
   as long as the kernel went on sending again: still failing after 150 seconds,
   where it is now replaced after 20 without an answer. A connection that answers
   other calls is kept, however slow one of them is.
+- **An error over 8 KB arrived over gRPC as a rate limit.** With some fifty records of a
+  batch refused, gRPC dropped the answer and the caller got `RemoteRateLimited`, with
+  nothing of what was wrong. It gets the 400, with the first errors and how many more.
 - **An answer over 4 MB failed over gRPC**, and as a `RemoteRateLimited`: a page of
   5,000 records, which the guide suggests for an export, was enough. The client reads
   one of any size, as over HTTP. A request over the 4 MB a gRPC server reads is a
