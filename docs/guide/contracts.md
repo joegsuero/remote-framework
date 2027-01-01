@@ -252,6 +252,49 @@ own. One code is one error across a service.
 A value a field's own rules refuse needs none of this: it is a 400 by field
 already. Declare an error for what depends on the state of things.
 
+## Events
+
+What a service announces through a queue is a promise too, to consumers it does
+not even know. Declare it inside the service, beside its resources:
+
+```python run
+from remote_framework import DomainEvent
+
+
+@service(name="orders", version="v1")
+class Orders:
+    class Order(Resource, operations=["get", "create"]):
+        id: int = Field(pk=True)
+        total: Decimal = Field(ge=0)
+
+    class OrderPlaced(DomainEvent):
+        """An order was accepted."""
+        order: int = Field(ref="Order")
+        total: Decimal = Field(ge=0)
+
+
+assert contract_of(Orders).events[0].type == "orders.v1.OrderPlaced"
+```
+
+The service writes it with the record,
+`outbox.add(lambda order: Orders.OrderPlaced(order=order["id"], total=order["total"]))`,
+and a consumer reads it with the same class,
+`Event.from_json(raw).read(Orders)`. Both are in
+[Serving](serving.md#events-to-your-queue); the queue is yours.
+
+| In the class header | Default | Meaning |
+|:--|:--|:--|
+| `type=` | service, version and name, `orders.v1.OrderPlaced` | What travels and what a consumer looks for. Give it the name your queue has already, or one your company's rules ask for, `com.example.orders.placed` |
+| `deprecated=` | `None` | Why it is going, and what to read instead |
+
+Fields take the same options as a `Message`'s, and may hold one. A default is
+what sending the event may leave out, and what one written before the field
+existed is read with. What a change breaks is in
+[Evolving contracts](evolving-contracts.md#events).
+
+Put in it what happened and the key of the record, and not the whole record:
+by the time it is read the record may be another, and the consumer can ask for it.
+
 ## Type checking
 
 mypy and pyright read a contract as it is written: `price: Decimal =

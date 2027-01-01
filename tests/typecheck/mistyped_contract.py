@@ -7,7 +7,7 @@ Each line that must fail ends with a comment naming the error code;
 
 from decimal import Decimal
 
-from remote_framework import DomainError, Field, Message, Resource, service
+from remote_framework import DomainError, DomainEvent, Field, Message, Resource, service
 
 
 class NotForSale(DomainError, status=409):
@@ -25,6 +25,9 @@ class Catalog:
         id: int = Field(pk=True)
         price: Decimal = Field(ge=0)
 
+    class PriceChanged(DomainEvent):
+        product: int
+
 
 Catalog.Product(id='one', price=Decimal('1'))   # error: arg-type
 Catalog.Product(id=1)   # error: call-arg
@@ -35,3 +38,5 @@ Field(precision=2)   # error: call-arg
 NotForSale('no', product='one')   # error: arg-type
 NotForSale('no')   # error: call-arg
 NotForSale('no', produt=1)   # error: call-arg
+Catalog.PriceChanged(product='one')   # error: arg-type
+Catalog.PriceChanged()   # error: call-arg

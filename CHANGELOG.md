@@ -39,6 +39,14 @@ and is the single source of everything below.
   with its record, in a SQLAlchemy table or a Django model of yours, and `remote relay`
   takes it to the queue through a function you give: at least once, by several processes
   at a time, and kept while the queue is down.
+- **Events in the contract** (`DomainEvent`). `class OrderPlaced(DomainEvent)` inside the
+  service gives an event a type, `orders.v1.OrderPlaced`, and typed fields. It is checked
+  when the outbox writes it and when a consumer reads it back as that class,
+  `Event.from_json(raw).read(Orders)`, it is in the OpenAPI document and the map, and
+  `remote contract diff` judges its changes for consumers of both contracts, since events
+  of the old one are still in a queue when the new one arrives. It travels as a CloudEvent
+  1.0 in JSON. An event that is only a name and a dictionary is sent as it was, and no
+  outbox table changes.
 - **Business errors** (`DomainError`): declared in the contract with a code, a
   status and typed values, raised by the service and caught by the caller as the
   same class, over HTTP and gRPC. Every `RemoteAPIError` has `.code`. In the

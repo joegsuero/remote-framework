@@ -172,7 +172,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 
 | Import | What |
 |:--|:--|
-| `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
+| `remote_framework` | `service`, `Resource`, `Message`, `DomainError`, `DomainEvent`, `Field`, `action`, `contract_of`, `configure`, `deadline`, `request_context`, `RemoteModel`, the exceptions; for hooks and actions, `attempt_key`, `request_key`, `with_the_write` |
 | `remote_framework.client` | `client(service, backend=None, asynchronous=False)`; `service` is the `@service` class or its typed client |
 | `remote_framework.testing` | `fake(service, seed=None, generate=None, actions=None, hooks=None, idempotency=True, caller=None, scopes=None)`; on it, `failing(failure=503, on=None, times=None, work_done=False, retry_after=None)`, `slow(seconds, on=None, times=None)`, `calling_as(caller)` |
 | `remote_framework.django` | `RemoteModel`, `RemoteManager`: the Django model (`django` extra). `load_settings(paths, namespace, from_env=False)`: TOML files and the environment into `settings.py`. |
@@ -184,7 +184,7 @@ is a 503: a shared store that did not answer, so the request was refused.
 | `remote_framework.asgi` | `asgi_app(...)`, the same arguments; `RemoteSignatureMiddleware`, `RemoteContextMiddleware`, `RemoteDeadlineMiddleware`, `RemoteErrorMiddleware` (ASGI) |
 | `remote_framework.grpc_server` | `grpc_server(service, stores, address, credentials=None, max_workers=16, **door_options)` (`grpc` extra) |
 | `remote_framework.handler` | `MemoryStore`, `Store`, `InvalidInput`, `StillReferenced`, `ResourceHandler`, `take_steps` (for a store that runs `with_the_write`'s steps) |
-| `remote_framework.outbox` | `outbox_table(metadata, name='outbox_events')`, `SQLAlchemyOutbox(table, engine, send)`, and on either outbox `add(type, data)`, `write(event, connection)`, `relay(batch=100)`, `run(stop, every=1.0)`, `waiting()`, `in_memory`; `Event` with `to_json()` and `from_json()` |
+| `remote_framework.outbox` | `outbox_table(metadata, name='outbox_events')`, `SQLAlchemyOutbox(table, engine, send)`, and on either outbox `add(event)` or `add(type, data)`, `write(event, connection)`, `relay(batch=100)`, `run(stop, every=1.0)`, `waiting()`, `in_memory`; `Event` with `now(event)` or `now(type, data)`, `to_json()`, `from_json()` and `read(Service)` |
 | `remote_framework.django.outbox` | `OutboxEvent`, the abstract model, and `DjangoOutbox(Model, send)` |
 | `remote_framework.sqlalchemy_store` | `SQLAlchemyStore(resource, table, engine)` (`sqlalchemy` extra); `AsyncSQLAlchemyStore(resource, table, async_engine)` (also `sqlalchemy[asyncio]` and an async driver); `table_for(resource, metadata, name=None, unique=(), types=None, index=True)` |
 | `remote_framework.serving` | `signed(keys=None, max_age=None, nonce_store=None)` |
