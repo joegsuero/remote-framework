@@ -3720,6 +3720,22 @@ A normal Service has one address, and each client process stays on the pod
 that its connection reached. A mesh (Istio, Linkerd) shares out the calls by
 itself, with either kind.
 
+### Connections the network drops
+
+A balancer, a NAT or a node that goes away can drop a connection without
+telling either end, and everything sent on it is lost. The generated client
+opens another once a connection has left its calls unanswered for 20 seconds,
+and logs a warning with the address on `remote_framework.grpc`. Until then those
+calls fail with `RemoteTimeout`, each after its own timeout. A service that is
+only slow keeps its connection: it is enough that it answered another call, or
+began to answer this one.
+
+The client also asks for gRPC's keepalive, with values that every server takes
+by default: a ping every five and a half minutes while a call waits, and 20
+seconds for its answer. That ends a call with no timeout of its own, and on Linux
+it has the kernel close a connection whose packets nobody acknowledges for 20
+seconds, whatever the timeout. There is nothing to set on the server.
+
 ## Health checks
 
 ```yaml
